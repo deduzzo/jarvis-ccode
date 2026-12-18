@@ -311,9 +311,17 @@ impl Mosaico {
                     let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
                     let Some(t) = self.attivo.and_then(|a| self.term.get(a)) else { return };
                     let tra_parentesi = t.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-                    let corpo = testo.replace("\r\n", "\r").replace('\n', "\r");
+                    // Dall'incolla si tolgono tutti i caratteri di controllo tranne tabulazione e
+                    // a capo: un ESC o un Ctrl+C negli appunti potrebbero chiudere l'incolla
+                    // tra parentesi e far eseguire il resto come comando.
+                    let corpo: String = testo
+                        .replace("\r\n", "\r")
+                        .replace('\n', "\r")
+                        .chars()
+                        .filter(|c| !c.is_control() || matches!(c, '\t' | '\r'))
+                        .collect();
                     let bytes = if tra_parentesi {
-                        format!("\x1b[200~{}\x1b[201~", corpo.replace('\x1b', "")).into_bytes()
+                        format!("\x1b[200~{corpo}\x1b[201~").into_bytes()
                     } else {
                         corpo.into_bytes()
                     };
