@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Regia: mosaico di terminali</title>
+<style>
+:root{
+  --fondo:#0f1f36; --term:#0a1526; --barra:#172b49; --bordo:#294366;
+  --testo:#e8f0ff; --testo2:#a6b8d6; --testo3:#7389ac;
+  --ui:system-ui,-apple-system,"Helvetica Neue",sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+  --passo:.42s cubic-bezier(.2,.8,.2,1);
+}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{font:14px/1.45 var(--ui);color:var(--testo);background:var(--fondo);overflow:hidden;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
+button,textarea{font:inherit;color:inherit} button{cursor:pointer;background:none;border:0}
+:focus-visible{outline:2px solid #bfe0ff;outline-offset:2px}
+.s-ask{--c1:#ffb53d;--c2:#ff6189}.s-mockup{--c1:#b294ff;--c2:#ff74d4}.s-done{--c1:#3be3c0;--c2:#48b0ff}
+.s-work{--c1:#7ea6e0;--c2:#5f83bd}.s-standby{--c1:#5d6f8e;--c2:#5d6f8e}
+
+/* Barra del prototipo, fuori dall'app */
+#proto{flex:none;display:flex;align-items:center;gap:6px 14px;padding:7px 14px;background:#e6ecf6;color:#16243a;font-size:13px;flex-wrap:wrap}
+#proto .tabs{display:flex;background:#cdd8e9;border-radius:9px;padding:3px}
+#proto .tabs button{padding:5px 14px;border-radius:7px;font-weight:600;color:#3b4d6b}
+#proto .tabs button[aria-selected=true]{background:#fff;color:#0d1a2d}
+#idea{flex:1;min-width:200px;color:#3b4d6b}
+#proto .p{padding:5px 11px;border-radius:8px;border:1px solid #a9b9d2;font-weight:550;background:#f3f6fb}
+#proto .p:hover{background:#fff} #proto .p[aria-pressed=true]{background:#1d5fd0;border-color:#1d5fd0;color:#fff}
+#scelgo.p{background:#16243a;border-color:#16243a;color:#fff} #scelgo.p:hover{background:#274067}
+#scene{flex:1 0 100%;display:flex;gap:7px;align-items:center;flex-wrap:wrap;color:#3b4d6b}
+#proto :focus-visible{outline-color:#1d5fd0}
+
+#app{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;background:
+  radial-gradient(50% 60% at 15% 0%,#1d416f 0%,transparent 70%),radial-gradient(45% 60% at 95% 100%,#2a2f6b 0%,transparent 70%),var(--fondo)}
+#area{flex:1;min-height:0;position:relative;overflow:hidden}
+
+/* Terminale */
+.t{position:absolute;display:flex;flex-direction:column;border-radius:8px;background:var(--term);border:1px solid var(--bordo);overflow:hidden;transition:left var(--passo),top var(--passo),width var(--passo),height var(--passo),opacity .3s;cursor:pointer;contain:strict}
+.t.nasc{display:none}
+.t.s-standby{opacity:.7}
+.t.chiede{border:1.5px solid transparent;background:linear-gradient(var(--term),var(--term)) padding-box,linear-gradient(120deg,var(--c1),var(--c2)) border-box}
+.t.tasti{box-shadow:0 0 0 1px color-mix(in oklab,var(--c1) 65%,transparent),0 0 30px -8px var(--c1);cursor:text}
+.tb{flex:none;display:flex;align-items:center;gap:6px;padding:5px 9px;background:var(--barra);min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden}
+.t.chiede .tb{background:linear-gradient(100deg,color-mix(in oklab,var(--c1) 30%,var(--barra)),var(--barra) 62%)}
+.tb .nome{font-weight:650;font-stretch:116%;overflow:hidden;text-overflow:ellipsis;flex:0 0 auto;max-width:62%}
+.tb .via{font:11.5px/1.4 var(--mono);color:var(--testo2);flex:0 0 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis}
+.bd{flex:none;font-size:11.5px;padding:1px 7px;border-radius:6px;background:rgba(150,190,255,.13);color:var(--testo2);font-variant-numeric:tabular-nums}
+.bd.st{background:linear-gradient(110deg,var(--c1),var(--c2));color:#0a1526;font-weight:650}
+.s-work .bd.st,.s-standby .bd.st{background:none;box-shadow:inset 0 0 0 1px var(--c1);color:var(--testo)}
+.bd.allerta{background:rgba(255,181,61,.2);color:#ffd089}
+.tb .sp{flex:1} .tb .giu{font-size:12px;color:var(--testo2);padding:1px 7px;border-radius:6px} .tb .giu:hover{background:rgba(150,190,255,.2);color:#fff}
+.scr{flex:1;min-height:0;display:flex;flex-direction:column-reverse;overflow:auto;padding:8px 12px;font:13px/1.5 var(--mono);scrollbar-width:thin;scrollbar-color:#2c4870 transparent}
+.medio .scr{font-size:11.5px;padding:6px 9px;overflow:hidden} .mini .scr{font-size:10px;padding:4px 7px;overflow:hidden}
+.riga .scr{display:none} .mini .tb,.riga .tb{font-size:11.5px;padding:3px 7px} .mini .x,.riga .x{display:none}
+.l{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em;color:var(--riga,#cfdcf1)}
+.l.t{color:var(--testo3)}.l.u{color:#fff;background:rgba(130,175,245,.13);margin:4px 0}.l.add{color:#8ff0c4;background:rgba(59,227,160,.1)}.l.del{color:#ffa3ac;background:rgba(255,91,104,.11)}
+.l.b::first-letter{color:var(--punto,#5fe0bf)}
+.tui .pr{color:var(--punto,#5fe0bf);font-weight:700}
+.tui{padding-top:6px;white-space:pre-wrap;overflow-wrap:anywhere;color:#dbe6f8}
+.tui .m{color:var(--testo3)} .tui .gi{color:var(--c1)} .tui .ev{color:#fff;font-weight:650}
+.tui .box{border:solid #34527d;border-width:1px 0;padding:3px 0;margin-top:4px;color:#fff}
+.tui .o{display:block;width:100%;text-align:left;font:inherit;white-space:pre-wrap;padding:0} .tui .o:hover{color:#fff;background:rgba(130,175,245,.12)} .tui .o.sel{color:var(--c1);font-weight:650}
+.tui .car{display:inline-block;width:.62em;height:1.15em;vertical-align:-.2em;background:#5f7ba5} .tasti .tui .car{background:#eaf3ff}
+.mini .tui .pie,.mini .tui .box,.medio .tui .pie{display:none}
+.tin{position:absolute;left:12px;bottom:20px;width:50%;height:18px;opacity:0;resize:none;border:0;padding:0;pointer-events:none}
+
+/* Browser dei mockup: una tessera del mosaico */
+#bro{position:absolute;display:flex;flex-direction:column;border-radius:8px;overflow:hidden;border:1.5px solid #b294ff;background:#22395e;opacity:0;transform:scale(.9);visibility:hidden;transition:left var(--passo),top var(--passo),width var(--passo),height var(--passo),opacity .25s,transform .4s cubic-bezier(.2,.9,.25,1),visibility 0s .4s}
+#bro.su{opacity:1;transform:none;visibility:visible;transition:left var(--passo),top var(--passo),width var(--passo),height var(--passo),opacity .25s .15s,transform .4s .15s cubic-bezier(.2,.9,.25,1)}
+.ind{display:flex;align-items:center;gap:8px;padding:6px 8px;background:#31496f;font-size:13px;flex-wrap:wrap}
+.ind .url{flex:1;min-width:120px;background:rgba(9,20,38,.5);border-radius:7px;padding:4px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ind button{padding:4px 9px;border-radius:6px;color:#cfdcf2} .ind button:hover{background:rgba(255,255,255,.12)} .ind button[aria-pressed=true]{background:#dfeaff;color:#0d1a2d;font-weight:600}
+.vp{display:flex;gap:2px}
+.varianti{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px}
+.var{display:flex;flex-direction:column;gap:5px;min-height:0;min-width:0;font-weight:600;font-size:13px}
+.cornice{flex:1;min-height:0;overflow:auto;background:#16284a;border-radius:6px;display:flex;justify-content:center}
+.cornice iframe{border:0;background:#fff;height:100%;width:var(--vp,100%);max-width:100%;flex:none;transition:width .35s cubic-bezier(.2,.8,.2,1)}
+
+#velo{position:absolute;inset:0;z-index:4;background:rgba(4,10,22,.74);opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s;cursor:pointer}
+#velo.su{opacity:1;visibility:visible;transition:opacity .25s}
+.t.inmod{z-index:6;box-shadow:0 24px 70px rgba(0,0,0,.6)} #bro{z-index:6;box-shadow:0 24px 70px rgba(0,0,0,.6)}
+.tui .apri{color:#d9c8ff;font-weight:650}
+
+/* File, immagini e comandi cliccabili */
+.lk{font:inherit;color:#8fc4ff;text-decoration:underline dotted;text-underline-offset:3px;padding:0;text-align:left} .lk:hover{color:#fff;background:rgba(130,175,245,.22)} .lk.c{color:#ffd089}
+#foglio{position:absolute;inset:4% 6%;z-index:7;display:none;flex-direction:column;border-radius:10px;overflow:hidden;background:var(--term);border:1px solid #5670a0;box-shadow:0 24px 70px rgba(0,0,0,.6)} #foglio.su{display:flex}
+.ft{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--barra);font-size:13px} .ft .via{flex:1;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .ft button{padding:3px 11px;border-radius:6px;background:rgba(150,190,255,.14)} .ft button:hover{background:rgba(150,190,255,.3)}
+.ed{flex:1;min-height:0;display:flex;font:13px/1.55 var(--mono)} .ed .num{padding:10px 8px 10px 12px;text-align:right;color:var(--testo3);user-select:none;overflow:hidden;white-space:pre}
+.ed textarea{flex:1;resize:none;border:0;outline:0;background:none;color:#dbe6f8;padding:10px 12px;font:inherit;white-space:pre;tab-size:4}
+.imm{flex:1;min-height:0;display:grid;place-items:center;overflow:auto;background:repeating-conic-gradient(#16284a 0 25%,#1b3158 0 50%) 0 0/24px 24px} .imm svg{width:min(78%,900px);box-shadow:0 12px 40px rgba(0,0,0,.5)}
+.sh{flex:1;min-height:0;overflow:auto;padding:12px 14px;font:13px/1.55 var(--mono);white-space:pre-wrap;color:#dbe6f8} .sh .pr{color:#a6e22e;font-weight:700} .sh input{font:inherit;color:inherit;background:none;border:0;outline:0;width:60%;padding:0}
+.stato{padding:4px 12px;font-size:12px;color:var(--testo2);background:var(--barra)}
+
+/* Istanze che si parlano */
+.s-talk{--c1:#b6f06a;--c2:#3be3c0} .t.s-talk{border:1.5px dashed var(--c1)}
+#fili{position:absolute;inset:0;pointer-events:none;z-index:3;opacity:0;transition:opacity .2s} #fili.su{opacity:1}
+.filo{position:absolute;height:3px;margin-top:-1.5px;transform-origin:0 50%;background:repeating-linear-gradient(90deg,#b6f06a 0 8px,transparent 8px 16px);animation:corre .5s linear infinite}
+@keyframes corre{to{background-position:16px 0}}
+.ponte{position:absolute;width:60px;height:26px;margin:-13px 0 0 -30px;border-radius:13px;background:linear-gradient(110deg,#b6f06a,#3be3c0);color:#0a1526;display:flex;justify-content:center;align-items:center;gap:3px;font:800 16px/1 var(--ui);box-shadow:0 0 24px #b6f06a}
+.ponte i{font-style:normal;opacity:.25;animation:passa .9s infinite}.ponte i:nth-child(2){animation-delay:.15s}.ponte i:nth-child(3){animation-delay:.3s}
+@keyframes passa{30%{opacity:1}60%{opacity:.25}}
+
+/* Effetto retrò, sul modello di cool-retro-term */
+.t.crt{--term:var(--crt-bg)}
+.t.crt .scr{color:var(--crt-col);text-shadow:var(--crt-ts);font-family:Iosevka,"Iosevka Term",var(--mono);animation:sfarfalla .14s steps(2) infinite}
+.t.crt .l,.t.crt .tui,.t.crt .tui *{color:var(--crt-col)!important;background:none!important}
+.t.crt .l.t,.t.crt .tui .m{opacity:.62} .t.crt .tui .car{background:var(--crt-col)!important} .t.crt .tui .box{border-color:var(--crt-col)}
+.t.crt::after{content:"";position:absolute;inset:0;z-index:3;pointer-events:none;background:repeating-linear-gradient(to bottom,rgba(0,0,0,calc(var(--crt-scan)*.6)) 0 1px,transparent 1px 3px),radial-gradient(ellipse at center,transparent 50%,rgba(0,0,0,calc(var(--crt-vig)*.95)) 100%),var(--crt-img);background-size:auto,auto,96px 96px;animation:neve .36s steps(4) infinite}
+.t.crt::before{content:"";position:absolute;left:0;right:0;top:0;height:22%;z-index:3;pointer-events:none;background:linear-gradient(transparent,var(--crt-col),transparent);opacity:calc(var(--crt-linea)*.4);animation:scorre 7s linear infinite}
+@keyframes sfarfalla{50%{opacity:calc(1 - var(--crt-flick)*.4)}}
+@keyframes neve{0%{background-position:0 0,0 0,0 0}25%{background-position:0 0,0 0,37px 61px}50%{background-position:0 0,0 0,71px 13px}75%{background-position:0 0,0 0,19px 83px}}
+@keyframes scorre{from{transform:translateY(-100%)}to{transform:translateY(560%)}}
+#crt{position:fixed;right:12px;top:98px;width:292px;z-index:30;background:#f3f6fb;color:#16243a;border-radius:12px;padding:14px 16px;box-shadow:0 18px 50px rgba(2,8,18,.5);display:none;font-size:13px;gap:7px 12px;grid-template-columns:auto 1fr;align-items:center}
+#crt.su{display:grid} #crt b{grid-column:1/-1;font-size:14px} #crt .riga{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#crt input[type=range]{width:100%;accent-color:#1d5fd0} #crt .p{padding:4px 10px;border-radius:8px;border:1px solid #a9b9d2;background:#fff;font-weight:550} #crt .p[aria-pressed=true]{background:#1d5fd0;border-color:#1d5fd0;color:#fff}
+#crt small{grid-column:1/-1;color:#3b4d6b}
+
+/* Coordinatore e monitor */
+#dock{flex:none;height:206px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:8px}
+#coord,#mon{border-radius:8px;border:1px solid #2f6b78;background:#0d2433;min-height:0;min-width:0}
+#coord{display:flex;flex-direction:column;padding:9px 14px 8px;font:13px/1.5 var(--mono)}
+#coord:focus-within{border-color:#3be3c0;box-shadow:0 0 30px -10px #3be3c0}
+.ct{display:flex;align-items:center;gap:9px;font:13px/1.4 var(--ui);color:var(--testo2)} .ct b{font-size:14px;font-weight:650;font-stretch:116%;color:#fff}
+.polso{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,#3be3c0,#48b0ff)} .polso.batte{animation:batte .7s ease-out}
+@keyframes batte{0%{box-shadow:0 0 0 0 rgba(59,227,192,.8)}100%{box-shadow:0 0 0 12px rgba(59,227,192,0)}}
+#note{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column-reverse;margin:5px 0;scrollbar-width:none;font:14px/1.45 var(--ui)}
+#note p{color:var(--testo3)} #note p:first-child{color:var(--testo)} #note p.tu{font:13px/1.6 var(--mono);color:#8fc9d4}
+#tag{display:flex;gap:5px;align-items:center;overflow:auto;scrollbar-width:none;font:12.5px/1.4 var(--ui);padding-bottom:6px;white-space:nowrap}
+#tag button{padding:2px 10px;border-radius:999px;border:1px solid #2f6b78;color:#bfe6ee;flex:none} #tag button:hover{background:#1b4453}
+#tag button[aria-pressed=true]{background:#8fe8d6;border-color:#8fe8d6;color:#0d2433;font-weight:650}
+#tag button.chiama{border-color:#ffb53d;color:#ffd089} #tag i{font-style:normal;opacity:.7;margin-left:5px;font-variant-numeric:tabular-nums}
+.cp{display:flex;gap:9px;align-items:center;border-top:1px solid #24505c;padding-top:6px} .cp>span{color:#3be3c0;font-weight:700}
+#cin{flex:1;min-width:0;background:none;border:0;outline:0;resize:none;height:20px;line-height:20px;overflow:hidden;white-space:nowrap;color:#fff} #cin::placeholder{color:#6d95a3}
+#mic{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:#9fd9e2} #mic:hover{background:#1b4453} #mic svg{width:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round} .ascolta #mic{background:linear-gradient(120deg,#3be3c0,#48b0ff);color:#0a1526}
+#sug{display:flex;gap:4px 20px;flex-wrap:wrap;min-height:20px;font-size:12.5px;margin-top:3px;overflow:hidden;max-height:20px} #sug button{color:#8fe8d6;text-align:left} #sug button:hover{color:#fff;text-decoration:underline} #sug i{font-style:normal;color:#0d2433;background:#8fe8d6;border-radius:4px;padding:0 6px;margin-right:7px}
+#mon{padding:10px 14px;display:grid;grid-template-columns:auto minmax(50px,1fr) auto;gap:4px 11px;align-content:space-between;align-items:center;font-size:13px;color:var(--testo2);font-variant-numeric:tabular-nums;border-color:var(--bordo);background:#12233c;transition:background .4s,border-color .4s}
+#mon b{color:#fff;font-weight:600;text-align:right} #mon .bar{height:6px;border-radius:3px;background:rgba(150,190,255,.15);overflow:hidden} #mon .bar i{display:block;height:100%;background:linear-gradient(90deg,#48b0ff,#3be3c0);transform-origin:left;transition:transform .8s cubic-bezier(.2,.8,.2,1)}
+#mon .due{grid-column:1/3} #mon.alta{background:#43202f;border-color:#ff5b68} #mon.alta .bm i{background:linear-gradient(90deg,#ff8f5b,#ff5b68)}
+/* Coordinatore come terminale, risorse in una striscia */
+#dock{display:flex;flex-direction:column;gap:6px;height:176px}
+#coord{flex:1;background:var(--term);border-color:var(--bordo);padding:0;font:13px/1.5 var(--mono)} #coord:focus-within{border-color:#5fe0bf;box-shadow:0 0 26px -10px #5fe0bf}
+.ct{background:var(--barra);padding:5px 10px;font:12.5px/1.4 var(--ui);border-radius:7px 7px 0 0}
+#note{font:13px/1.5 var(--mono);margin:4px 12px} #note p::before{content:"● ";color:#5fe0bf} #note p.tu::before{content:""}
+#tag{padding:0 12px 5px} #tag button{border-color:#34527d;color:var(--testo2)} #tag button:hover{background:var(--barra)}
+.cp{margin:0 12px;border-top:1px solid #34527d} #sug{margin:2px 12px 6px;font-family:var(--mono)}
+#mon{display:flex;align-items:center;gap:7px;height:24px;flex:none;padding:0 12px;font:12px/1 var(--mono);border-radius:6px;white-space:nowrap;overflow:hidden}
+#mon .bar{width:84px;flex:none;height:5px} #mon span:not(.bar):not(:first-child){margin-left:16px} #mon b{font-weight:600}
+@media (max-width:900px){#mon span.due,#mon span.due+b{display:none}}
+/* Card delle cose da fare */
+#dock{display:grid;grid-template:minmax(0,1fr) auto/minmax(0,1fr) 350px;height:212px} #mon{grid-column:1/-1}
+#fare{border-radius:8px;border:1px solid var(--bordo);background:var(--term);min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+#fare .ct b{flex:1} #fare .lista{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#2c4870 transparent;padding:3px 0}
+#fare h3{font:600 11.5px/1.4 var(--ui);color:var(--testo3);padding:5px 11px 1px}
+#fare button{display:grid;grid-template-columns:auto 1fr auto;gap:1px 8px;align-items:baseline;width:100%;text-align:left;padding:4px 11px;font-size:13px;line-height:1.35}
+#fare button:hover{background:var(--barra)} #fare .pt{width:8px;height:8px;border-radius:50%;background:linear-gradient(135deg,var(--c1),var(--c2));align-self:center}
+#fare .chi{font-weight:650;font-stretch:112%} #fare .cosa{grid-column:2/4;color:var(--testo2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #fare .qn{color:var(--c1);font-size:12px;font-variant-numeric:tabular-nums}
+#fare .vuota{padding:8px 11px;color:var(--testo2);font-size:13px}
+.tui .co{color:#8fe8d6}
+@media (max-width:900px){#dock{grid-template-columns:1fr;height:auto}#fare{display:none}#coord{height:170px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="proto">
+    <div id="idea"></div>
+  <div id="scene"></div>
+</div>
+<aside id="crt" aria-label="Effetto retrò"></aside>
+<main id="app">
+  <div id="area"><div id="fili"></div><section id="foglio" aria-label="File o terminale aperto"></section><div id="velo" title="Chiudi il browser: il mockup resta agganciato all'istanza"></div><section id="bro" aria-label="Browser dei mockup"></section></div>
+  <div id="dock">
+    <section id="coord" aria-label="Coordinatore"><div class="ct"><span class="polso"></span><b>Coordinatore</b><span id="segue"></span></div><div id="note" aria-live="polite"></div>
+      <nav id="tag" aria-label="Filtra per tag"></nav>
+      <div class="cp"><span>❯</span><textarea id="cin" rows="1" aria-label="Scrivi al coordinatore" spellcheck="false"></textarea><button id="mic" aria-label="Parla (voce simulata)" title="Voce simulata nel prototipo"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div><div id="sug"></div></section>
+    <section id="fare" aria-label="Cose da fare"></section>
+    <section id="mon" aria-label="Monitor risorse"></section>
+  </div>
+</main>
+
+<script>
+const $=(q,r=document)=>r.querySelector(q), $$=(q,r=document)=>[...r.querySelectorAll(q)];
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const now=()=>Date.now(), GB=m=>(m/1024).toFixed(1).replace('.',','), MB=m=>m>1023?GB(m)+' GB':m+' MB';
+const IDEE={a:'Ogni terminale occupa spazio in base a quanto ha bisogno di te. Quello in cui scrivi resta fermo: le altre si muovono attorno.',
+  b:'Tre fasce: in alto chi ti aspetta, al centro chi è in produzione, in basso lo standby.',
+  c:'A sinistra chi ti aspetta, grande. A destra tutte le altre, strette.'};
+const STATO={ask:'aspetta te',mockup:'mockup da vedere',done:'aspetta un prompt',work:'in produzione',standby:'standby',talk:'in discussione'};
+const PEND={ask:1,mockup:1,done:1};
+
+/* Dati inventati: id, tag, ramo, MB, contesto %, container, compito, attività, righe, permesso, domanda, mockup */
+const D=[
+['portale-ferie',['backend','database'],'ferie-due-livelli',780,62,2,'aggiungi il secondo livello di approvazione delle ferie','Aggiorno il controller',
+ ['● Read(models/Richiesta.php)','  ⎿  142 righe lette','● Update(models/Richiesta.php)','     41 -  const STATI = ["inviata", "approvata"];','     41 +  const STATI = ["inviata", "in_verifica", "approvata"];','● Bash(vendor/bin/phpunit --filter Richiesta)','  ⎿  OK (22 tests, 61 assertions)','● Ora il controller deve chiedere due firme.'],
+ ['php yii migrate --interactive=0','Crea la tabella richieste_ferie nel database di sviluppo','Tocca solo lo sviluppo e si annulla con migrate/down: direi di sì.'],
+ ['Chi avviso quando una richiesta viene respinta?','Solo chi ha fatto richiesta','Anche il responsabile','Nessuno','Consiglio la 1: è quello che il portale fa già per le approvazioni.']],
+['sito-panificio',['frontend'],'pagina-orari',910,77,0,'rifai la pagina degli orari, deve leggersi bene dal telefono','Sistemo la griglia',
+ ['● Read(src/pages/orari.astro)','  ⎿  96 righe lette','● La tabella esce dallo schermo: la trasformo in righe.','● Update(src/pages/orari.astro)','     12 -  <table class="orari larga">','     12 +  <ul class="orari">','● Bash(npm run build)','  ⎿  Completato in 2,14 s, 9 pagine','● Write(public/img/testata.png)','  ⎿  1200 × 630, 84 KB'],
+ ['npm install --save-dev sharp','Aggiunge il pacchetto che riduce le immagini','Serve solo in fase di build: va bene.'],
+ ['Il mercoledì è chiuso. Come lo mostro?','Riga grigia con scritto chiuso','Tolgo la riga','Consiglio la 1: chi cerca il mercoledì deve trovare una risposta.'],
+ {url:'localhost:4321/orari',n:"Panificio Sant'Orsola",c:'#12357a',h:'Pane caldo dalle sei',s:'Sforniamo fino a metà mattina. Passa quando vuoi, oppure prenota al banco.',r:[['Lunedì','6:00 – 13:30'],['Martedì','6:00 – 13:30'],['Mercoledì','chiuso'],['Giovedì','6:00 – 13:30'],['Venerdì','6:00 – 13:30'],['Sabato','6:00 – 20:00'],['Domenica','7:00 – 12:00']],cons:'Guardale da telefono: la 2 mostra gli orari senza scorrere.'}],
+['catalogo-api',['backend'],'listino-2027',640,41,1,'importa il listino nuovo del fornitore','Controllo i codici',
+ ['● Read(dati/listino-fornitori.csv)','  ⎿  4.812 righe lette','● Bash(python importa.py --prova)','  ⎿  4.775 righe valide, 37 senza prezzo','● Update(importa.py)','     57 +  doppi = righe[righe.codice.duplicated()]','● Bash(pytest -q)','  ⎿  31 passed in 4.02s'],
+ ['python importa.py --scrivi','Scrive 4.775 prodotti nel catalogo di prova','È il catalogo di prova, non quello pubblico: sì.'],
+ ['37 prodotti non hanno un prezzo. Che cosa ne faccio?','Li importo nascosti','Li mostro con "Prezzo su richiesta"',"Fermo l'importazione",'Consiglio la 1: così niente va online senza prezzo.']],
+['tv-firmware',['firmware'],'meno-memoria',560,55,0,'riduci la memoria usata dal buffer video','Compilo in release',
+ ['● Bash(cargo build --release)','  ⎿  Finished `release` profile in 41.2s','● Bash(cargo run --bin misura)','  ⎿  buffer video: 340 KB','● Update(src/display/buffer.rs)','     23 -  let quadro = vec![0u16; W * H];','     23 +  let righe: [[u16; W]; 2] = [[0; W]; 2];','● Bash(cargo run --bin misura)','  ⎿  buffer video: 212 KB'],
+ ['espflash flash --monitor target/release/tv','Scrive il firmware sulla scheda collegata','Tiene occupata la scheda: rispondile presto. La copia precedente è in backup/.'],
+ ['Il buffer a due righe sfarfalla sui video a 60 Hz. Che cosa preferisci?','Tengo due righe e limito a 30 Hz','Torno al quadro intero','Dipende da te: la 1 risparmia 128 KB, la 2 resta fluida.']],
+['app-magazzino',['frontend'],'giacenze-scaffale',520,38,2,'mostra le giacenze divise per scaffale','Rinomino i campi',
+ ['● Grep("giacenza", src/)','  ⎿  11 risultati in 6 file','● Update(src/giacenze/elenco.ts)','     34 +  const perScaffale = raggruppa(voci, v => v.scaffale);','● Bash(bun test)','  ⎿  48 pass, 0 fail'],
+ ['docker compose up -d db','Avvia il database di prova del magazzino','Usa il suo progetto Compose, etichettato: sì.'],
+ ['Gli scaffali vuoti li mostro?','Sì, in grigio','No, li nascondo','Consiglio la 1: uno scaffale vuoto è un dato utile in magazzino.'],
+ {url:'localhost:5173/giacenze',n:'Magazzino',c:'#0e5b52',h:'Giacenze per scaffale',s:'Aggiornate alle 9:40. Tre scaffali sono sotto scorta.',r:[['A1, viti','1.240'],['A2, bulloni','310'],['B1, rondelle','sotto scorta'],['B2, tasselli','96'],['C1, vuoto','0']],cons:'La 2 mette la tabella sopra: in magazzino è quella che serve.'}],
+['report-mensili',['backend','report'],'totali-sede',700,47,0,'aggiungi i totali per sede nel PDF','Genero il PDF',
+ ['● Read(template/report.html)','  ⎿  210 righe lette','● Update(report/totali.py)','     18 +  totali = righe.groupby("sede").importo.sum()','● Bash(python genera.py --mese 2026-11)','  ⎿  report-2026-11.pdf, 3 pagine, 184 KB'],
+ ['python genera.py --tutti-i-mesi','Rigenera i 12 PDF del 2026','Sovrascrive i PDF già inviati: prima farei una copia.'],
+ ['La sede Porto ha un solo movimento. La tengo nel riepilogo?','Sì','La unisco a "Altre sedi"','Consiglio la 1: i totali devono coincidere con la contabilità.']],
+['bot-turni',['backend'],'cambio-turno',480,33,1,'permetti lo scambio di turno tra due colleghi','Scrivo i test',
+ ['● Read(bot/comandi/turni.py)','  ⎿  188 righe lette','● Update(bot/comandi/scambio.py)','     12 +  if not stesso_reparto(a, b):','     13 +      return rifiuta("reparti diversi")','● Bash(pytest bot/ -q)','  ⎿  54 passed in 2.31s'],
+ ['python manage.py invia_prova --a me','Manda a te un messaggio di prova dal bot','Arriva solo a te: sì.'],
+ ['Chi approva lo scambio?','Basta che accettino i due colleghi','Serve anche il caporeparto','Consiglio la 2: il regolamento lo richiede per i turni di notte.']],
+['gestionale-soci',['database'],'quote-2027',610,58,1,'aggiungi le quote associative del 2027','Preparo la migrazione',
+ ['● Read(db/schema.sql)','  ⎿  340 righe lette','● Update(db/migrazioni/031_quote_2027.sql)','      1 +  ALTER TABLE quote ADD COLUMN anno smallint;','● Bash(psql -f db/migrazioni/031_quote_2027.sql --dry-run)','  ⎿  Nessun errore, 1.912 righe interessate'],
+ ['psql -f db/migrazioni/031_quote_2027.sql','Modifica la tabella quote sul database locale','È il database locale, ma prima farei un dump.'],
+ ['212 soci non hanno pagato il 2026. Creo comunque la quota 2027?','Sì, per tutti','Solo per chi è in regola','Consiglio la 1: lo statuto non sospende i soci morosi.']],
+['landing-evento',['frontend'],'sagra-2027',860,69,0,'prepara la pagina della sagra con il programma','Impagino il programma',
+ ['● Read(src/index.html)','  ⎿  74 righe lette','● Update(src/stile.css)','     40 +  .programma { display: grid; gap: 1rem; }','● Bash(npx vite build)','  ⎿  dist/ pronto in 880 ms','● Write(public/locandina.png)','  ⎿  1200 × 630, 112 KB'],
+ ['npx vite preview --port 5180','Avvia il server per vedere la pagina','Porta locale, niente di esposto: sì.'],
+ ['Il modulo di iscrizione lo metto in pagina?','Sì, in fondo','No, solo un pulsante verso il modulo','Consiglio la 2: la pagina resta leggera sul telefono.'],
+ {url:'localhost:5180',n:'Sagra del Pesce Stocco',c:'#8a1f3d',h:'Tre sere in piazza, dal 14 agosto',s:'Musica, cucina e mercato dalle 19. Ingresso libero.',r:[['Giovedì','Apertura e degustazione'],['Venerdì','Concerto in piazza'],['Sabato','Gara di cucina'],['Ogni sera','Mercato dalle 19']],cons:'La 1 ha più impatto, la 2 fa trovare subito il programma.'}],
+['infra-docker',['docker'],'compose-pulito',430,29,3,'unifica i file compose dei progetti di prova','Confronto i servizi',
+ ['● Bash(docker compose config --services)','  ⎿  db, cache, web, coda','● Update(compose.yml)','     22 +    labels: ["regia.session=infra-docker"]','● Bash(docker compose up -d --wait)','  ⎿  4 container avviati'],
+ ['docker compose down --volumes','Ferma i container e cancella i volumi del progetto','Attenzione: cancella i dati dei volumi. Io direi di no.'],
+ ['Il servizio cache non è usato da nessuno. Lo tolgo?','Sì','Lo lascio spento','Consiglio la 2: costa zero e non rompe i vecchi script.']],
+['archivio-foto',['script'],'doppioni',0,22,0,'trova le foto doppie','Confronto le foto',
+ ['● Bash(python confronta.py ~/Foto)','  ⎿  1.204 foto confrontate, 88 doppie','● Elenco pronto in doppie.csv'],null,null],
+['app-ricette',['frontend'],'ricerca',0,35,0,'aggiungi la ricerca per ingrediente','Indicizzo le ricette',
+ ['● Update(src/ricerca.ts)','     8 +  const indice = creaIndice(ricette, "ingredienti");','● Bash(bun test)','  ⎿  19 pass, 0 fail'],null,null]
+];
+const pagina=(m,v)=>{const tab=`<table>${m.r.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</table>`,eroe=`<section class="eroe"><h1>${m.h}</h1><p>${m.s}</p></section>`,corpo=`<main><div>${tab}</div><div class="box">Aperto oggi. Per informazioni chiama lo 090 555 0142.</div></main>`;
+return `<!DOCTYPE html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${m.n}</title><style>*{box-sizing:border-box;margin:0}body{font:15px/1.5 system-ui,sans-serif;color:#1a2440;background:#fff}header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid #dfe6f3;font-weight:700;color:${m.c}}nav{display:flex;gap:16px;font-weight:450;color:#51607e;font-size:14px}.eroe{background:${m.c};color:#fff;padding:${v?'20px':'64px 20px'}}h1{font-size:${v?24:40}px;line-height:1.1;margin-bottom:8px;text-wrap:balance}main{display:grid;grid-template-columns:2fr 1fr;gap:20px;padding:20px}table{width:100%;border-collapse:collapse}td{padding:9px 8px;border-bottom:1px solid #e6ebf5}td:last-child{text-align:right;font-variant-numeric:tabular-nums}.box{background:#f3f6fb;border-radius:10px;padding:16px;align-self:start}@media(max-width:600px){nav{display:none}main{grid-template-columns:1fr;padding:14px}h1{font-size:${v?21:28}px}.eroe{padding:${v?'16px':'36px 16px'}}}</style><header>${m.n}<nav><span>Home</span><span>Contatti</span></nav></header>${v?corpo+eroe:eroe+corpo}`};
+const TEMI={Regia:{p:'❯',v:{}},Robbyrussell:{p:'➜  git:(%)',v:{'--term':'#1b1d1e','--barra':'#2a2d2e','--bordo':'#3c4042','--riga':'#d8d8d2','--punto':'#a6e22e'}},Agnoster:{p:' % ❯',v:{'--term':'#002b36','--barra':'#073642','--bordo':'#1c5564','--riga':'#93a1a1','--punto':'#268bd2'}},Dracula:{p:'λ',v:{'--term':'#282a36','--barra':'#343746','--bordo':'#4b4f68','--riga':'#f8f8f2','--punto':'#ff79c6'}}};
+function tema(n){S.tema=n;const st=document.documentElement.style;['--term','--barra','--bordo','--riga','--punto'].forEach(k=>TEMI[n].v[k]?st.setProperty(k,TEMI[n].v[k]):st.removeProperty(k));S.ses.forEach(s=>s.ht='');disegna()}
+const RETRO={on:false,tutti:true,scan:.5,bloom:.6,rumore:.1,sfarf:.1,linea:.2,rgb:0,vig:.2,col:'#52f7ff',bg:'#001018'};
+const PRE={"Default Amber":{"scan":0,"bloom":0.6,"rumore":0.1,"sfarf":0.1,"linea":0.2,"rgb":0,"vig":0.21,"col":"#ff8100","bg":"#000000"},"Monochrome Green":{"scan":0,"bloom":0.5,"rumore":0.1,"sfarf":0.1,"linea":0.2,"rgb":0,"vig":0.28,"col":"#0ccc68","bg":"#000000"},"Deep Blue":{"scan":0,"bloom":0.6,"rumore":0.1,"sfarf":0.1,"linea":0.2,"rgb":0,"vig":0.32,"col":"#7fb4ff","bg":"#000000"},"Commodore 64":{"scan":0.7,"bloom":0.4,"rumore":0.1,"sfarf":0.1,"linea":0.1,"rgb":0,"vig":0.46,"col":"#a9a7ff","bg":"#3b3b8f"},"Commodore PET":{"scan":0.7,"bloom":0.4,"rumore":0.2,"sfarf":0.2,"linea":0.3,"rgb":0.0,"vig":0.56,"col":"#ffffff","bg":"#000000"},"Apple ][":{"scan":0.7,"bloom":0.3,"rumore":0.2,"sfarf":0.2,"linea":0.3,"rgb":0.0,"vig":0.55,"col":"#4dff6b","bg":"#001100"},"Atari 400":{"scan":0.7,"bloom":0.1,"rumore":0.1,"sfarf":0.1,"linea":0.1,"rgb":0.0,"vig":0.34,"col":"#8ed6ff","bg":"#0f1f5a"},"IBM VGA 8x16":{"scan":0.7,"bloom":0.2,"rumore":0.0,"sfarf":0.1,"linea":0.1,"rgb":0.1,"vig":0.27,"col":"#c0c0c0","bg":"#000000"},"IBM 3278 Reborn":{"scan":0.25,"bloom":0.2,"rumore":0.0,"sfarf":0,"linea":0.0,"rgb":0,"vig":0.03,"col":"#3cff7a","bg":"#000000"},"Neon Cyan":{"scan":0.25,"bloom":0.6,"rumore":0.1,"sfarf":0.1,"linea":0.2,"rgb":0.0,"vig":0.01,"col":"#52f7ff","bg":"#001018"},"Ghost Terminal":{"scan":0.25,"bloom":0.3,"rumore":0.1,"sfarf":0.0,"linea":0.1,"rgb":0.0,"vig":0.04,"col":"#a6b3c0","bg":"#0b1014"},"Plasma":{"scan":0.25,"bloom":0.7,"rumore":0.1,"sfarf":0.1,"linea":0.2,"rgb":0.1,"vig":0.01,"col":"#ff9bd6","bg":"#070014"},"Boring":{"scan":0.25,"bloom":0.5,"rumore":0.0,"sfarf":0.0,"linea":0.1,"rgb":0,"vig":0.01,"col":"#ffffff","bg":"#000000"},"E-Ink":{"scan":0.25,"bloom":0.0,"rumore":0.0,"sfarf":0.0,"linea":0.0,"rgb":0,"vig":0.09,"col":"#101010","bg":"#f2f2ec"}};
+const CURS=[['scan','Scanline'],['bloom','Bagliore'],['rumore','Rumore'],['sfarf','Sfarfallio'],['linea','Riga luminosa'],['rgb','Sfasamento RGB'],['vig','Vignetta']];
+function retro(pannello){
+  const R=RETRO,a=$('#area').style,c=document.createElement('canvas');c.width=c.height=96;const x=c.getContext('2d'),d=x.createImageData(96,96);
+  for(let i=0;i<d.data.length;i+=4){const v=Math.random()*255;d.data[i]=d.data[i+1]=d.data[i+2]=v;d.data[i+3]=R.rumore*150}x.putImageData(d,0,0);
+  const ts=[`0 0 ${(R.bloom*9).toFixed(1)}px ${R.col}`,`0 0 ${(R.bloom*24).toFixed(1)}px ${R.col}88`];if(R.rgb>0)ts.push(`${(-R.rgb*2.5).toFixed(1)}px 0 rgba(255,50,50,.65)`,`${(R.rgb*2.5).toFixed(1)}px 0 rgba(50,130,255,.65)`);
+  Object.entries({'--crt-scan':R.scan,'--crt-vig':R.vig,'--crt-flick':R.sfarf,'--crt-linea':R.linea,'--crt-col':R.col,'--crt-bg':R.bg,'--crt-ts':R.bloom||R.rgb?ts.join(','):'none','--crt-img':`url(${c.toDataURL()})`}).forEach(([k,v])=>a.setProperty(k,v));
+  if(pannello!==false)$('#crt').innerHTML=`<b>Effetto retrò</b><div class="riga"><button class="p" data-crt="on" aria-pressed="${R.on}">${R.on?'Acceso':'Spento'}</button><button class="p" data-crt="tutti" aria-pressed="${R.tutti}">Tutti i terminali</button><button class="p" data-crt="uno" aria-pressed="${!R.tutti}">Solo quello attivo</button></div>${CURS.map(([k,t])=>`<label for="crt-${k}">${t}</label><input id="crt-${k}" type="range" min="0" max="1" step="0.05" value="${R[k]}" data-k="${k}">`).join('')}<label for="crt-col">Colore</label><span class="riga" style="grid-column:auto"><input id="crt-col" type="color" value="${R.col}" data-k="col"><input type="color" value="${R.bg}" data-k="bg" aria-label="Colore di sfondo"></span><div class="riga">${Object.keys(PRE).map(n=>`<button class="p" data-pre="${n}">${n}</button>`).join('')}</div><small>I 14 profili di cool-retro-term. Il tuo è Neon Cyan. Curvatura, persistenza e sincronismo qui sono approssimati.</small>`;
+  $$('#retro').forEach(b=>b.setAttribute('aria-pressed',R.on));
+}
+const crt=(id,dentro)=>RETRO.on&&(RETRO.tutti||S.cur===id||dentro);
+const VP={Telefono:'390px',Tablet:'768px',Desktop:'100%'};
+
+let S,T={};const view='a';
+const cls=l=>/^● /.test(l)?'b':/^> /.test(l)?'u':/^\s+\d+ \+/.test(l)?'add':/^\s+\d+ -/.test(l)?'del':/^\s/.test(l)?'t':'';
+const get=id=>S.ses.find(s=>s.id===id);
+const pend=s=>!!(s&&PEND[s.st]);
+const coda=()=>S.ses.filter(pend).sort((a,b)=>a.da-b.da);
+const scrive=()=>!!$('#cin').value.trim()||S.ses.some(s=>s.inp);
+const tags=s=>[STATO[s.st],...s.tags,...(s.ctx>80?['contesto alto']:[])];
+const vede=s=>!S.filtro||tags(s).includes(S.filtro);
+const mem=()=>9800+S.extra+S.ses.reduce((t,s)=>t+s.mem,0);
+const cpu=()=>Math.min(96,6+S.ses.filter(s=>s.st==='work').length*4+Math.floor(now()/3000)%4);
+const caso=l=>l[Math.floor(Math.random()*l.length)];
+
+function crea(d,o={}){
+  const [id,tg,ramo,m,ctx,dk,p,g,r,perm,dom,mk]=d;
+  const s={id,tags:[...tg],ramo,mem:m,mem0:m||520,ctx,dk,p,g,r,perm,dom,mk,st:m?'work':'standby',da:now()-(60+Math.random()*900)*1000,i:0,att:Math.floor(Math.random()*30),riga:null,fuori:[],inp:'',sel:0,req:null,...o};
+  const e=document.createElement('section'); e.dataset.id=id; e.setAttribute('aria-label','Terminale '+id);
+  e.innerHTML='<div class="tb"></div><div class="scr"><div><div class="buf"></div><div class="tui"></div></div></div><textarea class="tin" spellcheck="false" autocomplete="off"></textarea>';
+  $('.tin',e).setAttribute('aria-label','Scrivi a '+id);
+  $('#area').append(e); T[id]=e; return s;
+}
+function veste(d,l){const m=l.match(/^● (Read|Update|Write|Bash)\((.+)\)$/);if(!m){d.textContent=l;return}
+  const b=document.createElement('button'),cmd=m[1]==='Bash';b.className='lk'+(cmd?' c':'');b.tabIndex=-1;b.textContent=m[2];b.dataset[cmd?'cmd':'file']=m[2];b.title=cmd?'Lancia il comando in un terminale senza Claude':'Apri il file';d.textContent='';d.append(`● ${m[1]}(`,b,')')}
+const FINTI={php:"<?php\n\nnamespace app\\models;\n\nclass Richiesta extends ActiveRecord\n{\n    const STATI = ['inviata', 'in_verifica', 'approvata'];\n\n    public function richiedeSecondaFirma(): bool\n    {\n        return $this->giorni > 5;\n    }\n}\n",
+ rs:"use core::mem::size_of;\n\nconst W: usize = 320;\n\npub struct Buffer {\n    righe: [[u16; W]; 2],\n}\n\nimpl Buffer {\n    pub fn occupa() -> usize {\n        size_of::<Self>()\n    }\n}\n",
+ py:"import pandas as pd\n\n\ndef importa(percorso: str) -> pd.DataFrame:\n    righe = pd.read_csv(percorso, sep=';')\n    doppi = righe[righe.codice.duplicated()]\n    if len(doppi):\n        segnala(doppi)\n    return righe.dropna(subset=['prezzo'])\n",
+ ts:"import { raggruppa } from '../utili';\n\nexport function elenco(voci: Voce[]) {\n  const perScaffale = raggruppa(voci, v => v.scaffale);\n  return Object.entries(perScaffale);\n}\n",
+ sql:"ALTER TABLE quote ADD COLUMN anno smallint;\n\nUPDATE quote SET anno = 2026 WHERE anno IS NULL;\n\nCREATE INDEX quote_anno ON quote (anno);\n",
+ yml:"services:\n  db:\n    image: postgres:17\n    labels: [\"regia.session=infra-docker\"]\n    volumes:\n      - pgdata:/var/lib/postgresql/data\n\nvolumes:\n  pgdata:\n",
+ css:".programma {\n  display: grid;\n  gap: 1rem;\n}\n\n@media (max-width: 600px) {\n  .programma { grid-template-columns: 1fr; }\n}\n",
+ astro:"---\nconst giorni = await caricaOrari();\n---\n<ul class=\"orari\">\n  {giorni.map(g => <li><b>{g.nome}</b> {g.orario}</li>)}\n</ul>\n",
+ csv:"codice;descrizione;prezzo\nA1001;Vite 4x30;0,04\nA1002;Bullone M8;0,22\nB2001;Rondella 8;\n",
+ html:"<!DOCTYPE html>\n<html lang=\"it\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Report</title>\n</head>\n<body>\n  <h1>Totali per sede</h1>\n</body>\n</html>\n"};
+function chiudiFoglio(){S.foglio=null;const f=$('#foglio');f.classList.remove('su');f.innerHTML='';disegna()}
+function apri(tipo,sid,v){
+  const s=get(sid),f=$('#foglio');if(!s)return;if(tipo==='file'&&/\.(png|jpe?g|svg|gif|webp)$/i.test(v))tipo='img';S.foglio={tipo,sid,v};const via=`~/dev/${sid}/${v}`;
+  if(tipo==='file'){f.innerHTML=`<div class="ft"><span class="via">${esc(via)}</span><button data-f="copia">Copia tutto</button><button data-f="salva">Salva</button><button data-f="chiudi">Chiudi</button></div><div class="ed"><div class="num"></div><textarea spellcheck="false" aria-label="Contenuto di ${esc(v)}"></textarea></div><div class="stato"></div>`;
+    const ta=$('textarea',f),nu=$('.num',f),st=$('.stato',f),conta=m=>{const n=ta.value.split('\n').length;nu.textContent=Array.from({length:n},(_,i)=>i+1).join('\n');st.textContent=`${n} righe${m?', '+m:''}`};
+    ta.value=FINTI[v.split('.').pop()]||`# ${v}\n# Contenuto di esempio nel prototipo\n`;conta();ta.addEventListener('input',()=>conta('modifiche non salvate'));ta.addEventListener('scroll',()=>nu.scrollTop=ta.scrollTop);f.conta=conta;setTimeout(()=>ta.focus(),0)}
+  else if(tipo==='img')f.innerHTML=`<div class="ft"><span class="via">${esc(via)}</span><button data-f="chiudi">Chiudi</button></div><div class="imm"><svg viewBox="0 0 1200 630" role="img" aria-label="Anteprima di ${esc(v)}"><defs><linearGradient id="gi" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${s.mk?s.mk.c:'#12357a'}"/><stop offset="1" stop-color="#f2a93b"/></linearGradient></defs><rect width="1200" height="630" fill="url(#gi)"/><circle cx="940" cy="200" r="150" fill="#fff" opacity=".18"/><circle cx="1040" cy="430" r="230" fill="#fff" opacity=".1"/><text x="80" y="330" fill="#fff" font-family="system-ui" font-weight="700" font-size="84">${esc(s.mk?s.mk.n:sid)}</text><text x="80" y="410" fill="#fff" opacity=".85" font-family="system-ui" font-size="40">${esc(s.mk?s.mk.h:v)}</text></svg></div><div class="stato">1200 × 630 px, PNG. Immagine di esempio nel prototipo.</div>`;
+  else{f.innerHTML=`<div class="ft"><span class="via">zsh, senza Claude: ~/dev/${esc(sid)}</span><button data-f="chiudi">Chiudi</button></div><div class="sh"></div><div class="stato">Terminale libero: il comando è già partito. Le password le scrivi tu, qui.</div>`;
+    const o=$('.sh',f),riga=(t,conPr)=>{const d=document.createElement('div');if(conPr){const x=document.createElement('span');x.className='pr';x.textContent=`➜  ${sid} git:(${s.ramo}) `;d.append(x)}d.append(t);o.append(d);o.scrollTop=1e9;return d};
+    const chiedi=(d,segreto,poi)=>{const i=document.createElement('input');i.type=segreto?'password':'text';i.autocomplete='off';i.spellcheck=false;i.setAttribute('aria-label',segreto?'Password':'Comando');d.append(i);i.focus();i.addEventListener('keydown',e=>{if(e.key==='Escape')return;e.stopPropagation();if(e.key!=='Enter')return;const t=i.value;i.remove();if(!segreto)d.append(t);poi(t)})};
+    const attesa=()=>chiedi(riga('',true),false,t=>{if(t.trim())riga('(nel prototipo i comandi scritti a mano non vengono eseguiti)');attesa()});
+    const k=s.r.indexOf(`● Bash(${v})`),out=[];for(let j=k+1;k>=0&&s.r[j]&&/^\s/.test(s.r[j]);j++)out.push(s.r[j].replace(/^\s+⎿?\s*/,''));if(!out.length)out.push('Completato.');
+    const esegui=()=>{let n=0;const t=setInterval(()=>{if(!o.isConnected)return clearInterval(t);if(n<out.length)riga(out[n++]);else{clearInterval(t);attesa()}},480)};
+    riga(v,true);if(/psql|sudo|ssh|push|flash|migrate|down/.test(v))chiedi(riga('Password: '),true,()=>esegui());else esegui()}
+  f.classList.add('su');$('#velo').classList.add('su');
+}
+function stampa(s,l){const b=$('.buf',T[s.id]),d=document.createElement('div');d.className='l '+cls(l);veste(d,l);b.append(d);if(b.childElementCount>120)b.firstChild.remove();return d}
+function nuova(){
+  S={link:[],tema:'Regia',pin:null,cur:null,man:null,filtro:null,extra:0,lib:1040,dk:4,vp:'Desktop',sug:[],ses:[],frasi:0,auto:true,pross:4,giro:0,guardia:0,R:{}};
+  D.forEach((d,k)=>{const s=crea(d);S.ses.push(s);stampa(s,'> '+s.p);for(let n=0;n<14+k;n++)stampa(s,s.r[s.i++%s.r.length]);if(s.st==='standby')stampa(s,'  In standby: memoria liberata')});
+}
+
+/* ---- Mosaico: tre modi di dividere lo spazio ---- */
+const G=6;
+function taglia(L,x,y,w,h,R){
+  if(!L.length)return; if(L.length===1){const a=L[0];const ks=a.ks||[a.k],n=ks.length,or=w>h*1.1,d=((or?w:h)-G*(n-1))/n;ks.forEach((k,i)=>R[k]=or?[x+i*(d+G),y,d,h]:[x,y+i*(d+G),w,d]);return}
+  const tot=L.reduce((t,a)=>t+a.p,0);let acc=0,best=1,bd=1e9;
+  for(let i=1;i<L.length;i++){acc+=L[i-1].p;const d=Math.abs(acc-tot/2);if(d<bd){bd=d;best=i}}
+  const A=L.slice(0,best),B=L.slice(best),f=A.reduce((t,a)=>t+a.p,0)/tot;
+  if(w>h*1.45){const wa=(w-G)*f;taglia(A,x,y,wa,h,R);taglia(B,x+wa+G,y,w-wa-G,h,R)}
+  else{const ha=(h-G)*f;taglia(A,x,y,w,ha,R);taglia(B,x,y+ha+G,w,h-ha-G,R)}
+}
+function fila(L,x,y,w,h,R){const tot=L.reduce((t,a)=>t+a.p,0);let cx=x;L.forEach(a=>{const ww=(w-G*(L.length-1))*a.p/tot;R[a.k]=[cx,y,ww,h];cx+=ww+G})}
+function fasce(righe,x,y,w,h,R){righe=righe.filter(r=>r[0].length);const tot=righe.reduce((t,r)=>t+r[1],0);let cy=y;righe.forEach(([L,p])=>{const hh=(h-G*(righe.length-1))*p/tot;fila(L,x,cy,w,hh,R);cy+=hh+G})}
+function attorno(L,pin,W,H,R){
+  let [x,y,w,h]=pin.r; w=Math.min(w,W);h=Math.min(h,H);x=Math.max(0,Math.min(x,W-w));y=Math.max(0,Math.min(y,H-h));R[pin.id]=[x,y,w,h];
+  const Z=[[0,0,x-G,H],[x+w+G,0,W-x-w-G,H],[x,0,w,y-G],[x,y+h+G,w,H-y-h-G]].filter(z=>z[2]>70&&z[3]>40).map(z=>({z,a:z[2]*z[3],l:[]})).sort((a,b)=>b.a-a.a);
+  if(!Z.length||!L.length)return; const ta=Z.reduce((t,z)=>t+z.a,0),tp=L.reduce((t,a)=>t+a.p,0);let i=0;
+  Z.forEach((z,k)=>{const q=tp*z.a/ta;let acc=0;while(i<L.length&&(k===Z.length-1||acc+L[i].p/2<=q)){acc+=L[i].p;z.l.push(L[i++])}});
+  Z.forEach(z=>{if(!z.l.length){const d=Z.filter(o=>o.l.length>1).sort((a,b)=>b.l.length-a.l.length)[0];if(d)z.l.push(d.l.pop())}});
+  Z.forEach(z=>taglia(z.l,...z.z,R));
+}
+function calcola(W,H){
+  const R={},vis=S.ses.filter(vede),q=coda().filter(vede),mk=q.find(s=>s.st==='mockup');
+  const P=q.map(s=>({k:s.id,p:8}));
+  const pid=S.pin&&S.pin.id,ok=id=>{const x=get(id);return x&&vede(x)&&id!==pid&&id!==S.man},gruppi=[];S.link.forEach(l=>{if(!ok(l.a)||!ok(l.b))return;let c=gruppi.find(c=>c.includes(l.a)||c.includes(l.b));if(!c)gruppi.push(c=[l.a]);[l.a,l.b].forEach(x=>c.includes(x)||c.push(x))});
+  const inc=new Set(gruppi.flat());gruppi.forEach(c=>{if(c.length>2)[c[0],c[1]]=[c[1],c[0]];P.push({k:c[0],ks:c,p:4*c.length})});vis.filter(s=>s.st==='talk'&&!inc.has(s.id)&&s.id!==S.man).forEach(s=>P.push({k:s.id,p:3.5}));
+  const M=vis.filter(s=>!pend(s)&&s.id===S.man).map(s=>({k:s.id,p:7}));
+  const Wk=vis.filter(s=>s.st==='work'&&s.id!==S.man).map(s=>({k:s.id,p:2}));
+  const Sb=vis.filter(s=>s.st==='standby'&&s.id!==S.man).map(s=>({k:s.id,p:.55}));
+  const pin=S.pin&&vis.some(s=>s.id===S.pin.id)?S.pin:null,L=[...P,...M,...Wk,...Sb];
+  if(pin)attorno(L.filter(a=>a.k!==pin.id),pin,W,H,R);else if(view==='a')taglia(L,0,0,W,H,R);
+  else if(view==='b'){const su=[...P,...M],meta=Math.ceil(Wk.length/2);
+    fasce(su.length?(Wk.length>9?[[su,6],[Wk.slice(0,meta),1.7],[Wk.slice(meta),1.7],[Sb,.6]]:[[su,6],[Wk,2.6],[Sb,.8]]):Wk.length>4?[[Wk.slice(0,meta),4],[Wk.slice(meta),4],[Sb,.9]]:[[Wk,8],[Sb,.9]],0,0,W,H,R)}
+  else{let su=[...P,...M];const resto=[...Wk];if(!su.length&&resto.length)su=[{...resto.shift(),p:7}];
+    if(!resto.length&&!Sb.length)taglia(su,0,0,W,H,R);else if(!su.length)taglia(Sb,0,0,W,H,R);
+    else{const wl=Math.round((W-G)*(mk?.7:.62)),wr=W-wl-G,hs=Sb.length?Math.max(44,H*.16):0;taglia(su,0,0,wl,H,R);
+      if(resto.length)taglia(resto,wl+G,0,wr,H-hs-(hs?G:0),R);if(Sb.length)taglia(Sb,wl+G,resto.length?H-hs:0,wr,resto.length?hs:H,R)}}
+  return R;
+}
+const tempo=s=>{const d=Math.max(0,Math.floor((now()-s.da)/1000));return d<3600?`${Math.floor(d/60)}:${String(d%60).padStart(2,'0')}`:`${Math.floor(d/3600)} h`};
+function barra(s){
+  const h=`<span class="nome" title="~/dev/${esc(s.id)}">${esc(s.id)}</span><span class="bd st">${STATO[s.st]}${s.st==='talk'?' con '+esc(s.con):''} <span data-da>${tempo(s)}</span></span>${s.ctx>80?'<span class="bd allerta">contesto alto</span>':''}${s.tags.map(t=>`<span class="bd x">${esc(t)}</span>`).join('')}<span class="bd x">${s.mem} MB</span>${s.dk?`<span class="bd x">${s.dk} container</span>`:''}<span class="bd x">${esc(s.ramo)}</span><span class="sp"></span>${S.man===s.id&&!pend(s)?'<button class="giu" data-giu>Rimpicciolisci</button>':''}`;
+  if(s.hb!==h){s.hb=h;$('.tb',T[s.id]).innerHTML=h}
+}
+/* La parte viva in fondo al terminale */
+function tui(s){
+  const r=s.req,car='<span class="car"></span>',box=`<div class="box"><span class="pr">${TEMI[S.tema].p.replace('%',esc(s.ramo))}</span> ${esc(s.inp)}${car}</div>`; let h='';
+  if(s.st==='standby')h=`<span class="m">In standby: non occupa memoria. Invio per riprenderla da qui.</span>${s.inp?box:''}`;
+  else if(r){
+    h=r.tipo==='perm'?`<span class="ev">Comando Bash</span>\n\n  ${esc(r.cmd)}\n  <span class="m">${esc(r.det)}</span>\n\nVuoi procedere?\n`:`${r.tipo==='mockup'&&S.modale!==s.id?'<span class="apri">▣ Mockup pronto: clicca qui per aprirlo nel browser</span>\n':''}<span class="ev">${esc(r.q)}</span>\n${r.rev?`<span class="m">Rivisto dopo: ${esc(r.rev)}</span>\n`:''}\n`;
+    h+=r.opts.map((o,i)=>`<button class="o ${!s.inp&&s.sel===i?'sel':''}" tabindex="-1" data-o="${i}">${!s.inp&&s.sel===i?'❯':' '} ${i+1}. ${esc(o)}</button>`).join('');
+    if(s.cons)h+=`\n<span class="co">◆ coordinatore: ${esc(s.cons)}</span>`;
+    h+=s.inp?box:`\n<span class="m pie">Numero, oppure frecce e Invio. Oppure scrivi una risposta.</span>`;
+  }else{
+    if(s.st==='talk')h=s.risponde?`<span class="gi" data-gi>✻</span> Rispondo a ${esc(s.con)}…`:`<span class="gi">⇄</span> Ho chiesto a ${esc(s.con)}. Aspetto la risposta…`;
+    if(s.st==='work')h=`<span class="gi" data-gi>✻</span> ${esc(s.g)}… <span class="m pie">(esc per interrompere)</span>`;
+    h+=box+`<span class="m pie">${s.st==='done'?'Scrivi il prossimo compito e premi Invio':'Puoi scriverle anche mentre lavora'}</span>`;
+  }
+  if(s.ht!==h){s.ht=h;$('.tui',T[s.id]).innerHTML=h}
+}
+function browser(B){
+  const b=$('#bro'),s=S.mk; b.classList.toggle('su',!!(s&&B)); if(!s||!B){if(!s)S.bro=null;return}
+  Object.assign(b.style,{left:B[0]+'px',top:B[1]+'px',width:B[2]+'px',height:B[3]+'px'}); b.style.setProperty('--vp',VP[S.vp]);
+  const k=s.id+(s.req.rev||'');
+  if(S.bro!==k){S.bro=k;const m=s.mk;
+    b.innerHTML=`<div class="ind"><span class="url">${esc(m.url)}</span><span class="vp" role="group" aria-label="Larghezza della pagina">${Object.keys(VP).map(x=>`<button data-vp="${x}">${x}</button>`).join('')}</span><button data-apri="0">Apri la 1 in una scheda</button><button data-apri="1">Apri la 2</button></div><div class="varianti">${[0,1].map(v=>`<div class="var"><span>Variante ${v+1}</span><div class="cornice"><iframe title="Variante ${v+1}"></iframe></div></div>`).join('')}</div>`;
+    $$('iframe',b).forEach((f,v)=>f.srcdoc=pagina(m,v))}
+  $$('[data-vp]',b).forEach(x=>x.setAttribute('aria-pressed',x.dataset.vp===S.vp));
+}
+function disponi(forza){
+  const a=$('#area'),W=a.clientWidth,H=a.clientHeight;
+  if(forza)S.pin=null;S.R=calcola(W,H);
+  const mo=get(S.modale);S.mk=mo&&mo.st==='mockup'?mo:null;if(!S.mk)S.modale=null;
+  const m=Math.min(26,W*.03),tw=Math.min(430,(W-2*m)*.34),MT=[m,m,tw,H-2*m],MB=[m+tw+G,m,W-2*m-tw-G,H-2*m];$('#velo').classList.toggle('su',!!S.mk||!!S.foglio);
+  S.ses.forEach(s=>{const e=T[s.id],dentro=S.mk===s,r=dentro?MT:S.R[s.id],v=dentro||(vede(s)&&!!r);
+    if(r)Object.assign(e.style,{left:r[0]+'px',top:r[1]+'px',width:r[2]+'px',height:r[3]+'px'});
+    const mis=!r?'':r[3]<62?'riga':r[2]>470&&r[3]>270?'fg':r[2]>290&&r[3]>160?'medio':'mini';
+    e.className=`t s-${s.st} ${mis} ${pend(s)?'chiede':''} ${v?'':'nasc'} ${dentro?'inmod':''} ${crt(s.id,dentro)?'crt':''} ${S.cur===s.id?'tasti':''}`; barra(s); tui(s)});
+  browser(S.mk?MB:null);fili();
+  if(!S.pin&&S.cur&&S.R[S.cur]&&vede(get(S.cur)))S.pin={id:S.cur,r:S.R[S.cur]};
+}
+function fili(){
+  const f=$('#fili');f.classList.remove('su');clearTimeout(fili.t);
+  f.innerHTML=S.link.map(l=>{const a=S.R[l.a],b=S.R[l.b];if(!a||!b||!vede(get(l.a))||!vede(get(l.b)))return'';
+    const ca=[a[0]+a[2]/2,a[1]+a[3]/2],cb=[b[0]+b[2]/2,b[1]+b[3]/2],dx=cb[0]-ca[0],dy=cb[1]-ca[1],orlo=(r,c,sx,sy)=>{const t=Math.min(sx?r[2]/2/Math.abs(sx):1e9,sy?r[3]/2/Math.abs(sy):1e9);return [c[0]+sx*t,c[1]+sy*t]};
+    const p=orlo(a,ca,dx,dy),q=orlo(b,cb,-dx,-dy),len=Math.hypot(q[0]-p[0],q[1]-p[1]),ang=Math.atan2(dy,dx)*180/Math.PI,m=[(p[0]+q[0])/2,(p[1]+q[1])/2];
+    return `${len>14?`<span class="filo" style="left:${p[0]}px;top:${p[1]}px;width:${len}px;transform:rotate(${ang}deg);animation-direction:${l.verso>0?'normal':'reverse'}"></span>`:''}<span class="ponte" style="left:${m[0]}px;top:${m[1]}px;transform:rotate(${ang+(l.verso>0?0:180)}deg)"><i>›</i><i>›</i><i>›</i></span>`}).join('');
+  if(S.link.length)fili.t=setTimeout(()=>f.classList.add('su'),460);
+}
+const QA=[['che formato hanno le date nelle tue API?','ISO 8601, sempre in UTC.'],['come si chiama il campo del codice prodotto?','codice_articolo, stringa di 12 caratteri.'],['quale porta usa il tuo server di sviluppo?','la 8080, dietro il proxy di Compose.'],['quale versione dello schema del database usi?','la 31, con la tabella quote già migrata.']];
+function discuti(a,bs,qas){
+  stampa(a,`● chiedi_a(${bs.map(b=>b.id).join(', ')})`);
+  Object.assign(a,{st:'talk',req:null,con:bs.map(b=>b.id).join(' e '),da:now(),riga:null,inp:''});if(S.cur===a.id){$('.tin',T[a.id]).blur();S.cur=null}if(S.pin&&S.pin.id===a.id)S.pin=null;if(S.man===a.id)S.man=null;
+  bs.forEach((b,i)=>{const [q,risp]=qas[i],fermo=b.st==='standby';if(fermo){b.mem=b.mem0;S.lib=Math.max(0,S.lib-b.mem0)}
+    stampa(b,`> [da ${a.id}] ${q}`);Object.assign(b,{st:'talk',req:null,con:a.id,risponde:true,da:now(),riga:null,att:6,fuori:['● Controllo nel mio progetto.',b.r[0],b.r[1],`● Rispondo a ${a.id}: ${risp}`]});
+    const l={a:a.id,b:b.id,verso:1};S.link.push(l);
+    setTimeout(()=>{l.verso=-1;fili()},7500+i*3500);
+    setTimeout(()=>{S.link=S.link.filter(x=>x!==l);if(!get(a.id)||!get(b.id))return disegna();stampa(a,`  ⎿  ${b.id}: ${risp}`);Object.assign(b,{st:'work',con:null,risponde:false,da:now(),att:4});
+      const restano=S.link.filter(x=>x.a===a.id).map(x=>x.b);if(restano.length)a.con=restano.join(' e ');else{a.fuori=['● Ho le risposte, proseguo.'];Object.assign(a,{st:'work',con:null,da:now(),att:4})}
+      nota(`${b.id} ha risposto a ${a.id}.${restano.length?` ${a.id} aspetta ancora ${restano.join(' e ')}.`:' Tornano ognuna al suo lavoro.'}${fermo?` ${b.id} era in standby: se non ti serve la rimetto a riposo.`:''}`,fermo?[['metti in standby '+b.id,'libera '+b.mem+' MB']]:[]);disegna()},11000+i*3500)});
+  nota(bs.length>1?`${a.id} sta parlando con ${a.con}: le ho messe vicine, lei al centro. Aspetta ${bs.length} risposte.`:`${a.id} e ${a.con} si stanno parlando: le ho messe vicine. ${a.id} aspetta la risposta.`,[]);disegna();
+}
+function fare(){
+  const q=coda(),riga=(s,cl,chi,cosa,qn)=>`<button class="s-${cl}" data-vai="${esc(s.id)}"><span class="pt"></span><span class="chi">${esc(chi)}</span><span class="qn">${qn||''}</span><span class="cosa">${esc(cosa)}</span></button>`;
+  const ora=q.map(s=>riga(s,s.st,s.st==='mockup'?`Guarda il mockup di ${s.id}`:s.st==='done'?`Dai un compito a ${s.id}`:`Rispondi a ${s.id}`,s.st==='done'?'Ha finito. Se non hai altro, mettila in standby.':s.cons||s.req.q.split('\n')[0],tempo(s)));
+  S.ses.filter(s=>s.ctx>80&&s.st!=='standby').forEach(s=>ora.push(riga(s,'ask',`Compatta il contesto di ${s.id}`,`È al ${s.ctx}%: scrivile /compact prima del prossimo compito.`)));
+  if(mem()/32768>.8)ora.push(`<button class="s-ask" data-sugc="metti in standby le più pesanti"><span class="pt"></span><span class="chi">Libera memoria</span><span class="qn"></span><span class="cosa">Metti in standby le istanze più pesanti.</span></button>`);
+  const corso=[...S.ses.filter(s=>s.st==='talk'&&!s.risponde).map(s=>riga(s,'talk',s.id,`Aspetta la risposta di ${s.con}.`)),...S.ses.filter(s=>s.st==='work').sort((a,b)=>a.da-b.da).map(s=>riga(s,'work',s.id,`${s.g}. Compito: ${s.p||'da assegnare'}.`,tempo(s)))];
+  const fermi=S.ses.filter(s=>s.st==='standby');
+  $('#fare').innerHTML=`<div class="ct"><b>Da fare</b><span>${ora.length?ora.length+(ora.length===1?' cosa':' cose'):'niente di urgente'}</span></div><div class="lista">${ora.length?'<h3>Tocca a te</h3>'+ora.join(''):'<p class="vuota">Nessuna istanza ha bisogno di te.</p>'}${corso.length?'<h3>In corso</h3>'+corso.join(''):''}${fermi.length?'<h3>In standby</h3>'+fermi.map(s=>riga(s,'standby',s.id,`Ferma. Compito: ${s.p}.`)).join(''):''}</div>`;
+}
+function etichette(){
+  const n={},tutti=[];S.ses.forEach(s=>tags(s).forEach(t=>{if(!(t in n)){n[t]=0;tutti.push(t)}n[t]++}));
+  const ord=['aspetta te','in discussione','mockup','aspetta un prompt','in produzione','standby','contesto alto'],l=[...ord.filter(t=>n[t]),...tutti.filter(t=>!ord.includes(t)).sort()];
+  if(S.filtro&&!n[S.filtro])l.push(S.filtro);
+  const fuori=S.filtro&&coda().some(s=>!vede(s));
+  $('#tag').innerHTML=`<button data-tag="" aria-pressed="${!S.filtro}">tutte<i>${S.ses.length}</i></button>`+l.map(t=>`<button data-tag="${esc(t)}" aria-pressed="${S.filtro===t}" class="${fuori&&PEND[Object.keys(STATO).find(k=>STATO[k]===t)]?'chiama':''}">${esc(t)}<i>${n[t]||0}</i></button>`).join('');
+}
+function monitor(){
+  const m=mem(),u=cpu(),p=m/32768,e=$('#mon'); e.classList.toggle('alta',p>.8);
+  if(!e.childElementCount)e.innerHTML='<span>Memoria</span><span class="bar bm"><i></i></span><b></b><span>CPU</span><span class="bar bc"><i></i></span><b></b><span class="due">in produzione</span><b></b><span class="due">standby</span><b></b><span class="due">liberati</span><b></b><span class="due">residui Docker</span><b></b>';
+  $('.bm i',e).style.transform=`scaleX(${Math.min(1,p)})`;$('.bc i',e).style.transform=`scaleX(${u/100})`;
+  [`${GB(m)} di 32 GB`,u+'%',S.ses.filter(s=>s.st==='work').length,S.ses.filter(s=>s.st==='standby').length,GB(S.lib)+' GB',S.dk?`${S.dk}, 1,1 GB`:'nessuno'].forEach((t,i)=>$$('b',e)[i].textContent=t);
+}
+/* ---- Coordinatore ---- */
+function nota(t,sug,tu){
+  if(sug)S.sug=sug; const p=document.createElement('p');p.textContent=tu?'❯ '+t:t;if(tu)p.className='tu';$('#note').prepend(p);while($('#note').childElementCount>30)$('#note').lastChild.remove();
+  if(!tu){const b=$('.polso');b.classList.remove('batte');void b.offsetWidth;b.classList.add('batte')}
+  $('#sug').innerHTML=S.sug.map(([c,d],i)=>`<button data-sug="${i}">${i?'':'<i>Tab</i>'}${esc(c)}${d?', '+esc(d):''}</button>`).join('');
+  $('#cin').placeholder=S.sug[0]?S.sug[0][0]:'Chiedimi qualcosa: chi mi aspetta, mostra solo frontend, apri una sessione in catalogo-api';
+}
+function disegna(forza){
+  disponi(forza); etichette(); fare(); monitor();
+  $('#app').className='v-'+view+(S.ascolta?' ascolta':'');
+  $('#idea').textContent=IDEE[view];
+  $$('[data-tema]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tema===S.tema));$$('[data-n]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.n===S.ses.length));$('#pausa').textContent=S.auto?'Ferma la simulazione':'Riprendi la simulazione';
+  const n=coda().length;$('#segue').textContent=`segue ${S.ses.length} istanze, ${n?(n===1?'una ti aspetta':n+' ti aspettano'):'nessuna ti aspetta'}${S.filtro?`, filtro: ${S.filtro}`:''}`;
+}
+function fuoco(id){S.guardia=now()+500;(id&&T[id]?$('.tin',T[id]):$('#cin')).focus({preventScroll:true})}
+function vai(id){const s=get(id);if(!s)return;if(s.st==='mockup')S.modale=id;if(!vede(s))S.filtro=null;if(!pend(s))S.man=id;disegna(true);fuoco(id)}
+
+/* ---- Eventi della simulazione ---- */
+function chiede(s,tipo,rev){
+  if(s.riga){s.riga.e.textContent=s.riga.t;s.riga=null} let txt,sug=[];
+  if(tipo==='perm'){const p=s.perm||['git push origin '+s.ramo,'Pubblica il ramo sul server','Va bene.'];s.st='ask';s.req={tipo:'perm',cmd:p[0],det:p[1],opts:['Sì','Sì, e non chiedere più per questo comando','No, e dimmi che cosa cambiare'],dopo:[`● Bash(${p[0]})`,'  ⎿  Completato','● Proseguo da qui.']};txt=`${s.id} chiede di eseguire un comando. ${p[2]}`}
+  else if(tipo==='dom'){const d=s.dom;s.st='ask';s.req={tipo:'dom',q:d[0],opts:d.slice(1,-1),dopo:['● Va bene, procedo così.']};txt=`${s.id} ha una domanda. ${d[d.length-1]}`}
+  else if(tipo==='collega'||tipo==='gruppo'){const l=S.ses.filter(x=>x!==s&&!x.req&&x.st!=='talk'&&x.id!==S.man&&!x.inp).sort(()=>Math.random()-.5),bs=l.slice(0,tipo==='gruppo'?2:1),qas=[...QA].sort(()=>Math.random()-.5).slice(0,bs.length);s.st='ask';
+    s.req={tipo:'collega',bs:bs.map(b=>b.id),qas,q:`Mi ${bs.length>1?'servono informazioni da altri progetti':"serve un'informazione da un altro progetto"}:\n${bs.map((b,i)=>`  ~/dev/${b.id}: ${qas[i][0]}${b.st==='standby'?' (è in standby, va ripresa)':''}`).join('\n')}\nPosso chiedere a ${bs.length>1?'quelle istanze':"quell'istanza"}?`,opts:['Sì, chiedi pure','No, vai avanti senza'],dopo:['● Va bene, proseguo senza.']};
+    txt=`${s.id} vuole chiedere una cosa a ${bs.map(b=>b.id).join(' e ')}. Ognuna resta nel suo progetto e la domanda è di sola lettura: direi di sì.`}
+  else if(tipo==='mockup'){stampa(s,`● mostra_mockup(${s.mk.url})`);s.st='mockup';S.vp='Desktop';s.req={tipo:'mockup',q:'Ho due varianti aperte nel browser. Quale tengo?',rev,opts:['Variante 1','Variante 2'],dopo:['● Tengo questa e tolgo l\'altra.']};const apro=!scrive()&&!S.modale;if(apro)S.modale=s.id;txt=(rev?`${s.id} ha rivisto il mockup dopo la tua nota.`:`${s.id} ha due varianti da mostrarti.`)+(apro?` Ho aperto il browser agganciato al suo terminale: se clicchi fuori si chiude e resta sull'istanza. ${s.mk.cons}`:' Stai facendo altro: il mockup resta sul suo terminale, clicca lì quando vuoi vederlo.');sug=[['mostra il mockup da telefono']]}
+  else{['● Fatto. Ho finito il compito.','  Test passati, nessun file in sospeso.'].forEach(l=>stampa(s,l));s.st='done';s.req=null;txt=`${s.id} ha finito e aspetta un prompt. Se non hai altro per lei, la metto in standby.`;sug=[['metti in standby '+s.id,'libera '+s.mem+' MB']]}
+  s.cons=tipo==='perm'?(s.perm||[0,0,'Va bene.'])[2]:tipo==='dom'?s.dom[s.dom.length-1]:tipo==='mockup'?s.mk.cons:tipo==='done'?'':'Ognuna resta nel suo progetto: direi di sì.';
+  s.da=now();s.sel=0;if(S.filtro&&!vede(s))txt+=' È fuori dal filtro.';
+  nota(txt,sug);
+  const libero=!scrive()&&!pend(get(S.cur)); disegna(); if(libero&&vede(s)){S.cur=s.id;fuoco(s.id)}
+}
+function standby(l,chi){l=l.filter(s=>s.st!=='standby');if(!l.length)return;const m=l.reduce((t,s)=>t+s.mem,0);
+  l.forEach(s=>{Object.assign(s,{st:'standby',req:null,mem:0,riga:null,da:now(),inp:''});$('.tin',T[s.id]).value='';stampa(s,'  In standby: memoria liberata');if(S.man===s.id)S.man=null;if(S.pin&&S.pin.id===s.id)S.pin=null});
+  S.lib+=m;S.extra=Math.max(0,S.extra-(chi==='memoria'?2000:0));nota(chi==='io'?`${l[0].id} ha finito da un po' e nessuno le ha scritto: l'ho messa in standby, liberati ${MB(m)}.`:`In standby ${l.map(s=>s.id).join(', ')}: liberati ${MB(m)}. Riprendono da dove erano.`,chi==='io'?[['riprendi '+l[0].id]]:[]);disegna()}
+function evento(k){
+  const w=S.ses.filter(s=>s.st==='work'&&!s.inp&&s.id!==S.man); if(!w.length)return;
+  if(k==='perm')return chiede(caso(w),'perm');
+  if(k==='dom'){const l=w.filter(s=>s.dom);return l.length&&chiede(caso(l),'dom')}
+  if(k==='mockup'){const l=w.filter(s=>s.mk);return l.length?chiede(caso(l),'mockup'):nota('Nessuna istanza frontend è in produzione: riprendine una dallo standby.')}
+  if(k==='done')return chiede(caso(w),'done');
+  if(k==='collega'||k==='gruppo')return chiede(caso(w),k);
+  if(k==='standby'){if(S.ses.filter(s=>s.st==='standby').length>4)return;const s=caso(w);['● Fatto. Ho finito il compito.'].forEach(l=>stampa(s,l));return standby([s],'io')}
+  if(k==='tre'){const l=[...w].sort(()=>Math.random()-.5).slice(0,3);return l.forEach((s,i)=>setTimeout(()=>s.st==='work'&&chiede(s,s.dom&&i%2?'dom':'perm'),i*900))}
+  if(k==='memoria'){const l=w.slice(-3);l.forEach((s,i)=>s.mem=[2900,3300,3600][i]);S.extra=2000;S.pesanti=l.map(s=>s.id);
+    nota(`Memoria all'${Math.round(mem()/327.68)}%. ${l.map(s=>s.id).join(', ')} occupano ${GB(9800)} GB e non scrivono da più tempo: le metterei in standby.`,[['metti in standby le più pesanti','libera 9,6 GB'],['elimina i residui docker']]);return disegna()}
+}
+const ALTRE=['crm-clienti','turni-web','api-pagamenti','sito-comune','bot-telegram','etl-vendite','app-mobile','cruscotto-kpi','motore-ricerca','servizio-email','libreria-ui','quiz-scuola','blog-viaggi','scanner-qr','app-palestra','api-meteo','wiki-interna','backup-notturno'];
+function scala(n){
+  while(S.ses.length>n){const s=S.ses.pop();T[s.id].remove();delete T[s.id];if(S.man===s.id)S.man=null}
+  for(let k=S.ses.length-12;S.ses.length<n&&k<ALTRE.length;k++){const d=[...D[k%10]];d[0]=ALTRE[k];const fermo=k%3===2;if(fermo)d[3]=0;const s=crea(d);s.mem0=D[k%10][3];S.ses.push(s);stampa(s,'> '+s.p);for(let i=0;i<10;i++)stampa(s,s.r[s.i++%s.r.length]);if(fermo)stampa(s,'  In standby: memoria liberata')}
+  nota(`Ora seguo ${S.ses.length} istanze. Il mosaico si stringe da solo: chi ti aspetta resta grande, lo standby si riduce al solo titolo.`,[]);disegna();
+}
+const GIRO=['perm','collega','dom','standby','mockup','perm','done','collega','dom'];
+
+/* ---- Risposte scritte nel terminale ---- */
+function lavora(s,detto,dopo){stampa(s,'> '+detto);Object.assign(s,{st:'work',req:null,da:now(),riga:null,att:5,fuori:dopo||[],inp:''});$('.tin',T[s.id]).value='';if(S.man===s.id)S.man=null;if(S.pin&&S.pin.id===s.id)S.pin=null;if(S.modale===s.id)S.modale=null}
+function invia(s){
+  const t=s.inp.trim(),r=s.req;
+  if(s.st==='standby'){s.mem=s.mem0;S.lib=Math.max(0,S.lib-s.mem0);lavora(s,t||'riprendi da dove eri',['● Contesto ripristinato.','● Riprendo da dove ero.']);nota(`${s.id} è tornata in produzione.`,[]);return disegna()}
+  if(r&&!t)return scegli(s,s.sel);
+  if(!t)return;
+  if(t==='/compact'){const p=s.ctx;s.ctx=18;stampa(s,'> /compact');s.fuori.unshift(`● Contesto compattato: dal ${p}% al 18%.`);s.inp='';$('.tin',T[s.id]).value='';nota(`${s.id}: contesto sceso al 18%, tolgo il tag.`,[]);S.pin=null;return disegna()}
+  if(r&&r.tipo==='mockup'){lavora(s,t,['● Va bene, rivedo il mockup.','● Update(src/mockup.html)','  ⎿  8 righe aggiunte, 5 tolte']);nota(`Ho chiuso il browser. Lo riapro quando ${s.id} ha la versione rivista.`,[]);setTimeout(()=>get(s.id)&&s.st==='work'&&chiede(s,'mockup',t),8000);return disegna()}
+  if(r||s.st==='done'){lavora(s,t,[r?'● Capito, cambio strada.':'● Va bene, comincio.']);return disegna()}
+  stampa(s,'> '+t);s.riga=null;s.fuori.unshift('● Ricevuto, ne tengo conto da qui in avanti.');s.att=3;s.inp='';$('.tin',T[s.id]).value='';S.pin=null;disegna();
+}
+function scegli(s,i){const r=s.req;if(!r||!r.opts[i])return;if(r.tipo==='collega'&&i===0){const k=r.bs.map((id,n)=>[get(id),r.qas[n]]).filter(x=>x[0]&&!x[0].req&&x[0].st!=='talk');if(k.length)return discuti(s,k.map(x=>x[0]),k.map(x=>x[1]))}const no=r.tipo==='perm'&&i===2,mk=r.tipo==='mockup';lavora(s,r.opts[i],no?['● Non lo eseguo. Dimmi come preferisci procedere.']:r.dopo);
+  nota(mk?`${r.opts[i]} inviata a ${s.id}: ho chiuso il browser.`:no?`${s.id} non esegue il comando.`:`${s.id} è tornata in produzione.`,[]);disegna();const q=coda().filter(vede)[0];if(q){S.cur=q.id;fuoco(q.id)}}
+
+const piatto=t=>t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[-_]/g,' ');
+const trova=t=>{const p=piatto(t);return [...S.ses].sort((a,b)=>b.id.length-a.id.length).find(s=>p.includes(piatto(s.id)))||S.ses.find(s=>piatto(s.id).split(' ').some(w=>w.length>3&&p.split(/\W+/).includes(w)))};
+function comando(t){
+  nota(t,null,true); const p=piatto(t),s=trova(t);let m;
+  if(m=t.match(/^\s*(?:scrivi a|di' a|@)\s*([\w-]+)\s*[:,]?\s*(.+)$/i)){const x=trova(m[1]);if(!x)return nota(`Non trovo un'istanza che si chiami ${m[1]}.`);if(x.st==='standby')return nota(`${x.id} è in standby. La riprendo?`,[['riprendi '+x.id]]);if(x.req)return nota(`${x.id} aspetta una tua risposta nel suo terminale: quella la dai tu.`,[['vai a '+x.id]]);x.inp=m[2];nota(`Scritto a ${x.id}.`,[]);return invia(x)}
+  if(/standby|sospendi/.test(p)){if(/pesant|ferm/.test(p)){const l=(S.pesanti||[]).map(get).filter(x=>x&&x.st==='work');return l.length?standby(l,'memoria'):nota('Nessuna istanza pesante da fermare adesso.',[])}
+    if(s)return s.st==='standby'?nota(`${s.id} è già in standby.`):s.req?nota(`${s.id} aspetta una risposta: prima rispondile.`,[['vai a '+s.id]]):standby([s])}
+  if(/riprendi/.test(p)&&s&&s.st==='standby')return invia(s);
+  if(/telefono|tablet|desktop/.test(p)){S.vp=/telefono/.test(p)?'Telefono':/tablet/.test(p)?'Tablet':'Desktop';const x=S.ses.find(z=>z.st==='mockup');if(!S.modale&&x)S.modale=x.id;nota(x?`Mockup in vista ${S.vp.toLowerCase()}.`:'Non c\'è un mockup aperto adesso.',[]);return disegna()}
+  if(/tutte|togli il filtro/.test(p)){S.filtro=null;nota('Tolto il filtro: le vedi tutte.',[]);return disegna(true)}
+  if(m=p.match(/(?:mostra solo|filtra|solo)\s+(?:le |i |per )?(.+)$/)){const tutti=[...new Set(S.ses.flatMap(tags))],f=tutti.find(x=>piatto(x)===m[1].trim())||tutti.find(x=>piatto(x).includes(m[1].trim()));if(f){S.filtro=f;nota(`Ti mostro solo «${f}».`,[['mostra tutte']]);return disegna(true)}}
+  if(m=t.match(/(?:apri|avvia|nuova).*(?:sessione|istanza|terminale)(?:.*?\b(?:in|su|per)\s+([\w-]+))?/i)){const b=m[1]||'nuovo-progetto';let id=b,n=2;while(get(id))id=b+'-'+n++;const x=crea([id,['nuova'],'main',430,4,0,'','Leggo il progetto',['● Read(CLAUDE.md)','  ⎿  64 righe lette','● Grep("TODO", src/)','  ⎿  3 risultati'],null,null],{da:now()});S.ses.push(x);stampa(x,`Claude Code in ~/dev/${b}`);nota(`Ho aperto ${id} e le ho dato il tag «nuova». Scrivile il compito.`,[]);return vai(id)}
+  if(/docker|residu|puli/.test(p)){if(!S.dk)return nota('Nessun residuo Docker da eliminare.',[]);S.dk=0;nota('Eliminati 2 container fermi, 1 rete e 1 immagine: 1,1 GB liberati. I volumi non li tocco.',[]);return monitor()}
+  if(/memoria|risors|cpu/.test(p)){const l=[...S.ses].sort((a,b)=>b.mem-a.mem).slice(0,3);return nota(`In uso ${GB(mem())} GB su 32. Le più pesanti: ${l.map(x=>`${x.id} ${x.mem} MB`).join(', ')}.`,[])}
+  if(/aspett|attesa/.test(p)){const q=coda();return nota(q.length?`${q.length===1?'Ti aspetta':'Ti aspettano'} ${q.map(x=>x.id).join(', ')}.`:'Nessuna. Sono in produzione o in standby.',q.slice(0,3).map(x=>['vai a '+x.id]))}
+  if(s){nota(`Ecco ${s.id}.`,[]);return vai(s.id)}
+  nota('Nel prototipo capisco poche frasi.',[['chi mi aspetta?'],['mostra solo frontend'],['apri una sessione in catalogo-api']]);
+}
+function voce(){if(S.ascolta)return;S.ascolta=true;$('#app').classList.add('ascolta');const f=['chi mi aspetta?','mostra solo frontend','quanta memoria stiamo usando?','mostra tutte'][S.frasi++%4],c=$('#cin');let i=0;c.value='';c.focus();
+  setTimeout(function b(){c.value=f.slice(0,++i);if(i<f.length)setTimeout(b,36);else setTimeout(()=>{S.ascolta=false;$('#app').classList.remove('ascolta');c.value='';comando(f)},450)},700)}
+
+/* ---- Eventi dell'utente ---- */
+document.addEventListener('click',e=>{
+  const q=s=>e.target.closest(s);let b;
+  if(b=q('[data-v]')){view=b.dataset.v;history.replaceState(null,'','#'+view);return disegna(true)}
+  if(q('#pausa')){S.auto=!S.auto;return disegna()}
+  if(b=q('[data-ev]'))return evento(b.dataset.ev);
+  if(b=q('[data-n]'))return scala(+b.dataset.n);
+  if(b=q('[data-tema]'))return tema(b.dataset.tema);
+  if(q('#retro')){const p=$('#crt');if(!RETRO.on){RETRO.on=true;p.classList.add('su')}else p.classList.toggle('su');retro();return disegna()}
+  if(b=q('[data-crt]')){const k=b.dataset.crt;if(k==='on'){RETRO.on=!RETRO.on;if(!RETRO.on)$('#crt').classList.remove('su')}else RETRO.tutti=k==='tutti';retro();return disegna()}
+  if(b=q('[data-pre]')){Object.assign(RETRO,PRE[b.dataset.pre],{on:true});retro();return disegna()}
+  if(b=q('#scelgo')){b.dataset.fatto=1;b.textContent=`Scelta la ${view.toUpperCase()}: dimmi il perché nel terminale`;return setTimeout(()=>{delete b.dataset.fatto;disegna()},5000)}
+  if(b=q('[data-sugc]'))return comando(b.dataset.sugc);
+  if(b=q('[data-vai]'))return vai(b.dataset.vai);
+  if(b=q('[data-sug]')){const c=S.sug[b.dataset.sug][0];S.sug=[];return comando(c)}
+  if(b=q('[data-tag]')){S.filtro=b.dataset.tag||null;return disegna()}
+  if(q('#mic'))return voce();
+  if(b=q('[data-vp]')){S.vp=b.dataset.vp;return disegna()}
+  if(b=q('[data-apri]')){if(S.mk)window.open(URL.createObjectURL(new Blob([pagina(S.mk.mk,+b.dataset.apri)],{type:'text/html'})),'_blank','noopener');return}
+  if(b=q('[data-f]')){const k=b.dataset.f,f=$('#foglio'),ta=$('textarea',f),v=S.foglio.v,sid=S.foglio.sid;if(k==='chiudi')return chiudiFoglio();if(k==='copia'){navigator.clipboard&&navigator.clipboard.writeText(ta.value).catch(()=>{});return f.conta('copiato negli appunti')}
+    f.conta('salvato');return nota(`Hai modificato ${v} a mano. Conviene dirlo a ${sid}, così lo rilegge.`,[[`scrivi a ${sid}: ho modificato ${v} a mano, rileggilo`]])}
+  if(b=q('.lk'))return apri(b.dataset.file?'file':'cmd',b.closest('.t').dataset.id,b.dataset.file||b.dataset.cmd);
+  if(q('#velo')){if(S.foglio)return chiudiFoglio();S.modale=null;return disegna()}
+  if(q('[data-giu]')){S.man=null;disegna(true);return fuoco(null)}
+  if(b=q('.t')){const s=get(b.dataset.id),o=q('[data-o]');if(o&&s.req)return scegli(s,+o.dataset.o);if(String(getSelection()))return;if(s.st==='mockup'&&S.modale!==s.id){S.modale=s.id;disegna();return fuoco(s.id)}
+    if(!pend(s)&&S.man!==s.id){S.man=s.id;disegna(true)}fuoco(s.id)}
+  else if(q('#coord')&&!q('button'))$('#cin').focus();
+});
+document.addEventListener('focusin',e=>{const t=e.target.closest('.t');const id=t?t.dataset.id:null;if(id!==S.cur){S.cur=id;S.pin=id&&S.R[id]?{id,r:S.R[id]}:null;$$('.t').forEach(x=>{x.classList.toggle('tasti',x.dataset.id===id);x.classList.toggle('crt',!!crt(x.dataset.id,x.classList.contains('inmod')))})}});
+document.addEventListener('input',e=>{if(e.target.dataset.k){const k=e.target.dataset.k;RETRO[k]=e.target.type==='range'?+e.target.value:e.target.value;return retro(false)}const t=e.target.closest('.t');if(!t)return;const s=get(t.dataset.id);s.inp=e.target.value.replace(/\n/g,' ');tui(s)});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&S.foglio)return chiudiFoglio();
+  if(e.target.id==='cin'){
+    if(e.key==='Tab'&&!e.shiftKey&&S.sug[0]&&!e.target.value){e.preventDefault();e.target.value=S.sug[0][0]}
+    else if(e.key==='Enter'){e.preventDefault();const t=e.target.value.trim();e.target.value='';if(t){if(S.sug[0]&&t===S.sug[0][0])S.sug=[];comando(t)}}
+    return}
+  const t=e.target.closest&&e.target.closest('.t'); if(!t||!e.target.classList.contains('tin')||e.metaKey||e.ctrlKey)return;
+  const s=get(t.dataset.id),r=s.req;
+  if(now()<S.guardia&&(e.key==='Enter'||/^\d$/.test(e.key)))return e.preventDefault();
+  if(e.key==='Enter'){e.preventDefault();return invia(s)}
+  if(r&&!s.inp&&/^[1-9]$/.test(e.key)){e.preventDefault();return scegli(s,e.key-1)}
+  if(r&&!s.inp&&/^Arrow(Up|Down)$/.test(e.key)){e.preventDefault();s.sel=(s.sel+(e.key==='ArrowUp'?r.opts.length-1:1))%r.opts.length;return tui(s)}
+  if(e.key==='Escape'){if(s.inp){s.inp='';e.target.value='';return tui(s)}if(S.modale===s.id){S.modale=null;return disegna()}if(r&&r.tipo==='perm')return scegli(s,2);if(S.man===s.id){S.man=null;disegna(true);fuoco(null)}}
+});
+let rz;addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>disegna(true),100)});
+
+/* Un solo orologio: scrive solo dove c'è qualcosa di nuovo */
+let g=0;setInterval(()=>{g++;
+  S.ses.forEach((s,k)=>{if(s.st!=='work'&&!(s.st==='talk'&&s.risponde))return;
+    if(g%3===0){const x=$('[data-gi]',T[s.id]);if(x)x.textContent='✻✶✳✢✳✶'[g/3%6]}
+    if(s.att>0){s.att--;return}
+    if(!s.riga){s.riga={t:s.fuori.length?s.fuori.shift():s.r[s.i++%s.r.length],n:0};s.riga.e=stampa(s,s.riga.t);s.riga.e.textContent=' '}
+    const a=s.riga;a.n+=/^\s/.test(a.t)?60:5;a.e.textContent=a.t.slice(0,a.n)||' ';if(a.n>=a.t.length){veste(a.e,a.t);s.riga=null;s.att=/^● (Bash|Read|Update|Grep)/.test(a.t)?10+k*2:5+(s.i*7+k*5)%24}});
+  if(g%14)return;
+  S.ses.forEach(s=>{const e=$('[data-da]',T[s.id]);if(e)e.textContent=tempo(s)}); monitor();
+  const x=S.ses[(g/14)%S.ses.length];
+  if(x.st==='work'&&x.ctx<92){x.ctx++;if(x.ctx===81){nota(`${x.id} ha il contesto all'81%: le metto il tag «contesto alto». Conviene compattarlo prima del prossimo compito.`,[[`scrivi a ${x.id}: /compact`]]);disegna()}}
+  if(S.auto&&!scrive()&&coda().length<3&&--S.pross<=0){S.pross=6+Math.floor(Math.random()*5);evento(GIRO[S.giro++%GIRO.length])}
+},70);
+$('#scene').innerHTML='<button class="p" id="pausa"></button><span>Fai succedere:</span>'+[['perm','Un permesso'],['dom','Una domanda'],['mockup','Un mockup nel browser'],['done','Una finisce'],['collega','Due si parlano'],['gruppo','Una chiede a due'],['tre','Tre insieme'],['memoria','Memoria quasi piena']].map(([k,t])=>`<button class="p" data-ev="${k}">${t}</button>`).join('')+'<span>Istanze:</span>'+[12,20,30].map(n=>`<button class="p" data-n="${n}">${n}</button>`).join('')+'<span>Tema:</span>'+Object.keys(TEMI).map(n=>`<button class="p" data-tema="${n}">${n}</button>`).join('')+'<button class="p" id="retro" aria-pressed="false">Effetto retrò</button>';
+nuova();nota('Seguo 12 istanze: 10 in produzione e 2 in standby. I tag li ho messi io, li trovi qui sotto.',[]);disegna(true);
+</script>
+</body>
+</html>

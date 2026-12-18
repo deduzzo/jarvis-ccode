@@ -1,0 +1,7 @@
+target/
+.superpowers/
+.playwright-mcp/
+.DS_Store
+spike/hookprova/richieste.jsonl
+spike/hookprova/prova-hook.txt
+spike/hookprova/risposte/

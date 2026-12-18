@@ -1,0 +1,39 @@
+# Decisioni prese
+
+Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano che vengono chiuse.
+
+| Data | Decisione | Scelta |
+| --- | --- | --- |
+| 2026-12-18 | Istanze e mockup solo sul Mac o anche sui server? | Solo sul Mac per ora. Il protocollo del socket del demone va pensato per aggiungere in futuro un demone per server e un tunnel per i mockup. |
+| 2026-12-18 | Che forma ha l'interfaccia? | Mosaico di terminali veri a tutto schermo, con dimensione dinamica in base al bisogno (variante A, «pesato»). Deve reggere 30 istanze. |
+| 2026-12-18 | Che cosa succede al terminale in cui si scrive? | Non cambia mai dimensione né posizione mentre si scrive o si interagisce; le altre tessere si ridispongono attorno. Rientra nel mosaico quando l'invio è completato. |
+| 2026-12-18 | Come si riconoscono le istanze? | Ogni terminale ha un titolo con nome dell'istanza e percorso, più i badge. I tag li assegna il coordinatore («standby», «in produzione», tema del lavoro) e si filtrano da un elenco di badge accanto al prompt. |
+| 2026-12-18 | Dove sta il coordinatore? | In basso, con il prompt e i suggerimenti. È proattivo: segue le istanze e dà consigli. |
+| 2026-12-18 | Come si mostrano i mockup? | In una finestra sovrapposta agganciata all'istanza, non come tessera del mosaico. Un clic fuori la chiude senza rispondere e l'istanza resta segnalata come «mockup da vedere». |
+| 2026-12-18 | Con che cosa si scrive l'app? | Tutto in Rust, interfaccia compresa (sostituisce Swift e AppKit della specifica). Priorità: memoria e velocità. |
+| 2026-12-18 | Temi | Temi e colori personalizzabili, sul modello di Oh My Zsh. |
+| 2026-12-18 | Con che cosa si disegna l'interfaccia? | GPUI, il motore grafico di Zed, con `alacritty_terminal` per i terminali. Si parte da una prova tecnica usa e getta; se la vista web per i mockup non si incorpora, si ripiega su `winit` e `wgpu`. |
+| 2026-12-18 | Istanze che si parlano | Un'istanza può chiedere di aprire o interpellare l'istanza di un altro progetto, sempre con conferma dell'utente. Ogni istanza lavora solo nel suo progetto. Le due in discussione si affiancano nel mosaico con un'animazione che mostra chi aspetta chi. |
+| 2026-12-18 | Effetto retrò | Opzione configurabile sul modello di cool-retro-term (scanline, bagliore, rumore, sfarfallio, riga luminosa, sfasamento RGB, vignetta), applicabile a tutti i terminali o solo a quello attivo. |
+| 2026-12-18 | Risorse e coordinatore | Le risorse stanno in una striscia sottile in fondo, non in una card. Il coordinatore ha l'aspetto di un terminale semplice. |
+| 2026-12-18 | Discussioni multiple | Possono esserci più discussioni insieme, e un'istanza può interpellarne più di una: il gruppo si affianca con chi chiede al centro. |
+| 2026-12-18 | Titolo dei terminali | Il nome della cartella (parte finale del percorso), non il titolo dato da Claude. |
+| 2026-12-18 | Effetti retrò: codice | Riscritti da zero in un solo passaggio shader, usando i 14 profili di cool-retro-term come valori. Niente codice GPL: licenza libera. Spenti sulle tessere in standby e a frequenza ridotta sulle tessere piccole. |
+| 2026-12-18 | File mostrati dalle istanze | Un clic su un percorso nel terminale apre in una finestra sovrapposta un editor leggero in Rust, con copia e incolla. Le immagini si aprono in anteprima. |
+| 2026-12-18 | Comandi mostrati dalle istanze | Un clic su un comando apre in una finestra sovrapposta un terminale nuovo, senza Claude, con il comando già lanciato. Le password le inserisce l'utente in modo interattivo. |
+| 2026-12-18 | Card «Da fare» | In basso a destra una card del coordinatore con consigli, cose da fare e stato delle istanze; un clic su una voce apre l'istanza. Il coordinatore mostra il suo consiglio anche dentro il terminale dell'istanza. |
+| 2026-12-18 | Esito della prova tecnica | GPUI 0.3.0 + `alacritty_terminal` 0.26.0 confermati: 30 terminali veri in 144 MB e 0% di processore a riposo. Niente ripiego su `winit` + `wgpu`. |
+| 2026-12-18 | Prompt alle sessioni | Regia apre lei le sessioni e scrive i prompt nel loro terminale; testo e Invio vanno mandati separati, altrimenti Claude Code li tratta come un incolla. |
+| 2026-12-18 | Permessi | Le richieste di permesso arrivano a Regia dall'hook `PermissionRequest`, che può rispondere al posto del dialogo nel terminale. La decisione resta dell'utente. |
+| 2026-12-18 | Mockup | Vista web di macOS (`WKWebView`) incorporata con `NativeView` di GPUI. |
+| 2026-12-18 | Editor dei file | Componente editor di `gpui-component` 1.0.0 (compila con GPUI 0.3.0; evidenziazione, ricerca e diff inclusi), da provare in uso. |
+| 2026-12-18 | Memoria | Il peso è nei server MCP (circa 530 MB per sessione contro 250 MB di `claude`): priorità a standby e server MCP condivisi. |
+| 2026-12-19 | Dove si risponde ai permessi | In entrambi i modi: dialogo originale nel terminale, più pulsanti rapidi nella card «Da fare». |
+| 2026-12-19 | Processi | Custode separato che possiede terminali e sessioni, comandabile dal coordinatore tramite un'interfaccia aperta (MCP e comando `regia`), così il coordinatore può essere anche un altro modello, per esempio ChatGPT. Sostituisce il processo unico. |
+| 2026-12-19 | Comandi cliccabili | Il terminale libero si apre con il comando scritto; parte con Invio. Sostituisce «comando già lanciato». |
+| 2026-12-19 | Riassunti e compiti | Li tiene aggiornati il coordinatore. |
+| 2026-12-19 | Iniziativa del coordinatore | Autonomo sulle cose sicure: riassunti, tag, standby e ripresa. Prompt alle sessioni e nuove sessioni in scrittura richiedono un clic. |
+| 2026-12-19 | Sessioni per cartella | Una sola in lettura e scrittura; quelle in più, aperte dal coordinatore, in sola lettura. |
+| 2026-12-19 | Confine tra progetti | Regole di Claude Code che negano le modifiche fuori dalla cartella. |
+| 2026-12-19 | Conferme nelle discussioni | Una per discussione. |
+| 2026-12-19 | Documento di progetto | `docs/2026-12-19-regia-progetto.md` sostituisce `docs/spec-regia.md`. |
