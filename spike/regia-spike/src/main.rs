@@ -5,10 +5,13 @@
 //   REGIA_CMD  comando lanciato nei primi REGIA_K terminali (gli altri: shell)
 //   REGIA_K    quanti terminali lanciano REGIA_CMD (tutti)
 //   REGIA_CWD  cartella di lavoro
+//   REGIA_FONT    font dei terminali (altrimenti il primo con le icone che trova)
 //   REGIA_ATTIVO  indice del terminale grande all'avvio
 //   REGIA_SCRIVI  testo inviato al terminale attivo dopo 3 s (\n = Invio)
 //   REGIA_FOTO    percorso PNG: la finestra si fotografa da sola ogni 4 s
-// Clic su un terminale: diventa grande e riceve la tastiera. Cmd+0: griglia uniforme.
+// Clic su un terminale: diventa grande e riceve la tastiera. Mentre ci scrivi resta fermo;
+// con Invio rientra nel mosaico. Cmd+0: nessun terminale attivo. Cmd+V incolla, Cmd+C copia
+// la selezione, trascinare seleziona, la rotella scorre lo storico.
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -24,7 +27,9 @@ use std::{
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
-    grid::Dimensions,
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Point as Cella, Side},
+    selection::{Selection, SelectionType},
     sync::FairMutex,
     term::{Config, Term, TermMode, cell::Flags},
     tty,
@@ -32,10 +37,12 @@ use alacritty_terminal::{
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    App, Bounds, Context, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent, MouseButton,
-    MouseDownEvent, SharedString, StyledText, TaskExt as _, Window, WindowBounds, WindowOptions,
-    div, font, prelude::*, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    ScrollDelta, ScrollEvent, SharedString, StyledText, TaskExt as _, UTF16Selection, Window,
+    WindowBounds, WindowOptions, canvas, div, font, prelude::*, px, rgb, size,
 };
+use mosaico::{Ferma, Posto, Rett, Tessera, disponi};
 use gpui_platform::application;
 
 const FONT: f32 = 10.0;
@@ -193,6 +200,7 @@ impl Terminale {
         let c = term.renderable_content();
         let off = c.display_offset as i32;
         let cur = c.cursor.point;
+        let sel = c.selection;
         let mut testo: Vec<String> = (0..self.righe).map(|_| String::with_capacity(self.cols)).collect();
         let mut stili: Vec<Vec<(Range<usize>, (u32, Option<u32>, bool))>> = vec![Vec::new(); self.righe];
         for ic in c.display_iter {
@@ -209,6 +217,9 @@ impl Terminale {
             let mut bg = colore(cell.bg);
             if cell.flags.contains(Flags::INVERSE) {
                 (fg, bg) = (bg.unwrap_or(BG), Some(fg));
+            }
+            if sel.is_some_and(|s| s.contains(ic.point)) {
+                (fg, bg) = (BG, Some(0x9cc4ff));
             }
             if attivo && ic.point == cur {
                 (fg, bg) = (BG, Some(FG));
@@ -246,25 +257,16 @@ impl Terminale {
     }
 }
 
-/// Griglia di `n` rettangoli dentro (x, y, w, h), con celle il più possibile vicine a 1,7:1.
-fn griglia(n: usize, x: f32, y: f32, w: f32, h: f32) -> Vec<[f32; 4]> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let cols = (1..=n)
-        .min_by(|a, b| {
-            let d = |c: &usize| ((w / *c as f32) / (h / n.div_ceil(*c) as f32) - 1.7).abs();
-            d(a).total_cmp(&d(b))
-        })
-        .unwrap();
-    let righe = n.div_ceil(cols);
-    let (cw, ch) = (w / cols as f32, h / righe as f32);
-    (0..n).map(|i| [x + (i % cols) as f32 * cw, y + (i / cols) as f32 * ch, cw, ch]).collect()
-}
-
 struct Mosaico {
     term: Vec<Terminale>,
     attivo: Option<usize>,
+    /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
+    pin: Option<(usize, Rett)>,
+    /// Rettangoli dell'ultimo fotogramma, per indice di terminale.
+    rett: Vec<Rett>,
+    cella: (f32, f32),
+    ancora: Option<Cella>,
+    carattere: SharedString,
     fuoco: FocusHandle,
     fotogrammi: u32,
     speso: Duration,
@@ -272,14 +274,67 @@ struct Mosaico {
 }
 
 impl Mosaico {
+    /// Scrive nel terminale attivo. Il primo tasto lo ferma; l'Invio lo rilascia.
+    fn invia(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let Some(a) = self.attivo else { return };
+        let Some(t) = self.term.get(a) else { return };
+        let invio = bytes.contains(&b'\r');
+        t.term.lock().scroll_display(Scroll::Bottom);
+        let _ = t.tx.send(Msg::Input(Cow::Owned(bytes)));
+        if invio {
+            self.pin = None;
+        } else if self.pin.is_none() {
+            self.pin = self.rett.get(a).map(|r| (a, *r));
+        }
+        cx.notify();
+    }
+
+    fn cella_sotto(&self, i: usize, p: gpui::Point<Pixels>) -> Option<Cella> {
+        let (r, t) = (self.rett.get(i)?, self.term.get(i)?);
+        let (cw, ch) = self.cella;
+        let col = ((f32::from(p.x) - r.x - 7.) / cw).floor().clamp(0., t.cols as f32 - 1.) as usize;
+        let riga = ((f32::from(p.y) - r.y - 3. - TITOLO) / ch).floor().clamp(0., t.righe as f32 - 1.) as i32;
+        let off = t.term.lock().grid().display_offset() as i32;
+        Some(Cella::new(Line(riga - off), Column(col)))
+    }
+
     fn tasto(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
         if m.platform {
-            if k.key == "0" {
-                self.attivo = None;
-                cx.notify();
+            match k.key.as_str() {
+                "0" => {
+                    (self.attivo, self.pin) = (None, None);
+                    cx.notify();
+                }
+                "v" => {
+                    let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
+                    let Some(t) = self.attivo.and_then(|a| self.term.get(a)) else { return };
+                    let tra_parentesi = t.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+                    let corpo = testo.replace("\r\n", "\r").replace('\n', "\r");
+                    let bytes = if tra_parentesi {
+                        format!("\x1b[200~{}\x1b[201~", corpo.replace('\x1b', "")).into_bytes()
+                    } else {
+                        corpo.into_bytes()
+                    };
+                    // Un incolla non è un invio: la tessera resta ferma.
+                    let pin = self.pin.or_else(|| self.attivo.and_then(|a| self.rett.get(a).map(|r| (a, *r))));
+                    self.invia(bytes, cx);
+                    self.pin = pin;
+                }
+                "c" => {
+                    if let Some(s) = self
+                        .attivo
+                        .and_then(|a| self.term.get(a))
+                        .and_then(|t| t.term.lock().selection_to_string())
+                        .filter(|s| !s.is_empty())
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(s));
+                    }
+                }
+                _ => {}
             }
+            cx.stop_propagation();
             return;
         }
         let Some(t) = self.attivo.and_then(|a| self.term.get(a)) else { return };
@@ -301,13 +356,58 @@ impl Mosaico {
             "pageup" => b"\x1b[5~".to_vec(),
             "pagedown" => b"\x1b[6~".to_vec(),
             key if m.control && key.len() == 1 => vec![key.as_bytes()[0].to_ascii_lowercase() & 0x1f],
-            "space" => b" ".to_vec(),
-            _ => match &k.key_char {
-                Some(s) => s.as_bytes().to_vec(),
-                None => return,
-            },
+            // Tutto il resto è testo: lo consegna il sistema, già composto (accenti, tasti morti, Alt).
+            _ => return,
         };
-        let _ = t.tx.send(Msg::Input(Cow::Owned(bytes)));
+        self.invia(bytes, cx);
+        cx.stop_propagation();
+    }
+}
+
+/// Riceve dal sistema il testo composto: tasti morti, Alt e metodi di immissione.
+impl EntityInputHandler for Mosaico {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if !testo.is_empty() {
+            self.invia(testo.as_bytes().to_vec(), cx);
+        }
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        // Composizione in corso (per esempio ` in attesa della vocale): si aspetta il testo finale.
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
     }
 }
 
@@ -316,35 +416,47 @@ impl Render for Mosaico {
         let t0 = Instant::now();
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        let fid = window.text_system().resolve_font(&font("Menlo"));
+        let fid = window.text_system().resolve_font(&font(self.carattere.clone()));
         let cw = window.text_system().em_advance(fid, px(FONT)).map(f32::from).unwrap_or(FONT * 0.6);
         let ch = (FONT * 1.3).round();
+        self.cella = (cw, ch);
         let n = self.term.len();
-        let rett: Vec<[f32; 4]> = match self.attivo {
-            Some(a) => {
-                let grande = (vw * 0.55).round();
-                let mut altri = griglia(n - 1, grande, 0., vw - grande, vh).into_iter();
-                (0..n).map(|i| if i == a { [0., 0., grande, vh] } else { altri.next().unwrap() }).collect()
-            }
-            None => griglia(n, 0., 0., vw, vh),
-        };
-        let mut tessere = Vec::with_capacity(n);
-        for (i, r) in rett.iter().enumerate() {
+        let tessere: Vec<Tessera> = (0..n)
+            .map(|i| Tessera { id: i as u32, peso: if self.attivo == Some(i) { 7. } else { 0.55 } })
+            .collect();
+        let ferma = self.pin.map(|(i, rett)| Ferma { id: i as u32, rett });
+        let posti = disponi(Rett { x: 0., y: 0., w: vw, h: vh }, &tessere, ferma);
+        self.rett.resize(n, Rett { x: 0., y: 0., w: 0., h: 0. });
+        let mut elementi = Vec::with_capacity(n);
+        for (id, posto) in posti {
+            let i = id as usize;
+            let (r, intera) = match posto {
+                Posto::Intera(r) => (r, true),
+                Posto::SoloTitolo(r) => (r, false),
+            };
+            self.rett[i] = r;
             let attivo = self.attivo == Some(i);
-            let cols = (((r[2] - 10.) / cw) as usize).max(2);
-            let righe = (((r[3] - TITOLO - 8.) / ch) as usize).max(1);
             let t = &mut self.term[i];
-            t.ridimensiona(cols, righe, cw, ch);
-            let corpo = t.righe(attivo).into_iter().map(|(testo, hl)| {
-                div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
-            });
-            tessere.push(
+            let mut corpo = Vec::new();
+            if intera {
+                let cols = (((r.w - 14.) / cw) as usize).max(2);
+                let righe = (((r.h - TITOLO - 10.) / ch) as usize).max(1);
+                t.ridimensiona(cols, righe, cw, ch);
+                corpo = t
+                    .righe(attivo)
+                    .into_iter()
+                    .map(|(testo, hl)| {
+                        div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
+                    })
+                    .collect();
+            }
+            elementi.push(
                 div()
                     .absolute()
-                    .left(px(r[0] + 2.))
-                    .top(px(r[1] + 2.))
-                    .w(px(r[2] - 4.))
-                    .h(px(r[3] - 4.))
+                    .left(px(r.x + 2.))
+                    .top(px(r.y + if intera { 2. } else { 0. }))
+                    .w(px(r.w - 4.))
+                    .h(px(r.h - if intera { 4. } else { 1. }))
                     .bg(rgb(BG))
                     .border_1()
                     .border_color(rgb(if attivo { 0x5ee0d0 } else { 0x294366 }))
@@ -352,12 +464,30 @@ impl Render for Mosaico {
                     .overflow_hidden()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            this.attivo = Some(i);
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            if this.attivo != Some(i) {
+                                (this.attivo, this.pin) = (Some(i), None);
+                                this.ancora = None;
+                            } else {
+                                this.ancora = this.cella_sotto(i, ev.position);
+                            }
+                            if let Some(t) = this.term.get(i) {
+                                t.term.lock().selection = None;
+                            }
                             this.fuoco.focus(window, cx);
                             cx.notify();
                         }),
                     )
+                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                        let righe = match ev.delta {
+                            ScrollDelta::Lines(p) => p.y,
+                            ScrollDelta::Pixels(p) => f32::from(p.y) / this.cella.1,
+                        };
+                        if let Some(t) = this.term.get(i) {
+                            t.term.lock().scroll_display(Scroll::Delta(righe.round() as i32));
+                        }
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .h(px(TITOLO))
@@ -365,7 +495,7 @@ impl Render for Mosaico {
                             .bg(rgb(0x14294a))
                             .text_color(rgb(0xe8f0ff))
                             .whitespace_nowrap()
-                            .child(format!("{}  {}×{}", t.nome, cols, righe)),
+                            .child(if intera { format!("{}  {}×{}", t.nome, t.cols, t.righe) } else { t.nome.clone() }),
                     )
                     .child(div().px_1().children(corpo)),
             );
@@ -380,17 +510,46 @@ impl Render for Mosaico {
             );
             (self.fotogrammi, self.speso, self.da) = (0, Duration::ZERO, Instant::now());
         }
+        let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         div()
             .size_full()
             .relative()
             .bg(rgb(0x0f1f36))
-            .font_family("Menlo")
+            .font_family(self.carattere.clone())
             .text_size(px(FONT))
             .line_height(px(ch))
             .text_color(rgb(FG))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
-            .children(tessere)
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                // Trascinare dentro il terminale attivo seleziona il testo.
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let (Some(a), Some(ancora)) = (this.attivo, this.ancora) else { return };
+                let Some(qui) = this.cella_sotto(a, ev.position) else { return };
+                if let Some(t) = this.term.get(a) {
+                    let mut term = t.term.lock();
+                    let mut sel = term
+                        .selection
+                        .take()
+                        .unwrap_or_else(|| Selection::new(SelectionType::Simple, ancora, Side::Left));
+                    sel.update(qui, Side::Right);
+                    term.selection = Some(sel);
+                }
+                cx.notify();
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(elementi)
     }
 }
 
@@ -406,6 +565,7 @@ fn main() {
     let attivo: Option<usize> = leggi("REGIA_ATTIVO").and_then(|v| v.parse().ok()).filter(|a| *a < n);
     let scrivi = leggi("REGIA_SCRIVI");
     let foto = leggi("REGIA_FOTO");
+    let font_scelto = leggi("REGIA_FONT");
     let cwd = PathBuf::from(leggi("REGIA_CWD").unwrap_or_else(|| std::env::var("HOME").unwrap()));
 
     application().run(move |cx: &mut App| {
@@ -470,11 +630,25 @@ fn main() {
                         })
                         .detach();
                     }
+                    let carattere: SharedString = font_scelto.clone().unwrap_or_else(|| {
+                        let presenti = cx.text_system().all_font_names();
+                        ["JetBrainsMono Nerd Font", "MesloLGS NF", "Hack Nerd Font", "FiraCode Nerd Font", "Menlo"]
+                            .into_iter()
+                            .find(|f| presenti.iter().any(|p| p == f))
+                            .unwrap_or("Menlo")
+                            .to_string()
+                    }).into();
+                    eprintln!("font: {carattere}");
                     let fuoco = cx.focus_handle();
                     fuoco.focus(window, cx);
                     Mosaico {
                         term,
                         attivo,
+                        pin: None,
+                        rett: Vec::new(),
+                        cella: (6., 13.),
+                        ancora: None,
+                        carattere,
                         fuoco,
                         fotogrammi: 0,
                         speso: Duration::ZERO,

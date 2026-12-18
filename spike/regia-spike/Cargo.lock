@@ -3470,6 +3470,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mosaico"
+version = "0.1.0"
+
+[[package]]
 name = "moxcms"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4935,6 +4939,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "mosaico",
  "objc2 0.6.5",
 ]
 

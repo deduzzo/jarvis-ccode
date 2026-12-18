@@ -13,10 +13,23 @@ Esito possibile: confermato, smentito, non provato.
 
 ## 3. Terminale usabile a mano
 
-- **Domanda:** 
-- **Come è stata provata:** 
-- **Esito:** non provato
-- **Conseguenza per il progetto:** 
+- **Domanda:** un terminale disegnato con GPUI si usa davvero a mano, con tastiera italiana, incolla, selezione e storico?
+- **Come è stata provata:** `spike/regia-spike` ora usa il mosaico pesato, riceve dal sistema il testo già composto, incolla con Cmd+V, copia con Cmd+C, seleziona trascinando e scorre con la rotella. Verificato dalla foto automatica: 30 tessere disposte dal mosaico, font con le icone (`MesloLGS NF`), testo accentato inviato da programma («perché così è più città») disegnato correttamente.
+- **Esito:** non provato per la parte a mano. Tasti veri, tasti morti, incolla, selezione, rotella e tessera ferma mentre si scrive aspettano il controllo dell'utente.
+- **Conseguenza per il progetto:** nessuna finora. Nota: con un solo terminale attivo e 29 in standby alcune tessere risultano strette e alte (24 colonne); la funzione del mosaico va rifinita sulle proporzioni.
+
+Lista per il controllo a mano, con la finestra in primo piano:
+
+- [ ] `è à ù ò ì é`
+- [ ] `@ # [ ] { }` (con Alt)
+- [ ] accento grave seguito da `a` (tasto morto)
+- [ ] Cmd+V di circa 200 righe dentro `cat`
+- [ ] trascinare per selezionare, Cmd+C, incollare altrove
+- [ ] rotella sullo storico dopo un `ls -la /usr/bin`
+- [ ] freccia su nello storico della shell
+- [ ] `vim`, scrivere, uscire con `:q!`
+- [ ] `claude` e un prompt scritto a mano
+- [ ] mentre scrivi in un terminale, lanciarne un altro con molto output: quello in cui scrivi non cambia dimensione né posto; dopo Invio rientra nel mosaico
 
 ## 4. Terminale, vista web ed editor nella stessa finestra
 
