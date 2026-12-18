@@ -14,22 +14,27 @@ Esito possibile: confermato, smentito, non provato.
 ## 3. Terminale usabile a mano
 
 - **Domanda:** un terminale disegnato con GPUI si usa davvero a mano, con tastiera italiana, incolla, selezione e storico?
-- **Come è stata provata:** `spike/regia-spike` ora usa il mosaico pesato, riceve dal sistema il testo già composto, incolla con Cmd+V, copia con Cmd+C, seleziona trascinando e scorre con la rotella. Verificato dalla foto automatica: 30 tessere disposte dal mosaico, font con le icone (`MesloLGS NF`), testo accentato inviato da programma («perché così è più città») disegnato correttamente.
-- **Esito:** non provato per la parte a mano. Tasti veri, tasti morti, incolla, selezione, rotella e tessera ferma mentre si scrive aspettano il controllo dell'utente.
-- **Conseguenza per il progetto:** nessuna finora. Nota: con un solo terminale attivo e 29 in standby alcune tessere risultano strette e alte (24 colonne); la funzione del mosaico va rifinita sulle proporzioni.
+- **Come è stata provata:** con l'app vera in finestra, guidata da Claude con mouse e tastiera simulati e verificata guardando lo schermo; l'utente ha provato a mano Claude Code. Cmd+V e Cmd+C sono stati attivati da un canale di prova (`REGIA_COMANDI`) che chiama le stesse funzioni, perché lo strumento di controllo non preme mai quelle combinazioni.
+- **Esito:** confermato, salvo Alt e tasti morti fisici.
 
-Lista per il controllo a mano, con la finestra in primo piano:
+| Controllo | Esito |
+| --- | --- |
+| Clic su una tessera: si ingrandisce e riceve la tastiera | ok |
+| `è à ù ò ì é` | ok |
+| `@ # [ ] { } ~ \|` come testo | ok |
+| Alt+ò, Alt+à e tasti morti premuti davvero | da provare a mano: lo strumento li blocca |
+| Incolla di 200 righe con un Ctrl+C nascosto | ok: file identico all'originale, Ctrl+C tolto |
+| Selezione trascinando e copia | ok: negli appunti esattamente il testo selezionato |
+| Rotella sullo storico | ok |
+| Freccia su nello storico della shell | ok |
+| `vim`: scrittura, Esc, `:q!`, ritorno allo schermo di prima | ok |
+| Claude Code con un prompt scritto a mano | ok (provato dall'utente) |
+| Tessera ferma mentre si scrive | ok nei test del mosaico; nella prova nulla cambia i pesi, va riprovato con gli stati veri |
 
-- [ ] `è à ù ò ì é`
-- [ ] `@ # [ ] { }` (con Alt)
-- [ ] accento grave seguito da `a` (tasto morto)
-- [ ] Cmd+V di circa 200 righe dentro `cat`
-- [ ] trascinare per selezionare, Cmd+C, incollare altrove
-- [ ] rotella sullo storico dopo un `ls -la /usr/bin`
-- [ ] freccia su nello storico della shell
-- [ ] `vim`, scrivere, uscire con `:q!`
-- [ ] `claude` e un prompt scritto a mano
-- [ ] mentre scrivi in un terminale, lanciarne un altro con molto output: quello in cui scrivi non cambia dimensione né posto; dopo Invio rientra nel mosaico
+- **Conseguenza per il progetto:**
+  - Incollando molto testo in un comando che legge riga per riga, l'eco a schermo perde un pezzo, mentre i dati arrivano intatti. È quasi certamente il kernel di macOS che salta l'eco sotto carico. Nel prodotto l'incolla va spezzato in blocchi, come fanno gli altri terminali.
+  - Il canale di comandi da file si è rivelato utile per le prove automatiche: nel prodotto lo sostituisce l'interfaccia di comando del custode.
+  - Con un solo terminale attivo e gli altri in standby, alcune tessere escono strette e alte: la funzione del mosaico va rifinita sulle proporzioni.
 
 ## 4. Terminale, vista web ed editor nella stessa finestra
 

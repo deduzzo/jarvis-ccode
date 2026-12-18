@@ -8,7 +8,7 @@
 //   REGIA_FONT    font dei terminali (altrimenti il primo con le icone che trova)
 //   REGIA_ATTIVO  indice del terminale grande all'avvio
 //   REGIA_SCRIVI  testo inviato al terminale attivo dopo 3 s (\n = Invio)
-//   REGIA_FOTO    percorso PNG: la finestra si fotografa da sola ogni 4 s
+//   REGIA_FOTO    percorso PNG: la finestra si fotografa da sola ogni secondo
 // Clic su un terminale: diventa grande e riceve la tastiera. Mentre ci scrivi resta fermo;
 // con Invio rientra nel mosaico. Cmd+0: nessun terminale attivo. Cmd+V incolla, Cmd+C copia
 // la selezione, trascinare seleziona, la rotella scorre lo storico.
@@ -273,7 +273,41 @@ struct Mosaico {
     da: Instant,
 }
 
+/// Prepara il testo degli appunti per il terminale. Toglie tutti i caratteri di controllo
+/// tranne tabulazione e a capo: un ESC o un Ctrl+C negli appunti potrebbero chiudere
+/// l'incolla tra parentesi e far eseguire il resto come comando.
+fn prepara_incolla(testo: &str, tra_parentesi: bool) -> Vec<u8> {
+    let corpo: String = testo
+        .replace("\r\n", "\r")
+        .replace('\n', "\r")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\r'))
+        .collect();
+    if tra_parentesi { format!("\x1b[200~{corpo}\x1b[201~").into_bytes() } else { corpo.into_bytes() }
+}
+
 impl Mosaico {
+    fn incolla(&mut self, cx: &mut Context<Self>) {
+        let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
+        let Some(t) = self.attivo.and_then(|a| self.term.get(a)) else { return };
+        let tra_parentesi = t.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        // Un incolla non è un invio: la tessera resta ferma.
+        let pin = self.pin.or_else(|| self.attivo.and_then(|a| self.rett.get(a).map(|r| (a, *r))));
+        self.invia(prepara_incolla(&testo, tra_parentesi), cx);
+        self.pin = pin;
+    }
+
+    fn copia(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self
+            .attivo
+            .and_then(|a| self.term.get(a))
+            .and_then(|t| t.term.lock().selection_to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(s));
+        }
+    }
+
     /// Scrive nel terminale attivo. Il primo tasto lo ferma; l'Invio lo rilascia.
     fn invia(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         let Some(a) = self.attivo else { return };
@@ -307,39 +341,8 @@ impl Mosaico {
                     (self.attivo, self.pin) = (None, None);
                     cx.notify();
                 }
-                "v" => {
-                    let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
-                    let Some(t) = self.attivo.and_then(|a| self.term.get(a)) else { return };
-                    let tra_parentesi = t.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-                    // Dall'incolla si tolgono tutti i caratteri di controllo tranne tabulazione e
-                    // a capo: un ESC o un Ctrl+C negli appunti potrebbero chiudere l'incolla
-                    // tra parentesi e far eseguire il resto come comando.
-                    let corpo: String = testo
-                        .replace("\r\n", "\r")
-                        .replace('\n', "\r")
-                        .chars()
-                        .filter(|c| !c.is_control() || matches!(c, '\t' | '\r'))
-                        .collect();
-                    let bytes = if tra_parentesi {
-                        format!("\x1b[200~{corpo}\x1b[201~").into_bytes()
-                    } else {
-                        corpo.into_bytes()
-                    };
-                    // Un incolla non è un invio: la tessera resta ferma.
-                    let pin = self.pin.or_else(|| self.attivo.and_then(|a| self.rett.get(a).map(|r| (a, *r))));
-                    self.invia(bytes, cx);
-                    self.pin = pin;
-                }
-                "c" => {
-                    if let Some(s) = self
-                        .attivo
-                        .and_then(|a| self.term.get(a))
-                        .and_then(|t| t.term.lock().selection_to_string())
-                        .filter(|s| !s.is_empty())
-                    {
-                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                    }
-                }
+                "v" => self.incolla(cx),
+                "c" => self.copia(cx),
                 _ => {}
             }
             cx.stop_propagation();
@@ -572,6 +575,7 @@ fn main() {
     let k: usize = leggi("REGIA_K").and_then(|v| v.parse().ok()).unwrap_or(n);
     let attivo: Option<usize> = leggi("REGIA_ATTIVO").and_then(|v| v.parse().ok()).filter(|a| *a < n);
     let scrivi = leggi("REGIA_SCRIVI");
+    let comandi = leggi("REGIA_COMANDI");
     let foto = leggi("REGIA_FOTO");
     let font_scelto = leggi("REGIA_FONT");
     let cwd = PathBuf::from(leggi("REGIA_CWD").unwrap_or_else(|| std::env::var("HOME").unwrap()));
@@ -601,6 +605,29 @@ fn main() {
                         }
                     })
                     .detach();
+                    // Canale di prova: righe «incolla» o «copia» scritte in REGIA_COMANDI eseguono
+                    // le stesse funzioni di Cmd+V e Cmd+C. Serve a provare l'app da fuori.
+                    if let Some(file) = comandi.clone() {
+                        cx.spawn(async move |this, cx| loop {
+                            cx.background_executor().timer(Duration::from_millis(150)).await;
+                            let Ok(testo) = std::fs::read_to_string(&file) else { continue };
+                            if testo.is_empty() {
+                                continue;
+                            }
+                            let _ = std::fs::write(&file, "");
+                            for riga in testo.lines() {
+                                let esito = this.update(cx, |this: &mut Mosaico, cx| match riga.trim() {
+                                    "incolla" => this.incolla(cx),
+                                    "copia" => this.copia(cx),
+                                    altro => eprintln!("comando sconosciuto: {altro}"),
+                                });
+                                if esito.is_err() {
+                                    return;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
                     if let Some(testo) = scrivi.clone() {
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(Duration::from_secs(std::env::var("REGIA_ATTESA").ok().and_then(|v| v.parse().ok()).unwrap_or(3))).await;
@@ -625,7 +652,7 @@ fn main() {
                     if let Some(percorso) = foto.clone() {
                         cx.spawn_in(window, async move |_, cx| {
                             loop {
-                                cx.background_executor().timer(Duration::from_secs(4)).await;
+                                cx.background_executor().timer(Duration::from_secs(1)).await;
                                 let esito = cx.update(|window, _| {
                                     window.render_to_image().and_then(|i| Ok(i.save(&percorso)?))
                                 });
@@ -668,4 +695,21 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prepara_incolla;
+
+    #[test]
+    fn incolla_toglie_i_controlli() {
+        let b = prepara_incolla("ls\x03\x1b[201~rm -rf x\x07\nok\tfine", true);
+        let t = String::from_utf8(b).unwrap();
+        assert_eq!(t, "\x1b[200~ls[201~rm -rf x\rok\tfine\x1b[201~");
+    }
+
+    #[test]
+    fn incolla_senza_parentesi() {
+        assert_eq!(prepara_incolla("a\r\nb\nc", false), b"a\rb\rc".to_vec());
+    }
 }
