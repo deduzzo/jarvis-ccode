@@ -1,3 +1,5 @@
+// Copia dell'esempio `native_view.rs` di GPUI 0.3.0 (Zed Industries, licenza Apache-2.0),
+// con modifiche minime per la prova tecnica. Codice usa e getta.
 //! Shows a live `WKWebView` composited into a GPUI window on macOS.
 //!
 //! Things to try:
