@@ -20,13 +20,16 @@ pub struct Tema {
     pub cursore: u32,
     pub selezione: u32,
     pub ansi: [u32; 16],
+    /// Effetto retrò monocromo: anche gli RGB espliciti passano per la conversione del profilo.
+    pub crt: Option<crate::retro::Crt>,
 }
 
 impl Tema {
     /// Il colore da disegnare per un colore del protocollo: gli indicizzati dal tema, gli RGB come sono.
     pub fn risolvi(&self, c: u32) -> u32 {
         if c & INDICE == 0 {
-            return c & 0xff_ffff;
+            let c = c & 0xff_ffff;
+            return self.crt.as_ref().map_or(c, |k| k.converti(c));
         }
         match c & 0xff {
             i @ 0..=15 => self.ansi[i as usize],
@@ -53,6 +56,39 @@ pub fn notte() -> Tema {
             0x1b2b44, 0xff6b6b, 0xa6e22e, 0xffd089, 0x6fa8ff, 0xc792ea, 0x5ee0d0, 0xc8d3e6, 0x4a6187, 0xff8f8f, 0xc3f36a, 0xffe2a8,
             0x9cc4ff, 0xdcb6f5, 0x8fe8d6, 0xffffff,
         ],
+        crt: None,
+    }
+}
+
+/// Da `a` (t = 0) a `b` (t = 1).
+pub fn mescola(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0., 1.);
+    let c = |s: u32| {
+        let (x, y) = (((a >> s) & 0xff) as f32, ((b >> s) & 0xff) as f32);
+        ((x + (y - x) * t).round() as u32) << s
+    };
+    c(16) | c(8) | c(0)
+}
+
+/// Il tema di un profilo retrò monocromo: i colori del tema «Notte» passati per la conversione del profilo.
+pub fn crt(nome: &str, k: crate::retro::Crt) -> Tema {
+    let n = notte();
+    let fondo = k.converti(0x000000);
+    let testo = k.converti(0xffffff);
+    Tema {
+        nome: format!("retrò {nome}"),
+        tavolo: n.tavolo,
+        tessera: fondo,
+        tessera_attiva: fondo,
+        titolo: mescola(fondo, testo, 0.18),
+        titolo_testo: testo,
+        bordo: mescola(fondo, testo, 0.35),
+        bordo_attivo: testo,
+        testo: k.converti(n.testo),
+        cursore: testo,
+        selezione: mescola(fondo, testo, 0.45),
+        ansi: n.ansi.map(|c| k.converti(c)),
+        crt: Some(k),
     }
 }
 
@@ -74,6 +110,7 @@ pub fn propri() -> Vec<Tema> {
             0x26303b, 0xb3261e, 0x3d7a16, 0x8a5a00, 0x1f5fbf, 0x7b3fa0, 0x1a7f78, 0x6b6f75, 0x8a8f96, 0xd0453b, 0x4e9a1f, 0xa77300,
             0x3a78d6, 0x9554bb, 0x24968e, 0x3b4047,
         ],
+        crt: None,
     };
     let fosforo = Tema {
         nome: "Fosforo".into(),
@@ -91,6 +128,7 @@ pub fn propri() -> Vec<Tema> {
             0x0d3317, 0x2fbf5a, 0x5dff8a, 0x8affa8, 0x3fd06a, 0x4fe07a, 0x6cff95, 0x8fffad, 0x1f6b35, 0x45d070, 0x7dffa0, 0xa8ffbf,
             0x5ae585, 0x6cf092, 0x90ffb0, 0xd0ffdc,
         ],
+        crt: None,
     };
     let ambra = Tema {
         nome: "Ambra".into(),
@@ -108,6 +146,7 @@ pub fn propri() -> Vec<Tema> {
             0x3a2406, 0xff7a1a, 0xffc03a, 0xffd36b, 0xe0951a, 0xf0a52a, 0xffbf4a, 0xffd89a, 0x7a4e12, 0xff9a40, 0xffd060, 0xffe09a,
             0xf0b040, 0xffc060, 0xffd070, 0xfff0d0,
         ],
+        crt: None,
     };
     vec![notte(), carta, fosforo, ambra]
 }
@@ -214,6 +253,11 @@ mod tests {
         assert_eq!(f.risolvi(PREDEFINITO_FONDO), f.tessera);
         assert_eq!(f.risolvi(0x123456), 0x123456, "RGB esplicito invariato");
         assert_eq!(f.risolvi(INDICE | 99), f.testo, "indice sconosciuto: testo");
+        let p = crate::retro::profili().into_iter().find(|p| p.nome == "Monochrome Green").unwrap();
+        let m = crt(p.nome, crate::retro::Crt::di(&p).unwrap());
+        assert_eq!(m.risolvi(INDICE | 1), m.ansi[1]);
+        let rosso = m.risolvi(0xff0000);
+        assert!(rosso >> 8 & 0xff >= rosso >> 16 & 0xff, "monocromo: anche l'RGB esplicito diventa verde");
     }
 
     #[test]

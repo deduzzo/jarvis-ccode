@@ -56,11 +56,15 @@ più lento su quelle piccole.
   vignetta sono immagini generate da Regia e posate sopra il testo; la riga luminosa è una fascia
   che scorre; lo sfarfallio è l'opacità; il bagliore e lo sfasamento dei colori sono copie del
   testo spostate e trasparenti.
-- Si sceglie nelle impostazioni: spento (predefinito), solo la tessera attiva, tutte. Tre
-  profili scritti da Regia con i valori di intensità («Leggero», «Monitor», «Vecchio
-  terminale»), anziché i 14 di cool-retro-term: copiarne i valori lascerebbe dubbi sulla licenza
-  e servirebbe scaricarne i sorgenti. **Diverso dal progetto, che li importava: da confermare
-  con l'utente**; i profili sono dati, aggiungerli dopo non cambia il codice.
+- Si sceglie nelle impostazioni: spento (predefinito), solo la tessera attiva, tutte. Profili:
+  i 14 di cool-retro-term con i loro valori (letti dai sorgenti originali, confermato dall'utente)
+  più tre di Regia sui colori del tema («Leggero», «Monitor», «Vecchio terminale»); predefinito
+  «Neon Cyan», quello dell'utente. Le grandezze seguono l'originale: conversione dei colori con
+  tinta, saturazione, contrasto, bagliore e luminosità; rumore e riga luminosa riscalati dal
+  bagliore; 20 aggiornamenti al secondo. Curvatura e caratteri d'epoca restano fuori (GPUI non
+  deforma l'immagine).
+- L'effetto pesa sulle prestazioni e va segnalato (richiesta dell'utente): Regia misura costo di
+  costruzione e fotogrammi ottenuti, lo mostra nelle impostazioni e avvisa quando alleggerisce.
 - Con «Riduci il movimento» restano solo le parti ferme (scanline, vignetta). Va misurato il
   costo per fotogramma con 10 sessioni: se supera i 2 ms le copie del testo si tolgono dalle
   tessere non attive.

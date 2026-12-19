@@ -25,14 +25,16 @@ pub enum Voce {
     Coordinatore,
     VoceAvvio,
     Tema,
+    Retro,
+    ProfiloRetro,
 }
 
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Tema, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
     } else {
-        &[Automatica, Fissa, Movimento, Tema, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
+        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
     }
 }
 
@@ -81,6 +83,24 @@ impl Finestra {
     pub fn cambia(&mut self, voce: Voce, verso: i32, cx: &mut Context<Self>) {
         let v = verso as f32;
         let (prima, carattere_prima) = (self.imp.clone(), self.carattere.clone());
+        if matches!(voce, Voce::Retro | Voce::ProfiloRetro) {
+            if voce == Voce::Retro {
+                let giro = crate::retro::Modo::tutti();
+                let i = giro.iter().position(|m| *m == self.imp.retro).unwrap_or(0) as i32;
+                self.imp.retro = giro[(i + verso).rem_euclid(3) as usize];
+            } else {
+                let p = crate::retro::profili();
+                let ora = p.iter().position(|x| x.nome == self.profilo_retro().nome).unwrap_or(0) as i32;
+                self.imp.profilo_retro = Some(p[(ora + verso).rem_euclid(p.len() as i32) as usize].nome.to_string());
+            }
+            // Si rimisura da capo con la scelta nuova.
+            (self.retro_pesante, self.retro_costo) = (false, 0.);
+            if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
+                eprintln!("impostazioni non salvate: {e}");
+            }
+            cx.notify();
+            return;
+        }
         if voce == Voce::Tema {
             let n = self.temi.len().max(1) as i32;
             let ora = self.temi.iter().position(|t| t.nome == self.tema.nome).unwrap_or(0) as i32;
@@ -124,7 +144,7 @@ impl Finestra {
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
-            Voce::Coordinatore | Voce::VoceAvvio | Voce::Tema => {}
+            Voce::Coordinatore | Voce::VoceAvvio | Voce::Tema | Voce::Retro | Voce::ProfiloRetro => {}
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
                     let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
@@ -173,6 +193,8 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Coordinatore => "Coordinatore",
         Voce::VoceAvvio => "Voce all'avvio",
         Voce::Tema => "Tema",
+        Voce::Retro => "Effetto retrò",
+        Voce::ProfiloRetro => "Profilo retrò",
     }
 }
 
@@ -367,6 +389,22 @@ impl Finestra {
                     etichetta(voce),
                     "Colori dell'interfaccia e dei terminali. Altri temi: file .toml nella cartella temi dei dati di Regia".into(),
                     self.passi(voce, self.tema.nome.clone(), "‹", "›", cx),
+                ),
+                Voce::Retro => (
+                    etichetta(voce),
+                    if self.imp.retro == crate::retro::Modo::Spento || self.retro_costo == 0. {
+                        "Scanline, bagliore, rumore, sfarfallio sul modello di cool-retro-term. Pesa sulle prestazioni: Regia misura il costo e lo segnala".into()
+                    } else if self.retro_pesante {
+                        format!("Costo misurato: {:.1} ms per fotogramma, oltre i 2: bagliore e sfasamento solo sulla tessera attiva", self.retro_costo).replace('.', ",")
+                    } else {
+                        format!("Costo misurato: {:.1} ms per fotogramma (soglia 2 ms)", self.retro_costo).replace('.', ",")
+                    },
+                    self.passi(voce, self.imp.retro.etichetta().to_string(), "‹", "›", cx),
+                ),
+                Voce::ProfiloRetro => (
+                    etichetta(voce),
+                    "I primi tre seguono il tema; gli altri sono i 14 di cool-retro-term, monocromi".into(),
+                    self.passi(voce, self.profilo_retro().nome.to_string(), "‹", "›", cx),
                 ),
                 Voce::VoceAvvio => (
                     etichetta(voce),

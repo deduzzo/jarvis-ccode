@@ -18,6 +18,7 @@ mod sovrapposta;
 mod richieste;
 mod tasti;
 mod temi;
+mod retro;
 mod vista_web;
 
 use std::collections::HashMap;
@@ -77,13 +78,17 @@ pub struct Tessera {
     misure: Option<(u32, f32, u32, bool)>,
     /// Appesi: processi, sottoagenti, già chiesto alla sessione.
     appesi: (u32, u32, bool),
+    /// Il tema con cui sono fatte le righe in cache.
+    cache_tema: String,
+    /// Persistenza dell'effetto retrò: il testo di prima e quando è cambiato.
+    scia: Option<(Vec<SharedString>, Instant)>,
 }
 
 type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
 
 impl Tessera {
     fn nuova(info: Info) -> Self {
-        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None, appesi: (0, 0, false) }
+        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None, appesi: (0, 0, false), cache_tema: String::new(), scia: None }
     }
 }
 
@@ -138,6 +143,14 @@ pub struct Finestra {
     /// I temi disponibili e quello in uso.
     pub(crate) temi: Vec<temi::Tema>,
     pub(crate) tema: temi::Tema,
+    /// Effetto retrò: immagini del profilo, costo misurato, risveglio per l'animazione.
+    retro_imm: Option<retro::Immagini>,
+    pub(crate) retro_pesante: bool,
+    pub(crate) retro_costo: f32,
+    retro_t0: Instant,
+    retro_sveglia: bool,
+    /// Il ritmo chiesto dall'animazione nell'ultimo fotogramma, in ms.
+    retro_passo: Option<u32>,
     /// Il pannello «Pulizia Docker», se aperto.
     pulizia: Option<pulizia_vista::PuliziaVista>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
@@ -521,6 +534,13 @@ impl Finestra {
     }
 
     /// Memoria del Mac e delle sessioni, in una riga.
+    /// Il profilo retrò scelto, o il predefinito.
+    pub(crate) fn profilo_retro(&self) -> retro::Profilo {
+        let p = retro::profili();
+        let nome = self.imp.profilo_retro.as_deref().unwrap_or(retro::PREDEFINITO);
+        p.iter().find(|x| x.nome == nome).or_else(|| p.iter().find(|x| x.nome == retro::PREDEFINITO)).cloned().unwrap_or_else(|| p[0].clone())
+    }
+
     fn striscia(&self, r: &Risorse) -> impl IntoElement {
         let gb = |mb: u32| format!("{:.1} GB", mb as f32 / 1024.).replace('.', ",");
         let libera = match r.libera_pct {
@@ -847,7 +867,15 @@ impl Finestra {
                 }
             }
             Evento::Righe { id, cols, righe, completo, ref linee, .. } => {
+                let persistenza = self.imp.retro != retro::Modo::Spento;
                 if let Some(t) = self.tessera_mut(id) {
+                    if persistenza && !linee.is_empty() {
+                        let prima = t.griglia.linee.iter().map(|l| SharedString::from(l.t.clone())).collect();
+                        // Una scia già in corso resta finché non svanisce: si sostituisce solo dopo.
+                        if t.scia.as_ref().is_none_or(|s| s.1.elapsed() > Duration::from_millis(150)) {
+                            t.scia = Some((prima, Instant::now()));
+                        }
+                    }
                     let rifare = completo || (t.griglia.cols, t.griglia.righe) != (cols, righe);
                     t.griglia.applica(&e);
                     if rifare {
@@ -1340,6 +1368,14 @@ impl Render for Finestra {
         let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(self.tessere.len());
         let mut sopra = None;
         let mut dimensioni_nuove = Vec::new();
+        let profilo = self.profilo_retro();
+        let crt = retro::Crt::di(&profilo);
+        let luce_retro = crt.as_ref().map_or(tema.testo, |k| k.luce());
+        if self.imp.retro != retro::Modo::Spento && self.retro_imm.as_ref().map(|i| (i.profilo, i.luce)) != Some((profilo.nome, luce_retro)) {
+            self.retro_imm = Some(retro::immagini(&profilo, luce_retro));
+        }
+        let ms_retro = self.retro_t0.elapsed().as_millis();
+        let mut passo_retro: Option<u32> = None;
         for (id, posto) in posti {
             let (r, intera) = match posto {
                 Posto::Intera(r) => (r, true),
@@ -1364,6 +1400,20 @@ impl Render for Finestra {
             let f = if attivo { dim.primo } else { dim.mosaico };
             let (cw, ch) = (rapporto * f, (f * 1.3).round());
             self.celle.insert(id, (cw, ch));
+            // Effetto retrò: spento nella pila, più lento sulle tessere piccole.
+            let resa = retro::resa(self.imp.retro, attivo, intera, d.w < 480. || d.h < 300., movimento_ridotto, self.retro_pesante);
+            if let Some(r) = resa.filter(|r| r.animata) {
+                passo_retro = Some(passo_retro.map_or(r.passo_ms, |p| p.min(r.passo_ms)));
+            }
+            let tema_tessera = match (resa, &crt) {
+                (Some(_), Some(k)) => temi::crt(profilo.nome, k.clone()),
+                _ => tema.clone(),
+            };
+            let tema = &tema_tessera;
+            let strato = resa.zip(self.retro_imm.as_ref()).map(|(r, imm)| retro::strato(imm, &profilo, r, d.w - 4., d.h - 4., ms_retro, luce_retro));
+            let sincronismo = resa.and_then(|r| retro::sincronismo(&profilo, r, ms_retro));
+            let (tremolio_x, tremolio_y) = resa.map_or((0., 0.), |r| retro::tremolio(&profilo, r, ms_retro, d.w, d.h));
+            let mut copie: Vec<gpui::AnyElement> = Vec::new();
             let selezione = self.selezione.filter(|s| s.0 == id);
             // Dal coordinatore: proposta o consiglio sotto il terminale, discussione nel titolo.
             let riga_coord = if intera { self.riga_coordinatore(id, ch, cx) } else { None };
@@ -1378,8 +1428,47 @@ impl Render for Finestra {
                     t.inviate = (cols, righe);
                     dimensioni_nuove.push(Richiesta::Dimensione { id, cols, righe });
                 }
+                if t.cache_tema != tema.nome {
+                    t.cache.clear();
+                    t.cache_tema = tema.nome.clone();
+                }
                 let g = &t.griglia;
                 t.cache.resize(g.linee.len(), None);
+                // Persistenza, bagliore e sfasamento: copie del testo spostate e trasparenti, sotto il testo.
+                if resa.is_some_and(|r| r.copie) {
+                    let copia = |testi: &[SharedString], dx: f32, dy: f32, colore: u32, op: f32| {
+                        div()
+                            .absolute()
+                            .top(px(dy))
+                            .left(px(4. + dx))
+                            .text_color(rgb(colore))
+                            .opacity(op)
+                            .children(testi.iter().map(|t| div().h(px(ch)).whitespace_nowrap().child(t.clone())))
+                            .into_any_element()
+                    };
+                    let dura = retro::persistenza(&profilo);
+                    if profilo.persistenza > 0.
+                        && let Some((prima, quando)) = &t.scia
+                    {
+                        let passato = quando.elapsed().as_secs_f32();
+                        if passato < dura {
+                            copie.push(copia(prima, 0., 0., luce_retro, 0.65 * (1. - passato / dura)));
+                        }
+                    }
+                    let testi: Vec<SharedString> = g.linee.iter().map(|l| SharedString::from(l.t.clone())).collect();
+                    if profilo.bagliore > 0. {
+                        // L'originale somma il testo sfocato (fino a 0,5) e riscala per 1 + bagliore.
+                        let b = profilo.bagliore * 2.5;
+                        let op = (b * 0.5).min(0.5) / (1. + b);
+                        copie.push(copia(&testi, 1.2, 0.6, luce_retro, op));
+                        copie.push(copia(&testi, -1.2, -0.6, luce_retro, op));
+                    }
+                    if profilo.sfasamento > 0. {
+                        // Rosso spostato a destra, blu a sinistra: 4 pixel per l'intensità piena.
+                        copie.push(copia(&testi, profilo.sfasamento * 4., 0., 0xff3232, 0.3));
+                        copie.push(copia(&testi, -profilo.sfasamento * 4., 0., 0x3282ff, 0.3));
+                    }
+                }
                 let (sa, sb) = selezione.map(|(_, a, b)| if a <= b { (a, b) } else { (b, a) }).unzip();
                 let cache = &mut t.cache;
                 corpo = g
@@ -1402,7 +1491,9 @@ impl Render for Finestra {
                         } else {
                             riga_stilizzata(l, sel, cur, &tema)
                         };
-                        div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
+                        // Sincronismo orizzontale: le righe ondeggiano, ognuna del suo tratto.
+                        let onda = sincronismo.map(|s| retro::spostamento_riga(s, i as f32 / g.linee.len().max(1) as f32, d.w));
+                        div().h(px(ch)).whitespace_nowrap().when_some(onda, |d, o| d.ml(px(o))).child(StyledText::new(testo).with_highlights(hl))
                     })
                     .collect();
             }
@@ -1530,6 +1621,7 @@ impl Render for Finestra {
                 .w(px(d.w - 4.))
                 .h(px(d.h - if intera { 4. } else { 1. }))
                 .bg(rgb(if attivo { tema.tessera_attiva } else { tema.tessera }))
+                .text_color(rgb(tema.testo))
                 .text_size(px(f))
                 .line_height(px(ch))
                 .border_1()
@@ -1611,7 +1703,17 @@ impl Render for Finestra {
                         .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta)),
                 )
                 // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
-                .child(div().px_1().when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8)).children(corpo))
+                .child(
+                    div()
+                        .relative()
+                        .px_1()
+                        .left(px(tremolio_x))
+                        .top(px(tremolio_y))
+                        .when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8))
+                        .children(copie)
+                        .children(corpo),
+                )
+                .children(strato)
                 .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)));
             if attivo {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
@@ -1632,6 +1734,20 @@ impl Render for Finestra {
         }
         for d in dimensioni_nuove {
             self.coll.manda(d);
+        }
+        self.retro_passo = passo_retro;
+        if let Some(passo) = passo_retro
+            && !self.retro_sveglia
+        {
+            self.retro_sveglia = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(passo as u64)).await;
+                let _ = this.update(cx, |this: &mut Finestra, cx| {
+                    this.retro_sveglia = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
         let fascia = coord_id.and_then(|k| self.fascia(k, vw, vh, fascia_h, dim.mosaico.clamp(11., 15.), rapporto, tag, window, cx));
@@ -1665,6 +1781,28 @@ impl Render for Finestra {
         self.fotogrammi += 1;
         self.speso += t0.elapsed();
         if self.da.elapsed() >= Duration::from_secs(2) {
+            // Il costo dell'effetto retrò si misura e, oltre i 2 ms per fotogramma, si dice e si alleggerisce.
+            // Contano sia il costo di costruzione sia i fotogrammi davvero ottenuti (il disegno sulla GPU
+            // non si vede nel primo): sotto metà del ritmo chiesto, l'effetto è troppo pesante per questo Mac.
+            if self.imp.retro != retro::Modo::Spento && self.fotogrammi > 3 {
+                self.retro_costo = self.speso.as_secs_f32() * 1000. / self.fotogrammi as f32;
+                let ottenuti = self.fotogrammi as f32 / self.da.elapsed().as_secs_f32();
+                let chiesti = self.retro_passo.map_or(0., |p| 1000. / p as f32);
+                // Coperta o in secondo piano la finestra non disegna: lì i fotogrammi mancanti non dicono niente.
+                let lento = window.is_window_active() && chiesti > 0. && ottenuti < chiesti * 0.5;
+                if (self.retro_costo > 2. || lento) && !self.retro_pesante {
+                    self.retro_pesante = true;
+                    let perche = if lento {
+                        format!("gira a {ottenuti:.0} fotogrammi al secondo invece di {chiesti:.0}")
+                    } else {
+                        format!("costa {:.1} ms per fotogramma, oltre i 2", self.retro_costo).replace('.', ",")
+                    };
+                    self.avviso = Some((
+                        format!("L'effetto retrò {perche}: bagliore e sfasamento restano solo sulla tessera attiva"),
+                        Instant::now(),
+                    ));
+                }
+            }
             if std::env::var_os("REGIA_FOTOGRAMMI").is_some() {
                 eprintln!(
                     "fotogrammi/s {:.1}  costruzione media {:.2} ms",
@@ -1957,6 +2095,16 @@ fn main() {
                     // Solo per le foto: un tema senza toccare le impostazioni salvate.
                     #[cfg(feature = "foto")]
                     let imp = Impostazioni { tema: std::env::var("REGIA_PROVA_TEMA").ok().or(imp.tema.clone()), ..imp };
+                    // Solo per le foto: «tutte:Neon Cyan» o «attiva:Monitor».
+                    #[cfg(feature = "foto")]
+                    let imp = match std::env::var("REGIA_PROVA_RETRO").ok().and_then(|v| v.split_once(':').map(|(a, b)| (a.to_string(), b.to_string()))) {
+                        Some((modo, profilo)) => Impostazioni {
+                            retro: if modo == "tutte" { retro::Modo::Tutte } else { retro::Modo::Attiva },
+                            profilo_retro: Some(profilo),
+                            ..imp
+                        },
+                        None => imp,
+                    };
                     for e in &errori_temi {
                         eprintln!("{e}");
                     }
@@ -2008,6 +2156,12 @@ fn main() {
                         pulizia: None,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
                         temi,
+                        retro_imm: None,
+                        retro_pesante: false,
+                        retro_costo: 0.,
+                        retro_t0: Instant::now(),
+                        retro_sveglia: false,
+                        retro_passo: None,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,

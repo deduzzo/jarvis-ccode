@@ -46,6 +46,10 @@ pub struct Impostazioni {
     pub ore_standby: u32,
     /// Il tema di colore, per nome; se manca o non c'è più, «Notte».
     pub tema: Option<String>,
+    /// Effetto retrò: spento, solo la tessera attiva, tutte.
+    pub retro: crate::retro::Modo,
+    /// Il profilo retrò, per nome; se manca, quello predefinito.
+    pub profilo_retro: Option<String>,
 }
 
 impl Default for Impostazioni {
@@ -62,6 +66,8 @@ impl Default for Impostazioni {
             minuti_pila: 30,
             ore_standby: 2,
             tema: None,
+            retro: crate::retro::Modo::Spento,
+            profilo_retro: None,
         }
     }
 }
