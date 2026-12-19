@@ -101,7 +101,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             let t: String = testo(a, "testo")
                 .unwrap_or_default()
                 .chars()
-                .filter(|c| *c == '\n' || !c.is_control())
+                .filter(|c| *c == '\n' || (!c.is_control() && !crate::schede::invisibile(*c)))
                 .take(PROPOSTA_MAX)
                 .collect();
             let t = t.trim().to_string();

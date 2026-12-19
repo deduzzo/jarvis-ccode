@@ -1930,3 +1930,42 @@ fn apri_in_sola_lettura_o_chiedendo() {
     assert!(strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "non-esiste", "sola_lettura": true})).is_err());
     cu.ferma();
 }
+
+/// Una sessione in sola lettura resta tale dopo lo standby.
+#[test]
+fn sola_lettura_anche_dopo_lo_standby() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api"]);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (k, seg_k) = coordinatore(&mut c);
+    std::thread::sleep(Duration::from_millis(500));
+    strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "api", "sola_lettura": true})).unwrap();
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if !info.coordinatore)) else { panic!() };
+    let s = info.id;
+    let seg_s = segreto_di(&mut c, s);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id } if *id == s)).is_some());
+    strumento(d.path(), k, &seg_k, "riprendi", serde_json::json!({"id": s})).unwrap();
+    let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == s));
+    assert!(matches!(&e, Some(Evento::Aperta { info }) if info.sola_lettura), "{e:?}");
+    cu.ferma();
+}
+
+/// Quello che l'utente legge nella proposta è quello che parte: niente caratteri invisibili.
+#[test]
+fn proposta_senza_caratteri_invisibili() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let t = "ls\u{202E}fdp.exe\u{200B}\u{2066}x\u{FEFF}\nriga due";
+    strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": s, "testo": t, "motivo": "a\u{202E}b"})).unwrap();
+    let Some(Evento::Proposta { info }) = c.aspetta(S, |e| matches!(e, Evento::Proposta { .. })) else { panic!() };
+    assert_eq!(info.testo, "lsfdp.exex\nriga due");
+    assert_eq!(info.motivo, "ab");
+    cu.ferma();
+}

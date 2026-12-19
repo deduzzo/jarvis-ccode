@@ -400,12 +400,19 @@ impl Custode {
         // Solo la cartella dei dati di Regia, che Regia crea e possiede.
         std::fs::set_permissions(&cfg.dati, std::fs::Permissions::from_mode(0o700))?;
         let lock = File::create(cfg.dati.join("custode.lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(io::ErrorKind::AddrInUse, "custode già in esecuzione"));
+        // Un custode appena fermato può tenerlo ancora per un attimo: si riprova per un secondo.
+        let fino = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if std::time::Instant::now() < fino => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(io::ErrorKind::AddrInUse, "custode già in esecuzione"));
+                }
+                Err(TryLockError::Error(e)) => return Err(e),
             }
-            Err(TryLockError::Error(e)) => return Err(e),
         }
         let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
         let mut ascolti = Vec::new();

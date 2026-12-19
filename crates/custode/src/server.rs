@@ -557,7 +557,9 @@ pub fn riprendi_standby(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>) -> O
     let voce = mappa.remove(&id).expect("appena letta");
     let ss = &voce.sessione;
     let riprendi = crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid);
-    Some(match st.apri(id, &ss.cartella, &ss.uuid, riprendi) {
+    // Il ruolo resta quello di prima: una sessione in sola lettura non torna in scrittura.
+    let ruolo = if ss.sola_lettura { Ruolo::SolaLettura } else { Ruolo::Normale };
+    Some(match st.apri_con(id, &ss.cartella, &ss.uuid, riprendi, ruolo) {
         Ok(s) if st.fine.load(Ordering::Acquire) => {
             s.chiudi();
             mappa.insert(id, voce);

@@ -70,12 +70,18 @@ impl Schede {
     }
 }
 
+/// Caratteri che non si vedono ma cambiano il testo: direzionali, a larghezza zero, BOM,
+/// trattino morbido. Quello che l'utente legge deve essere quello che parte.
+pub fn invisibile(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
 /// Una riga sola, senza caratteri di controllo né direzionali, al più `max` caratteri.
 pub fn riga(s: &str, max: usize) -> String {
     let pulito: String = s
         .chars()
         .map(|c| if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c })
-        .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+        .filter(|c| !c.is_control() && !invisibile(*c))
         .collect();
     pulito.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
