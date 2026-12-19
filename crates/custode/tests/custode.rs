@@ -882,3 +882,85 @@ fn con_una_domanda_non_va_nella_pila() {
     assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
     cu.ferma();
 }
+
+/// Appena avviato, il custode trova già i progetti: l'indice non è mai vuoto mentre si legge.
+#[test]
+fn indice_pronto_all_avvio() {
+    let d = tempfile::tempdir().unwrap();
+    let nomi: Vec<String> = (0..400).map(|i| format!("progetto-{i}")).collect();
+    for n in &nomi {
+        std::fs::create_dir_all(d.path().join("dev").join(n)).unwrap();
+        std::fs::write(d.path().join("dev").join(n).join("README.md"), "Un progetto di prova.\n".repeat(200)).unwrap();
+    }
+    std::fs::create_dir_all(d.path().join("dev/magazzino")).unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        tempi: Default::default(),
+        radici: vec![d.path().join("dev")],
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Cerca { testo: "magazzino".into() });
+    match c.aspetta(S, |e| matches!(e, Evento::Trovati { .. })) {
+        Some(Evento::Trovati { progetti }) => assert_eq!(progetti.len(), 1, "{progetti:?}"),
+        altro => panic!("{altro:?}"),
+    }
+    cu.ferma();
+}
+
+/// Il ridimensionamento chiesto da Regia fa ridisegnare il programma: non è attività dell'utente
+/// né della sessione, e non la toglie dalla pila.
+#[test]
+fn ridimensionare_non_toglie_dalla_pila() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; trap 'echo ridisegno' WINCH; while :; do sleep 0.05; done".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        tempi: custode::Tempi { giro: Duration::from_secs(3), pila: Duration::from_secs(1), ..Default::default() },
+        radici: vec![],
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+    assert!(c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_some());
+    for (cols, righe) in [(100, 30), (90, 28), (120, 40)] {
+        c.manda(&Richiesta::Dimensione { id, cols, righe });
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    // Almeno un giro intero dopo l'ultimo ridimensionamento.
+    assert!(c.aspetta(Duration::from_secs(7), |e| matches!(e, Evento::Pila { in_pila: false, .. })).is_none());
+    cu.ferma();
+}
+
+/// `regia progetti` non manda al terminale sequenze nascoste nel nome o nella descrizione.
+#[test]
+fn progetti_stampati_senza_controlli() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["\x1b]0;titolo\x07rosso"]);
+    std::fs::write(d.path().join("dev/\x1b]0;titolo\x07rosso/REGIA.md"), "# Rosso\x1b[2J\nDescrizione.\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .args(["progetti", "rosso"])
+        .env("REGIA_DATI", d.path())
+        .env_remove("REGIA_SESSIONE")
+        .output()
+        .unwrap();
+    let testo = String::from_utf8_lossy(&o.stdout);
+    assert!(testo.contains("rosso"), "{testo:?}");
+    assert!(!testo.chars().any(|c| c.is_control() && c != '\n'), "{testo:?}");
+    cu.ferma();
+}

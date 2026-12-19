@@ -478,7 +478,9 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             if !si {
                 return None;
             }
-            // Nel frattempo qualcuno l'ha già aperto: niente doppione.
+            // Sotto il lucchetto delle aperture, come le richieste delle sessioni: nel frattempo
+            // qualcuno l'ha già aperto, niente doppione.
+            let _aperture = st.aperture.lock().unwrap();
             if st.tutte().iter().any(|s| stessa_cartella(&s.cartella, &d.cartella)) {
                 return None;
             }

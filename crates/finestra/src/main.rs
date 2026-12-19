@@ -97,7 +97,9 @@ pub struct Finestra {
     /// Domande del coordinatore in attesa: numero, sessione che chiede, progetto, motivo.
     domande: Vec<(u64, u64, String, String)>,
     /// Sessioni nella pila delle ferme, dall'ultima entrata.
-    pila: Vec<u64>,
+    pila: ricerca::PilaVista,
+    /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
+    solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
     ricerca: Option<(ricerca::Campo, usize)>,
     /// La sessione attiva che il custode conosce.
@@ -242,6 +244,7 @@ impl Finestra {
     fn apri_ricerca(&mut self, cx: &mut Context<Self>) {
         if self.pannello.is_none() {
             self.ricerca = Some((ricerca::Campo::default(), 0));
+            self.solo_pila = false;
             self.fermo.libera();
             self.cerca(cx);
         }
@@ -257,8 +260,12 @@ impl Finestra {
     fn voci_ricerca(&self) -> Vec<ricerca::Voce> {
         let Some((campo, _)) = &self.ricerca else { return Vec::new() };
         let aperte: Vec<ricerca::Aperta> =
-            self.tessere.iter().map(|t| (t.info.id, t.info.nome.as_str(), self.pila.contains(&t.info.id))).collect();
-        ricerca::unisci(&campo.testo, &aperte, &self.trovati)
+            self.tessere.iter().map(|t| (t.info.id, t.info.nome.as_str(), self.pila.contiene(t.info.id))).collect();
+        let mut voci = ricerca::unisci(&campo.testo, &aperte, &self.trovati);
+        if self.solo_pila {
+            voci.retain(|v| matches!(v, ricerca::Voce::Pila { .. }));
+        }
+        voci
     }
 
     /// Porta in primo piano una sessione (riprendendola dalla pila) o apre un progetto.
@@ -267,7 +274,7 @@ impl Finestra {
             ricerca::Voce::Sessione { id, .. } => self.attiva(id),
             ricerca::Voce::Pila { id, .. } => {
                 self.coll.manda(Richiesta::Riprendi { id });
-                self.pila.retain(|x| *x != id);
+                self.pila.evento(id, false);
                 self.attiva(id);
             }
             ricerca::Voce::Progetto { cartella, .. } => self.coll.manda(Richiesta::Apri { cartella }),
@@ -324,7 +331,7 @@ impl Finestra {
         } else {
             div().text_color(rgb(0x7f8ea8)).child("Cerca progetti e sessioni   ⌘K")
         };
-        let n_pila = self.pila.len();
+        let n_pila = self.pila.quante();
         let larga = (vw - 2. * MARGINE).max(0.);
         let barra = div()
             .absolute()
@@ -362,6 +369,7 @@ impl Finestra {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.apri_ricerca(cx);
+                            this.solo_pila = true;
                             cx.stop_propagation();
                         }),
                     )
@@ -471,6 +479,7 @@ impl Finestra {
                 self.fermo.libera();
                 // Il custode le rimanda all'iscrizione.
                 self.domande.clear();
+                self.pila.scollegato();
             }
             Arrivo::Evento(e) => self.evento(e),
         }
@@ -527,6 +536,7 @@ impl Finestra {
             }
             Evento::Uscita { id } => {
                 self.tessere.retain(|t| t.info.id != id);
+                self.pila.uscita(id);
                 if self.attivo == Some(id) {
                     self.attivo = None;
                     self.fermo.libera();
@@ -550,19 +560,17 @@ impl Finestra {
                 }
             }
             Evento::Trovati { progetti } => self.trovati = progetti,
-            Evento::Domanda { domanda, id, progetto, motivo, .. } => {
+            Evento::Domanda { domanda, id, progetto, motivo, cartella } => {
                 if !self.domande.iter().any(|d| d.0 == domanda) {
-                    self.domande.push((domanda, id, progetto, motivo));
+                    // Nel suggerimento: il motivo e quale cartella si aprirà davvero.
+                    let motivo = if motivo.is_empty() { "Nessun motivo indicato".to_string() } else { motivo };
+                    let testo = format!("{motivo}\nCartella: {}", cartella.display());
+                    self.domande.push((domanda, id, progetto, testo));
                 }
             }
             Evento::DomandaChiusa { domanda } => self.domande.retain(|d| d.0 != domanda),
             Evento::Apertura { .. } => {}
-            Evento::Pila { id, in_pila } => {
-                self.pila.retain(|x| *x != id);
-                if in_pila {
-                    self.pila.insert(0, id);
-                }
-            }
+            Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
         }
     }
@@ -746,6 +754,12 @@ impl EntityInputHandler for Finestra {
         }
     }
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
+        // Con la ricerca aperta la composizione non è di nessun terminale: il testo finale
+        // arriva al campo.
+        if self.ricerca.is_some() {
+            self.marcato = None;
+            return;
+        }
         // Composizione in corso (per esempio ` in attesa della vocale): si aspetta il testo finale.
         self.marcato = match (testo.is_empty(), self.marcato.take(), self.attivo) {
             (true, _, _) => None,
@@ -777,7 +791,7 @@ impl Render for Suggerimento {
             .text_color(rgb(0xe8f0ff))
             .font_family(".SystemUIFont")
             .text_size(px(12.))
-            .child(if self.0.is_empty() { "Nessun motivo indicato".to_string() } else { self.0.clone() })
+            .child(self.0.clone())
     }
 }
 
@@ -795,11 +809,10 @@ impl Render for Finestra {
             .ok()
             .filter(|r| r.is_finite() && (0.3..=1.2).contains(r))
             .unwrap_or(0.6);
-        let n = self.tessere.len();
         let stati: Vec<(u64, protocollo::Sintesi)> = self
             .tessere
             .iter()
-            .filter(|t| !self.pila.contains(&t.info.id))
+            .filter(|t| !self.pila.contiene(t.info.id))
             .map(|t| (t.info.id, t.info.sintesi))
             .collect();
         let pesi = mosaico_vista::pesi(&stati, self.attivo);
@@ -824,7 +837,8 @@ impl Render for Finestra {
                 _ => None,
             })
         });
-        let dim = dimensioni(&self.imp, (area.w, area.h), n.max(1), largo_primo, rapporto);
+        // Il carattere si adatta alle sessioni nel mosaico, non a quelle nella pila.
+        let dim = dimensioni(&self.imp, (area.w, area.h), stati.len().max(1), largo_primo, rapporto);
         self.attivo_visibile = largo_primo.is_some();
         self.rett_generazione = self.generazione;
         self.fermo.disposta(|a| {
@@ -845,7 +859,7 @@ impl Render for Finestra {
         let titolo_font = dim.mosaico.clamp(11., 16.);
         let titolo_h = (titolo_font * 1.6).round();
         self.titolo_h = titolo_h;
-        let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(n);
+        let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(self.tessere.len());
         let mut sopra = None;
         let mut dimensioni_nuove = Vec::new();
         for (id, posto) in posti {
@@ -973,6 +987,8 @@ impl Render for Finestra {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        // Un clic su un terminale gli dà la tastiera: la ricerca si chiude.
+                        this.ricerca = None;
                         if this.attivo != Some(id) {
                             this.attiva(id);
                         } else {
@@ -1054,7 +1070,7 @@ impl Render for Finestra {
             window.request_animation_frame();
         }
         elementi.extend(sopra);
-        if self.tessere.is_empty() {
+        if stati.is_empty() {
             elementi.push(
                 div()
                     .absolute()
@@ -1065,7 +1081,9 @@ impl Render for Finestra {
                     .font_family(".SystemUIFont")
                     .text_size(px(15.))
                     .text_color(rgb(0x9fb3d1))
-                    .child(if self.collegato {
+                    .child(if self.collegato && !self.tessere.is_empty() {
+                        "Tutte le sessioni sono nella pila: ⌘K per riprenderle"
+                    } else if self.collegato {
                         "Nessuna sessione. Cmd+N per aprirne una in una cartella"
                     } else {
                         "Collegamento al custode…"
@@ -1104,8 +1122,9 @@ impl Render for Finestra {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    // Un clic fuori dalle tessere libera la ferma.
+                    // Un clic fuori dalle tessere libera la ferma e chiude la ricerca.
                     this.fermo.libera();
+                    this.ricerca = None;
                     this.da_chiudere = None;
                     cx.notify();
                 }),
@@ -1300,7 +1319,8 @@ fn main() {
                         ferma_inviata: None,
                         trovati: Vec::new(),
                         domande: Vec::new(),
-                        pila: Vec::new(),
+                        pila: Default::default(),
+                        solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,
                         corsa: HashMap::new(),

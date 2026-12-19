@@ -75,8 +75,10 @@ fn colore(c: Color) -> Option<u32> {
 #[derive(Clone)]
 pub struct Proxy {
     pub cambiato: Arc<AtomicBool>,
-    /// Il programma ha scritto qualcosa: attività, per la pila.
-    pub toccato: Arc<AtomicBool>,
+    /// Quando il programma ha scritto l'ultima volta: nanosecondi da `nato` più uno (0: mai).
+    /// Attività, per la pila.
+    pub ultimo_output: Arc<std::sync::atomic::AtomicU64>,
+    pub nato: std::time::Instant,
     pub uscito: Arc<AtomicBool>,
     tx: Arc<OnceLock<EventLoopSender>>,
     dim: Arc<Mutex<WindowSize>>,
@@ -95,7 +97,8 @@ impl EventListener for Proxy {
         match e {
             Event::Wakeup => {
                 self.cambiato.store(true, Ordering::Release);
-                self.toccato.store(true, Ordering::Release);
+                let ns = self.nato.elapsed().as_nanos() as u64 + 1;
+                self.ultimo_output.store(ns, Ordering::Release);
             }
             // L'uscita vera la segna la sorveglianza, dopo che l'ultimo output è stato letto.
             Event::ChildExit(_) | Event::Exit => self.cambiato.store(true, Ordering::Release),
@@ -132,6 +135,10 @@ pub struct Sessione {
     pub stato: Mutex<StatoSessione>,
     /// Serializza i ridimensionamenti: terminale e PTY ricevono le dimensioni nello stesso ordine.
     ridim: Mutex<()>,
+    /// Ultimo ridimensionamento: il ridisegno che segue non è attività.
+    pub ridimensionata: Mutex<Option<std::time::Instant>>,
+    /// L'ultimo output già considerato da `attiva_da_sola`.
+    output_visto: std::sync::atomic::AtomicU64,
     term: Arc<FairMutex<Term<Proxy>>>,
     tx: EventLoopSender,
     pub proxy: Proxy,
@@ -168,7 +175,8 @@ impl Sessione {
         let (cols, righe) = (80, 24);
         let ws = WindowSize { num_lines: righe as u16, num_cols: cols as u16, cell_width: 7, cell_height: 15 };
         let proxy = Proxy {
-            toccato: Arc::new(AtomicBool::new(false)),
+            ultimo_output: Default::default(),
+            nato: std::time::Instant::now(),
             cambiato: Arc::new(AtomicBool::new(true)),
             uscito: Arc::new(AtomicBool::new(false)),
             tx: Arc::new(OnceLock::new()),
@@ -228,6 +236,8 @@ impl Sessione {
             pid,
             stato: Mutex::new(StatoSessione::default()),
             ridim: Mutex::new(()),
+            ridimensionata: Mutex::new(None),
+            output_visto: Default::default(),
             term,
             tx,
             proxy,
@@ -334,7 +344,22 @@ impl Sessione {
         *self.proxy.dim.lock().unwrap() = ws;
         self.term.lock().resize(Dim { cols: cols as usize, righe: righe as usize });
         let _ = self.tx.send(Msg::Resize(ws));
+        *self.ridimensionata.lock().unwrap() = Some(std::time::Instant::now());
         self.proxy.cambiato.store(true, Ordering::Release);
+    }
+
+    /// Il programma ha scritto qualcosa di nuovo che non sia il ridisegno nei 2 s dopo un
+    /// ridimensionamento. Conta l'istante dell'output, non quello in cui lo si guarda.
+    pub fn attiva_da_sola(&self) -> bool {
+        let u = self.proxy.ultimo_output.load(Ordering::Acquire);
+        if u == 0 || self.output_visto.swap(u, Ordering::AcqRel) == u {
+            return false;
+        }
+        let quando = self.proxy.nato + std::time::Duration::from_nanos(u - 1);
+        match *self.ridimensionata.lock().unwrap() {
+            Some(r) => quando > r + std::time::Duration::from_secs(2) || quando < r,
+            None => true,
+        }
     }
 
     /// Lo schermo visibile. Indici dei tratti e colonna del cursore in caratteri della riga.

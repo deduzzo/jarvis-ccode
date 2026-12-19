@@ -94,10 +94,14 @@ fn progetti(parole: &[&str]) {
     if progetti.is_empty() {
         println!("nessun progetto trovato");
     }
+    // Nomi e descrizioni vengono da cartelle e file qualsiasi: niente caratteri di controllo
+    // al terminale di chi legge.
+    let pulito = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
     for p in progetti {
+        let (nome, descrizione) = (pulito(&p.nome), pulito(&p.descrizione));
         let aperto = p.sessione.map(|s| format!(" [aperto nella sessione {s}]")).unwrap_or_default();
-        let descr = if p.descrizione.is_empty() { String::new() } else { format!(" — {}", p.descrizione) };
-        println!("{}{descr}{aperto}", p.nome);
+        let descr = if descrizione.is_empty() { String::new() } else { format!(" — {descrizione}") };
+        println!("{nome}{descr}{aperto}");
     }
 }
 
@@ -116,7 +120,8 @@ fn apri_progetto(nome: &str, motivo: &str) {
         E::GiaAperta { id } => println!("«{nome}» è già aperto nella sessione {id} di Regia"),
         E::Chiesta { .. } => println!("chiesto all'utente se aprire «{nome}»: deciderà dalla finestra di Regia"),
         E::Rifiutata { motivo } => {
-            println!("non aperto: {motivo}");
+            // Può contenere un percorso: niente caratteri di controllo al terminale.
+            println!("non aperto: {}", motivo.chars().filter(|c| !c.is_control()).collect::<String>());
             std::process::exit(1);
         }
     }

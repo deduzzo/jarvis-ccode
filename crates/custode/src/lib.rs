@@ -61,10 +61,17 @@ pub fn radici_predefinite() -> Vec<PathBuf> {
 /// Ogni 60 secondi rilegge le cartelle dei progetti.
 fn indicizza(st: Arc<Condiviso>) {
     while !st.fine.load(Ordering::Acquire) {
-        let radici = st.radici.lock().unwrap().clone();
-        let mut nuovo = std::mem::take(&mut *st.indice.lock().unwrap());
-        nuovo.aggiorna(&radici);
-        *st.indice.lock().unwrap() = nuovo;
+        // Si aggiorna una copia: chi cerca intanto trova l'indice di prima, mai uno vuoto.
+        // Se le cartelle cambiano durante la lettura, si rilegge subito con quelle nuove.
+        loop {
+            let radici = st.radici.lock().unwrap().clone();
+            let mut nuovo = st.indice.lock().unwrap().clone();
+            nuovo.aggiorna(&radici);
+            *st.indice.lock().unwrap() = nuovo;
+            if *st.radici.lock().unwrap() == radici {
+                break;
+            }
+        }
         dormi(&st, std::time::Duration::from_secs(60));
     }
 }
@@ -131,7 +138,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         for s in sessioni.iter().filter(|s| !s.uscita()) {
             let albero = misure::albero(s.pid as i32);
-            if giro && s.proxy.toccato.swap(false, Ordering::AcqRel)
+            if giro && s.attiva_da_sola()
                 && let Some(c) = st.pila.lock().unwrap().attivita(s.id, ora)
             {
                 st.ordina(server::Ordine::Pila(s.id, c));
@@ -332,7 +339,12 @@ impl Custode {
             ordini: Mutex::new(tx),
             figli: Mutex::new(Default::default()),
             coordinatore: AtomicBool::new(true),
-            indice: Mutex::new(Default::default()),
+            indice: Mutex::new({
+                // Il primo indice si legge prima di aprire le porte: nessuna ricerca lo trova vuoto.
+                let mut i = progetti::Indice::default();
+                i.aggiorna(&cfg_radici);
+                i
+            }),
             aperture: Mutex::new(Default::default()),
             domande: Mutex::new(Default::default()),
             prossima_domanda: AtomicU64::new(0),

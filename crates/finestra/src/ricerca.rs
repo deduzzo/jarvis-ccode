@@ -143,3 +143,51 @@ mod tests {
         assert_eq!(destinazione(true), Destinazione::Ricerca);
     }
 }
+
+/// Le sessioni nella pila, viste dalla finestra: la più recente per prima.
+#[derive(Debug, Default)]
+pub struct PilaVista(Vec<u64>);
+
+impl PilaVista {
+    pub fn evento(&mut self, id: u64, in_pila: bool) {
+        self.0.retain(|x| *x != id);
+        if in_pila {
+            self.0.insert(0, id);
+        }
+    }
+    /// La sessione è uscita: non è più da nessuna parte.
+    pub fn uscita(&mut self, id: u64) {
+        self.0.retain(|x| *x != id);
+    }
+    /// Collegamento perso: il custode rimanda lo stato vero alla prossima iscrizione.
+    pub fn scollegato(&mut self) {
+        self.0.clear();
+    }
+    pub fn contiene(&self, id: u64) -> bool {
+        self.0.contains(&id)
+    }
+    pub fn quante(&self) -> usize {
+        self.0.len()
+    }
+}
+
+#[cfg(test)]
+mod test_pila {
+    use super::*;
+
+    #[test]
+    fn pila_della_finestra() {
+        let mut p = PilaVista::default();
+        p.evento(1, true);
+        p.evento(2, true);
+        p.evento(1, true);
+        assert_eq!(p.quante(), 2);
+        p.evento(2, false);
+        assert!(!p.contiene(2) && p.contiene(1));
+        p.uscita(1);
+        assert_eq!(p.quante(), 0);
+        p.evento(3, true);
+        p.scollegato();
+        assert_eq!(p.quante(), 0);
+    }
+}

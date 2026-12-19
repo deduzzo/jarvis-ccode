@@ -20,7 +20,7 @@ pub struct Progetto {
     modificato: Option<SystemTime>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Indice {
     progetti: Vec<Progetto>,
 }
