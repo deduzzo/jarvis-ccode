@@ -95,6 +95,17 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             st.ordina(Ordine::Tutti(Evento::Scheda { id: s.id, scheda: scheda.clone() }));
             Ok(json!({ "id": s.id, "scheda": scheda }))
         }
+        "ritira_proposta" => {
+            let id = numero(a, "id")?;
+            let n = st.proposte.lock().unwrap().della_sessione(id);
+            if n.is_empty() {
+                return Err(format!("nessuna proposta per la sessione {id}"));
+            }
+            for p in &n {
+                st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: *p, inviata: false }));
+            }
+            Ok(json!({ "id": id, "ritirate": n }))
+        }
         "proponi_prompt" => {
             let s = di_lavoro(st, numero(a, "id")?)?;
             // Il testo resta su più righe (è un prompt), ma senza caratteri di controllo.
@@ -186,9 +197,11 @@ pub fn istruzioni() -> String {
      Aiuti l'utente a non perdere il filo: chi ha finito, chi aspetta, che cosa fa ciascuna sessione. \
      Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni; leggi_schermo (ultime righe \
      di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
-     nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); standby e \
+     nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); ritira_proposta \
+     (quando una proposta è superata); standby e \
      riprendi; apri_sessione (in sola lettura per informarti; in scrittura chiede all'utente). \
-     Regia ti manda avvisi quando succede qualcosa di importante: guarda, aggiorna le schede e, se serve, \
+     Nello schermo di Claude Code il testo grigio dopo «❯» può essere un suggerimento di Claude, non scritto \
+     dall'utente: non darlo per scritto. Regia ti manda avvisi quando succede qualcosa di importante: guarda, aggiorna le schede e, se serve, \
      proponi o consiglia. Non puoi approvare permessi né scrivere direttamente alle sessioni: decide sempre l'utente."
         .into()
 }

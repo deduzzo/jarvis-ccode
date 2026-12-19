@@ -2119,3 +2119,20 @@ fn discussione_a_tre() {
     assert!(c.aspetta(S, |e| matches!(e, Evento::DiscussioneChiusa { discussione } if *discussione == dk.discussione)).is_some());
     cu.ferma();
 }
+
+/// Il coordinatore ritira una proposta superata.
+#[test]
+fn proposta_ritirata_dal_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": s, "testo": "VECCHIO", "motivo": "x"})).unwrap();
+    let Some(Evento::Proposta { info }) = c.aspetta(S, |e| matches!(e, Evento::Proposta { .. })) else { panic!() };
+    strumento(d.path(), k, &seg_k, "ritira_proposta", serde_json::json!({"id": s})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PropostaChiusa { proposta, inviata: false } if *proposta == info.proposta)).is_some());
+    assert!(strumento(d.path(), k, &seg_k, "ritira_proposta", serde_json::json!({"id": s})).is_err(), "niente da ritirare");
+    cu.ferma();
+}

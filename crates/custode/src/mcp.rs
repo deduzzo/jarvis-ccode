@@ -68,6 +68,7 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
         json!({ "name": "leggi_schermo", "description": "Le ultime righe del terminale di una sessione.", "inputSchema": schema(json!({ "id": id, "righe": { "type": "integer", "description": "Quante righe (al più 200, predefinito 60)" } }), &["id"]) }),
         json!({ "name": "aggiorna_scheda", "description": "Aggiorna compito, attività, consiglio e tag di una sessione: il consiglio compare nella sua tessera, i tag filtrano il mosaico. Solo i campi dati cambiano.", "inputSchema": schema(json!({ "id": id, "compito": { "type": "string" }, "attivita": { "type": "string" }, "consiglio": { "type": "string" }, "tag": { "type": "array", "items": { "type": "string" }, "maxItems": 8 } }), &["id"]) }),
         json!({ "name": "proponi_prompt", "description": "Propone un prompt per una sessione: compare nella tessera e parte solo se l'utente preme «Invia». Una proposta nuova sostituisce la precedente della stessa sessione.", "inputSchema": schema(json!({ "id": id, "testo": { "type": "string" }, "motivo": { "type": "string", "description": "Perché, in una riga" } }), &["id", "testo", "motivo"]) }),
+        json!({ "name": "ritira_proposta", "description": "Ritira il prompt proposto a una sessione, quando non serve più.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "standby", "description": "Mette in standby una sessione ferma su un prompt e senza richieste, per liberare memoria.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "riprendi", "description": "Riprende una sessione in standby.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "apri_sessione", "description": "Apre una sessione su un progetto della cartella dei progetti. In sola lettura (predefinito) apre subito, per informarsi; in scrittura chiede all'utente.", "inputSchema": schema(json!({ "progetto": { "type": "string" }, "sola_lettura": { "type": "boolean" }, "motivo": { "type": "string" } }), &["progetto"]) }),
@@ -279,7 +280,7 @@ mod tests {
         let v = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
         let Azione::Rispondi(r) = azione_come(&v, Ruolo::Coordinatore) else { panic!() };
         let nomi: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "standby", "riprendi", "apri_sessione"] {
+        for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "ritira_proposta", "standby", "riprendi", "apri_sessione"] {
             assert!(nomi.contains(&n), "{n} in {nomi:?}");
         }
         assert!(!nomi.contains(&"mostra_mockup"));
