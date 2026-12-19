@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.3.2] - 2026-12-19 22:09
+
 ### Novità
 
 - La versione è sempre visibile nella barra in alto e nel titolo della finestra: un clic apre queste novità, che si trovano anche nel menu Aiuto → Novità.
