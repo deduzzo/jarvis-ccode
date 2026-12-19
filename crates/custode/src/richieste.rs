@@ -139,17 +139,33 @@ fn visibile(c: char) -> Option<char> {
     }
 }
 
-/// Strumenti il cui effetto sta tutto nel campo mostrato (gli altri campi non cambiano che cosa
-/// fanno): per questi, e solo se il campo non è stato accorciato né alterato, si può consentire.
-const CAMPO_UNICO: [(&str, &str); 7] = [
-    ("Bash", "command"),
-    ("WebFetch", "url"),
-    ("Read", "file_path"),
-    ("Glob", "pattern"),
-    ("Grep", "pattern"),
-    ("NotebookRead", "notebook_path"),
-    ("LS", "path"),
+/// Strumenti il cui effetto sta tutto nel campo mostrato, con i soli altri campi che non cambiano
+/// che cosa fanno. Solo per questi, con nessun altro campo nell'input e il campo mostrato intero,
+/// si può consentire da Regia.
+const CAMPO_UNICO: [(&str, &str, &[&str]); 4] = [
+    ("Bash", "command", &["description", "timeout", "run_in_background"]),
+    ("WebFetch", "url", &["prompt"]),
+    ("Read", "file_path", &["offset", "limit"]),
+    ("NotebookRead", "notebook_path", &[]),
 ];
+
+/// Il dettaglio di un permesso come si mostra: a capo e tabulazioni visibili, il resto ripulito.
+fn mostrato(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\n' => Some('⏎'),
+            '\t' => Some('⇥'),
+            c => visibile(c),
+        })
+        .take(TESTO_MAX)
+        .collect()
+}
+
+/// Il testo si vede com'è? Solo caratteri di un elenco ammesso: ASCII stampabile, lettere e cifre
+/// (anche accentate), a capo e tabulazioni (mostrati con un segno).
+fn fedele(s: &str) -> bool {
+    s.chars().all(|c| matches!(c, ' '..='~' | '\n' | '\t') || c.is_alphanumeric())
+}
 
 /// Dall'evento di un hook al tipo di richiesta; `None` se non è un permesso né una domanda.
 pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
@@ -163,12 +179,16 @@ pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
                 .iter()
                 .find_map(|k| input[*k].as_str().map(str::to_string))
                 .unwrap_or_else(|| input.to_string());
-            let mostrato = pulito(&dettaglio);
-            // Completo se è il campo che conta per lo strumento e si vede uguale, intero.
-            let completo = CAMPO_UNICO.iter().any(|(s, k)| *s == strumento && input[*k].as_str() == Some(dettaglio.as_str()))
-                && dettaglio.chars().all(|c| visibile(c) == Some(c) || c == '\n' || c == '\t')
+            // Completo se è il campo che conta per lo strumento, gli altri campi sono innocui, e si
+            // vede uguale e intero.
+            let solo_innocui = |k: &str, innocui: &[&str]| {
+                input.as_object().is_some_and(|o| o.keys().all(|x| x == k || innocui.contains(&x.as_str())))
+            };
+            let completo = CAMPO_UNICO.iter().any(|(s, k, innocui)| {
+                *s == strumento && input[*k].as_str() == Some(dettaglio.as_str()) && solo_innocui(k, innocui)
+            }) && fedele(&dettaglio)
                 && dettaglio.chars().count() <= TESTO_MAX;
-            Some(TipoRichiesta::Permesso { strumento: pulito(strumento), dettaglio: mostrato, completo })
+            Some(TipoRichiesta::Permesso { strumento: pulito(strumento), dettaglio: mostrato(&dettaglio), completo })
         }
         ("PreToolUse", "AskUserQuestion") => {
             let domande = input["questions"]
@@ -272,7 +292,10 @@ mod tests {
         let lungo = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": format!("ls {}; rm -rf ~", "x ".repeat(200))}}));
         let bidi = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls \u{202E}fr- mr"}}));
         let mcp = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "mcp__x__y", "tool_input": {"path": "/a", "azione": "cancella"}}));
-        for tipo in [lungo, bidi, mcp] {
+        let altro_campo = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls", "dangerouslyDisableSandbox": true}}));
+        let grep = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/"}}));
+        let separatore = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls\u{2028}rm -rf ~"}}));
+        for tipo in [lungo, bidi, mcp, altro_campo, grep, separatore] {
             assert!(matches!(tipo, TipoRichiesta::Permesso { completo: false, .. }), "{tipo:?}");
             let n = r.apri(1, tipo, t).unwrap();
             assert!(r.rispondi(n, Esito::Consenti, t).is_err());
@@ -289,8 +312,8 @@ mod tests {
 
     #[test]
     fn dagli_eventi_degli_hook() {
-        let p = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "touch\tx"}}));
-        assert_eq!(p, Some(TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch x".into(), completo: true }));
+        let p = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "touch\tx\nls", "description": "d"}}));
+        assert_eq!(p, Some(TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch⇥x⏎ls".into(), completo: true }));
         let f = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Write", "tool_input": {"file_path": "/a/b.rs", "content": "..."}}));
         // Del Write non si vede il contenuto: da Regia si può solo negare.
         assert_eq!(f, Some(TipoRichiesta::Permesso { strumento: "Write".into(), dettaglio: "/a/b.rs".into(), completo: false }));
