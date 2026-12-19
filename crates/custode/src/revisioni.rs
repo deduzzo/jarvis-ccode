@@ -160,7 +160,7 @@ pub fn comando(r: Revisore, programma: &Path, cartella: &Path, testo: &str, rapp
             ],
             true,
         ),
-        // Lo script di glm-review rivede solo un diff; JCCode ne usa il lancio isolato in sola
+        // Lo script di glm-review rivede solo un diff; Jarvis CCode ne usa il lancio isolato in sola
         // lettura (`run_reviewer`) con la propria richiesta, che copre anche tutto il progetto.
         Revisore::Glm => (
             PathBuf::from("/bin/bash"),
@@ -289,7 +289,7 @@ pub fn riassunto_strumenti(conversazione: Option<&Path>, rtk: bool, skill: &[(St
     ultime.reverse();
     let mut conti: Vec<(String, usize)> = conti.into_iter().collect();
     conti.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let mut t = String::from("## Riassunto preparato da JCCode\n");
+    let mut t = String::from("## Riassunto preparato da Jarvis CCode\n");
     t.push_str(&format!("rtk installato: {}\n", if rtk { "sì" } else { "no" }));
     t.push_str(&format!("Comandi Bash: {bash}, di cui con rtk: {con_rtk}\n"));
     t.push_str(&format!(

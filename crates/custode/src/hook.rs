@@ -3,8 +3,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Eventi che JCCode ascolta. Gli hook osservano; solo `regia attendi` (permessi e domande) può
-/// stampare una decisione, e soltanto quella data dall'utente in JCCode.
+/// Eventi che Jarvis CCode ascolta. Gli hook osservano; solo `regia attendi` (permessi e domande) può
+/// stampare una decisione, e soltanto quella data dall'utente in Jarvis CCode.
 pub const EVENTI: [&str; 11] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -40,7 +40,7 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str]) ->
     let mut hooks = serde_json::Map::new();
     for ev in EVENTI {
         let mut voci = vec![serde_json::json!({ "hooks": [{ "type": "command", "command": comando, "timeout": 5 }] })];
-        // Permessi e domande aspettano anche la risposta da JCCode (al più 60 s, poi decide il terminale).
+        // Permessi e domande aspettano anche la risposta da Jarvis CCode (al più 60 s, poi decide il terminale).
         let aspetta = serde_json::json!({ "type": "command", "command": attendi, "timeout": ATTESA_HOOK_S });
         match ev {
             "PermissionRequest" => voci.push(serde_json::json!({ "hooks": [aspetta] })),

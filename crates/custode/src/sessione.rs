@@ -167,7 +167,7 @@ pub struct Sessione {
     pub ferme: Mutex<std::collections::HashSet<usize>>,
     /// Una persona ha scritto dall'ultimo prompt inviato: forse c'è una bozza nella riga.
     pub bozza: AtomicBool,
-    /// Durante una consegna di JCCode i tasti delle persone si tengono qui e si scrivono dopo:
+    /// Durante una consegna di Jarvis CCode i tasti delle persone si tengono qui e si scrivono dopo:
     /// così la cancellazione di una consegna fallita non tocca il loro testo.
     trattenuti: Mutex<Option<Vec<Trattenuto>>>,
     /// Terminale libero (vedi `Libero`).
@@ -189,7 +189,7 @@ pub struct Avvio<'a> {
     pub comando: &'a Comando,
     /// Righe aggiunte al prompt di sistema di Claude.
     pub istruzioni: &'a str,
-    /// Configurazione MCP (JSON) con il server di JCCode; vuota: nessuno.
+    /// Configurazione MCP (JSON) con il server di Jarvis CCode; vuota: nessuno.
     pub mcp: &'a str,
     /// Il comando `regia` (per gli argomenti di Codex).
     pub regia: &'a Path,
@@ -198,7 +198,7 @@ pub struct Avvio<'a> {
     pub ruolo: Ruolo,
 }
 
-/// Che cosa fa la sessione in JCCode.
+/// Che cosa fa la sessione in Jarvis CCode.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ruolo {
     Normale,
@@ -207,7 +207,7 @@ pub enum Ruolo {
     Coordinatore(protocollo::ModoCoordinatore),
 }
 
-/// Argomenti di `codex` per il coordinatore: server MCP di JCCode, notifiche di fine turno e
+/// Argomenti di `codex` per il coordinatore: server MCP di Jarvis CCode, notifiche di fine turno e
 /// istruzioni. I valori sono stringhe TOML (JSON è TOML valido per stringhe e array di stringhe).
 pub fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
@@ -260,7 +260,7 @@ impl Sessione {
             ("COLORTERM".to_string(), "truecolor".to_string()),
         ]);
         if let Some(l) = &a.libero {
-            // Niente segreto né socket: è la shell dell'utente, non una sessione di JCCode.
+            // Niente segreto né socket: è la shell dell'utente, non una sessione di Jarvis CCode.
             if let Some(z) = l.zdotdir {
                 env.insert("ZDOTDIR".into(), z.display().to_string());
                 env.insert("REGIA_COMANDO".into(), l.comando.to_string());
@@ -403,7 +403,7 @@ impl Sessione {
         }
     }
 
-    /// Consegna di JCCode (testo, pausa, ricontrollo, Invio): intanto i tasti delle persone
+    /// Consegna di Jarvis CCode (testo, pausa, ricontrollo, Invio): intanto i tasti delle persone
     /// aspettano, poi si scrivono nell'ordine in cui sono arrivati.
     pub fn consegna(&self, testo: &str, ricontrolla: impl Fn() -> bool, pausa: std::time::Duration) -> bool {
         {

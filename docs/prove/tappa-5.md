@@ -147,3 +147,8 @@ prova con il custode reale, coordinatore simulato via `segnali.sock`.
   sostituisce e riapre in meno di un secondo. La prova ha trovato un difetto della 0.2.0: lo script
   veniva scritto in una cartella di cache nuova e inesistente («script: No such file or
   directory»); ora sta accanto all'app preparata (test `lo_script_va_accanto_all_app_preparata`).
+- Nome definitivo: **Jarvis CCode** nell'app (`Jarvis CCode.app`, identificativo
+  `it.deduzzo.jarvis-ccode`); **jarvis-ccode** per repository (`deduzzo/jarvis-ccode`), release
+  (`jarvis-ccode-X.zip`) e cartelle di dati, diari e cache. Al primo avvio si spostano le cartelle
+  col nome di prima (JCCode o Regia). Il percorso dell'app ha uno spazio: hook tra apici, MCP con
+  comando e argomenti separati, Codex con stringhe TOML.

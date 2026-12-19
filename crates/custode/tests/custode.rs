@@ -232,7 +232,7 @@ fn impostazioni_per_sessione() {
 #[test]
 fn socket_privato_e_istanza_unica() {
     let d = tempfile::tempdir().unwrap();
-    let dati = d.path().join("JCCode");
+    let dati = d.path().join("Jarvis CCode");
     let cu = avvia(&dati, "cat");
     let modo = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(modo(&dati), 0o700);
@@ -558,7 +558,7 @@ fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
     std::thread::sleep(Duration::from_millis(200));
     segnale(serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "ls"}}));
     segnale(serde_json::json!({"hook_event_name": "Stop"}));
-    assert!(c.aspetta(S, |e| testo(e).contains("JCCode: risultano ancora attivi")).is_some());
+    assert!(c.aspetta(S, |e| testo(e).contains("Jarvis CCode: risultano ancora attivi")).is_some());
     let pid: i32 = std::fs::read_to_string(d.path().join("orfano.pid")).unwrap().trim().parse().unwrap();
     // SAFETY: il processo avviato da questo test.
     unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -611,19 +611,19 @@ fn coordinatore_chiede_e_verifica() {
     // resta ferma.
     let mut c2 = Cliente::nuovo(d.path());
     c2.manda(&Richiesta::Ferma { id, ferma: true });
-    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("JCCode: risultano")).is_none());
+    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("Jarvis CCode: risultano")).is_none());
     c.manda(&Richiesta::Ferma { id, ferma: false });
-    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("JCCode: risultano")).is_none());
+    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("Jarvis CCode: risultano")).is_none());
     // Il secondo se ne va, ma ha lasciato una bozza: si aspetta il prossimo prompt.
     tasti(&mut c2, id, "bozza");
     std::thread::sleep(Duration::from_millis(200));
     drop(c2);
-    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("JCCode: risultano")).is_none());
+    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("Jarvis CCode: risultano")).is_none());
     for ev in ["UserPromptSubmit", "Stop"] {
         h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
         assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     }
-    assert!(c.aspetta(S, |e| testo(e).contains("JCCode: risultano ancora attivi")).is_some());
+    assert!(c.aspetta(S, |e| testo(e).contains("Jarvis CCode: risultano ancora attivi")).is_some());
     assert!(c.aspetta(S, |e| matches!(e, Evento::Appesi { id: x, processi: 1, chiesto: true, .. } if *x == id)).is_some());
     let pid: i32 = std::fs::read_to_string(d.path().join("orfano.pid")).unwrap().trim().parse().unwrap();
     // SAFETY: il processo avviato da questo test.
@@ -965,7 +965,7 @@ fn indice_pronto_all_avvio() {
     cu.ferma();
 }
 
-/// Il ridimensionamento chiesto da JCCode fa ridisegnare il programma: non è attività dell'utente
+/// Il ridimensionamento chiesto da Jarvis CCode fa ridisegnare il programma: non è attività dell'utente
 /// né della sessione, e non la toglie dalla pila.
 #[test]
 fn ridimensionare_non_toglie_dalla_pila() {
@@ -1654,7 +1654,7 @@ fn regia_mcp_annullato() {
     cu.ferma();
 }
 
-/// JCCode non raggiungibile: la chiamata risponde con un errore, non resta appesa.
+/// Jarvis CCode non raggiungibile: la chiamata risponde con un errore, non resta appesa.
 #[test]
 fn regia_mcp_senza_custode_risponde() {
     use std::io::{BufRead, Write};
@@ -2087,11 +2087,11 @@ fn avviso_arriva_al_coordinatore() {
     h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "rifai il menu"}) });
     h.manda(&Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "Stop"}) });
     std::thread::sleep(Duration::from_millis(1200));
-    assert!(!schermo_ora(&mut c, k).contains("[JCCode]"), "occupato: niente avviso");
+    assert!(!schermo_ora(&mut c, k).contains("[Jarvis CCode]"), "occupato: niente avviso");
     // Libero: arriva, in una riga, con il compito.
     h.manda(&Richiesta::Segnale { id: k, segreto: seg_k, evento: serde_json::json!({"hook_event_name": "Stop"}) });
     // Lo schermo va a capo a 80 colonne: si confronta il testo di seguito.
-    let t: String = aspetta_testo(&mut c, k, "[JCCode]").lines().map(str::trim_end).collect();
+    let t: String = aspetta_testo(&mut c, k, "[Jarvis CCode]").lines().map(str::trim_end).collect();
     // L'a capo può cadere su uno spazio: si confronta senza spazi.
     let senza: String = t.split_whitespace().collect();
     assert!(senza.contains("hafinitoilturno") && senza.contains("rifaiilmenu"), "{t}");
@@ -2118,7 +2118,7 @@ fn voce_all_avvio_del_coordinatore() {
 /// Il numero della domanda scritta nel terminale di `id`.
 fn domanda_arrivata(c: &mut Cliente, id: u64) -> u64 {
     let t: String = aspetta_testo(c, id, "rispondi_a_sessione").lines().map(str::trim_end).collect();
-    let i = t.find("[JCCode] Domanda ").expect("domanda") + "[JCCode] Domanda ".len();
+    let i = t.find("[Jarvis CCode] Domanda ").expect("domanda") + "[Jarvis CCode] Domanda ".len();
     t[i..].split_whitespace().next().unwrap().parse().unwrap()
 }
 
@@ -2155,7 +2155,7 @@ fn discussione_a_tre() {
     let e = strumento(d.path(), b, &sb, "chiedi_a_sessione", serde_json::json!({"sessione": a, "domanda": "e tu?"}));
     assert!(e.unwrap_err().contains("giri"));
     std::thread::sleep(Duration::from_millis(600));
-    assert!(!schermo_ora(&mut c, b).contains("[JCCode] Domanda"), "senza conferma non parte");
+    assert!(!schermo_ora(&mut c, b).contains("[Jarvis CCode] Domanda"), "senza conferma non parte");
     // La porta dei segnali non conferma.
     let mut h = segnali(d.path());
     h.manda(&Richiesta::ConfermaDiscussione { discussione: db.discussione, si: true });
@@ -2310,7 +2310,7 @@ fn pulizia_docker_ricontrolla_e_rimuove() {
     let Some(Evento::ResiduiDocker { voci, cache, errore }) = c.aspetta(S, |e| matches!(e, Evento::ResiduiDocker { .. })) else { panic!() };
     assert_eq!(errore, None);
     assert!(cache.unwrap().starts_with("2GB"));
-    // La sessione 1 è aperta e «mio» non è di JCCode: restano fuori.
+    // La sessione 1 è aperta e «mio» non è di Jarvis CCode: restano fuori.
     // «b9» ha un'etichetta con uno spazio: non è esattamente regia-9.
     assert_eq!(voci.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a9", "n9", "regia-9_dati", "sha256:i9"]);
     assert!(voci.iter().all(|r| r.sessione == 9));
@@ -2439,7 +2439,7 @@ fn dettatura_senza_sox_spiega() {
     let seg_s = segreto_di(&mut c, s);
     ferma_su_prompt(d.path(), &mut c, s, &seg_s);
     c.manda(&Richiesta::Dettatura { id: s });
-    // Senza Homebrew: JCCode spiega, e non può installarlo da sé.
+    // Senza Homebrew: Jarvis CCode spiega, e non può installarlo da sé.
     assert!(c.aspetta(S, |e| matches!(e, Evento::MancaSox { brew: false })).is_some());
     std::thread::sleep(Duration::from_millis(600));
     assert!(!schermo_ora(&mut c, s).contains("/voice"));

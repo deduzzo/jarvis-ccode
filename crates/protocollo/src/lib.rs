@@ -21,7 +21,7 @@ pub enum Richiesta {
     Apri { cartella: PathBuf },
     /// Avvia, cambia o spegne il coordinatore (dalla finestra).
     ScegliCoordinatore { modo: ModoCoordinatore, voce: bool },
-    /// Uno strumento MCP di JCCode, dalla porta dei segnali con il segreto di chi lo chiama.
+    /// Uno strumento MCP di Jarvis CCode, dalla porta dei segnali con il segreto di chi lo chiama.
     Strumento { id: u64, segreto: String, nome: String, argomenti: serde_json::Value },
     /// L'utente invia o scarta un prompt proposto dal coordinatore.
     InviaProposta { proposta: u64 },
@@ -138,7 +138,7 @@ pub struct DomandaClaude {
 pub enum TipoRichiesta {
     /// Permesso per uno strumento; `dettaglio` è il comando o il file, già ripulito. `completo`
     /// se il dettaglio mostra tutto ciò che lo strumento farà: solo allora si può consentire da
-    /// JCCode, altrimenti si può solo negare (e consentire dal terminale, che mostra tutto).
+    /// Jarvis CCode, altrimenti si può solo negare (e consentire dal terminale, che mostra tutto).
     Permesso { strumento: String, dettaglio: String, completo: bool },
     Domanda { domande: Vec<DomandaClaude> },
 }
@@ -428,7 +428,7 @@ pub enum Evento {
     DockerRimossi { esiti: Vec<(Residuo, Option<String>)> },
     /// Una revisione chiesta dal coordinatore, nuova o cambiata di stato.
     Revisione { info: InfoRevisione },
-    /// La dettatura serve SoX, che manca; `brew`: JCCode può installarlo.
+    /// La dettatura serve SoX, che manca; `brew`: Jarvis CCode può installarlo.
     MancaSox { brew: bool },
     /// Fine dell'installazione di SoX: `None` riuscita, altrimenti il motivo.
     SoxInstallato { esito: Option<String> },
@@ -485,7 +485,7 @@ pub enum Evento {
     RichiestaChiusa { richiesta: u64 },
     /// A chi ha mandato `Attendi`: la risposta dell'utente, o nessuna.
     Decisione { esito: Option<Esito> },
-    /// Memoria del Mac e delle sessioni. `fuori`: sessioni `claude` aperte fuori da JCCode (pid,
+    /// Memoria del Mac e delle sessioni. `fuori`: sessioni `claude` aperte fuori da Jarvis CCode (pid,
     /// MB); `liberati_mb`: memoria liberata dalle sessioni in standby.
     Risorse { memoria_gb: u32, libera_pct: u8, sessioni_mb: u32, mcp_mb: u32, fuori: Vec<(u32, u32)>, liberati_mb: u32 },
     /// La sessione è stata chiusa per liberare memoria; si riprende con lo stesso id.

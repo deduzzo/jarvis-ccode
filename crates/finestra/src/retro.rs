@@ -83,7 +83,7 @@ fn crt(nome: &'static str, testo: u32, fondo: u32, v: [f32; 14], raster: u8) -> 
     }
 }
 
-/// Tre profili di JCCode sui colori del tema, poi i 14 di cool-retro-term con i loro valori.
+/// Tre profili di Jarvis CCode sui colori del tema, poi i 14 di cool-retro-term con i loro valori.
 pub fn profili() -> Vec<Profilo> {
     let tema = |nome, v, raster| Profilo { colori: None, ..crt(nome, 0, 0, v, raster) };
     vec![
@@ -539,7 +539,7 @@ mod tests {
         let p = profili();
         assert_eq!(p.len(), 17);
         assert_eq!(p.iter().take(3).map(|p| p.nome).collect::<Vec<_>>(), ["Leggero", "Monitor", "Vecchio terminale"]);
-        assert!(p.iter().take(3).all(|p| p.colori.is_none()), "i profili di JCCode seguono il tema");
+        assert!(p.iter().take(3).all(|p| p.colori.is_none()), "i profili di Jarvis CCode seguono il tema");
         assert!(p.iter().skip(3).all(|p| p.colori.is_some()));
         let mut nomi: Vec<_> = p.iter().map(|p| p.nome).collect();
         nomi.sort();

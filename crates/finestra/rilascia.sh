@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Pubblica una versione di JCCode su GitHub: rilascia.sh 0.2.0 "cosa cambia"
+# Pubblica una versione di Jarvis CCode su GitHub: rilascia.sh 0.2.0 "cosa cambia"
 # Aggiorna la versione, prova tutto, impacchetta, fa commit e tag, e crea la release con
-# JCCode-X.zip e JCCode-X.zip.sha256 (i file che l'aggiornamento automatico cerca).
+# jarvis-ccode-X.zip e jarvis-ccode-X.zip.sha256 (i file che l'aggiornamento automatico cerca).
 set -e
 cd "$(dirname "$0")/../.."
-V="$1"; NOTE="${2:-JCCode $1}"
+V="$1"; NOTE="${2:-Jarvis CCode $1}"
 [[ "$V" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || { echo "uso: rilascia.sh X.Y.Z [note]"; exit 2; }
 [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] || { echo "solo da main"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "ci sono modifiche non committate"; exit 1; }
@@ -16,18 +16,18 @@ sed -i '' "s/^version = \".*\"/version = \"$V\"/" Cargo.toml
 cargo test --workspace >/dev/null
 ./crates/finestra/impacchetta.sh >/dev/null
 mkdir -p target/rilasci
-Z="target/rilasci/JCCode-$V.zip"
+Z="target/rilasci/jarvis-ccode-$V.zip"
 rm -f "$Z"
-ditto -c -k --keepParent target/JCCode.app "$Z"
-( cd target/rilasci && shasum -a 256 "JCCode-$V.zip" > "JCCode-$V.zip.sha256" )
+ditto -c -k --keepParent "target/Jarvis CCode.app" "$Z"
+( cd target/rilasci && shasum -a 256 "jarvis-ccode-$V.zip" > "jarvis-ccode-$V.zip.sha256" )
 git add Cargo.toml Cargo.lock
 git commit -q -m "rilascio $V"
 trap - ERR
-git tag -a "v$V" -m "JCCode $V"
+git tag -a "v$V" -m "Jarvis CCode $V"
 git push -q origin main "v$V"
-gh release create "v$V" "$Z" "$Z.sha256" --title "JCCode $V" --notes "$NOTE" || {
+gh release create "v$V" "$Z" "$Z.sha256" --title "Jarvis CCode $V" --notes "$NOTE" || {
   echo "tag v$V pubblicato ma release non creata; per finire:"
-  echo "  gh release create v$V $Z $Z.sha256 --title 'JCCode $V' --notes '...'"
+  echo "  gh release create v$V $Z $Z.sha256 --title 'Jarvis CCode $V' --notes '...'"
   exit 1
 }
 echo "pubblicata v$V"

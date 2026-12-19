@@ -34,7 +34,7 @@ pub(crate) enum Sopra {
     Immagine { percorso: PathBuf, nome: String },
     /// Il terminale libero (`Finestra::libero`).
     Libero,
-    /// La guida di JCCode (`docs/guida.md`, dentro l'app).
+    /// La guida di Jarvis CCode (`docs/guida.md`, dentro l'app).
     Guida,
 }
 
@@ -245,7 +245,7 @@ impl Finestra {
                     let esce = self.uscendo;
                     piede = piede
                         .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(if esce {
-                            "Modifiche non salvate: salvarle prima di uscire da JCCode?"
+                            "Modifiche non salvate: salvarle prima di uscire da Jarvis CCode?"
                         } else {
                             "Modifiche non salvate."
                         }))
@@ -302,7 +302,7 @@ impl Finestra {
                 div().flex_1().min_h_0().flex().justify_center().items_center().child(img(percorso.clone()).max_w_full().max_h_full()).into_any_element(),
             ),
             Sopra::Guida => (
-                "Guida di JCCode".into(),
+                "Guida di Jarvis CCode".into(),
                 "Esc o ✕ chiude".into(),
                 div()
                     .flex_1()

@@ -1,6 +1,6 @@
 //! regia-custode [--dati CARTELLA] [--comando-prova COMANDO]
 //!
-//! Tiene vive le sessioni di JCCode. Senza `--comando-prova` le sessioni sono `claude`.
+//! Tiene vive le sessioni di Jarvis CCode. Senza `--comando-prova` le sessioni sono `claude`.
 
 use custode::{Comando, Config, Custode, dati_predefiniti};
 use std::path::PathBuf;

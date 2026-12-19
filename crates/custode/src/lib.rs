@@ -1,4 +1,4 @@
-//! Il custode di JCCode: possiede le sessioni e i loro terminali, riceve gli hook,
+//! Il custode di Jarvis CCode: possiede le sessioni e i loro terminali, riceve gli hook,
 //! parla con finestre e comandi su un socket locale privato.
 
 pub mod hook;
@@ -58,7 +58,7 @@ pub struct Config {
     pub docker: Option<PathBuf>,
     /// Il comando `rec` di SoX, se c'è: senza, la dettatura di Claude Code non funziona.
     pub rec: Option<PathBuf>,
-    /// Homebrew, se c'è: con lui JCCode può installare SoX quando manca.
+    /// Homebrew, se c'è: con lui Jarvis CCode può installare SoX quando manca.
     pub brew: Option<PathBuf>,
     /// La dettatura ha bisogno di SoX? Su macOS no: Claude Code registra con un modulo nativo
     /// (SoX e arecord sono il ripiego su Linux).
@@ -343,7 +343,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
 
 const RISORSE_OGNI: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Memoria del Mac, delle sessioni e dei loro server MCP, sessioni fuori da JCCode.
+/// Memoria del Mac, delle sessioni e dei loro server MCP, sessioni fuori da Jarvis CCode.
 fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni_byte: u64) -> risorse::Risorse {
     let processi = risorse::processi();
     let mb = |pids: &[i32]| (misure::campione(pids).1 >> 20) as u32;
@@ -438,10 +438,10 @@ pub(crate) fn conversazione_salvata(radice: &std::path::Path, uuid: &str) -> boo
         .unwrap_or(false)
 }
 
-/// `~/Library/Application Support/JCCode`.
+/// `~/Library/Application Support/jarvis-ccode`.
 pub fn dati_predefiniti() -> PathBuf {
     let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Application Support/JCCode")
+    casa.join("Library/Application Support/jarvis-ccode")
 }
 
 pub struct Custode {
@@ -470,7 +470,7 @@ impl Custode {
         std::fs::create_dir_all(&cfg.dati)?;
         // Assoluta: le sessioni partono in altre cartelle e gli hook devono ritrovarla.
         cfg.dati = std::fs::canonicalize(&cfg.dati)?;
-        // Solo la cartella dei dati di JCCode, che JCCode crea e possiede.
+        // Solo la cartella dei dati di Jarvis CCode, che Jarvis CCode crea e possiede.
         std::fs::set_permissions(&cfg.dati, std::fs::Permissions::from_mode(0o700))?;
         let lock = File::create(cfg.dati.join("custode.lock"))?;
         // Un custode appena fermato può tenerlo ancora per un attimo: si riprova per un secondo.

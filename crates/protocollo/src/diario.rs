@@ -1,5 +1,5 @@
-//! Diario di JCCode: righe con ora e filo in `~/Library/Logs/JCCode/<nome>.log`, per capire che
-//! cosa è successo quando qualcosa va storto. Il dettaglio («debug») è acceso finché JCCode è in
+//! Diario di Jarvis CCode: righe con ora e filo in `~/Library/Logs/jarvis-ccode/<nome>.log`, per capire che
+//! cosa è successo quando qualcosa va storto. Il dettaglio («debug») è acceso finché Jarvis CCode è in
 //! prova; `REGIA_DEBUG=0` lo spegne. Nel diario non vanno mai tasti, testo delle sessioni o
 //! segreti: solo che cosa è successo, a quale sessione, quanto.
 
@@ -22,13 +22,13 @@ struct Diario {
     scritti: u64,
 }
 
-/// La cartella dei diari: `REGIA_DIARI`, altrimenti `~/Library/Logs/JCCode`.
+/// La cartella dei diari: `REGIA_DIARI`, altrimenti `~/Library/Logs/jarvis-ccode`.
 pub fn cartella() -> PathBuf {
     if let Some(d) = std::env::var_os("REGIA_DIARI") {
         return PathBuf::from(d);
     }
     let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Logs/JCCode")
+    casa.join("Library/Logs/jarvis-ccode")
 }
 
 /// Apre il diario `nome` (finestra, custode, regia). Senza cartella scrivibile il diario tace.

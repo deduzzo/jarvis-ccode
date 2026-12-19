@@ -46,7 +46,7 @@ impl Avvisi {
             return None;
         }
         self.ultimo = Some(ora);
-        let mut m = format!("[JCCode] Novità dalle sessioni: {}.", self.coda.join("; "));
+        let mut m = format!("[Jarvis CCode] Novità dalle sessioni: {}.", self.coda.join("; "));
         if self.persi > 0 {
             m.push_str(&format!(" (e altri {} fatti più vecchi)", self.persi));
         }
@@ -78,7 +78,7 @@ mod tests {
         a.aggiungi("s2 «web»: aspetta te (permesso Bash)".into());
         a.aggiungi("s2 «web»: aspetta te (permesso Bash)".into());
         let m = a.pronto(t0, true, INTERVALLO).expect("il primo parte subito");
-        assert!(m.starts_with("[JCCode]") && m.contains("s1 «api»: ha finito") && m.contains("permesso Bash"), "{m}");
+        assert!(m.starts_with("[Jarvis CCode]") && m.contains("s1 «api»: ha finito") && m.contains("permesso Bash"), "{m}");
         assert_eq!(m.matches("permesso Bash").count(), 1, "ripetizione tolta");
         assert!(!m.contains('\n'), "una riga sola: l'Invio è separato");
         a.aggiungi("s1 «api»: ha finito".into());

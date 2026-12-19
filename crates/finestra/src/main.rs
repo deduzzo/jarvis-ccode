@@ -1,4 +1,4 @@
-//! JCCode: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
+//! Jarvis CCode: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
 mod aspetto;
@@ -61,13 +61,13 @@ const SOLLEVO: f32 = 6.0;
 /// Durata dello spostamento delle tessere, in secondi.
 const DURATA_CORSA: f32 = 0.22;
 
-/// `~/Library/Application Support/JCCode`, o `REGIA_DATI`.
+/// `~/Library/Application Support/jarvis-ccode`, o `REGIA_DATI`.
 fn dati() -> PathBuf {
     if let Some(d) = std::env::var_os("REGIA_DATI") {
         return PathBuf::from(d);
     }
     let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Application Support/JCCode")
+    casa.join("Library/Application Support/jarvis-ccode")
 }
 
 pub struct Tessera {
@@ -167,7 +167,7 @@ pub struct Finestra {
     aspetto_aperto: Option<u64>,
     /// Revisioni chieste dal coordinatore, per tessera.
     revisioni: revisioni_vista::Revisioni,
-    /// Una versione nuova di JCCode, da GitHub.
+    /// Una versione nuova di Jarvis CCode, da GitHub.
     aggiornamento: Option<aggiornamenti::Stato>,
     /// L'effetto retrò era in uso al fotogramma prima (per far ripartire la misura).
     retro_era_in_uso: bool,
@@ -485,7 +485,7 @@ impl Finestra {
                     .cursor_pointer()
                     .child("Guida")
                     .id("guida")
-                    .tooltip(|_, cx| cx.new(|_| Suggerimento("La guida di JCCode (⌘?)".into())).into())
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("La guida di Jarvis CCode (⌘?)".into())).into())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -611,7 +611,7 @@ impl Finestra {
             _ => 0x7fd8a8,
         };
         let fuori_mb: u32 = r.fuori.iter().map(|f| f.1).sum();
-        let mut parti = vec![format!("JCCode {}", gb(r.sessioni_mb)), format!("MCP {}", gb(r.mcp_mb))];
+        let mut parti = vec![format!("Jarvis CCode {}", gb(r.sessioni_mb)), format!("MCP {}", gb(r.mcp_mb))];
         if !r.fuori.is_empty() {
             parti.push(format!("fuori {} ({})", r.fuori.len(), gb(fuori_mb)));
         }
@@ -619,7 +619,7 @@ impl Finestra {
             parti.push(format!("standby −{}", gb(r.liberati_mb)));
         }
         let dettaglio = format!(
-            "Memoria del Mac: {} GB, libera {} %\nSessioni di JCCode: {} (di cui server MCP {})\nSessioni claude fuori da JCCode: {} ({})\nLiberata dallo standby: {}",
+            "Memoria del Mac: {} GB, libera {} %\nSessioni di Jarvis CCode: {} (di cui server MCP {})\nSessioni claude fuori da Jarvis CCode: {} ({})\nLiberata dallo standby: {}",
             r.memoria_gb,
             r.libera_pct,
             gb(r.sessioni_mb),
@@ -2227,17 +2227,17 @@ fn main() {
         KeyBinding::new("cmd-?", Guida, None),
         ]);
         cx.set_menus([
-            Menu::new("JCCode").items([
+            Menu::new("Jarvis CCode").items([
                 MenuItem::action("Impostazioni…", ApriImpostazioni),
                 MenuItem::separator(),
                 MenuItem::action("Cerca progetti e sessioni…", Cerca),
                 MenuItem::action("Nuova sessione…", Nuova),
                 MenuItem::action("Chiudi sessione", ChiudiSessione),
                 MenuItem::separator(),
-                MenuItem::action("Esci da JCCode", Esci),
+                MenuItem::action("Esci da Jarvis CCode", Esci),
             ]),
             Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
-            Menu::new("Aiuto").items([MenuItem::action("Guida di JCCode", Guida)]),
+            Menu::new("Aiuto").items([MenuItem::action("Guida di Jarvis CCode", Guida)]),
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -2245,7 +2245,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions { title: Some("JCCode".into()), ..Default::default() }),
+                titlebar: Some(gpui::TitlebarOptions { title: Some("Jarvis CCode".into()), ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {

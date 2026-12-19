@@ -105,7 +105,7 @@ pub fn messaggio(a: &Appesi) -> String {
         voci.push(format!("e altri {altri}"));
     }
     format!(
-        "JCCode: risultano ancora attivi, forse dimenticati: {}. Se non servono più chiudili; se servono, lasciali e dimmelo in una riga.",
+        "Jarvis CCode: risultano ancora attivi, forse dimenticati: {}. Se non servono più chiudili; se servono, lasciali e dimmelo in una riga.",
         voci.join(", ")
     )
 }
@@ -319,11 +319,11 @@ mod tests {
         let m = messaggio(&a);
         assert!(!m.chars().any(|c| c.is_control()), "{m:?}");
         assert!(m.contains("processo 9,") && m.contains("sottoagente ab12"), "{m}");
-        assert!(m.starts_with("JCCode: risultano ancora attivi, forse dimenticati: "));
+        assert!(m.starts_with("Jarvis CCode: risultano ancora attivi, forse dimenticati: "));
     }
 
     /// Nomi e id sono scelti da altri programmi: nel prompt entra solo un alfabeto stretto, così
-    /// nessuno può far scrivere a JCCode istruzioni per Claude.
+    /// nessuno può far scrivere a Jarvis CCode istruzioni per Claude.
     #[test]
     fn niente_testo_libero_nel_prompt() {
         let a = Appesi {

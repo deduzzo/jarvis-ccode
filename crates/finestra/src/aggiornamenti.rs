@@ -1,14 +1,14 @@
-//! Aggiornamento automatico da GitHub: JCCode guarda l'ultima release del suo repository, e se è
+//! Aggiornamento automatico da GitHub: Jarvis CCode guarda l'ultima release del suo repository, e se è
 //! più nuova la propone. Su conferma la scarica, ne verifica lo sha256, controlla che sia davvero
-//! JCCode, e la mette al posto di quella in uso con un piccolo script che aspetta l'uscita della
+//! Jarvis CCode, e la mette al posto di quella in uso con un piccolo script che aspetta l'uscita della
 //! finestra, ferma il custode (le sessioni riprendono da sole), sostituisce l'app e la riapre.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// L'ultima release, dall'API di GitHub. `REGIA_AGGIORNAMENTI` la sostituisce (prove).
-pub const URL_PREDEFINITO: &str = "https://api.github.com/repos/deduzzo/jarvis-code/releases/latest";
-pub const IDENTIFICATIVO: &str = "it.deduzzo.jccode";
+pub const URL_PREDEFINITO: &str = "https://api.github.com/repos/deduzzo/jarvis-ccode/releases/latest";
+pub const IDENTIFICATIVO: &str = "it.deduzzo.jarvis-ccode";
 /// Ogni quanto si guarda se c'è una versione nuova.
 pub const OGNI: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
@@ -41,7 +41,7 @@ pub fn piu_nuova(a: &str, b: &str) -> bool {
     matches!((versione(a), versione(b)), (Some(x), Some(y)) if x > y)
 }
 
-/// Solo `X.Y.Z` (con al più un `v` davanti): il resto non è una versione di JCCode.
+/// Solo `X.Y.Z` (con al più un `v` davanti): il resto non è una versione di Jarvis CCode.
 fn versione(v: &str) -> Option<(u64, u64, u64)> {
     let v = v.strip_prefix('v').unwrap_or(v);
     let p: Vec<&str> = v.split('.').collect();
@@ -51,7 +51,7 @@ fn versione(v: &str) -> Option<(u64, u64, u64)> {
     Some((p[0].parse().ok()?, p[1].parse().ok()?, p[2].parse().ok()?))
 }
 
-/// La release dalla risposta di GitHub: il tag e i due file `JCCode-X.zip` e `JCCode-X.zip.sha256`.
+/// La release dalla risposta di GitHub: il tag e i due file `jarvis-ccode-X.zip` e `jarvis-ccode-X.zip.sha256`.
 pub fn leggi(json: &str) -> Option<Release> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) {
@@ -63,14 +63,14 @@ pub fn leggi(json: &str) -> Option<Release> {
     let file = |nome: &str| {
         v["assets"].as_array()?.iter().find(|a| a["name"] == nome).and_then(|a| a["browser_download_url"].as_str()).map(String::from)
     };
-    let zip = file(&format!("JCCode-{versione}.zip"))?;
-    let sha = file(&format!("JCCode-{versione}.zip.sha256"))?;
+    let zip = file(&format!("jarvis-ccode-{versione}.zip"))?;
+    let sha = file(&format!("jarvis-ccode-{versione}.zip.sha256"))?;
     Some(Release { versione, zip, sha })
 }
 
 fn curl(url: &str, uscita: Option<&Path>) -> Result<String, String> {
     let mut c = Command::new("/usr/bin/curl");
-    c.args(["-fsSL", "--max-time", "300", "--proto", "=https,file", "-A", "JCCode", "-H", "Accept: application/vnd.github+json"]);
+    c.args(["-fsSL", "--max-time", "300", "--proto", "=https,file", "-A", "Jarvis CCode", "-H", "Accept: application/vnd.github+json"]);
     if let Some(u) = uscita {
         c.arg("-o").arg(u);
     }
@@ -83,7 +83,7 @@ fn curl(url: &str, uscita: Option<&Path>) -> Result<String, String> {
 
 /// Guarda l'ultima release: `Some` solo se più nuova di questa.
 pub fn controlla(url: &str, attuale: &str) -> Result<Option<Release>, String> {
-    let r = leggi(&curl(url, None)?).ok_or("release senza i file di JCCode")?;
+    let r = leggi(&curl(url, None)?).ok_or("release senza i file di Jarvis CCode")?;
     Ok(piu_nuova(&r.versione, attuale).then_some(r))
 }
 
@@ -95,11 +95,11 @@ fn sha256(p: &Path) -> Result<String, String> {
     String::from_utf8_lossy(&o.stdout).split_whitespace().next().map(str::to_lowercase).ok_or_else(|| "sha256 non calcolato".into())
 }
 
-/// Scarica, verifica e scompatta in `cache`: restituisce la nuova `JCCode.app`, pronta.
+/// Scarica, verifica e scompatta in `cache`: restituisce la nuova `Jarvis CCode.app`, pronta.
 pub fn prepara(r: &Release, cache: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(cache);
     std::fs::create_dir_all(cache).map_err(|e| format!("cache: {e}"))?;
-    let zip = cache.join("JCCode.zip");
+    let zip = cache.join("jarvis-ccode.zip");
     curl(&r.zip, Some(&zip))?;
     let atteso = curl(&r.sha, None)?.split_whitespace().next().unwrap_or("").to_lowercase();
     let vero = sha256(&zip)?;
@@ -111,13 +111,13 @@ pub fn prepara(r: &Release, cache: &Path) -> Result<PathBuf, String> {
     if !ok.success() {
         return Err("archivio non leggibile".into());
     }
-    let app = dentro.join("JCCode.app");
+    let app = dentro.join("Jarvis CCode.app");
     let campo = |k: &str| -> Option<String> {
         let o = Command::new("/usr/bin/plutil").args(["-extract", k, "raw", "-o", "-"]).arg(app.join("Contents/Info.plist")).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
     if campo("CFBundleIdentifier") != Some(identificativo_atteso()) {
-        return Err("l'archivio non contiene JCCode".into());
+        return Err("l'archivio non contiene Jarvis CCode".into());
     }
     if campo("CFBundleShortVersionString").as_deref() != Some(r.versione.as_str()) {
         return Err("la versione nell'archivio non è quella della release".into());
@@ -132,7 +132,7 @@ pub fn prepara(r: &Release, cache: &Path) -> Result<PathBuf, String> {
     Ok(app)
 }
 
-/// L'identificativo che la nuova deve avere: quello dell'app in uso (JCCode, o l'app di prova).
+/// L'identificativo che la nuova deve avere: quello dell'app in uso (Jarvis CCode, o l'app di prova).
 fn identificativo_atteso() -> String {
     app_in_uso()
         .and_then(|a| {
@@ -142,7 +142,7 @@ fn identificativo_atteso() -> String {
         .unwrap_or_else(|| IDENTIFICATIVO.into())
 }
 
-/// La `JCCode.app` di questo processo, se gira da un'app (non da `cargo run`).
+/// La `Jarvis CCode.app` di questo processo, se gira da un'app (non da `cargo run`).
 pub fn app_in_uso() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let app = exe.parent()?.parent()?.parent()?.to_path_buf();
@@ -157,7 +157,7 @@ pub fn script(nuova: &Path, app: &Path, pid: u32) -> String {
     let (nuova, app) = (q(nuova), q(app));
     format!(
         r#"#!/bin/sh
-# Aggiornamento di JCCode: scritto dalla finestra, gira dopo la sua uscita.
+# Aggiornamento di Jarvis CCode: scritto dalla finestra, gira dopo la sua uscita.
 ATTESA_AVVIO=150
 # Un aggiornamento alla volta per quest'app.
 mkdir {app}.aggiornamento 2>/dev/null || exit 1
@@ -186,7 +186,7 @@ rm -rf {app}.vecchia
 }
 
 /// Avvia lo script staccato dalla finestra (sopravvive alla sua uscita).
-/// Lo script sta nella cartella della preparazione, accanto a `nuova/JCCode.app`.
+/// Lo script sta nella cartella della preparazione, accanto a `nuova/Jarvis CCode.app`.
 pub fn percorso_script(nuova: &Path) -> PathBuf {
     nuova.parent().and_then(Path::parent).unwrap_or(Path::new("/tmp")).join("installa.sh")
 }
@@ -201,11 +201,11 @@ pub fn lancia(nuova: &Path, app: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Una cartella tutta sua per ogni preparazione: due JCCode aperte non si pestano i piedi.
+/// Una cartella tutta sua per ogni preparazione: due Jarvis CCode aperte non si pestano i piedi.
 pub fn cache() -> PathBuf {
     let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let ora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    casa.join(format!("Library/Caches/JCCode/aggiornamento/{}-{ora}", std::process::id()))
+    casa.join(format!("Library/Caches/jarvis-ccode/aggiornamento/{}-{ora}", std::process::id()))
 }
 
 #[cfg(test)]
@@ -229,8 +229,8 @@ mod tests {
         serde_json::json!({
             "tag_name": format!("v{ver}"), "draft": false, "prerelease": false,
             "assets": [
-                {"name": format!("JCCode-{ver}.zip"), "browser_download_url": format!("{base}/JCCode-{ver}.zip")},
-                {"name": format!("JCCode-{ver}.zip.sha256"), "browser_download_url": format!("{base}/JCCode-{ver}.zip.sha256")},
+                {"name": format!("jarvis-ccode-{ver}.zip"), "browser_download_url": format!("{base}/jarvis-ccode-{ver}.zip")},
+                {"name": format!("jarvis-ccode-{ver}.zip.sha256"), "browser_download_url": format!("{base}/jarvis-ccode-{ver}.zip.sha256")},
             ]
         })
         .to_string()
@@ -240,7 +240,7 @@ mod tests {
     fn release_letta_e_senza_file_scartata() {
         let r = leggi(&json("0.2.0", "https://x")).unwrap();
         assert_eq!(r.versione, "0.2.0");
-        assert_eq!(r.zip, "https://x/JCCode-0.2.0.zip");
+        assert_eq!(r.zip, "https://x/jarvis-ccode-0.2.0.zip");
         assert!(leggi(r#"{"tag_name":"v0.2.0","assets":[]}"#).is_none());
         assert!(leggi(r#"{"tag_name":"v0.2.0","prerelease":true,"assets":[]}"#).is_none());
     }
@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn prepara_verifica_lo_sha256_e_che_sia_regia() {
         let d = tempfile::tempdir().unwrap();
-        let app = d.path().join("src/JCCode.app");
+        let app = d.path().join("src/Jarvis CCode.app");
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
         for b in ["regia-finestra", "regia-custode", "regia"] {
             std::fs::write(app.join("Contents/MacOS").join(b), "#!/bin/sh\n").unwrap();
@@ -259,10 +259,10 @@ mod tests {
         }
         let plist = format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{IDENTIFICATIVO}</string><key>CFBundleShortVersionString</key><string>0.2.0</string></dict></plist>"#);
         std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
-        let zip = d.path().join("JCCode-0.2.0.zip");
+        let zip = d.path().join("jarvis-ccode-0.2.0.zip");
         assert!(Command::new("/usr/bin/ditto").args(["-c", "-k", "--keepParent"]).arg(&app).arg(&zip).status().unwrap().success());
         let giusto = sha256(&zip).unwrap();
-        std::fs::write(d.path().join("JCCode-0.2.0.zip.sha256"), format!("{giusto}  JCCode-0.2.0.zip\n")).unwrap();
+        std::fs::write(d.path().join("jarvis-ccode-0.2.0.zip.sha256"), format!("{giusto}  jarvis-ccode-0.2.0.zip\n")).unwrap();
         let base = format!("file://{}", d.path().display());
         std::fs::write(d.path().join("latest.json"), json("0.2.0", &base)).unwrap();
         let r = controlla(&format!("{base}/latest.json"), "0.1.0").unwrap().unwrap();
@@ -270,7 +270,7 @@ mod tests {
         let pronta = prepara(&r, &d.path().join("cache")).unwrap();
         assert!(pronta.join("Contents/MacOS/regia-custode").is_file());
         // Sha256 sbagliato: niente.
-        std::fs::write(d.path().join("JCCode-0.2.0.zip.sha256"), format!("{}  x\n", "0".repeat(64))).unwrap();
+        std::fs::write(d.path().join("jarvis-ccode-0.2.0.zip.sha256"), format!("{}  x\n", "0".repeat(64))).unwrap();
         assert!(prepara(&r, &d.path().join("cache")).unwrap_err().contains("sha256"));
     }
 
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn lo_script_va_accanto_all_app_preparata() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(percorso_script(&d.path().join("nuova/JCCode.app")), d.path().join("installa.sh"));
+        assert_eq!(percorso_script(&d.path().join("nuova/Jarvis CCode.app")), d.path().join("installa.sh"));
         assert_ne!(cache(), cache());
     }
 
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn lo_script_sostituisce_l_app() {
         let d = tempfile::tempdir().unwrap();
-        let (vecchia, nuova) = (d.path().join("JCCode l'app.app"), d.path().join("nuova/JCCode.app"));
+        let (vecchia, nuova) = (d.path().join("Jarvis CCode l'app.app"), d.path().join("nuova/Jarvis CCode.app"));
         std::fs::create_dir_all(vecchia.join("Contents")).unwrap();
         std::fs::write(vecchia.join("Contents/v"), "1").unwrap();
         std::fs::create_dir_all(nuova.join("Contents")).unwrap();
@@ -300,14 +300,14 @@ mod tests {
         let o = Command::new("/bin/sh").arg("-x").arg(&f).output().unwrap();
         assert!(o.status.success(), "{}\n{}", s, String::from_utf8_lossy(&o.stderr));
         assert_eq!(std::fs::read_to_string(vecchia.join("Contents/v")).unwrap(), "2");
-        assert!(!d.path().join("JCCode l'app.app.vecchia").exists());
+        assert!(!d.path().join("Jarvis CCode l'app.app.vecchia").exists());
     }
 
-    /// Se la nuova non parte, torna la vecchia: l'utente non resta mai senza JCCode.
+    /// Se la nuova non parte, torna la vecchia: l'utente non resta mai senza Jarvis CCode.
     #[test]
     fn se_la_nuova_non_parte_torna_la_vecchia() {
         let d = tempfile::tempdir().unwrap();
-        let (vecchia, nuova) = (d.path().join("JCCode.app"), d.path().join("nuova/JCCode.app"));
+        let (vecchia, nuova) = (d.path().join("Jarvis CCode.app"), d.path().join("nuova/Jarvis CCode.app"));
         std::fs::create_dir_all(vecchia.join("Contents")).unwrap();
         std::fs::write(vecchia.join("Contents/v"), "1").unwrap();
         std::fs::create_dir_all(nuova.join("Contents")).unwrap();
@@ -323,9 +323,9 @@ mod tests {
     /// Il custode si trova dal percorso esatto dell'eseguibile, non da un pezzo di riga di comando.
     #[test]
     fn custode_cercato_col_percorso_esatto() {
-        let s = script(Path::new("/n/JCCode.app"), Path::new("/Applications/JCCode.app"), 1);
+        let s = script(Path::new("/n/Jarvis CCode.app"), Path::new("/Applications/Jarvis CCode.app"), 1);
         assert!(!s.contains("pgrep -f"), "{s}");
-        assert!(s.contains("/Applications/JCCode.app/Contents/MacOS/regia-custode"));
+        assert!(s.contains("/Applications/Jarvis CCode.app/Contents/MacOS/regia-custode"));
     }
 
     /// Contro GitHub vero: `cargo test -p finestra -- --ignored release_vera`.
@@ -347,15 +347,15 @@ mod tests {
         let v = |k: &str| std::env::var(k).unwrap();
         let r = controlla(&v("AGG_URL"), "0.1.1").unwrap().expect("nessuna release");
         let cache = tempfile::tempdir().unwrap().keep();
-        // Fuori da un'app l'identificativo atteso è quello di JCCode: qui si controlla a mano.
+        // Fuori da un'app l'identificativo atteso è quello di Jarvis CCode: qui si controlla a mano.
         let app = {
             let _ = std::fs::remove_dir_all(&cache);
             std::fs::create_dir_all(&cache).unwrap();
-            let zip = cache.join("JCCode.zip");
+            let zip = cache.join("jarvis-ccode.zip");
             curl(&r.zip, Some(&zip)).unwrap();
             assert_eq!(curl(&r.sha, None).unwrap().split_whitespace().next().unwrap(), sha256(&zip).unwrap());
             assert!(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&zip).arg(cache.join("nuova")).status().unwrap().success());
-            cache.join("nuova/JCCode.app")
+            cache.join("nuova/Jarvis CCode.app")
         };
         let _ = v("AGG_ID");
         let s = cache.join("installa.sh");

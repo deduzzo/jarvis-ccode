@@ -1,15 +1,15 @@
-# Guida di JCCode
+# Guida di Jarvis CCode
 
-JCCode riunisce in una sola finestra tutte le sessioni di Claude Code. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Le sessioni restano vive anche se chiudi la finestra: le tiene un processo separato, il custode.
+Jarvis CCode riunisce in una sola finestra tutte le sessioni di Claude Code. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Le sessioni restano vive anche se chiudi la finestra: le tiene un processo separato, il custode.
 
-Questa guida si apre anche dentro l'app, dal menu **Aiuto → Guida di JCCode** (⌘?) o dal pulsante **Guida** nella barra in alto.
+Questa guida si apre anche dentro l'app, dal menu **Aiuto → Guida di Jarvis CCode** (⌘?) o dal pulsante **Guida** nella barra in alto.
 
 ## Installazione
 
-1. Scarica `JCCode-X.Y.Z.zip` dall'ultima release su GitHub (repository `deduzzo/jarvis-code`) e scompattalo.
-2. Sposta `JCCode.app` in **Applicazioni** e aprila.
+1. Scarica `jarvis-ccode-X.Y.Z.zip` dall'ultima release su GitHub (repository `deduzzo/jarvis-ccode`) e scompattalo.
+2. Sposta `Jarvis CCode.app` in **Applicazioni** e aprila.
 
-Chi ha il codice sorgente può installare con `crates/finestra/installa.sh`, a JCCode chiusa. Lo script compila, prepara la copia nuova accanto a quella installata e la sostituisce solo a copia riuscita.
+Chi ha il codice sorgente può installare con `crates/finestra/installa.sh`, a Jarvis CCode chiusa. Lo script compila, prepara la copia nuova accanto a quella installata e la sostituisce solo a copia riuscita.
 
 Servono **Claude Code** (il comando `claude`) e, per alcune funzioni, Codex, GLM, Docker e SoX. Le funzioni che li usano dicono da sole se manca qualcosa.
 
@@ -36,15 +36,15 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 
 Una sessione ferma e senza compiti esce dal mosaico dopo un po' (**Minuti prima della pila**). Resta viva e la ritrovi con ⌘K.
 
-Se resta nella pila a lungo (**Ore nella pila prima dello standby**), JCCode la chiude per liberare memoria. Quando la scegli riparte da dove era, con la stessa conversazione.
+Se resta nella pila a lungo (**Ore nella pila prima dello standby**), Jarvis CCode la chiude per liberare memoria. Quando la scegli riparte da dove era, con la stessa conversazione.
 
 ### Aprire file, immagini, link e comandi
 
 Con **⌘+clic** su ciò che compare in un terminale:
 
-- **file di testo**: si apre nell'editor sopra il mosaico, alla riga indicata. ⌘S salva, ⌘F cerca, ⌘W o ✕ chiude. Se ci sono modifiche non salvate, JCCode chiede prima di chiudere. La sessione non sa del salvataggio: diglielo tu se serve (il coordinatore è avvisato).
+- **file di testo**: si apre nell'editor sopra il mosaico, alla riga indicata. ⌘S salva, ⌘F cerca, ⌘W o ✕ chiude. Se ci sono modifiche non salvate, Jarvis CCode chiede prima di chiudere. La sessione non sa del salvataggio: diglielo tu se serve (il coordinatore è avvisato).
 - **immagine**: si apre in grande. Esc chiude.
-- **link esterno**: JCCode chiede conferma e lo apre nel browser.
+- **link esterno**: Jarvis CCode chiede conferma e lo apre nel browser.
 - **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
 
 ### Mockup
@@ -57,7 +57,7 @@ Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. La pagin
 - **Chiudi sessione (⌘W)**: chiude la sessione attiva.
 - Una sessione può chiedere di aprire **un altro progetto** quando il lavoro lo richiede. Il comando `regia apri-progetto` è dentro l'app: se il coordinatore ha dubbi lo chiede a te in «Da fare».
 - Ogni progetto può avere un file `REGIA.md` con nome e descrizione, usati dalla ricerca. Non tocca i file del progetto che già esistono.
-- **Processi dimenticati**: se una sessione lascia processi o sottoagenti appesi, JCCode lo chiede alla sessione, che decide se chiuderli. Puoi spegnere la domanda nelle impostazioni.
+- **Processi dimenticati**: se una sessione lascia processi o sottoagenti appesi, Jarvis CCode lo chiede alla sessione, che decide se chiuderli. Puoi spegnere la domanda nelle impostazioni.
 
 ### Permessi
 
@@ -79,17 +79,17 @@ Il coordinatore può chiedere una **revisione** del lavoro di una sessione a **C
 - **sicurezza**: la fa solo GLM. Il coordinatore la chiede da solo per i progetti con commit nuovi, ogni tante ore (**Impostazioni → Revisioni di sicurezza**);
 - **strumenti**: controlla che strumenti come `rtk` siano usati bene e consiglia skill utili. Per farla manda al revisore i comandi recenti e l'elenco delle skill.
 
-La prima volta per ogni progetto e revisore **conferma tu**, dalla tessera: il codice va a un servizio esterno. I revisori lavorano in sola lettura e non possono leggere chiavi e credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di JCCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
+La prima volta per ogni progetto e revisore **conferma tu**, dalla tessera: il codice va a un servizio esterno. I revisori lavorano in sola lettura e non possono leggere chiavi e credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
 
 ## Voce e dettatura
 
 - **Dettatura (⌃⌥D)**, dal menu **Sessione**: detta nella sessione attiva, con la trascrizione che compare mentre parli.
-- Serve **SoX** per il microfono. Se manca, JCCode propone di installarlo con Homebrew e lo installa con il tuo consenso.
+- Serve **SoX** per il microfono. Se manca, Jarvis CCode propone di installarlo con Homebrew e lo installa con il tuo consenso.
 
 ## Aspetto
 
-- **Tema**: colori dell'interfaccia e dei terminali. Altri temi si aggiungono come file `.toml` nella cartella `temi` dei dati di JCCode.
-- **Effetto retrò**: scanline, bagliore, rumore e sfarfallio, con vari profili (ambra, fosforo, schermo curvo e altri). Pesa sulle prestazioni: JCCode misura quanto costa ogni fotogramma e, oltre i 2 ms, lo limita alla tessera attiva.
+- **Tema**: colori dell'interfaccia e dei terminali. Altri temi si aggiungono come file `.toml` nella cartella `temi` dei dati di Jarvis CCode.
+- **Effetto retrò**: scanline, bagliore, rumore e sfarfallio, con vari profili (ambra, fosforo, schermo curvo e altri). Pesa sulle prestazioni: Jarvis CCode misura quanto costa ogni fotogramma e, oltre i 2 ms, lo limita alla tessera attiva.
 - **Per terminale**: il pulsante ◐ su una tessera dà a quel terminale un tema e un effetto suoi.
 - **Carattere dei terminali**: meglio uno con le icone (Nerd Font).
 - **Riduci il movimento**: niente animazioni per il primo piano e il pannello.
@@ -116,30 +116,30 @@ Le cartelle dei progetti (dove cerca ⌘K) sono nel file delle impostazioni, cam
 
 ## Docker
 
-Il pulsante **Docker** elenca le risorse lasciate dalle sessioni chiuse: container, reti, immagini e volumi con l'etichetta di JCCode. Le rimuove con la tua conferma. I volumi avvisano che i dati si perdono. La cache di build è solo mostrata. Le risorse senza etichetta e i Docker remoti non vengono mai toccati.
+Il pulsante **Docker** elenca le risorse lasciate dalle sessioni chiuse: container, reti, immagini e volumi con l'etichetta di Jarvis CCode. Le rimuove con la tua conferma. I volumi avvisano che i dati si perdono. La cache di build è solo mostrata. Le risorse senza etichetta e i Docker remoti non vengono mai toccati.
 
 ## Aggiornamenti
 
-JCCode guarda l'ultima release su GitHub all'avvio e ogni 6 ore. Se il controllo non riesce, riprova dopo 15 minuti.
+Jarvis CCode guarda l'ultima release su GitHub all'avvio e ogni 6 ore. Se il controllo non riesce, riprova dopo 15 minuti.
 
-1. Nella barra compare **«JCCode X disponibile · Aggiorna»**: un clic scarica la versione e ne verifica l'impronta sha256, l'identificativo e la versione.
-2. Compare **«Riavvia per passare a X»**. Se il riavvio chiuderebbe revisioni in corso o il terminale libero, JCCode lo dice e aspetta un secondo clic.
-3. JCCode si chiude. Se ci sono modifiche non salvate nell'editor, prima chiede. Uno script sostituisce l'app e la riapre, e le sessioni riprendono.
+1. Nella barra compare **«Jarvis CCode X disponibile · Aggiorna»**: un clic scarica la versione e ne verifica l'impronta sha256, l'identificativo e la versione.
+2. Compare **«Riavvia per passare a X»**. Se il riavvio chiuderebbe revisioni in corso o il terminale libero, Jarvis CCode lo dice e aspetta un secondo clic.
+3. Jarvis CCode si chiude. Se ci sono modifiche non salvate nell'editor, prima chiede. Uno script sostituisce l'app e la riapre, e le sessioni riprendono.
 
-Se la versione nuova non si apre entro 15 secondi, torna quella di prima: non resti mai senza JCCode.
+Se la versione nuova non si apre entro 15 secondi, torna quella di prima: non resti mai senza Jarvis CCode.
 
 ## Diario
 
-JCCode scrive quello che fa in `~/Library/Logs/JCCode/finestra.log` e `custode.log`. Il diario registra il tipo e il numero dei messaggi, mai il testo che scrivi, i tasti o i segreti. Il file è leggibile solo da te e ruota a 10 MB. Per spegnere il dettaglio avvia JCCode con `REGIA_DEBUG=0`.
+Jarvis CCode scrive quello che fa in `~/Library/Logs/jarvis-ccode/finestra.log` e `custode.log`. Il diario registra il tipo e il numero dei messaggi, mai il testo che scrivi, i tasti o i segreti. Il file è leggibile solo da te e ruota a 10 MB. Per spegnere il dettaglio avvia Jarvis CCode con `REGIA_DEBUG=0`.
 
 Se qualcosa non va, il diario è la prima cosa da guardare e da allegare a una segnalazione.
 
 ## Dati e privacy
 
-- I dati stanno in `~/Library/Application Support/JCCode`: stato delle sessioni, cartella del coordinatore e rapporti delle revisioni.
+- I dati stanno in `~/Library/Application Support/jarvis-ccode`: stato delle sessioni, cartella del coordinatore e rapporti delle revisioni.
 - I socket del custode sono accessibili solo al tuo utente del Mac. Le sessioni non possono comandare il custode.
-- JCCode non manda niente in rete da sé, tranne il controllo delle versioni su GitHub e le revisioni che confermi.
-- Le cartelle col nome di prima (Regia) passano a JCCode da sole al primo avvio.
+- Jarvis CCode non manda niente in rete da sé, tranne il controllo delle versioni su GitHub e le revisioni che confermi.
+- Le cartelle col nome di prima (Regia) passano a Jarvis CCode da sole al primo avvio.
 
 ## Scorciatoie
 
@@ -155,4 +155,4 @@ Se qualcosa non va, il diario è la prima cosa da guardare e da allegare a una s
 | ⌃⌥D | Dettatura |
 | ⌘+clic | Apre file, immagini, link e comandi da un terminale |
 | Esc | Chiude la finestra sopra il mosaico |
-| ⌘Q | Esce da JCCode; le sessioni restano vive nel custode |
+| ⌘Q | Esce da Jarvis CCode; le sessioni restano vive nel custode |

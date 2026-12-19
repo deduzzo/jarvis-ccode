@@ -1,6 +1,6 @@
-# JCCode
+# Jarvis CCode
 
-JCCode è un'app per Mac che riunisce tutte le sessioni di **Claude Code** in una sola finestra: un mosaico di terminali veri che porta in primo piano la sessione che aspetta una tua decisione.
+Jarvis CCode è un'app per Mac che riunisce tutte le sessioni di **Claude Code** in una sola finestra: un mosaico di terminali veri che porta in primo piano la sessione che aspetta una tua decisione.
 
 - **Mosaico di terminali veri**: ci scrivi direttamente; la tessera in cui scrivi resta ferma.
 - **Permessi e domande in primo piano**, con i pulsanti delle risposte. Nessuna sessione approva da sola: decidi sempre tu.
@@ -11,16 +11,16 @@ JCCode è un'app per Mac che riunisce tutte le sessioni di **Claude Code** in un
 - **Dettatura** con trascrizione in tempo reale, temi, effetto retrò per terminale, pulizia Docker e misura delle risorse.
 - **Aggiornamento automatico** dalle release di GitHub, con verifica sha256 e ritorno alla versione precedente se la nuova non parte.
 
-La guida completa è in [docs/guida.md](docs/guida.md) e dentro l'app, dal menu **Aiuto → Guida di JCCode** (⌘?).
+La guida completa è in [docs/guida.md](docs/guida.md) e dentro l'app, dal menu **Aiuto → Guida di Jarvis CCode** (⌘?).
 
 ## Installazione
 
-1. Scarica `JCCode-X.Y.Z.zip` dall'[ultima release](https://github.com/deduzzo/jarvis-code/releases/latest).
-2. Scompattalo, sposta `JCCode.app` in Applicazioni e aprila.
+1. Scarica `jarvis-ccode-X.Y.Z.zip` dall'[ultima release](https://github.com/deduzzo/jarvis-ccode/releases/latest).
+2. Scompattalo, sposta `Jarvis CCode.app` in Applicazioni e aprila.
 
 Serve macOS 13 o successivo, con [Claude Code](https://code.claude.com) installato. Codex, GLM, Docker e SoX sono facoltativi.
 
-Le versioni nuove arrivano da sole: nella barra in alto compare «JCCode X disponibile · Aggiorna».
+Le versioni nuove arrivano da sole: nella barra in alto compare «Jarvis CCode X disponibile · Aggiorna».
 
 ## Dal codice sorgente
 
@@ -28,8 +28,8 @@ Serve Rust (edizione 2024).
 
 ```sh
 cargo test --workspace              # tutti i test
-./crates/finestra/impacchetta.sh    # crea target/JCCode.app
-./crates/finestra/installa.sh       # la installa in /Applications (a JCCode chiusa)
+./crates/finestra/impacchetta.sh    # crea target/Jarvis CCode.app
+./crates/finestra/installa.sh       # la installa in /Applications (a Jarvis CCode chiusa)
 ```
 
 ### Pubblicare una versione
@@ -38,7 +38,7 @@ cargo test --workspace              # tutti i test
 ./crates/finestra/rilascia.sh 0.2.0 "cosa cambia"
 ```
 
-Lo script aggiorna la versione, prova tutto, impacchetta, crea commit e tag e pubblica la release su GitHub con `JCCode-0.2.0.zip` e `JCCode-0.2.0.zip.sha256`: sono i file che l'aggiornamento automatico cerca. Serve `gh` autenticato. Se qualcosa fallisce prima del commit, non viene pubblicato niente.
+Lo script aggiorna la versione, prova tutto, impacchetta, crea commit e tag e pubblica la release su GitHub con `jarvis-ccode-0.2.0.zip` e `jarvis-ccode-0.2.0.zip.sha256`: sono i file che l'aggiornamento automatico cerca. Serve `gh` autenticato. Se qualcosa fallisce prima del commit, non viene pubblicato niente.
 
 ## Struttura
 
@@ -52,4 +52,4 @@ Lo script aggiorna la versione, prova tutto, impacchetta, crea commit e tag e pu
 
 ## Diario e segnalazioni
 
-JCCode scrive un diario in `~/Library/Logs/JCCode/`: tipo e numero dei messaggi, mai il testo, i tasti o i segreti. Allegalo quando segnali un problema.
+Jarvis CCode scrive un diario in `~/Library/Logs/jarvis-ccode/`: tipo e numero dei messaggi, mai il testo, i tasti o i segreti. Allegalo quando segnali un problema.

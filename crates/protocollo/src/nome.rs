@@ -1,21 +1,28 @@
-//! Il nome dell'app e il passaggio dal nome vecchio («Regia») a JCCode.
+//! Il nome dell'app e il passaggio dai nomi vecchi («Regia», «JCCode») a Jarvis CCode.
 
 use std::path::Path;
 
-pub const NOME: &str = "JCCode";
-const VECCHIO: &str = "Regia";
+/// Il nome delle cartelle di dati, diari e cache.
+pub const NOME: &str = "jarvis-ccode";
+/// I nomi di prima, dal più recente: si sposta il primo che c'è.
+const VECCHI: [&str; 2] = ["JCCode", "Regia"];
 
 /// Sposta dati e diari dalle cartelle col nome vecchio a quelle nuove, una volta sola: solo se le
 /// nuove non ci sono ancora. Va chiamata prima di aprire qualunque file dei dati.
 pub fn migra(casa: &Path) {
     for base in ["Library/Application Support", "Library/Logs"] {
-        let (vecchia, nuova) = (casa.join(base).join(VECCHIO), casa.join(base).join(NOME));
-        if vecchia.is_dir() && !nuova.exists() {
+        let nuova = casa.join(base).join(NOME);
+        if nuova.exists() {
+            continue;
+        }
+        if let Some(vecchia) = VECCHI.iter().map(|v| casa.join(base).join(v)).find(|v| v.is_dir()) {
             let _ = std::fs::rename(&vecchia, &nuova);
         }
     }
     // La cache degli aggiornamenti vecchi non serve più.
-    let _ = std::fs::remove_dir_all(casa.join("Library/Caches").join(VECCHIO));
+    for v in VECCHI {
+        let _ = std::fs::remove_dir_all(casa.join("Library/Caches").join(v));
+    }
 }
 
 /// `migra` sulla casa dell'utente, se i dati non sono stati spostati altrove per le prove.
@@ -37,7 +44,7 @@ mod tests {
         std::fs::create_dir_all(vecchia.join("sessioni")).unwrap();
         std::fs::write(vecchia.join("stato.json"), "{}").unwrap();
         super::migra(d.path());
-        let nuova = d.path().join("Library/Application Support/JCCode");
+        let nuova = d.path().join("Library/Application Support/jarvis-ccode");
         assert!(nuova.join("stato.json").is_file() && nuova.join("sessioni").is_dir());
         assert!(!vecchia.exists());
         // Se le nuove ci sono già, le vecchie non le toccano.

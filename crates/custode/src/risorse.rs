@@ -1,5 +1,5 @@
-//! Risorse del Mac e delle sessioni: memoria libera, quanto pesano le sessioni di JCCode e i loro
-//! server MCP, e le sessioni `claude` aperte fuori da JCCode.
+//! Risorse del Mac e delle sessioni: memoria libera, quanto pesano le sessioni di Jarvis CCode e i loro
+//! server MCP, e le sessioni `claude` aperte fuori da Jarvis CCode.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,7 +19,7 @@ pub fn mcp_di(claude: i32, processi: &[Processo]) -> Vec<i32> {
     processi.iter().filter(|p| p.padre == claude && !SHELL.contains(&p.nome.as_str())).map(|p| p.pid).collect()
 }
 
-/// Le sessioni `claude` fuori da JCCode: processi `claude` che non discendono dal custode né da
+/// Le sessioni `claude` fuori da Jarvis CCode: processi `claude` che non discendono dal custode né da
 /// un altro `claude` (i sottoprocessi di una sessione non sono un'altra sessione).
 pub fn fuori_da_regia(custode: i32, processi: &[Processo]) -> Vec<i32> {
     let padri: HashMap<i32, &Processo> = processi.iter().map(|p| (p.pid, p)).collect();
@@ -85,7 +85,7 @@ pub struct Risorse {
     pub libera_pct: u8,
     pub sessioni_mb: u32,
     pub mcp_mb: u32,
-    /// Sessioni fuori da JCCode: pid e memoria.
+    /// Sessioni fuori da Jarvis CCode: pid e memoria.
     pub fuori: Vec<(u32, u32)>,
     pub liberati_mb: u32,
 }

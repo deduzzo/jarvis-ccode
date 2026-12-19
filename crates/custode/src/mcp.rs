@@ -1,4 +1,4 @@
-//! Il server MCP di JCCode (`regia mcp`): messaggi JSON-RPC su stdio, uno per riga. Offre lo
+//! Il server MCP di Jarvis CCode (`regia mcp`): messaggi JSON-RPC su stdio, uno per riga. Offre lo
 //! strumento `mostra_mockup`; la chiamata la inoltra al custode chi usa questo modulo.
 
 use protocollo::{EsitoMockup, Variante};
@@ -26,7 +26,7 @@ pub enum Azione {
 pub fn strumento() -> Value {
     json!({
         "name": "mostra_mockup",
-        "description": "Mostra all'utente, dentro JCCode, una o più varianti di un'interfaccia servite in locale (http://localhost:PORTA/... o file:// dentro la cartella del progetto) e aspetta la sua decisione: approvato (con la variante scelta), modifica (con la variante e un commento da applicare) o rimandato. Usalo quando serve il parere dell'utente su un mockup; dopo una modifica, aggiorna la pagina e richiamalo.",
+        "description": "Mostra all'utente, dentro Jarvis CCode, una o più varianti di un'interfaccia servite in locale (http://localhost:PORTA/... o file:// dentro la cartella del progetto) e aspetta la sua decisione: approvato (con la variante scelta), modifica (con la variante e un commento da applicare) o rimandato. Usalo quando serve il parere dell'utente su un mockup; dopo una modifica, aggiorna la pagina e richiamalo.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -81,8 +81,8 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
 pub fn strumenti_sessione() -> Vec<Value> {
     vec![
         strumento(),
-        json!({ "name": "chiedi_a_sessione", "description": "Fa una domanda a un'altra sessione di JCCode (un altro progetto aperto, o da aprire in sola lettura) e aspetta la sua risposta. La prima domanda fra due sessioni la conferma l'utente. Usalo quando ti serve un'informazione che sta in un altro progetto (un'interfaccia, un formato, un nome).", "inputSchema": schema(json!({ "sessione": { "type": ["string", "integer"], "description": "Nome del progetto o id della sessione" }, "domanda": { "type": "string" } }), &["sessione", "domanda"]) }),
-        json!({ "name": "rispondi_a_sessione", "description": "Risponde a una domanda arrivata da un'altra sessione («[JCCode] Domanda N dalla sessione …»).", "inputSchema": schema(json!({ "domanda": { "type": "integer", "description": "Il numero della domanda" }, "risposta": { "type": "string" } }), &["domanda", "risposta"]) }),
+        json!({ "name": "chiedi_a_sessione", "description": "Fa una domanda a un'altra sessione di Jarvis CCode (un altro progetto aperto, o da aprire in sola lettura) e aspetta la sua risposta. La prima domanda fra due sessioni la conferma l'utente. Usalo quando ti serve un'informazione che sta in un altro progetto (un'interfaccia, un formato, un nome).", "inputSchema": schema(json!({ "sessione": { "type": ["string", "integer"], "description": "Nome del progetto o id della sessione" }, "domanda": { "type": "string" } }), &["sessione", "domanda"]) }),
+        json!({ "name": "rispondi_a_sessione", "description": "Risponde a una domanda arrivata da un'altra sessione («[Jarvis CCode] Domanda N dalla sessione …»).", "inputSchema": schema(json!({ "domanda": { "type": "integer", "description": "Il numero della domanda" }, "risposta": { "type": "string" } }), &["domanda", "risposta"]) }),
     ]
 }
 
@@ -197,7 +197,7 @@ pub fn esito_strumento(id: Value, e: Result<Value, String>) -> Value {
 /// La notifica di avanzamento numero `n`.
 pub fn avanzamento(token: &Value, n: u64) -> Value {
     json!({ "jsonrpc": "2.0", "method": "notifications/progress",
-            "params": { "progressToken": token, "progress": n, "message": "In attesa della risposta dell'utente in JCCode" } })
+            "params": { "progressToken": token, "progress": n, "message": "In attesa della risposta dell'utente in Jarvis CCode" } })
 }
 
 #[cfg(test)]

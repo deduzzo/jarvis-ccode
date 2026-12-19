@@ -1,5 +1,5 @@
 //! La vista web dei mockup (WKWebView): archivio dati temporaneo, nessuno script iniettato,
-//! nessun canale verso JCCode, navigazione solo verso le pagine locali del mockup (la cartella
+//! nessun canale verso Jarvis CCode, navigazione solo verso le pagine locali del mockup (la cartella
 //! della sessione per i file). Ciò che viene rifiutato si annota in [`rifiutato`].
 use std::{
     ffi::{CStr, c_char},
