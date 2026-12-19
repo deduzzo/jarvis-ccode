@@ -45,7 +45,11 @@ impl StatoSessione {
             }
             "PermissionRequest" => {
                 self.vivo = true;
-                *self.richieste.entry(chiave_input()).or_default() += 1;
+                // Una domanda è già contata da PreToolUse, per id: contarla anche qui la lascerebbe
+                // aperta per sempre, perché dopo la risposta il suo input cambia.
+                if strumento != "AskUserQuestion" {
+                    *self.richieste.entry(chiave_input()).or_default() += 1;
+                }
             }
             "PostToolUse" | "PostToolUseFailure" => {
                 self.vivo = true;
@@ -97,6 +101,28 @@ impl StatoSessione {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Sequenza vista con Claude Code 2.1.353 in modalità auto: la domanda arriva anche come
+    /// richiesta di permesso, e dopo la risposta l'input contiene le risposte.
+    #[test]
+    fn domanda_con_richiesta_di_permesso() {
+        let domanda = json!({"questions": [{"question": "Mare o montagna?"}]});
+        let risposta = json!({"questions": [{"question": "Mare o montagna?"}], "answers": {"Mare o montagna?": "Mare"}});
+        let s = con(&[
+            json!({"hook_event_name": "UserPromptSubmit"}),
+            json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1", "tool_input": domanda}),
+            json!({"hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion", "tool_input": domanda}),
+        ]);
+        assert_eq!(s.sintesi(), Sintesi::AspettaTe);
+        let s = con(&[
+            json!({"hook_event_name": "UserPromptSubmit"}),
+            json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1", "tool_input": domanda}),
+            json!({"hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion", "tool_input": domanda}),
+            json!({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1", "tool_input": risposta}),
+            json!({"hook_event_name": "Stop"}),
+        ]);
+        assert_eq!(s.sintesi(), Sintesi::AspettaPrompt);
+    }
 
     fn con(eventi: &[Value]) -> StatoSessione {
         let mut s = StatoSessione::default();

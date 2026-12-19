@@ -312,6 +312,11 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 return Some(errore("segnale rifiutato"));
             }
             let mut stato = s.stato.lock().unwrap();
+            if std::env::var_os("REGIA_REGISTRO_HOOK").is_some() {
+                // Solo nome dell'evento e dello strumento: mai l'input, che può contenere dati dell'utente.
+                let campo = |k: &str| evento.get(k).and_then(serde_json::Value::as_str).unwrap_or("-").to_string();
+                eprintln!("hook {id}: {} {}", campo("hook_event_name"), campo("tool_name"));
+            }
             let prima = stato.sintesi();
             stato.applica(&evento);
             let dopo = stato.sintesi();

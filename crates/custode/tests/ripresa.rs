@@ -37,7 +37,25 @@ fn finto(dir: &Path) -> PathBuf {
 }
 
 fn avvia(dati: &Path, prog: &Path) -> Custode {
-    Custode::avvia(Config { dati: dati.into(), comando: Comando::Programma(prog.into()), regia: "/usr/bin/true".into() }).unwrap()
+    Custode::avvia(Config {
+        dati: dati.into(),
+        comando: Comando::Programma(prog.into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: conversazioni(dati),
+    })
+    .unwrap()
+}
+
+/// Dove il finto Claude «salva» le conversazioni: accanto alla cartella dati.
+fn conversazioni(dati: &Path) -> PathBuf {
+    dati.with_file_name("conversazioni")
+}
+
+/// Simula una conversazione salvata da Claude Code per `uuid`.
+fn salvata(dati: &Path, uuid: &str) {
+    let d = conversazioni(dati).join("-progetto");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
 }
 
 fn sessioni(dati: &Path) -> Vec<protocollo::Info> {
@@ -68,6 +86,9 @@ fn ripresa_dopo_riavvio() {
     std::thread::sleep(Duration::from_millis(300));
     let prima = sessioni(&dati);
     assert_eq!(prima.len(), 2);
+    for i in &prima {
+        salvata(&dati, &i.uuid);
+    }
     cu.ferma();
     std::thread::sleep(Duration::from_millis(300));
     let cu = avvia(&dati, &prog);
@@ -84,6 +105,35 @@ fn ripresa_dopo_riavvio() {
         let righe: Vec<&str> = args.lines().collect();
         assert!(righe[0].starts_with(&format!("--session-id {}", i.uuid)), "{args}");
         assert!(righe.last().unwrap().starts_with(&format!("--resume {}", i.uuid)), "{args}");
+    }
+    cu.ferma();
+}
+
+/// Claude non salva una conversazione senza messaggi: `--resume` fallirebbe e la sessione sparirebbe.
+#[test]
+fn sessione_mai_usata_riparte_con_lo_stesso_id() {
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path().join("dati");
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let prog = finto(d.path());
+    let cu = avvia(&dati, &prog);
+    apri(&dati, &a);
+    apri(&dati, &b);
+    std::thread::sleep(Duration::from_millis(300));
+    let prima = sessioni(&dati);
+    let usata = prima.iter().find(|i| i.cartella.ends_with("a")).unwrap();
+    salvata(&dati, &usata.uuid);
+    cu.ferma();
+    std::thread::sleep(Duration::from_millis(300));
+    let cu = avvia(&dati, &prog);
+    std::thread::sleep(Duration::from_millis(500));
+    for i in &sessioni(&dati) {
+        let args = std::fs::read_to_string(i.cartella.join("argomenti.txt")).unwrap();
+        let ultima = args.lines().last().unwrap();
+        let atteso = if i.cartella.ends_with("a") { "--resume" } else { "--session-id" };
+        assert!(ultima.starts_with(&format!("{atteso} {}", i.uuid)), "{}: {args}", i.cartella.display());
     }
     cu.ferma();
 }

@@ -36,6 +36,25 @@ pub struct Config {
     pub comando: Comando,
     /// Percorso del comando `regia`, chiamato dagli hook.
     pub regia: PathBuf,
+    /// Dove Claude Code salva le conversazioni (`~/.claude/projects`).
+    pub conversazioni: PathBuf,
+}
+
+/// `$CLAUDE_CONFIG_DIR/projects`, altrimenti `~/.claude/projects`.
+pub fn conversazioni_predefinite() -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d).join("projects"),
+        None => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude/projects"),
+    }
+}
+
+/// Claude Code ha salvato la conversazione `uuid`? Una sessione senza messaggi non viene salvata,
+/// e `--resume` su di lei fallirebbe.
+fn conversazione_salvata(radice: &std::path::Path, uuid: &str) -> bool {
+    let nome = format!("{uuid}.jsonl");
+    std::fs::read_dir(radice)
+        .map(|voci| voci.flatten().any(|v| v.path().join(&nome).is_file()))
+        .unwrap_or(false)
 }
 
 /// `~/Library/Application Support/Regia`.
@@ -103,7 +122,7 @@ impl Custode {
         let massimo = salvato.sessioni.iter().map(|s| s.id + 1).max().unwrap_or(1);
         st.prossimo.store(salvato.prossimo_id.max(massimo), Ordering::Release);
         for s in &salvato.sessioni {
-            match st.apri(s.id, &s.cartella, &s.uuid, true) {
+            match st.apri(s.id, &s.cartella, &s.uuid, conversazione_salvata(&st.cfg.conversazioni, &s.uuid)) {
                 Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
                 Err(e) => eprintln!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
             }
@@ -135,9 +154,22 @@ impl Custode {
         for h in self.fili.drain(..) {
             let _ = h.join();
         }
-        for s in self.st.sessioni() {
+        // Le sessioni si chiudono davvero prima di uscire: un custode che riparte subito con
+        // `--resume` non deve trovare la vecchia sessione ancora viva sulla stessa conversazione.
+        let sessioni = self.st.sessioni();
+        for s in &sessioni {
             s.chiudi();
         }
+        let aspetta = |fino: std::time::Instant| {
+            while std::time::Instant::now() < fino && !sessioni.iter().all(|s| s.uscita()) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        aspetta(std::time::Instant::now() + std::time::Duration::from_secs(3));
+        for s in &sessioni {
+            s.uccidi();
+        }
+        aspetta(std::time::Instant::now() + std::time::Duration::from_secs(1));
         for s in &self.socket {
             let _ = std::fs::remove_file(s);
         }

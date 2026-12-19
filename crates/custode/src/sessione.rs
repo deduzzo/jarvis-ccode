@@ -284,6 +284,19 @@ impl Sessione {
         });
     }
 
+    /// Il processo della sessione è uscito?
+    pub fn uscita(&self) -> bool {
+        self.proxy.uscito.load(Ordering::Acquire)
+    }
+
+    /// Ultima risorsa, quando la chiusura gentile non è bastata.
+    pub fn uccidi(&self) {
+        if !self.uscita() {
+            // SAFETY: segnale al processo figlio di questa sessione.
+            unsafe { libc::kill(self.pid as i32, libc::SIGKILL) };
+        }
+    }
+
     pub fn dimensione(&self, cols: u16, righe: u16) {
         let (cols, righe) = (cols.clamp(2, 1000), righe.clamp(1, 500));
         let _uno_alla_volta = self.ridim.lock().unwrap();

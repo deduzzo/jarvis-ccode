@@ -50,6 +50,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         dati: dati.to_path_buf(),
         comando: Comando::Shell(cmd.into()),
         regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
     })
     .expect("avvio")
 }
@@ -228,7 +229,12 @@ fn socket_privato_e_istanza_unica() {
     let modo = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(modo(&dati), 0o700);
     assert_eq!(modo(&dati.join("custode.sock")), 0o600);
-    let secondo = Custode::avvia(Config { dati: dati.clone(), comando: Comando::Shell("cat".into()), regia: "/usr/bin/true".into() });
+    let secondo = Custode::avvia(Config {
+        dati: dati.clone(),
+        comando: Comando::Shell("cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+    });
     assert!(secondo.err().unwrap().to_string().contains("già in esecuzione"));
     // Il primo risponde ancora.
     let mut c = Cliente::nuovo(&dati);
