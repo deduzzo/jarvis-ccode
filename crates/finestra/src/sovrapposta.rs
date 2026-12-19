@@ -1,0 +1,353 @@
+//! Le finestre sopra il mosaico aperte con ⌘+clic: editor di un file della sessione, anteprima
+//! di un'immagine, terminale libero con il comando già scritto. Una per volta.
+
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, StyledText, Window, div, img, prelude::*, px, rgb,
+    rgba,
+};
+use gpui_component::input::{Editor, EditorState, Position};
+use protocollo::Richiesta;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use crate::bersaglio::{self, Bersaglio};
+use crate::griglia::Punto;
+use crate::{Finestra, Tessera, editor, richieste::accorciato};
+
+const TEAL: u32 = 0x5ee0d0;
+
+pub(crate) enum Sopra {
+    Editor {
+        percorso: PathBuf,
+        /// Il nome relativo alla cartella della sessione.
+        nome: String,
+        /// Il testo sul disco all'apertura o all'ultimo salvataggio.
+        originale: String,
+        stato: Entity<EditorState>,
+        /// Esito dell'ultimo salvataggio: testo e se è un errore.
+        nota: Option<(String, bool)>,
+        /// Chiusura chiesta con modifiche non salvate: si aspetta la scelta.
+        chiudendo: bool,
+    },
+    Immagine { percorso: PathBuf, nome: String },
+    /// Il terminale libero (`Finestra::libero`).
+    Libero,
+}
+
+impl Finestra {
+    /// ⌘+clic sul punto `p` della tessera `id`.
+    pub(crate) fn apri_bersaglio(&mut self, id: u64, p: Punto, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.tessera(id) else { return };
+        let fine = Punto { riga: p.riga, car: t.griglia.cols.saturating_sub(1) };
+        let riga = t.griglia.testo(Punto { riga: p.riga, car: 0 }, fine);
+        let cartella = t.info.cartella.clone();
+        let nome = |q: &std::path::Path| {
+            let c = cartella.canonicalize().unwrap_or_else(|_| cartella.clone());
+            q.strip_prefix(&c).map(|r| r.display().to_string()).unwrap_or_else(|_| q.display().to_string())
+        };
+        match bersaglio::bersaglio(&riga, p.car as usize, &cartella) {
+            Some(Bersaglio::File { percorso, riga }) => match editor::leggi(&percorso) {
+                Ok(testo) => {
+                    let lingua = editor::linguaggio(&percorso);
+                    let stato = cx.new(|cx| {
+                        EditorState::new(window, cx).language(lingua).line_number(true).searchable(true).default_value(testo.clone())
+                    });
+                    stato.update(cx, |s, cx| {
+                        let linea = riga.map_or(0, |r| r.saturating_sub(1));
+                        s.set_cursor_position(Position { line: linea, character: 0 }, window, cx);
+                    });
+                    let nome = nome(&percorso);
+                    self.sopra = Some(Sopra::Editor { percorso, nome, originale: testo, stato, nota: None, chiudendo: false });
+                }
+                Err(m) => self.avviso = Some((format!("{}: {m}", nome(&percorso)), Instant::now())),
+            },
+            Some(Bersaglio::Immagine(percorso)) => {
+                let nome = nome(&percorso);
+                self.sopra = Some(Sopra::Immagine { percorso, nome });
+                self.fuoco.focus(window, cx);
+            }
+            Some(Bersaglio::Comando(comando)) => {
+                // Un terminale libero per volta: quello vecchio si chiude.
+                if let Some(v) = self.libero.take() {
+                    self.coll.manda(Richiesta::Chiudi { id: v.info.id });
+                }
+                self.libero_atteso = true;
+                self.coll.manda(Richiesta::ApriLibero { da: id, comando });
+                self.sopra = Some(Sopra::Libero);
+                self.fuoco.focus(window, cx);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Modifiche dell'editor non salvate?
+    fn da_salvare(&self, cx: &Context<Self>) -> bool {
+        match &self.sopra {
+            Some(Sopra::Editor { stato, originale, .. }) => stato.read(cx).value().as_ref() != originale.as_str(),
+            _ => false,
+        }
+    }
+
+    /// Chiude la finestra sopra. Con modifiche non salvate e senza `forza`, prima chiede.
+    /// Il terminale libero si nasconde soltanto: resta vivo finché non lo si chiude con ⌘W.
+    pub(crate) fn chiudi_sopra(&mut self, forza: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !forza && self.da_salvare(cx) {
+            if let Some(Sopra::Editor { chiudendo, .. }) = self.sopra.as_mut() {
+                *chiudendo = true;
+            }
+            cx.notify();
+            return;
+        }
+        self.sopra = None;
+        self.fuoco.focus(window, cx);
+        cx.notify();
+    }
+
+    /// ⌘S nell'editor.
+    pub(crate) fn salva_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(Sopra::Editor { percorso, originale, stato, nota, chiudendo, .. }) = self.sopra.as_mut() else { return };
+        let nuovo = stato.read(cx).value().to_string();
+        *nota = Some(match editor::salva(percorso, originale, &nuovo) {
+            Ok(()) => {
+                *originale = nuovo;
+                *chiudendo = false;
+                ("Salvato. La sessione non lo sa ancora: diglielo tu se serve.".into(), false)
+            }
+            Err(m) => (m, true),
+        });
+        cx.notify();
+    }
+
+    /// ⌘W con una finestra sopra: chiude l'editor o l'immagine; il terminale libero muore.
+    pub(crate) fn chiudi_w_sopra(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.sopra, Some(Sopra::Libero)) {
+            if let Some(v) = self.libero.take() {
+                self.coll.manda(Richiesta::Chiudi { id: v.info.id });
+            }
+            self.libero_atteso = false;
+            self.chiudi_sopra(true, window, cx);
+        } else {
+            self.chiudi_sopra(false, window, cx);
+        }
+    }
+
+    /// Il terminale libero è arrivato dal custode (solo se l'ha chiesto questa finestra).
+    pub(crate) fn libero_aperto(&mut self, info: protocollo::Info) {
+        if !self.libero_atteso {
+            return;
+        }
+        self.libero_atteso = false;
+        let id = info.id;
+        self.libero = Some(Tessera::nuova(info));
+        self.coll.manda(Richiesta::Schermo { id });
+    }
+
+    /// Il terminale libero è uscito.
+    pub(crate) fn libero_uscito(&mut self, id: u64) -> bool {
+        if self.libero.as_ref().is_some_and(|t| t.info.id == id) {
+            self.libero = None;
+            if matches!(self.sopra, Some(Sopra::Libero)) {
+                self.sopra = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Byte al terminale libero, se è quello in vista.
+    pub(crate) fn al_libero(&mut self, bytes: Vec<u8>) -> bool {
+        if !matches!(self.sopra, Some(Sopra::Libero)) {
+            return false;
+        }
+        if let Some(t) = &self.libero {
+            use base64::Engine as _;
+            self.coll.manda(Richiesta::Tasti { id: t.info.id, b64: base64::engine::general_purpose::STANDARD.encode(&bytes) });
+        }
+        true
+    }
+
+    /// Il riquadro sopra il mosaico, se ce n'è uno; altrimenti, se il terminale libero è
+    /// nascosto, la pillola per riaprirlo.
+    pub(crate) fn vista_sopra(&mut self, vw: f32, vh: f32, f: f32, rapporto: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(sopra) = &self.sopra else { return self.pillola_libero(cx) };
+        let (x0, y0) = ((vw * 0.06).max(12.), (vh * 0.07).max(12.));
+        let (w, h) = (vw - 2. * x0, vh - 2. * y0);
+        let bottone = |testo: String, colore: u32| {
+            div().px_2().py(px(3.)).rounded_md().bg(rgb(colore)).text_color(rgb(0xe8f0ff)).cursor_pointer().child(testo)
+        };
+        let chiudi = div()
+            .px_2()
+            .cursor_pointer()
+            .text_color(rgb(0x9fb0c8))
+            .child("✕")
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.chiudi_sopra(false, window, cx);
+            }));
+        let (titolo, nota, corpo): (String, String, AnyElement) = match sopra {
+            Sopra::Editor { nome, stato, nota, chiudendo, .. } => {
+                let mut piede = div().flex().items_center().gap_2().text_size(px(12.));
+                if *chiudendo {
+                    piede = piede
+                        .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child("Modifiche non salvate."))
+                        .child(bottone("Salva e chiudi".into(), 0x1f5f57).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.salva_editor(cx);
+                            if !this.da_salvare(cx) {
+                                this.chiudi_sopra(true, window, cx);
+                            }
+                        })))
+                        .child(bottone("Chiudi senza salvare".into(), 0x5a2a33).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.chiudi_sopra(true, window, cx);
+                        })))
+                        .child(bottone("Annulla".into(), 0x2a3346).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(Sopra::Editor { chiudendo, .. }) = this.sopra.as_mut() {
+                                *chiudendo = false;
+                            }
+                            cx.notify();
+                        })));
+                } else {
+                    let (testo, errore) = nota.clone().unwrap_or_else(|| ("⌘S salva · ⌘F cerca · ⌘W o ✕ chiude".into(), false));
+                    piede = piede.child(div().flex_1().text_color(rgb(if errore { 0xff8f8f } else { 0x9fb0c8 })).child(testo));
+                }
+                let corpo = div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(Editor::new(stato).h(gpui::relative(1.))))
+                    .child(piede)
+                    .into_any_element();
+                (format!("Editor: {}", accorciato(nome, 90)), String::new(), corpo)
+            }
+            Sopra::Immagine { percorso, nome } => (
+                format!("Immagine: {}", accorciato(nome, 90)),
+                "Esc o ✕ chiude".into(),
+                div().flex_1().min_h_0().flex().justify_center().items_center().child(img(percorso.clone()).max_w_full().max_h_full()).into_any_element(),
+            ),
+            Sopra::Libero => {
+                let (cw, ch) = (rapporto * f, (f * 1.3).round());
+                let corpo = match self.libero.as_mut() {
+                    None => div().text_color(rgb(0x9fb0c8)).child("Apro il terminale…").into_any_element(),
+                    Some(t) => {
+                        let cols = (((w - 40.) / cw) as u16).max(10);
+                        let righe = (((h - 90.) / ch) as u16).max(3);
+                        if t.inviate != (cols, righe) {
+                            t.inviate = (cols, righe);
+                            self.coll.manda(Richiesta::Dimensione { id: t.info.id, cols, righe });
+                        }
+                        let g = &t.griglia;
+                        let linee: Vec<_> = g
+                            .linee
+                            .iter()
+                            .enumerate()
+                            .map(|(i, l)| {
+                                let cur = g.cursore.filter(|c| g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
+                                let (testo, hl) = crate::riga_stilizzata(l, None, cur);
+                                div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
+                            })
+                            .collect();
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .font_family(self.carattere.clone())
+                            .text_size(px(f))
+                            .line_height(px(ch))
+                            .children(linee)
+                            .into_any_element()
+                    }
+                };
+                let nome = self.libero.as_ref().map(|t| t.info.nome.clone()).unwrap_or_default();
+                (
+                    format!("Terminale libero · {nome}"),
+                    "Il comando parte solo con il tuo Invio · ✕ nasconde · ⌘W chiude".into(),
+                    corpo,
+                )
+            }
+        };
+        let riquadro = div()
+            .absolute()
+            .left(px(x0))
+            .top(px(y0))
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .rounded_lg()
+            .bg(rgb(0x0d1a2e))
+            .border_1()
+            .border_color(rgb(TEAL))
+            .font_family(".SystemUIFont")
+            .text_size(px(13.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                    .child(div().text_color(rgb(0x9fb0c8)).text_size(px(12.)).child(nota))
+                    .child(chiudi),
+            )
+            .child(corpo);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(rgba(0x050b16c0))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                        if x < x0 || x > x0 + w || y < y0 || y > y0 + h {
+                            this.chiudi_sopra(false, window, cx);
+                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. })) {
+                            this.fuoco.focus(window, cx);
+                        }
+                    }),
+                )
+                .child(riquadro)
+                .into_any_element(),
+        )
+    }
+
+    /// Terminale libero nascosto: una pillola in basso a destra per riaprirlo.
+    fn pillola_libero(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.libero.as_ref()?;
+        Some(
+            div()
+                .absolute()
+                .bottom(px(14.))
+                .right(px(16.))
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(0x14294a))
+                .border_1()
+                .border_color(rgb(TEAL))
+                .font_family(".SystemUIFont")
+                .text_size(px(12.))
+                .cursor_pointer()
+                .child(format!("▣ Terminale libero · {}", t.info.nome))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.sopra = Some(Sopra::Libero);
+                    this.fuoco.focus(window, cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+const CALDO_TESTO: u32 = 0xffc078;

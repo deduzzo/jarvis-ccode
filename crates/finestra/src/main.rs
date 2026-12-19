@@ -3,6 +3,7 @@
 
 mod bersaglio;
 mod collegamento;
+mod editor;
 mod griglia;
 mod impostazioni;
 mod mockup;
@@ -10,6 +11,7 @@ mod mosaico_vista;
 mod pannello;
 mod pannello_mockup;
 mod ricerca;
+mod sovrapposta;
 mod richieste;
 mod tasti;
 mod vista_web;
@@ -38,7 +40,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva]);
 
 const FG: u32 = 0xdbe6f8;
 const BG: u32 = 0x0a1526;
@@ -118,6 +120,12 @@ pub struct Finestra {
     rifiutato: Option<String>,
     /// La tastiera torna al mosaico al prossimo disegno (la vista web è stata tolta).
     rifocalizza: bool,
+    /// Editor, immagine o terminale libero sopra il mosaico (⌘+clic).
+    sopra: Option<sovrapposta::Sopra>,
+    /// Il terminale libero, fuori dal mosaico.
+    libero: Option<Tessera>,
+    /// Questa finestra ha chiesto un terminale libero e lo aspetta.
+    libero_atteso: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -600,7 +608,11 @@ impl Finestra {
     }
 
     fn tessera_mut(&mut self, id: u64) -> Option<&mut Tessera> {
-        self.tessere.iter_mut().find(|t| t.info.id == id)
+        let libero = self.libero.as_mut().filter(|t| t.info.id == id);
+        match self.tessere.iter_mut().find(|t| t.info.id == id) {
+            Some(t) => Some(t),
+            None => libero,
+        }
     }
 
     fn arrivo(&mut self, a: Arrivo) {
@@ -657,6 +669,7 @@ impl Finestra {
                 }
                 self.tessere = sessioni
                     .into_iter()
+                    .filter(|i| !i.libera)
                     .map(Tessera::nuova)
                     .collect();
                 self.tessere.sort_by_key(|t| t.info.id);
@@ -668,6 +681,7 @@ impl Finestra {
                     self.fermo.libera();
                 }
             }
+            Evento::Aperta { info } if info.libera => self.libero_aperto(info),
             Evento::Aperta { info } => {
                 let id = info.id;
                 if self.tessera(id).is_none() {
@@ -682,7 +696,7 @@ impl Finestra {
                 }
             }
             Evento::Righe { id, cols, righe, completo, ref linee, .. } => {
-                if let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) {
+                if let Some(t) = self.tessera_mut(id) {
                     let rifare = completo || (t.griglia.cols, t.griglia.righe) != (cols, righe);
                     t.griglia.applica(&e);
                     if rifare {
@@ -696,6 +710,7 @@ impl Finestra {
                     }
                 }
             }
+            Evento::Uscita { id } if self.libero_uscito(id) => {}
             Evento::Uscita { id } => {
                 self.tessere.retain(|t| t.info.id != id);
                 self.pila.uscita(id);
@@ -874,6 +889,31 @@ impl Finestra {
     fn tasto(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        match &self.sopra {
+            // L'editor ha i suoi tasti: qui arrivano solo quelli che non ha usato.
+            Some(sovrapposta::Sopra::Editor { .. }) => return,
+            Some(sovrapposta::Sopra::Immagine { .. }) => {
+                cx.stop_propagation();
+                return;
+            }
+            Some(sovrapposta::Sopra::Libero) => {
+                if m.platform {
+                    if k.key == "v"
+                        && let (Some(testo), Some(t)) = (cx.read_from_clipboard().and_then(|i| i.text()), &self.libero)
+                    {
+                        self.coll.manda(Richiesta::Incolla { id: t.info.id, testo });
+                    }
+                } else {
+                    let app = self.libero.as_ref().is_some_and(|t| t.griglia.app_cursore);
+                    if let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) {
+                        self.al_libero(bytes);
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
+            None => {}
+        }
         let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
         if m.platform && matches!(k.key.as_str(), "+" | "=" | "-") {
             self.cambia(grandezza, if k.key == "-" { -1 } else { 1 }, cx);
@@ -941,6 +981,12 @@ impl EntityInputHandler for Finestra {
         self.marcato = None;
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sopra.is_some() {
+            if !testo.is_empty() {
+                self.al_libero(testo.as_bytes().to_vec());
+            }
+            return;
+        }
         // Con il mockup aperto il testo va al commento, se lo si scrive, e mai a un terminale.
         if self.mockup.sospeso.is_some() {
             return;
@@ -970,7 +1016,7 @@ impl EntityInputHandler for Finestra {
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
         // Con la ricerca o il mockup aperti la composizione non è di nessun terminale: il testo
         // finale arriva al campo.
-        if self.ricerca.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() {
+        if self.ricerca.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() || self.sopra.is_some() {
             self.marcato = None;
             return;
         }
@@ -1283,6 +1329,15 @@ impl Render for Finestra {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        // ⌘+clic sul testo: file, immagine o comando sotto il puntatore.
+                        let nel_corpo = this.visto.get(&id).is_some_and(|r| f32::from(ev.position.y) > r.y + 3. + this.titolo_h);
+                        if ev.modifiers.platform && nel_corpo && this.mockup.in_vista.is_none() && this.mockup.sospeso.is_none() {
+                            if let Some(p) = this.punto_sotto(id, ev.position) {
+                                this.apri_bersaglio(id, p, window, cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
                         // Un clic su un terminale gli dà la tastiera: la ricerca si chiude.
                         this.ricerca = None;
                         this.mockup.riprendi_tasti();
@@ -1408,6 +1463,18 @@ impl Render for Finestra {
         if std::mem::take(&mut self.rifocalizza) {
             self.fuoco.focus(window, cx);
         }
+        // Solo per le foto: un ⌘+clic finto, «tessera,riga,carattere», appena la tessera ha testo.
+        #[cfg(feature = "foto")]
+        if let Ok(clic) = std::env::var("REGIA_PROVA_CLIC") {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let n: Vec<u64> = clic.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if let [id, riga, car] = n[..]
+                && self.tessera(id).is_some_and(|t| t.griglia.linee.iter().any(|l| !l.t.trim().is_empty()))
+                && !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.apri_bersaglio(id, griglia::Punto { riga: riga as u16, car: car as u16 }, window, cx);
+            }
+        }
         // Solo per le foto: apre da sé il primo mockup, una volta.
         #[cfg(feature = "foto")]
         if let Ok(modo) = std::env::var("REGIA_PROVA_MOCKUP") {
@@ -1428,6 +1495,7 @@ impl Render for Finestra {
             }
         }
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
+        let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         let pannello_aperto = self.pannello.is_some();
         div()
@@ -1440,8 +1508,19 @@ impl Render for Finestra {
                 this.da_chiudere = None;
                 this.apri_impostazioni(cx)
             }))
-            .on_action(cx.listener(|this, _: &Nuova, _, cx| this.nuova(cx)))
-            .on_action(cx.listener(|this, _: &ChiudiSessione, _, cx| this.chiudi_sessione(cx)))
+            .on_action(cx.listener(|this, _: &Nuova, _, cx| {
+                if this.sopra.is_none() {
+                    this.nuova(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ChiudiSessione, window, cx| {
+                if this.sopra.is_some() {
+                    this.chiudi_w_sopra(window, cx)
+                } else {
+                    this.chiudi_sessione(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Salva, _, cx| this.salva_editor(cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -1453,9 +1532,18 @@ impl Render for Finestra {
                     cx.notify();
                 }),
             )
-            .on_action(cx.listener(|this, _: &Cerca, _, cx| this.apri_ricerca(cx)))
+            .on_action(cx.listener(|this, _: &Cerca, _, cx| {
+                if this.sopra.is_none() {
+                    this.apri_ricerca(cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
-                if this.mockup.sospeso.is_some() {
+                if matches!(this.sopra, Some(sovrapposta::Sopra::Libero)) {
+                    // Esc è del terminale libero (vim, less…): lo si nasconde con ✕ o un clic fuori.
+                    cx.propagate();
+                } else if this.sopra.is_some() {
+                    this.chiudi_sopra(false, window, cx);
+                } else if this.mockup.sospeso.is_some() {
                     // Esc dopo una chiusura non voluta: ripresa dei tasti, niente al terminale.
                     this.mockup.riprendi_tasti();
                     cx.notify();
@@ -1549,6 +1637,7 @@ impl Render for Finestra {
             .child(self.barra(vw, cx))
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
             .children(pannello_mockup)
+            .children(sopra)
     }
 }
 
@@ -1556,6 +1645,8 @@ fn main() {
     let dati = dati();
     application().run(move |cx: &mut App| {
         cx.on_action(|_: &Esci, cx| cx.quit());
+        gpui_component::init(cx);
+        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         cx.bind_keys([
             KeyBinding::new("cmd-,", ApriImpostazioni, None),
             KeyBinding::new("cmd-q", Esci, None),
@@ -1563,6 +1654,7 @@ fn main() {
             KeyBinding::new("cmd-n", Nuova, None),
             KeyBinding::new("cmd-w", ChiudiSessione, None),
             KeyBinding::new("cmd-k", Cerca, None),
+            KeyBinding::new("cmd-s", Salva, None),
         ]);
         cx.set_menus([Menu::new("Regia").items([
             MenuItem::action("Impostazioni…", ApriImpostazioni),
@@ -1659,6 +1751,9 @@ fn main() {
                         web: None,
                         rifiutato: None,
                         rifocalizza: false,
+                        sopra: None,
+                        libero: None,
+                        libero_atteso: false,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,
