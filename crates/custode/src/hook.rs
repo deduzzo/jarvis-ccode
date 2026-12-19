@@ -44,7 +44,7 @@ pub fn scrivi_impostazioni(dir: &Path, regia: &Path) -> io::Result<PathBuf> {
         }
         hooks.insert(ev.to_string(), serde_json::Value::Array(voci));
     }
-    let v = serde_json::json!({ "hooks": hooks });
+    let v = serde_json::json!({ "hooks": hooks, "permissions": { "allow": ["mcp__regia__mostra_mockup"] } });
     let f = dir.join("impostazioni.json");
     let tmp = dir.join(format!("impostazioni.json.{}.nuovo", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&v)?)?;
@@ -78,6 +78,16 @@ mod tests {
         assert_eq!(a["matcher"], "AskUserQuestion");
         assert_eq!(a["hooks"][0]["timeout"], 70);
         assert!(!v["hooks"]["Stop"].to_string().contains("attendi"));
+    }
+
+    /// Lo strumento del mockup non chiede permesso: mostrare una pagina locale non fa nulla da
+    /// sé, la decisione resta dell'utente nel pannello.
+    #[test]
+    fn mockup_senza_permesso() {
+        let d = tempfile::tempdir().unwrap();
+        let f = scrivi_impostazioni(d.path(), Path::new("/x/regia")).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+        assert_eq!(v["permissions"]["allow"], serde_json::json!(["mcp__regia__mostra_mockup"]));
     }
 
     #[test]

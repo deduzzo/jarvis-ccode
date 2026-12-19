@@ -18,8 +18,10 @@ fn main() {
         match (a.as_str(), args.next()) {
             ("--dati", Some(v)) => dati = PathBuf::from(v),
             ("--comando-prova", Some(v)) => comando = Comando::Shell(v),
+            // Un programma che riceve gli argomenti di `claude` (impostazioni, MCP, istruzioni).
+            ("--programma-prova", Some(v)) => comando = Comando::Programma(PathBuf::from(v)),
             _ => {
-                eprintln!("uso: regia-custode [--dati CARTELLA] [--comando-prova COMANDO]");
+                eprintln!("uso: regia-custode [--dati CARTELLA] [--comando-prova COMANDO | --programma-prova PROGRAMMA]");
                 std::process::exit(2);
             }
         }

@@ -122,19 +122,29 @@ fn delegato() -> Retained<AnyObject> {
 }
 
 /// Regole di contenuto: si blocca ogni richiesta (anche immagini, script, fetch) tranne le
-/// pagine locali. Le espressioni dei filtri di WebKit non hanno l'alternativa: una regola per host.
-const REGOLE: &CStr = cr#"[
- {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
- {"trigger":{"url-filter":"^https?://localhost[:/?#]"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^https?://localhost$"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^https?://127\\.0\\.0\\.1[:/?#]"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^https?://127\\.0\\.0\\.1$"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^https?://\\[::1\\]"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^file:"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
- {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}
-]"#;
+/// pagine locali. I filtri di WebKit non hanno l'alternativa: una regola per forma. Ogni host è
+/// seguito da una porta solo numerica e poi da un delimitatore o dalla fine, così
+/// `http://localhost:1@esterno/` non passa.
+fn regole() -> String {
+    let mut filtri = vec![".*".to_string()];
+    for host in ["localhost", r"127\\.0\\.0\\.1", r"\\[::1\\]"] {
+        for porta in ["", ":[0-9]+"] {
+            for fine in ["[/?#]", "$"] {
+                filtri.push(format!("^https?://{host}{porta}{fine}"));
+            }
+        }
+    }
+    filtri.extend(["^file:", "^about:", "^data:", "^blob:"].map(String::from));
+    let voci: Vec<String> = filtri
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let azione = if i == 0 { "block" } else { "ignore-previous-rules" };
+            format!(r#"{{"trigger":{{"url-filter":"{f}"}},"action":{{"type":"{azione}"}}}}"#)
+        })
+        .collect();
+    format!("[{}]", voci.join(","))
+}
 
 pub struct VistaWeb {
     pub vista: NativeView,
@@ -188,7 +198,7 @@ impl VistaWeb {
             let _: () = msg_send![
                 negozio,
                 compileContentRuleListForIdentifier: &*ns_string(c"regia-mockup-solo-locali"),
-                encodedContentRuleList: &*ns_string(REGOLE),
+                encodedContentRuleList: &*ns_string(&std::ffi::CString::new(regole()).expect("senza zeri")),
                 completionHandler: &*fine
             ];
             VistaWeb { vista: nativa, oggetto: vista, _delegato: delegato, pronta, in_attesa }
@@ -226,5 +236,24 @@ fn carica(vista: &AnyObject, indirizzo: &str) {
             let richiesta: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: url];
             let _: *mut AnyObject = msg_send![vista, loadRequest: richiesta];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn regole_ancorate() {
+        let v: serde_json::Value = serde_json::from_str(&super::regole()).unwrap();
+        let v = v.as_array().unwrap();
+        assert_eq!(v[0]["action"]["type"], "block");
+        for r in &v[1..] {
+            let f = r["trigger"]["url-filter"].as_str().unwrap();
+            assert_eq!(r["action"]["type"], "ignore-previous-rules");
+            if f.starts_with("^http") {
+                assert!(f.ends_with("[/?#]") || f.ends_with('$'), "{f}");
+                assert!(!f.contains("|") && !f.contains('@'), "{f}");
+            }
+        }
+        assert_eq!(v.len(), 1 + 12 + 4);
     }
 }

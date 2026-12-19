@@ -203,16 +203,17 @@ impl Sessione {
             "--settings".to_string(),
             a.impostazioni.display().to_string(),
         ];
+        // Anche il programma di prova li riceve: così si prova `claude` con altre opzioni.
+        if !a.mcp.is_empty() {
+            argomenti.push("--mcp-config".into());
+            argomenti.push(a.mcp.to_string());
+        }
+        if !a.istruzioni.is_empty() {
+            argomenti.push("--append-system-prompt".into());
+            argomenti.push(a.istruzioni.to_string());
+        }
         let shell = match a.comando {
             Comando::Claude => {
-                if !a.mcp.is_empty() {
-                    argomenti.push("--mcp-config".into());
-                    argomenti.push(a.mcp.to_string());
-                }
-                if !a.istruzioni.is_empty() {
-                    argomenti.push("--append-system-prompt".into());
-                    argomenti.push(a.istruzioni.to_string());
-                }
                 // Shell di login interattiva: trova `claude` con il PATH dell'utente.
                 let mut v = vec!["-ilc".to_string(), "exec claude \"$@\"".to_string(), "zsh".to_string()];
                 v.append(&mut argomenti);
