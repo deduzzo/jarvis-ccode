@@ -3,6 +3,7 @@
 
 pub mod hook;
 pub mod server;
+pub mod appesi;
 pub mod misure;
 pub mod sessione;
 pub mod stato_file;
