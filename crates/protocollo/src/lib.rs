@@ -23,6 +23,10 @@ pub enum Richiesta {
     Strumento { id: u64, segreto: String, nome: String, argomenti: serde_json::Value },
     /// L'utente invia o scarta un prompt proposto dal coordinatore.
     InviaProposta { proposta: u64 },
+    /// Elenca i residui Docker delle sessioni chiuse.
+    ResiduiDocker,
+    /// Rimuove i residui scelti dall'utente, dopo averli ricontrollati.
+    RimuoviDocker { voci: Vec<Residuo> },
     /// L'utente apre (sì) o rifiuta (no) una discussione fra sessioni.
     ConfermaDiscussione { discussione: u64, si: bool },
     /// L'utente chiude una discussione: chi aspetta riceve «discussione chiusa dall'utente».
@@ -254,6 +258,26 @@ pub struct InfoProposta {
     pub motivo: String,
 }
 
+/// Che cosa è un residuo Docker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum TipoResiduo {
+    Container { attivo: bool },
+    Rete,
+    Volume,
+    Immagine,
+}
+
+/// Una risorsa Docker di un progetto `regia-<id>` la cui sessione non c'è più.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Residuo {
+    #[serde(flatten)]
+    pub tipo: TipoResiduo,
+    pub id: String,
+    pub nome: String,
+    pub sessione: u64,
+}
+
 /// Due sessioni che si parlano, con la conferma dell'utente data una volta all'inizio.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InfoDiscussione {
@@ -339,6 +363,10 @@ pub struct Linea {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Evento {
+    /// Residui Docker; `errore` se Docker non risponde; `cache` è la cache di build, solo da leggere.
+    ResiduiDocker { voci: Vec<Residuo>, cache: Option<String>, errore: Option<String> },
+    /// Esito di una rimozione: per ogni voce, `None` se rimossa o il motivo.
+    DockerRimossi { esiti: Vec<(Residuo, Option<String>)> },
     /// Una discussione nuova o cambiata (anche a chi si iscrive).
     Discussione { info: InfoDiscussione },
     DiscussioneChiusa { discussione: u64 },

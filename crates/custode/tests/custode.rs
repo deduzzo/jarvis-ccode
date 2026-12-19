@@ -2183,3 +2183,84 @@ fn codex_invio_dell_utente_apre_il_turno() {
     assert!(c.aspetta(S, |e| matches!(e, Evento::Stato { id, sintesi: Sintesi::InProduzione } if *id == k)).is_some());
     cu.ferma();
 }
+
+// ---- Pulizia Docker ----
+
+/// Un `docker` finto: elenchi fissi, e ogni rimozione scritta in `rimossi.txt`.
+fn docker_finto(dir: &Path) -> std::path::PathBuf {
+    let p = dir.join("docker");
+    let registro = dir.join("rimossi.txt");
+    std::fs::write(
+        &p,
+        format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+  "ps -a") printf 'a1\tregia-1-web-1\trunning\tregia-1\na9\tregia-9-db-1\texited\tregia-9\nx0\tmio\trunning\taltro\n' ;;
+  "ps --format") ;;
+  "network ls") printf 'n9\tregia-9_default\tregia-9\n' ;;
+  "volume ls") printf 'regia-9_dati\tregia-9_dati\tregia-9\n' ;;
+  "image ls") ;;
+  "system df") printf 'Images\t1GB\t0B\nBuild Cache\t2GB\t1GB\n' ;;
+  *) echo "$@" >> "{}" ;;
+esac
+"#,
+            registro.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+fn avvia_con_docker(dati: &Path, docker: Option<std::path::PathBuf>) -> Custode {
+    Custode::avvia(Config {
+        dati: dati.to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker,
+        tempi: Default::default(),
+        radici: vec![],
+        libera: Default::default(),
+    })
+    .expect("avvio")
+}
+
+#[test]
+fn pulizia_docker_ricontrolla_e_rimuove() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_docker(d.path(), Some(docker_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    assert_eq!(s, 1);
+    c.manda(&Richiesta::ResiduiDocker);
+    let Some(Evento::ResiduiDocker { voci, cache, errore }) = c.aspetta(S, |e| matches!(e, Evento::ResiduiDocker { .. })) else { panic!() };
+    assert_eq!(errore, None);
+    assert!(cache.unwrap().starts_with("2GB"));
+    // La sessione 1 è aperta e «mio» non è di Regia: restano fuori.
+    assert_eq!(voci.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a9", "n9", "regia-9_dati"]);
+    assert!(voci.iter().all(|r| r.sessione == 9));
+    // Una voce della sessione aperta, mandata lo stesso: saltata.
+    let mut chieste = voci.clone();
+    chieste.push(protocollo::Residuo { tipo: protocollo::TipoResiduo::Container { attivo: true }, id: "a1".into(), nome: "x".into(), sessione: 1 });
+    c.manda(&Richiesta::RimuoviDocker { voci: chieste });
+    let Some(Evento::DockerRimossi { esiti }) = c.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::DockerRimossi { .. })) else { panic!() };
+    assert!(esiti.iter().find(|(r, _)| r.id == "a1").unwrap().1.as_ref().unwrap().contains("saltata"));
+    let rimossi = std::fs::read_to_string(bin.path().join("rimossi.txt")).unwrap();
+    assert_eq!(rimossi, "rm -f a9\nnetwork rm n9\nvolume rm regia-9_dati\n");
+    cu.ferma();
+}
+
+#[test]
+fn pulizia_docker_assente() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_docker(d.path(), None);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::ResiduiDocker);
+    let Some(Evento::ResiduiDocker { voci, errore, .. }) = c.aspetta(S, |e| matches!(e, Evento::ResiduiDocker { .. })) else { panic!() };
+    assert!(voci.is_empty() && errore.unwrap().contains("non trovato"));
+    cu.ferma();
+}

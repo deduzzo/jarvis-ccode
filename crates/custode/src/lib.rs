@@ -13,6 +13,7 @@ pub mod misure;
 pub mod mockup;
 pub mod pila;
 pub mod progetti;
+pub mod pulizia;
 pub mod richieste;
 pub mod risorse;
 pub mod schede;

@@ -501,6 +501,23 @@ pub fn apri_dal_coordinatore(st: &Condiviso, chi: u64, nome: &str, sola: bool, m
     Ok(serde_json::json!({ "domanda": n, "nota": "Chiesto all'utente: apre se dice sì." }))
 }
 
+/// Le sessioni i cui container non si toccano: aperte (anche coordinatore e libere) e in standby.
+fn vive_per_docker(st: &Condiviso) -> std::collections::HashSet<u64> {
+    let mut v: std::collections::HashSet<u64> = st.tutte().iter().map(|s| s.id).collect();
+    v.extend(st.standby.lock().unwrap().keys().copied());
+    v
+}
+
+fn residui_docker(st: &Condiviso) -> Evento {
+    let Some(docker) = st.cfg.docker.clone() else {
+        return Evento::ResiduiDocker { voci: vec![], cache: None, errore: Some("Docker non trovato su questo Mac".into()) };
+    };
+    match crate::pulizia::elenca(&docker, &vive_per_docker(st)) {
+        Ok((voci, cache)) => Evento::ResiduiDocker { voci, cache, errore: None },
+        Err(e) => Evento::ResiduiDocker { voci: vec![], cache: None, errore: Some(e) },
+    }
+}
+
 /// Libera per ricevere un prompt: ferma sul prompt, senza richieste, bozze o scritture in corso.
 pub fn libera_per_prompt(st: &Condiviso, s: &Sessione) -> bool {
     ricevibile(st, s) && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
@@ -1019,6 +1036,13 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             Some(Evento::EsitoStrumento { esito })
         }
         Richiesta::ConfermaDiscussione { discussione, si } => conferma_discussione(st, discussione, si),
+        Richiesta::ResiduiDocker => Some(residui_docker(st)),
+        Richiesta::RimuoviDocker { voci } => {
+            let Some(docker) = st.cfg.docker.clone() else { return Some(errore("Docker non trovato")) };
+            let esiti = crate::pulizia::rimuovi(&docker, &voci, &vive_per_docker(st));
+            cliente.manda(&Evento::DockerRimossi { esiti });
+            Some(residui_docker(st))
+        }
         Richiesta::ChiudiDiscussione { discussione } => {
             let aperte = st.discussioni.lock().unwrap().chiudi(discussione);
             sblocca(st, aperte, "discussione chiusa dall'utente");

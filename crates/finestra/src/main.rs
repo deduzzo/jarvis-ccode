@@ -5,6 +5,7 @@ mod bersaglio;
 mod collegamento;
 mod coordinatore_vista;
 mod fascia;
+mod pulizia_vista;
 mod editor;
 mod griglia;
 mod impostazioni;
@@ -140,6 +141,8 @@ pub struct Finestra {
     discussioni: std::collections::BTreeMap<u64, protocollo::InfoDiscussione>,
     /// Il tag che filtra il mosaico (un clic nella fascia del coordinatore).
     filtro_tag: Option<String>,
+    /// Il pannello «Pulizia Docker», se aperto.
+    pulizia: Option<pulizia_vista::PuliziaVista>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -440,6 +443,27 @@ impl Finestra {
                         }),
                     )
             }))
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(0xc8d3e6))
+                    .cursor_pointer()
+                    .child("Docker")
+                    .id("pulizia-docker")
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("Pulizia Docker: risorse lasciate dalle sessioni chiuse".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.ricerca = None;
+                            this.da_fare_aperto = false;
+                            this.apri_pulizia(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
             .children(self.risorse.as_ref().map(|r| self.striscia(r)));
         let voci = self.voci_ricerca();
         let elenco = aperta.then(|| {
@@ -857,6 +881,12 @@ impl Finestra {
             Evento::DiscussioneChiusa { discussione } => {
                 self.discussioni.remove(&discussione);
             }
+            Evento::ResiduiDocker { voci, cache, errore } => self.residui_arrivati(voci, cache, errore),
+            Evento::DockerRimossi { esiti } => {
+                if let Some(p) = self.pulizia.as_mut() {
+                    p.esiti = esiti;
+                }
+            }
             Evento::EsitoStrumento { .. } => {}
             Evento::Uscita { id } if self.libero_uscito(id) => {}
             Evento::Uscita { id } => {
@@ -1081,6 +1111,11 @@ impl Finestra {
         }
         if self.mockup.in_vista.is_some() {
             self.tasto_mockup(&k.key, m.platform, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.pulizia.is_some() {
+            // Il pannello Docker non ha campi: i tasti non vanno alle sessioni sotto.
             cx.stop_propagation();
             return;
         }
@@ -1652,6 +1687,25 @@ impl Render for Finestra {
                 self.apri_bersaglio(id, griglia::Punto { riga: riga as u16, car: car as u16 }, window, cx);
             }
         }
+        // Solo per le foto: apre la pulizia Docker e sceglie tutto («conferma» chiede anche la conferma).
+        #[cfg(feature = "foto")]
+        if let Ok(modo) = std::env::var("REGIA_PROVA_PULIZIA") {
+            static FATTO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            match FATTO.load(std::sync::atomic::Ordering::Relaxed) {
+                0 if self.collegato => {
+                    FATTO.store(1, std::sync::atomic::Ordering::Relaxed);
+                    self.apri_pulizia(cx);
+                }
+                1 if self.pulizia.as_ref().is_some_and(|p| !p.caricando) => {
+                    FATTO.store(2, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(p) = self.pulizia.as_mut() {
+                        p.scelte = (0..p.voci.len()).collect();
+                        p.conferma = modo.contains("conferma");
+                    }
+                }
+                _ => {}
+            }
+        }
         // Solo per le foto: apre da sé il primo mockup, una volta.
         #[cfg(feature = "foto")]
         if let Ok(modo) = std::env::var("REGIA_PROVA_MOCKUP") {
@@ -1672,6 +1726,7 @@ impl Render for Finestra {
             }
         }
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
+        let pulizia = self.vista_pulizia(vw, vh, cx);
         let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         let pannello_aperto = self.pannello.is_some();
@@ -1726,6 +1781,8 @@ impl Render for Finestra {
                     cx.notify();
                 } else if this.mockup.in_vista.is_some() {
                     this.chiudi_mockup(window, cx);
+                } else if this.pulizia.take().is_some() {
+                    cx.notify();
                 } else if this.ricerca.take().is_some() {
                     cx.notify();
                 } else if this.pannello.is_some() {
@@ -1815,6 +1872,7 @@ impl Render for Finestra {
             .child(self.barra(vw, cx))
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
             .children(pannello_mockup)
+            .children(pulizia)
             .children(sopra)
     }
 }
@@ -1938,6 +1996,7 @@ fn main() {
                         coord: Default::default(),
                         discussioni: Default::default(),
                         filtro_tag: None,
+                        pulizia: None,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,
