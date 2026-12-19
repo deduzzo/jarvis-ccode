@@ -37,3 +37,6 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-19 | Confine tra progetti | Regole di Claude Code che negano le modifiche fuori dalla cartella. |
 | 2026-12-19 | Conferme nelle discussioni | Una per discussione. |
 | 2026-12-19 | Documento di progetto | `docs/2026-12-19-regia-progetto.md` sostituisce `docs/spec-regia.md`. |
+| 2026-12-19 | Primo piano | La tessera attiva si solleva: sborda di 6 pt, superficie più chiara, ombra con luce dall'alto a sinistra, le altre arretrano all'80%. Animazione di 220 ms, spenta da «Riduci il movimento». |
+| 2026-12-19 | Dimensione dei caratteri | Automatica: il mosaico dipende da numero di terminali e finestra, il primo piano dalla sua larghezza. Fattore di ingrandimento (60–250%) e dimensione minima nelle impostazioni; in alternativa dimensione fissa. |
+| 2026-12-19 | Impostazioni | Pannello con Cmd+, (menu dell'app), sezioni Accessibilità e Generali, salvate in `~/Library/Application Support/Regia/impostazioni.json`. Cmd+ e Cmd− regolano la dimensione ovunque. |

@@ -1,0 +1,222 @@
+// Impostazioni generali e di accessibilità, con il calcolo della dimensione dei caratteri.
+//
+// La dimensione è automatica: dipende da quanti terminali ci sono e da quanto è grande la
+// finestra. Il fattore la moltiplica (accessibilità) e la minima impedisce che scenda sotto
+// una soglia leggibile. In alternativa si può fissare una dimensione unica.
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Peso nel mosaico della tessera in primo piano e di quelle a riposo.
+pub const PESO_ATTIVO: f32 = 7.0;
+pub const PESO_RIPOSO: f32 = 0.55;
+
+/// Colonne che si vogliono vedere, a fattore 100%, nella tessera in primo piano e nelle altre.
+const COLONNE_PRIMO: f32 = 110.0;
+const COLONNE_MOSAICO: f32 = 60.0;
+/// Le tessere a riposo sono in media larghe circa il doppio di quanto sono alte.
+const FORMATO_MOSAICO: f32 = 1.8;
+
+pub const FATTORE: (f32, f32) = (0.6, 2.5);
+pub const MINIMA: (f32, f32) = (6.0, 18.0);
+pub const FISSA: (f32, f32) = (6.0, 28.0);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Impostazioni {
+    /// La dimensione dei caratteri si adatta a terminali e finestra.
+    pub automatica: bool,
+    /// Moltiplica la dimensione automatica (1.0 = 100%).
+    pub fattore: f32,
+    /// Sotto questa dimensione (in punti) i caratteri non scendono mai.
+    pub minima: f32,
+    /// Dimensione unica, usata quando `automatica` è spenta.
+    pub fissa: f32,
+    /// Niente animazioni: il primo piano compare già sollevato.
+    pub riduci_movimento: bool,
+    /// Carattere dei terminali; se manca si sceglie il primo con le icone disponibile.
+    pub carattere: Option<String>,
+}
+
+impl Default for Impostazioni {
+    fn default() -> Self {
+        Self { automatica: true, fattore: 1.0, minima: 7.0, fissa: 12.0, riduci_movimento: false, carattere: None }
+    }
+}
+
+fn entro(v: f32, (min, max): (f32, f32), altrimenti: f32) -> f32 {
+    if v.is_finite() { v.clamp(min, max) } else { altrimenti }
+}
+
+impl Impostazioni {
+    /// Riporta i valori nei loro limiti (un file modificato a mano può contenere di tutto).
+    pub fn sistemata(mut self) -> Self {
+        let d = Self::default();
+        self.fattore = (entro(self.fattore, FATTORE, d.fattore) * 20.).round() / 20.;
+        self.minima = entro(self.minima, MINIMA, d.minima).round();
+        self.fissa = entro(self.fissa, FISSA, d.fissa).round();
+        self.carattere = self.carattere.filter(|c| !c.trim().is_empty());
+        self
+    }
+
+    /// Legge il file; se manca o è rovinato restituisce le impostazioni predefinite.
+    pub fn carica(percorso: &Path) -> Self {
+        std::fs::read_to_string(percorso)
+            .ok()
+            .and_then(|testo| serde_json::from_str::<Self>(&testo).ok())
+            .unwrap_or_default()
+            .sistemata()
+    }
+
+    /// Scrive su un file a parte e poi lo rinomina: un'interruzione non lascia il file a metà.
+    pub fn salva(&self, percorso: &Path) -> std::io::Result<()> {
+        if let Some(cartella) = percorso.parent() {
+            std::fs::create_dir_all(cartella)?;
+        }
+        // Nome del provvisorio diverso per ogni processo: due Regia aperte non si pestano i piedi.
+        let provvisorio = percorso.with_extension(format!("json.{}.nuovo", std::process::id()));
+        let mut f = std::fs::File::create(&provvisorio)?;
+        std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(self).expect("sempre serializzabile"))?;
+        f.sync_all()?;
+        std::fs::rename(provvisorio, percorso)
+    }
+}
+
+/// Dove stanno le impostazioni: `REGIA_IMPOSTAZIONI`, altrimenti Application Support.
+pub fn percorso() -> PathBuf {
+    if let Some(p) = std::env::var_os("REGIA_IMPOSTAZIONI") {
+        return PathBuf::from(p);
+    }
+    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    casa.join("Library/Application Support/Regia/impostazioni.json")
+}
+
+/// Dimensioni dei caratteri, in punti, per la tessera in primo piano e per le altre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dimensioni {
+    pub primo: f32,
+    pub mosaico: f32,
+}
+
+/// Calcola le dimensioni dei caratteri.
+///
+/// - `finestra`: area del mosaico in punti;
+/// - `terminali`: quanti sono;
+/// - `larghezza_primo`: larghezza della tessera in primo piano, se c'è;
+/// - `rapporto`: larghezza di un carattere divisa per la sua dimensione (dipende dal font).
+///
+/// Il mosaico dipende solo da numero di terminali e finestra, non da quale tessera è in primo
+/// piano: così le tessere a riposo non cambiano dimensione a ogni clic.
+pub fn dimensioni(
+    imp: &Impostazioni,
+    finestra: (f32, f32),
+    terminali: usize,
+    larghezza_primo: Option<f32>,
+    rapporto: f32,
+) -> Dimensioni {
+    if !imp.automatica {
+        return Dimensioni { primo: imp.fissa, mosaico: imp.fissa };
+    }
+    let rapporto = if rapporto.is_finite() && rapporto > 0.1 { rapporto } else { 0.6 };
+    let n = terminali.max(1) as f32;
+    let quota = if n > 1. { PESO_RIPOSO / (PESO_ATTIVO + PESO_RIPOSO * (n - 1.)) } else { 1. };
+    let area = (finestra.0.max(0.) * finestra.1.max(0.)) * quota;
+    let larghezza_mosaico = (area * FORMATO_MOSAICO).sqrt().min(finestra.0.max(0.));
+    let rifinisci = |grezza: f32, (min, max): (f32, f32)| {
+        let d = grezza.clamp(min, max) * imp.fattore;
+        (d.max(imp.minima) * 2.).round() / 2.
+    };
+    let mosaico = rifinisci(larghezza_mosaico / (COLONNE_MOSAICO * rapporto), (7., 12.));
+    let primo = match larghezza_primo {
+        Some(l) => rifinisci(l / (COLONNE_PRIMO * rapporto), (10., 16.)).max(mosaico),
+        None => mosaico,
+    };
+    Dimensioni { primo, mosaico }
+}
+
+#[cfg(test)]
+mod prove {
+    use super::*;
+
+    const R: f32 = 0.6;
+    fn auto() -> Impostazioni {
+        Impostazioni::default()
+    }
+
+    #[test]
+    fn piu_terminali_caratteri_piu_piccoli() {
+        let pochi = dimensioni(&auto(), (1600., 1000.), 4, None, R).mosaico;
+        let tanti = dimensioni(&auto(), (1600., 1000.), 30, None, R).mosaico;
+        assert!(tanti < pochi, "4 terminali {pochi}, 30 terminali {tanti}");
+    }
+
+    #[test]
+    fn finestra_piu_grande_caratteri_piu_grandi() {
+        let piccola = dimensioni(&auto(), (800., 500.), 12, None, R).mosaico;
+        let grande = dimensioni(&auto(), (2400., 1400.), 12, None, R).mosaico;
+        assert!(grande > piccola, "piccola {piccola}, grande {grande}");
+    }
+
+    #[test]
+    fn il_primo_piano_non_e_mai_piu_piccolo_del_mosaico() {
+        let d = dimensioni(&auto(), (1600., 1000.), 12, Some(300.), R);
+        assert!(d.primo >= d.mosaico);
+        let d = dimensioni(&auto(), (1600., 1000.), 12, Some(860.), R);
+        assert!(d.primo > d.mosaico, "{d:?}");
+    }
+
+    #[test]
+    fn il_fattore_ingrandisce() {
+        let normale = dimensioni(&auto(), (1600., 1000.), 12, Some(860.), R);
+        let grande = dimensioni(&Impostazioni { fattore: 1.5, ..auto() }, (1600., 1000.), 12, Some(860.), R);
+        assert!(grande.primo > normale.primo && grande.mosaico > normale.mosaico);
+    }
+
+    #[test]
+    fn la_minima_vale_sempre() {
+        let imp = Impostazioni { minima: 11., ..auto() };
+        let d = dimensioni(&imp, (800., 500.), 30, Some(200.), R);
+        assert!(d.mosaico >= 11. && d.primo >= 11., "{d:?}");
+    }
+
+    #[test]
+    fn la_fissa_ignora_terminali_e_finestra() {
+        let imp = Impostazioni { automatica: false, fissa: 15., ..auto() };
+        let d = dimensioni(&imp, (800., 500.), 30, Some(200.), R);
+        assert_eq!(d, Dimensioni { primo: 15., mosaico: 15. });
+    }
+
+    #[test]
+    fn mezzi_punti_e_valori_strani() {
+        let d = dimensioni(&auto(), (1600., 1000.), 12, Some(860.), R);
+        assert_eq!((d.primo * 2.).fract(), 0.);
+        assert_eq!((d.mosaico * 2.).fract(), 0.);
+        let d = dimensioni(&auto(), (0., 0.), 0, Some(f32::NAN), f32::NAN);
+        assert!(d.primo.is_finite() && d.mosaico >= auto().minima);
+    }
+
+    #[test]
+    fn file_rovinato_o_assurdo() {
+        let cartella = std::env::temp_dir().join(format!("regia-prova-{}", std::process::id()));
+        let f = cartella.join("impostazioni.json");
+        std::fs::create_dir_all(&cartella).unwrap();
+        std::fs::write(&f, "{ non è json").unwrap();
+        assert_eq!(Impostazioni::carica(&f), Impostazioni::default());
+        std::fs::write(&f, r#"{"fattore": 40, "minima": -3, "fissa": 1e9, "carattere": "  "}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert_eq!((imp.fattore, imp.minima, imp.fissa, imp.carattere), (2.5, 6., 28., None));
+        assert!(imp.automatica, "i campi mancanti prendono il predefinito");
+        std::fs::remove_dir_all(&cartella).unwrap();
+    }
+
+    #[test]
+    fn salva_e_rilegge() {
+        let cartella = std::env::temp_dir().join(format!("regia-prova-salva-{}", std::process::id()));
+        let f = cartella.join("sotto/impostazioni.json");
+        let imp = Impostazioni { fattore: 1.25, riduci_movimento: true, carattere: Some("Menlo".into()), ..auto() };
+        imp.salva(&f).unwrap();
+        assert_eq!(Impostazioni::carica(&f), imp);
+        assert!(!f.with_extension(format!("json.{}.nuovo", std::process::id())).exists());
+        std::fs::remove_dir_all(&cartella).unwrap();
+    }
+}

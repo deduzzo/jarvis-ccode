@@ -4941,6 +4941,8 @@ dependencies = [
  "gpui_platform",
  "mosaico",
  "objc2 0.6.5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

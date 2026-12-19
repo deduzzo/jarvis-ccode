@@ -5,12 +5,14 @@
 //   REGIA_CMD  comando lanciato nei primi REGIA_K terminali (gli altri: shell)
 //   REGIA_K    quanti terminali lanciano REGIA_CMD (tutti)
 //   REGIA_CWD  cartella di lavoro
-//   REGIA_FONT    font dei terminali (altrimenti il primo con le icone che trova)
+//   REGIA_FONT    font dei terminali (altrimenti quello salvato o il primo con le icone)
+//   REGIA_IMPOSTAZIONI  file delle impostazioni (altrimenti in Application Support/Regia)
 //   REGIA_ATTIVO  indice del terminale grande all'avvio
 //   REGIA_SCRIVI  testo inviato al terminale attivo dopo 3 s (\n = Invio)
 //   REGIA_FOTO    percorso PNG: la finestra si fotografa da sola ogni secondo
 // Clic su un terminale: diventa grande e riceve la tastiera. Mentre ci scrivi resta fermo;
-// con Invio rientra nel mosaico. Cmd+0: nessun terminale attivo. Cmd+V incolla, Cmd+C copia
+// con Invio rientra nel mosaico. Cmd+0: nessun terminale attivo. Cmd+, impostazioni,
+// Cmd+ e Cmd− dimensione dei caratteri. Cmd+V incolla, Cmd+C copia
 // la selezione, trascinare seleziona, la rotella scorre lo storico.
 use std::{
     borrow::Cow,
@@ -42,13 +44,45 @@ use gpui::{
     ScrollDelta, ScrollEvent, SharedString, StyledText, TaskExt as _, UTF16Selection, Window,
     WindowBounds, WindowOptions, canvas, div, font, prelude::*, px, rgb, size,
 };
+use gpui::{Animation, AnimationExt as _, BoxShadow, KeyBinding, Menu, MenuItem, actions, ease_out_quint, point};
+use impostazioni::{Impostazioni, dimensioni};
 use mosaico::{Ferma, Posto, Rett, Tessera, disponi};
 use gpui_platform::application;
 
-const FONT: f32 = 10.0;
+mod impostazioni;
+
+actions!(regia, [ApriImpostazioni, Esci]);
+
+/// Le voci del pannello delle impostazioni, nell'ordine in cui compaiono.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Voce {
+    Automatica,
+    Fattore,
+    Minima,
+    Fissa,
+    Movimento,
+    Carattere,
+}
+
+fn voci(imp: &Impostazioni) -> &'static [Voce] {
+    use Voce::*;
+    if imp.automatica { &[Automatica, Fattore, Minima, Movimento, Carattere] } else { &[Automatica, Fissa, Movimento, Carattere] }
+}
+
+/// Pannello delle impostazioni aperto: la voce scelta con la tastiera.
+struct Pannello {
+    riga: usize,
+}
+
+
 const FG: u32 = 0xdbe6f8;
 const BG: u32 = 0x0a1526;
-const TITOLO: f32 = 16.0;
+/// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
+const MARGINE: f32 = 8.0;
+/// Il «tavolo» su cui stanno le tessere, più scuro delle tessere stesse.
+const TAVOLO: u32 = 0x050b16;
+/// Fondo della tessera in primo piano: un filo più chiaro, come una superficie più vicina.
+const BG_SOPRA: u32 = 0x13243e;
 const TAVOLOZZA: [u32; 16] = [
     0x1b2b44, 0xff6b6b, 0xa6e22e, 0xffd089, 0x6fa8ff, 0xc792ea, 0x5ee0d0, 0xc8d3e6, 0x4a6187,
     0xff8f8f, 0xc3f36a, 0xffe2a8, 0x9cc4ff, 0xdcb6f5, 0x8fe8d6, 0xffffff,
@@ -179,17 +213,19 @@ impl Terminale {
     }
 
     fn ridimensiona(&mut self, cols: usize, righe: usize, cw: f32, ch: f32) {
-        if cols == self.cols && righe == self.righe {
-            return;
-        }
-        self.cols = cols;
-        self.righe = righe;
         let ws = WindowSize {
             num_lines: righe as u16,
             num_cols: cols as u16,
             cell_width: cw as u16,
             cell_height: ch as u16,
         };
+        let prima = *self.dim.lock().unwrap();
+        // Anche la sola cella conta: cambiando i caratteri il PTY deve saperlo.
+        if cols == self.cols && righe == self.righe && (prima.cell_width, prima.cell_height) == (ws.cell_width, ws.cell_height) {
+            return;
+        }
+        self.cols = cols;
+        self.righe = righe;
         *self.dim.lock().unwrap() = ws;
         self.term.lock().resize(Dim { cols, righe });
         let _ = self.tx.send(Msg::Resize(ws));
@@ -262,11 +298,21 @@ struct Mosaico {
     attivo: Option<usize>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     pin: Option<(usize, Rett)>,
+    /// Cresce a ogni cambio di tessera attiva: fa ripartire l'animazione del sollevamento.
+    generazione: usize,
     /// Rettangoli dell'ultimo fotogramma, per indice di terminale.
     rett: Vec<Rett>,
-    cella: (f32, f32),
+    /// Larghezza e altezza di una cella, per tessera: ognuna può avere caratteri diversi.
+    celle: Vec<(f32, f32)>,
+    titolo_h: f32,
     ancora: Option<Cella>,
     carattere: SharedString,
+    /// Font monospaziati presenti sul Mac, tra cui scegliere nelle impostazioni.
+    caratteri: Vec<SharedString>,
+    imp: Impostazioni,
+    pannello: Option<Pannello>,
+    /// Cresce a ogni apertura del pannello: fa ripartire la sua animazione d'ingresso.
+    aperture: usize,
     fuoco: FocusHandle,
     fotogrammi: u32,
     speso: Duration,
@@ -286,7 +332,101 @@ fn prepara_incolla(testo: &str, tra_parentesi: bool) -> Vec<u8> {
     if tra_parentesi { format!("\x1b[200~{corpo}\x1b[201~").into_bytes() } else { corpo.into_bytes() }
 }
 
+/// Quanto la tessera in primo piano sborda oltre il suo spazio, a sollevamento completo.
+const SOLLEVO: f32 = 6.0;
+
+/// Stato «sollevato» della tessera attiva, con `e` da 0 a 1.
+fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
+    let d = SOLLEVO * e;
+    let nero = |a: f32| gpui::hsla(0., 0., 0., a * e);
+    el.left(px(r.x + 2. - d))
+        .top(px(r.y + 2. - d))
+        .w(px(r.w - 4. + 2. * d))
+        .h(px(r.h - 4. + 2. * d))
+        .p(px(d))
+        .shadow(vec![
+            // Luce dall'alto a sinistra. Ombra di contatto, vicina e netta.
+            BoxShadow { color: nero(0.55), offset: point(px(3. * e), px(4. * e)), blur_radius: px(8.), spread_radius: px(0.), inset: false },
+            // Ombra lontana, ampia e morbida: dà l'altezza.
+            BoxShadow { color: nero(0.48), offset: point(px(10. * e), px(14. * e)), blur_radius: px(28.), spread_radius: px(0.), inset: false },
+            // Appena un alone del colore del bordo.
+            BoxShadow { color: gpui::hsla(0.47, 0.7, 0.6, 0.06 * e), offset: point(px(0.), px(0.)), blur_radius: px(16.), spread_radius: px(1.), inset: false },
+            // Filo di luce sul bordo alto, come se la luce venisse dall'alto.
+            BoxShadow { color: gpui::hsla(0., 0., 1., 0.10 * e), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+        ])
+}
+
 impl Mosaico {
+    fn apri_impostazioni(&mut self, cx: &mut Context<Self>) {
+        if self.pannello.is_none() {
+            self.pannello = Some(Pannello { riga: 0 });
+            self.ancora = None;
+            self.aperture += 1;
+            cx.notify();
+        }
+    }
+
+    fn chiudi_impostazioni(&mut self, cx: &mut Context<Self>) {
+        self.pannello = None;
+        cx.notify();
+    }
+
+    fn tasto_pannello(&mut self, tasto: &str, cx: &mut Context<Self>) {
+        let n = voci(&self.imp).len();
+        let Some(p) = self.pannello.as_mut() else { return };
+        let voce = voci(&self.imp)[p.riga.min(n - 1)];
+        match tasto {
+            "escape" => return self.chiudi_impostazioni(cx),
+            "up" => p.riga = (p.riga + n - 1) % n,
+            "down" | "tab" => p.riga = (p.riga + 1) % n,
+            "left" | "-" => return self.cambia(voce, -1, cx),
+            "right" | "+" | "=" | "space" | "enter" => return self.cambia(voce, 1, cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Cambia una voce di un passo (`verso` ±1), salva e ridisegna.
+    fn cambia(&mut self, voce: Voce, verso: i32, cx: &mut Context<Self>) {
+        let v = verso as f32;
+        let (prima, carattere_prima) = (self.imp.clone(), self.carattere.clone());
+        match voce {
+            Voce::Automatica => self.imp.automatica = !self.imp.automatica,
+            Voce::Fattore => self.imp.fattore += 0.1 * v,
+            Voce::Minima => self.imp.minima += v,
+            Voce::Fissa => self.imp.fissa += v,
+            Voce::Movimento => self.imp.riduci_movimento = !self.imp.riduci_movimento,
+            Voce::Carattere => {
+                if !self.caratteri.is_empty() {
+                    let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
+                    let n = self.caratteri.len() as i32;
+                    self.carattere = self.caratteri[(ora + verso).rem_euclid(n) as usize].clone();
+                    self.imp.carattere = Some(self.carattere.to_string());
+                }
+            }
+        }
+        self.imp = std::mem::take(&mut self.imp).sistemata();
+        if self.imp == prima && self.carattere == carattere_prima {
+            return;
+        }
+        if let Some(p) = self.pannello.as_mut() {
+            p.riga = voci(&self.imp).iter().position(|x| *x == voce).unwrap_or(p.riga.min(voci(&self.imp).len() - 1));
+        }
+        if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
+            eprintln!("impostazioni non salvate: {e}");
+        }
+        cx.notify();
+    }
+
+    /// Porta in primo piano la tessera `i`: libera la ferma e fa ripartire il sollevamento.
+    fn attiva(&mut self, i: usize) {
+        if i < self.term.len() && self.attivo != Some(i) {
+            (self.attivo, self.pin) = (Some(i), None);
+            self.generazione += 1;
+            self.ancora = None;
+        }
+    }
+
     fn incolla(&mut self, cx: &mut Context<Self>) {
         let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
         let Some(t) = self.attivo.and_then(|a| self.term.get(a)) else { return };
@@ -325,9 +465,9 @@ impl Mosaico {
 
     fn cella_sotto(&self, i: usize, p: gpui::Point<Pixels>) -> Option<Cella> {
         let (r, t) = (self.rett.get(i)?, self.term.get(i)?);
-        let (cw, ch) = self.cella;
+        let (cw, ch) = *self.celle.get(i)?;
         let col = ((f32::from(p.x) - r.x - 7.) / cw).floor().clamp(0., t.cols as f32 - 1.) as usize;
-        let riga = ((f32::from(p.y) - r.y - 3. - TITOLO) / ch).floor().clamp(0., t.righe as f32 - 1.) as i32;
+        let riga = ((f32::from(p.y) - r.y - 3. - self.titolo_h) / ch).floor().clamp(0., t.righe as f32 - 1.) as i32;
         let off = t.term.lock().grid().display_offset() as i32;
         Some(Cella::new(Line(riga - off), Column(col)))
     }
@@ -335,6 +475,20 @@ impl Mosaico {
     fn tasto(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
+        if m.platform && matches!(k.key.as_str(), "+" | "=" | "-") {
+            self.cambia(grandezza, if k.key == "-" { -1 } else { 1 }, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.pannello.is_some() {
+            let tasto = if k.key == "tab" && m.shift { "up" } else { k.key.as_str() };
+            if !m.platform {
+                self.tasto_pannello(tasto, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if m.platform {
             match k.key.as_str() {
                 "0" => {
@@ -394,7 +548,7 @@ impl EntityInputHandler for Mosaico {
     }
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
-        if !testo.is_empty() {
+        if !testo.is_empty() && self.pannello.is_none() {
             self.invia(testo.as_bytes().to_vec(), cx);
         }
     }
@@ -428,17 +582,38 @@ impl Render for Mosaico {
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         let fid = window.text_system().resolve_font(&font(self.carattere.clone()));
-        let cw = window.text_system().em_advance(fid, px(FONT)).map(f32::from).unwrap_or(FONT * 0.6);
-        let ch = (FONT * 1.3).round();
-        self.cella = (cw, ch);
+        // Larghezza di un carattere per punto di dimensione: dipende dal font scelto.
+        let rapporto = window
+            .text_system()
+            .em_advance(fid, px(100.))
+            .map(|a| f32::from(a) / 100.)
+            .ok()
+            .filter(|r| r.is_finite() && (0.3..=1.2).contains(r))
+            .unwrap_or(0.6);
         let n = self.term.len();
         let tessere: Vec<Tessera> = (0..n)
-            .map(|i| Tessera { id: i as u32, peso: if self.attivo == Some(i) { 7. } else { 0.55 } })
+            .map(|i| Tessera {
+                id: i as u32,
+                peso: if self.attivo == Some(i) { impostazioni::PESO_ATTIVO } else { impostazioni::PESO_RIPOSO },
+            })
             .collect();
         let ferma = self.pin.map(|(i, rett)| Ferma { id: i as u32, rett });
-        let posti = disponi(Rett { x: 0., y: 0., w: vw, h: vh }, &tessere, ferma);
+        let area = Rett { x: MARGINE, y: MARGINE, w: (vw - 2. * MARGINE).max(0.), h: (vh - 2. * MARGINE).max(0.) };
+        let posti = disponi(area, &tessere, ferma);
+        let largo_primo = self.attivo.and_then(|a| {
+            posti.iter().find_map(|(id, p)| match p {
+                Posto::Intera(r) if *id as usize == a => Some(r.w),
+                _ => None,
+            })
+        });
+        let dim = dimensioni(&self.imp, (area.w, area.h), n, largo_primo, rapporto);
+        let titolo_font = dim.mosaico.clamp(9., 16.);
+        let titolo_h = (titolo_font * 1.6).round();
+        self.titolo_h = titolo_h;
+        self.celle.resize(n, (6., 13.));
         self.rett.resize(n, Rett { x: 0., y: 0., w: 0., h: 0. });
-        let mut elementi = Vec::with_capacity(n);
+        let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(n);
+        let mut sopra = None;
         for (id, posto) in posti {
             let i = id as usize;
             let (r, intera) = match posto {
@@ -447,11 +622,14 @@ impl Render for Mosaico {
             };
             self.rett[i] = r;
             let attivo = self.attivo == Some(i);
+            let f = if attivo { dim.primo } else { dim.mosaico };
+            let (cw, ch) = (rapporto * f, (f * 1.3).round());
+            self.celle[i] = (cw, ch);
             let t = &mut self.term[i];
             let mut corpo = Vec::new();
             if intera {
                 let cols = (((r.w - 14.) / cw) as usize).max(2);
-                let righe = (((r.h - TITOLO - 10.) / ch) as usize).max(1);
+                let righe = (((r.h - titolo_h - 10.) / ch) as usize).max(1);
                 t.ridimensiona(cols, righe, cw, ch);
                 corpo = t
                     .righe(attivo)
@@ -461,14 +639,15 @@ impl Render for Mosaico {
                     })
                     .collect();
             }
-            elementi.push(
-                div()
+            let tessera = div()
                     .absolute()
                     .left(px(r.x + 2.))
                     .top(px(r.y + if intera { 2. } else { 0. }))
                     .w(px(r.w - 4.))
                     .h(px(r.h - if intera { 4. } else { 1. }))
-                    .bg(rgb(BG))
+                    .bg(rgb(if attivo { BG_SOPRA } else { BG }))
+                    .text_size(px(f))
+                    .line_height(px(ch))
                     .border_1()
                     .border_color(rgb(if attivo { 0x5ee0d0 } else { 0x294366 }))
                     .rounded_md()
@@ -477,8 +656,7 @@ impl Render for Mosaico {
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             if this.attivo != Some(i) {
-                                (this.attivo, this.pin) = (Some(i), None);
-                                this.ancora = None;
+                                this.attiva(i);
                             } else {
                                 this.ancora = this.cella_sotto(i, ev.position);
                             }
@@ -486,31 +664,54 @@ impl Render for Mosaico {
                                 t.term.lock().selection = None;
                             }
                             this.fuoco.focus(window, cx);
+                            cx.stop_propagation();
                             cx.notify();
                         }),
                     )
                     .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                         let righe = match ev.delta {
                             ScrollDelta::Lines(p) => p.y,
-                            ScrollDelta::Pixels(p) => f32::from(p.y) / this.cella.1,
+                            ScrollDelta::Pixels(p) => f32::from(p.y) / this.celle.get(i).map_or(13., |c| c.1),
                         };
                         if let Some(t) = this.term.get(i) {
                             t.term.lock().scroll_display(Scroll::Delta(righe.round() as i32));
                         }
+                        cx.stop_propagation();
                         cx.notify();
                     }))
                     .child(
                         div()
-                            .h(px(TITOLO))
+                            .h(px(titolo_h))
+                            .text_size(px(titolo_font))
+                            .line_height(px(titolo_h))
                             .px_1()
                             .bg(rgb(0x14294a))
                             .text_color(rgb(0xe8f0ff))
                             .whitespace_nowrap()
                             .child(if intera { format!("{}  {}×{}", t.nome, t.cols, t.righe) } else { t.nome.clone() }),
                     )
-                    .child(div().px_1().children(corpo)),
-            );
+                    .child(div().px_1().children(corpo));
+            if attivo {
+                // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta
+                // fermo (il margine interno cresce quanto il bordo esterno), quindi il
+                // terminale non cambia dimensione durante l'animazione.
+                sopra = Some(if self.imp.riduci_movimento {
+                    solleva(tessera, r, 1.).into_any_element()
+                } else {
+                    tessera
+                        .with_animation(
+                            ("sopra", self.generazione),
+                            Animation::new(Duration::from_millis(220)).with_easing(|t: f32| t * t * (3. - 2. * t)),
+                            move |el, e| solleva(el, r, e),
+                        )
+                        .into_any_element()
+                });
+            } else {
+                // Le altre arretrano: più scure, con un'ombra appena accennata.
+                elementi.push(tessera.opacity(if self.attivo.is_some() { 0.8 } else { 1. }).into_any_element());
+            }
         }
+        elementi.extend(sopra);
         self.fotogrammi += 1;
         self.speso += t0.elapsed();
         if self.da.elapsed() >= Duration::from_secs(2) {
@@ -522,14 +723,14 @@ impl Render for Mosaico {
             (self.fotogrammi, self.speso, self.da) = (0, Duration::ZERO, Instant::now());
         }
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
+        let pannello_aperto = self.pannello.is_some();
         div()
             .size_full()
             .relative()
-            .bg(rgb(0x0f1f36))
+            .bg(rgb(TAVOLO))
             .font_family(self.carattere.clone())
-            .text_size(px(FONT))
-            .line_height(px(ch))
             .text_color(rgb(FG))
+            .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| this.apri_impostazioni(cx)))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -554,13 +755,228 @@ impl Render for Mosaico {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
+                        if !pannello_aperto {
+                            window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
+                        }
                     },
                 )
                 .absolute()
                 .size_full(),
             )
             .children(elementi)
+            .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
+    }
+}
+
+// Colori del pannello delle impostazioni.
+const P_FONDO: u32 = 0x0e1a2c;
+const P_BORDO: u32 = 0x58769c;
+const P_SCELTA: u32 = 0x15294a;
+const P_ACCENTO: u32 = 0x5ee0d0;
+const P_TESTO: u32 = 0xe8f0ff;
+const P_SPIEGA: u32 = 0x9fb3d1;
+
+impl Mosaico {
+    /// Interruttore acceso/spento: il pallino scorre da una parte all'altra.
+    fn interruttore(&self, voce: Voce, acceso: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let pallino = div().absolute().top(px(2.)).size(px(14.)).rounded_full().bg(rgb(P_TESTO));
+        let (da, a) = if acceso { (2., 18.) } else { (18., 2.) };
+        let pallino = if self.imp.riduci_movimento {
+            pallino.left(px(a)).into_any_element()
+        } else {
+            pallino
+                .with_animation(
+                    ("pallino", voce as usize * 2 + acceso as usize),
+                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    move |el, e| el.left(px(da + (a - da) * e)),
+                )
+                .into_any_element()
+        };
+        div()
+            .id(("interruttore", voce as usize))
+            .relative()
+            .w(px(36.))
+            .h(px(20.))
+            .flex_none()
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(if acceso { P_ACCENTO } else { P_BORDO }))
+            .bg(rgb(if acceso { 0x1f7f76 } else { 0x1a2b45 }))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.cambia(voce, 1, cx)))
+            .child(pallino)
+            .into_any_element()
+    }
+
+    /// Valore con i due pulsanti per diminuirlo e aumentarlo.
+    fn passi(&self, voce: Voce, valore: String, meno: &'static str, piu: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let bottone = |id: &'static str, segno: &'static str, verso: i32, cx: &mut Context<Self>| {
+            div()
+                .id((id, voce as usize))
+                .size(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(P_BORDO))
+                .bg(rgb(0x13223a))
+                .text_color(rgb(P_TESTO))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x1d3354)).border_color(rgb(P_ACCENTO)))
+                .on_click(cx.listener(move |this, _, _, cx| this.cambia(voce, verso, cx)))
+                .child(segno)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(bottone("meno", meno, -1, cx))
+            .child(div().min_w(px(64.)).flex().justify_center().text_color(rgb(P_TESTO)).child(valore))
+            .child(bottone("piu", piu, 1, cx))
+            .into_any_element()
+    }
+
+    fn vista_pannello(&self, scelta: usize, dim: impostazioni::Dimensioni, window_h: Pixels, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let imp = &self.imp;
+        let punti = |v: f32| if v.fract() == 0. { format!("{v:.0} pt") } else { format!("{v:.1} pt") };
+        let mut righe: Vec<gpui::AnyElement> = Vec::new();
+        let sezione = |nome: &'static str| {
+            div().pt_3().pb_1().px_4().text_size(px(11.)).text_color(rgb(P_ACCENTO)).child(nome).into_any_element()
+        };
+        righe.push(sezione("Accessibilità"));
+        for (i, &voce) in voci(imp).iter().enumerate() {
+            if voce == Voce::Carattere {
+                righe.push(sezione("Generali"));
+            }
+            let (titolo, spiega, controllo): (&str, String, gpui::AnyElement) = match voce {
+                Voce::Automatica => (
+                    "Dimensione automatica dei caratteri",
+                    "Si adatta al numero di terminali e alla grandezza della finestra".into(),
+                    self.interruttore(voce, imp.automatica, cx),
+                ),
+                Voce::Fattore => (
+                    "Fattore di ingrandimento",
+                    format!("Ora {} in primo piano e {} nel mosaico", punti(dim.primo), punti(dim.mosaico)),
+                    self.passi(voce, format!("{:.0}%", imp.fattore * 100.), "−", "+", cx),
+                ),
+                Voce::Minima => (
+                    "Dimensione minima",
+                    "I caratteri non scendono mai sotto questa misura".into(),
+                    self.passi(voce, punti(imp.minima), "−", "+", cx),
+                ),
+                Voce::Fissa => (
+                    "Dimensione dei caratteri",
+                    "Uguale per tutti i terminali".into(),
+                    self.passi(voce, punti(imp.fissa), "−", "+", cx),
+                ),
+                Voce::Movimento => (
+                    "Riduci il movimento",
+                    "Il primo piano e il pannello compaiono senza animazione".into(),
+                    self.interruttore(voce, imp.riduci_movimento, cx),
+                ),
+                Voce::Carattere => (
+                    "Carattere dei terminali",
+                    "Meglio uno con le icone (Nerd Font)".into(),
+                    self.passi(voce, self.carattere.to_string(), "‹", "›", cx),
+                ),
+            };
+            let scelto = i == scelta;
+            righe.push(
+                div()
+                    .id(("voce", i))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .mx_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if scelto { gpui::hsla(0.47, 0.67, 0.62, 0.55) } else { gpui::hsla(0., 0., 0., 0.) })
+                    .when(scelto, |d| d.bg(rgb(P_SCELTA)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(p) = this.pannello.as_mut() {
+                            p.riga = i;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().text_size(px(13.)).text_color(rgb(P_TESTO)).child(titolo))
+                            .child(div().text_size(px(12.)).text_color(rgb(P_SPIEGA)).child(spiega)),
+                    )
+                    .child(controllo)
+                    .into_any_element(),
+            );
+        }
+        let pannello = div()
+            .id("pannello")
+            .w(px(560.))
+            .max_h(px((f32::from(window_h) - 40.).max(200.)))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .pb_3()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(P_BORDO))
+            .bg(rgb(P_FONDO))
+            .shadow(vec![
+                BoxShadow { color: gpui::hsla(0., 0., 0., 0.6), offset: point(px(0.), px(24.)), blur_radius: px(60.), spread_radius: px(0.), inset: false },
+                BoxShadow { color: gpui::hsla(0., 0., 1., 0.06), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+            ])
+            .font_family(".SystemUIFont")
+            .line_height(px(17.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_5()
+                    .pt_4()
+                    .pb_1()
+                    .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(P_TESTO)).child("Impostazioni"))
+                    .child(div().text_size(px(11.)).text_color(rgb(P_SPIEGA)).child("Esc per chiudere")),
+            )
+            .children(righe)
+            .child(
+                div()
+                    .px_5()
+                    .pt_3()
+                    .text_size(px(11.))
+                    .text_color(rgb(P_SPIEGA))
+                    .child("Frecce su e giù per scegliere, destra e sinistra per cambiare. Cmd + e Cmd − regolano la dimensione anche a pannello chiuso."),
+            );
+        let pannello = if self.imp.riduci_movimento {
+            pannello.into_any_element()
+        } else {
+            pannello
+                .with_animation(
+                    ("entra", self.aperture),
+                    Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                    |el, e| el.opacity(e).mt(px((1. - e) * 16.)),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("velo")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::hsla(0.6, 0.5, 0.02, 0.55))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.chiudi_impostazioni(cx)))
+            .child(pannello)
+            .into_any_element()
     }
 }
 
@@ -581,6 +997,13 @@ fn main() {
     let cwd = PathBuf::from(leggi("REGIA_CWD").unwrap_or_else(|| std::env::var("HOME").unwrap()));
 
     application().run(move |cx: &mut App| {
+        cx.on_action(|_: &Esci, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("cmd-,", ApriImpostazioni, None), KeyBinding::new("cmd-q", Esci, None)]);
+        cx.set_menus([Menu::new("Regia").items([
+            MenuItem::action("Impostazioni…", ApriImpostazioni),
+            MenuItem::separator(),
+            MenuItem::action("Esci da Regia", Esci),
+        ])]);
         let bounds = Bounds::centered(None, size(px(1600.), px(1000.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.open_window(
@@ -605,7 +1028,7 @@ fn main() {
                         }
                     })
                     .detach();
-                    // Canale di prova: righe «incolla» o «copia» scritte in REGIA_COMANDI eseguono
+                    // Canale di prova: righe «incolla», «copia» o «attiva N» scritte in REGIA_COMANDI eseguono
                     // le stesse funzioni di Cmd+V e Cmd+C. Serve a provare l'app da fuori.
                     if let Some(file) = comandi.clone() {
                         cx.spawn(async move |this, cx| loop {
@@ -619,6 +1042,16 @@ fn main() {
                                 let esito = this.update(cx, |this: &mut Mosaico, cx| match riga.trim() {
                                     "incolla" => this.incolla(cx),
                                     "copia" => this.copia(cx),
+                                    // «attiva 3» porta in primo piano istanza-03.
+                                    c if c.starts_with("attiva ") => {
+                                        match c["attiva ".len()..].trim().parse::<usize>() {
+                                            Ok(n) if n >= 1 => {
+                                                this.attiva(n - 1);
+                                                cx.notify();
+                                            }
+                                            _ => eprintln!("numero non valido: {c}"),
+                                        }
+                                    }
                                     altro => eprintln!("comando sconosciuto: {altro}"),
                                 });
                                 if esito.is_err() {
@@ -665,14 +1098,23 @@ fn main() {
                         })
                         .detach();
                     }
-                    let carattere: SharedString = font_scelto.clone().unwrap_or_else(|| {
-                        let presenti = cx.text_system().all_font_names();
-                        ["JetBrainsMono Nerd Font", "MesloLGS NF", "Hack Nerd Font", "FiraCode Nerd Font", "Menlo"]
-                            .into_iter()
-                            .find(|f| presenti.iter().any(|p| p == f))
-                            .unwrap_or("Menlo")
-                            .to_string()
-                    }).into();
+                    let imp = Impostazioni::carica(&impostazioni::percorso());
+                    let presenti = cx.text_system().all_font_names();
+                    let caratteri: Vec<SharedString> = [
+                        "JetBrainsMono Nerd Font", "MesloLGS NF", "Hack Nerd Font", "FiraCode Nerd Font",
+                        "SF Mono", "Menlo", "Monaco", "Courier New",
+                    ]
+                    .into_iter()
+                    .filter(|f| presenti.iter().any(|p| p == f))
+                    .map(SharedString::from)
+                    .collect();
+                    // Ordine: REGIA_FONT, poi quello salvato se c'è ancora, poi il primo con le icone.
+                    let carattere: SharedString = font_scelto
+                        .clone()
+                        .or_else(|| imp.carattere.clone().filter(|c| caratteri.iter().any(|x| x == c)))
+                        .map(SharedString::from)
+                        .or_else(|| caratteri.first().cloned())
+                        .unwrap_or_else(|| "Menlo".into());
                     eprintln!("font: {carattere}");
                     let fuoco = cx.focus_handle();
                     fuoco.focus(window, cx);
@@ -680,10 +1122,16 @@ fn main() {
                         term,
                         attivo,
                         pin: None,
+                        generazione: 0,
                         rett: Vec::new(),
-                        cella: (6., 13.),
+                        celle: Vec::new(),
+                        titolo_h: 16.,
                         ancora: None,
                         carattere,
+                        caratteri,
+                        imp,
+                        pannello: None,
+                        aperture: 0,
                         fuoco,
                         fotogrammi: 0,
                         speso: Duration::ZERO,

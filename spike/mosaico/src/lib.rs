@@ -164,7 +164,8 @@ fn taglia(r: Rett, ts: &[Tessera]) -> Vec<(u32, Rett)> {
     let prova = |larghezza: bool| -> Option<f32> {
         let (lungo, altra) = if larghezza { (r.w, r.h) } else { (r.h, r.w) };
         let (a, b) = (minimo(k, larghezza, altra), minimo(ts.len() - k, larghezza, altra));
-        (a + b <= lungo + 0.01).then(|| (quota * lungo).clamp(a, lungo - b))
+        // Niente clamp: con la tolleranza può essere a > lungo - b di un soffio, e clamp andrebbe in panico.
+        (a + b <= lungo + 0.01).then(|| (quota * lungo).min(lungo - b).max(a))
     };
     let preferita = r.w >= r.h * 1.3;
     let (larghezza, taglio) = match (prova(preferita), prova(!preferita)) {
@@ -303,6 +304,25 @@ mod tests {
         assert_eq!((f.x, f.y), (200., 100.));
         assert_eq!((f.w, f.h), (600., 400.));
         assert!(matches!(di(&v, 1), Posto::Intera(_)));
+    }
+
+    #[test]
+    fn nessun_panico_ai_bordi() {
+        // Caso trovato in revisione: 3 tessere in 480×216, poi una scansione di finestre piccole.
+        let tre = [Tessera { id: 0, peso: 1. }, Tessera { id: 1, peso: 1. }, Tessera { id: 2, peso: 1. }];
+        disponi(Rett { x: 8., y: 8., w: 480., h: 216. }, &tre, None);
+        for n in 1..=6 {
+            let ts: Vec<Tessera> = (0..n).map(|i| Tessera { id: i, peso: if i == 0 { 7. } else { 0.55 } }).collect();
+            let mut w = 100.;
+            while w < 700. {
+                let mut h = 60.;
+                while h < 400. {
+                    disponi(Rett { x: 8., y: 8., w, h }, &ts, None);
+                    h += 3.7;
+                }
+                w += 1.3;
+            }
+        }
     }
 
     #[test]
