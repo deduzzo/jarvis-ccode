@@ -26,7 +26,7 @@ Data: 19 dicembre 2026.
   Foto: `tappa-5-retro-neon-cyan.png`, `tappa-5-retro-ambra.png`, `tappa-5-retro-apple.png`.
 - Costo di costruzione misurato con 10 tessere: 0,3–0,4 ms per fotogramma, sotto la soglia di
   2 ms. Regia mostra il costo nelle impostazioni e avvisa quando alleggerisce l'effetto.
-- Non resi: curvatura dello schermo e caratteri d'epoca (GPUI non deforma l'immagine).
+- Non resi: la deformazione del testo e i caratteri d'epoca (GPUI non deforma l'immagine).
 
 ## Dettatura
 
@@ -34,6 +34,22 @@ Data: 19 dicembre 2026.
   finto nel PATH `/voice` è partito e Claude ha risposto «Turned on voice mode (hold)».
 - Attenzione: `/voice` è un interruttore di Claude Code che si salva nelle sue impostazioni
   globali (`voiceEnabled`, `voice` in `~/.claude/settings.json`): vale per tutte le sessioni.
+
+### SoX e trascrizione
+
+- Su macOS Claude Code registra con un modulo nativo; SoX (`rec`) e `arecord` sono il ripiego su
+  Linux (documentazione ufficiale della dettatura). Regia quindi chiede SoX solo fuori da macOS.
+- Dove serve e manca, Regia lo propone («Installa SoX», `tappa-5-sox.png`) e lo installa con
+  Homebrew su conferma. Prova vera: richiesta al custode → `brew install sox` → SoX 14.4.2 in
+  `/opt/homebrew/bin/rec`.
+- La trascrizione è in tempo reale: il testo compare nel prompt mentre si parla (attenuato finché
+  non è definitivo). Modo «hold»: si tiene premuto Spazio; modo «tap»: un tocco per iniziare, uno
+  per inviare. L'audio va ai server di Anthropic; serve l'accesso con claude.ai.
+
+## Effetto retrò: schermo curvo
+
+- Il bordo curvo segue la distorsione dell'originale ed è solo sul corpo della tessera; il testo,
+  che non si deforma, rientra nel rettangolo dentro la curva (`tappa-5-retro-curvo.png`).
 
 ## Da controllare a mano
 

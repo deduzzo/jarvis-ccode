@@ -70,6 +70,8 @@ pub enum Richiesta {
     Lascia { richiesta: u64 },
     /// Dalla finestra: `/voice` nella sessione, solo se può ricevere un prompt e c'è SoX.
     Dettatura { id: u64 },
+    /// Installa SoX con Homebrew (dopo la conferma della persona).
+    InstallaSox,
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
     RispondiDomanda { richiesta: u64, risposte: Vec<String> },
     /// Dalla finestra: minuti nella pila prima dello standby (1–1440).
@@ -376,6 +378,10 @@ pub enum Evento {
     ResiduiDocker { voci: Vec<Residuo>, cache: Option<String>, errore: Option<String> },
     /// Esito di una rimozione: per ogni voce, `None` se rimossa o il motivo.
     DockerRimossi { esiti: Vec<(Residuo, Option<String>)> },
+    /// La dettatura serve SoX, che manca; `brew`: Regia può installarlo.
+    MancaSox { brew: bool },
+    /// Fine dell'installazione di SoX: `None` riuscita, altrimenti il motivo.
+    SoxInstallato { esito: Option<String> },
     /// Una discussione nuova o cambiata (anche a chi si iscrive).
     Discussione { info: InfoDiscussione },
     DiscussioneChiusa { discussione: u64 },

@@ -15,6 +15,7 @@ mod pannello;
 mod pannello_mockup;
 mod ricerca;
 mod sovrapposta;
+mod sox_vista;
 mod richieste;
 mod tasti;
 mod temi;
@@ -155,6 +156,8 @@ pub struct Finestra {
     pub(crate) uscendo: bool,
     /// Il pannello «Pulizia Docker», se aperto.
     pulizia: Option<pulizia_vista::PuliziaVista>,
+    /// Proposta o installazione di SoX in corso, per la dettatura.
+    sox: Option<sox_vista::Sox>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -935,6 +938,19 @@ impl Finestra {
                     self.selezione = None;
                 }
             }
+            Evento::MancaSox { brew } => {
+                // Un'installazione già in corso non si ripropone.
+                if !matches!(self.sox, Some(sox_vista::Sox::Installo)) {
+                    self.sox = Some(sox_vista::Sox::Manca { brew });
+                }
+            }
+            Evento::SoxInstallato { esito } => match esito {
+                None => {
+                    self.sox = None;
+                    self.avviso = Some(("SoX installato: la dettatura è pronta (⌃⌥D).".into(), Instant::now()));
+                }
+                Some(m) => self.sox = Some(sox_vista::Sox::Fallita(m)),
+            },
             Evento::Errore { messaggio } => {
                 eprintln!("custode: {messaggio}");
                 self.avviso = Some((messaggio, Instant::now()));
@@ -1839,6 +1855,11 @@ impl Render for Finestra {
                 self.apri_bersaglio(id, griglia::Punto { riga: riga as u16, car: car as u16 }, window, cx);
             }
         }
+        // Solo per le foto: mostra la proposta di SoX.
+        #[cfg(feature = "foto")]
+        if std::env::var("REGIA_PROVA_SOX").is_ok() && self.sox.is_none() {
+            self.sox = Some(sox_vista::Sox::Manca { brew: true });
+        }
         // Solo per le foto: apre la pulizia Docker e sceglie tutto («conferma» chiede anche la conferma).
         #[cfg(feature = "foto")]
         if let Ok(modo) = std::env::var("REGIA_PROVA_PULIZIA") {
@@ -1879,6 +1900,7 @@ impl Render for Finestra {
         }
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
         let pulizia = self.vista_pulizia(vw, vh, cx);
+        let offerta_sox = self.vista_sox(vw, cx);
         let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         let pannello_aperto = self.pannello.is_some();
@@ -2044,6 +2066,7 @@ impl Render for Finestra {
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
             .children(pannello_mockup)
             .children(pulizia)
+            .children(offerta_sox)
             .children(sopra)
     }
 }
@@ -2189,6 +2212,7 @@ fn main() {
                         discussioni: Default::default(),
                         filtro_tag: None,
                         pulizia: None,
+                        sox: None,
                         uscendo: false,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
                         temi,

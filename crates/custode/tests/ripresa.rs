@@ -44,6 +44,8 @@ fn avvia(dati: &Path, prog: &Path) -> Custode {
         conversazioni: conversazioni(dati),
         docker: None,
         rec: None,
+        brew: None,
+        sox_necessario: false,
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),

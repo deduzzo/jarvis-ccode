@@ -57,6 +57,11 @@ pub struct Config {
     pub docker: Option<PathBuf>,
     /// Il comando `rec` di SoX, se c'è: senza, la dettatura di Claude Code non funziona.
     pub rec: Option<PathBuf>,
+    /// Homebrew, se c'è: con lui Regia può installare SoX quando manca.
+    pub brew: Option<PathBuf>,
+    /// La dettatura ha bisogno di SoX? Su macOS no: Claude Code registra con un modulo nativo
+    /// (SoX e arecord sono il ripiego su Linux).
+    pub sox_necessario: bool,
     pub tempi: Tempi,
     /// Cartelle dei progetti finché la finestra non dice altro.
     pub radici: Vec<PathBuf>,
@@ -188,6 +193,12 @@ pub fn rec_predefinito() -> Option<PathBuf> {
         .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
         .map(|d| d.join("rec"))
         .find(|p| p.is_file())
+}
+
+pub const SOX_NECESSARIO: bool = !cfg!(target_os = "macos");
+
+pub fn brew_predefinito() -> Option<PathBuf> {
+    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].map(PathBuf::from).into_iter().find(|p| p.is_file())
 }
 
 pub fn docker_predefinito() -> Option<PathBuf> {
@@ -488,6 +499,8 @@ impl Custode {
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
             prossimo: AtomicU64::new(1),
+            rec: Mutex::new(cfg.rec.clone()),
+            installo_sox: AtomicBool::new(false),
             cfg,
             fine: AtomicBool::new(false),
             ordini: Mutex::new(tx),

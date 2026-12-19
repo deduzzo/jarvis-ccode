@@ -188,6 +188,10 @@ pub struct Condiviso {
     pub sessioni: Mutex<Vec<Arc<Sessione>>>,
     pub clienti: Mutex<Vec<Arc<Cliente>>>,
     pub prossimo: AtomicU64,
+    /// Il `rec` di SoX: all'avvio quello trovato, poi quello installato da Regia.
+    pub rec: Mutex<Option<std::path::PathBuf>>,
+    /// Un'installazione di SoX in corso: una alla volta.
+    pub installo_sox: AtomicBool,
     pub cfg: Config,
     pub fine: AtomicBool,
     pub ordini: Mutex<Sender<Ordine>>,
@@ -763,8 +767,9 @@ fn dettatura(st: &Condiviso, id: u64) -> Option<Evento> {
     if codex {
         return Some(errore("Dettatura: /voice è di Claude Code; il coordinatore ChatGPT (Codex) parla con /realtime."));
     }
-    if st.cfg.rec.as_ref().is_none_or(|r| !r.is_file()) {
-        return Some(errore("Dettatura: Claude Code registra la voce con SoX, che qui manca. Installalo con «brew install sox» e riprova."));
+    if st.cfg.sox_necessario && st.rec.lock().unwrap().as_ref().is_none_or(|r| !r.is_file()) {
+        // La finestra propone di installarlo (con Homebrew) o spiega come fare.
+        return Some(Evento::MancaSox { brew: st.cfg.brew.is_some() });
     }
     let lavora = s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::InProduzione;
     if let Some(m) = perche_non_scrivo(st, &s).or(lavora.then_some("la sessione sta lavorando: aspetta che finisca il turno")) {
@@ -776,6 +781,46 @@ fn dettatura(st: &Condiviso, id: u64) -> Option<Evento> {
     } else {
         Some(errore("Dettatura non avviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
     }
+}
+
+/// Installa SoX con Homebrew, in un filo suo; l'esito arriva a chi l'ha chiesto. Solo su
+/// richiesta della finestra (porta dei comandi), dopo la conferma della persona.
+fn installa_sox(st: &Arc<Condiviso>, cliente: &Arc<Cliente>) -> Option<Evento> {
+    let Some(brew) = st.cfg.brew.clone() else {
+        return Some(Evento::SoxInstallato { esito: Some("Homebrew non c'è su questo Mac: installalo da brew.sh, poi «brew install sox».".into()) });
+    };
+    if st.installo_sox.swap(true, Ordering::AcqRel) {
+        return Some(Evento::SoxInstallato { esito: Some("l'installazione di SoX è già in corso".into()) });
+    }
+    let (st, cliente) = (st.clone(), cliente.clone());
+    std::thread::spawn(move || {
+        let esito = std::process::Command::new(&brew)
+            .args(["install", "sox"])
+            .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
+            .stdin(std::process::Stdio::null())
+            .output();
+        let esito = match esito {
+            Ok(o) if o.status.success() => {
+                let accanto = brew.parent().map(|d| d.join("rec")).filter(|p| p.is_file());
+                match accanto.or_else(crate::rec_predefinito) {
+                    Some(rec) => {
+                        *st.rec.lock().unwrap() = Some(rec);
+                        None
+                    }
+                    None => Some("brew ha finito ma «rec» non si trova".into()),
+                }
+            }
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                let ultima = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("errore sconosciuto");
+                Some(format!("brew install sox non è riuscito: {}", ultima.chars().take(200).collect::<String>()))
+            }
+            Err(e) => Some(format!("brew non parte: {e}")),
+        };
+        st.installo_sox.store(false, Ordering::Release);
+        cliente.manda(&Evento::SoxInstallato { esito });
+    });
+    None
 }
 
 fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
@@ -1069,6 +1114,7 @@ fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richie
             Some(Evento::EsitoStrumento { esito })
         }
         Richiesta::ConfermaDiscussione { discussione, si } => conferma_discussione(st, discussione, si),
+        Richiesta::InstallaSox => installa_sox(st, cliente),
         Richiesta::ResiduiDocker => {
             let (st2, cliente2) = (st.clone(), cliente.clone());
             std::thread::spawn(move || cliente2.manda(&residui_docker(&st2)));
