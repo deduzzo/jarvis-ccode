@@ -186,6 +186,8 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         inviate.retain(|id, _| vivi.contains(id));
         cercatori.retain(|id, _| vivi.contains(id));
         st.pila.lock().unwrap().dimentica(&vivi);
+        st.aperture.lock().unwrap().dimentica(&vivi);
+        server::pulisci_domande(&st, &vivi);
         coord.dimentica(&vivi);
         dormi(&st, tempi.giro.min(std::time::Duration::from_secs(1)));
     }
@@ -327,6 +329,7 @@ impl Custode {
             aperture: Mutex::new(Default::default()),
             domande: Mutex::new(Default::default()),
             prossima_domanda: AtomicU64::new(0),
+            in_apertura: Default::default(),
             pila: Mutex::new(Default::default()),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),

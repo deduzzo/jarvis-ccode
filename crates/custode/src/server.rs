@@ -91,6 +91,7 @@ pub enum Ordine {
 
 pub struct Domanda {
     pub chi: u64,
+    pub quando: Instant,
     pub nome: String,
     pub cartella: std::path::PathBuf,
     pub motivo: String,
@@ -105,6 +106,25 @@ impl Domanda {
             cartella: self.cartella.clone(),
             motivo: self.motivo.clone(),
         }
+    }
+}
+
+const DOMANDE_MAX: usize = 32;
+const DOMANDE_PER_SESSIONE: usize = 4;
+/// Una domanda senza risposta da tanto si chiude da sola.
+const DOMANDA_SCADE: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
+
+/// Chiude le domande di sessioni non più vive e quelle scadute.
+pub fn pulisci_domande(st: &Condiviso, vivi: &std::collections::HashSet<u64>) {
+    let mut domande = st.domande.lock().unwrap();
+    let via: Vec<u64> = domande
+        .iter()
+        .filter(|(_, d)| !vivi.contains(&d.chi) || d.quando.elapsed() > DOMANDA_SCADE)
+        .map(|(n, _)| *n)
+        .collect();
+    for n in via {
+        domande.remove(&n);
+        st.ordina(Ordine::Tutti(Evento::DomandaChiusa { domanda: n }));
     }
 }
 
@@ -125,27 +145,35 @@ fn chiedi_apertura(st: &Condiviso, chi: u64, nome: &str, motivo: &str) -> protoc
             (p.cartella.clone(), aperta)
         })
         .collect();
-    let decisione =
-        st.aperture.lock().unwrap().decidi(Instant::now(), chi, &candidati, motivo, sessioni.len());
-    match decisione {
+    // Decisione, apertura e conteggio sotto lo stesso lucchetto: due richieste insieme non
+    // passano entrambe un limite che ne lascia passare una sola. Contano anche le sessioni
+    // aperte ma non ancora pubblicate dal regista.
+    let mut aperture = st.aperture.lock().unwrap();
+    let aperte = sessioni.len() + st.in_apertura.load(Ordering::Acquire);
+    let ora = Instant::now();
+    match aperture.decidi(ora, chi, &candidati, motivo, aperte) {
         Decisione::Apri(c) => match apri_in(st, &c, None) {
-            Ok(id) => E::Aperta { id },
+            Ok(id) => {
+                aperture.conferma(ora, chi, id);
+                E::Aperta { id }
+            }
             Err(e) => E::Rifiutata { motivo: e },
         },
         Decisione::GiaAperta(id) => E::GiaAperta { id },
         Decisione::Rifiuta(m) => E::Rifiutata { motivo: m },
         Decisione::Chiedi(cartella) => {
+            drop(aperture);
             let mut domande = st.domande.lock().unwrap();
             // La stessa richiesta ancora in attesa: nessuna domanda nuova.
             if let Some((n, _)) = domande.iter().find(|(_, d)| d.chi == chi && d.cartella == cartella) {
                 return E::Chiesta { domanda: *n };
             }
-            if domande.len() >= 32 {
+            if domande.len() >= DOMANDE_MAX || domande.values().filter(|d| d.chi == chi).count() >= DOMANDE_PER_SESSIONE {
                 return E::Rifiutata { motivo: "troppe domande in attesa".into() };
             }
             let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
             let nome = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let d = Domanda { chi, nome, cartella, motivo: crate::aperture::motivo_pulito(motivo) };
+            let d = Domanda { chi, quando: Instant::now(), nome, cartella, motivo: crate::aperture::motivo_pulito(motivo) };
             st.ordina(Ordine::Tutti(d.evento(n)));
             domande.insert(n, d);
             E::Chiesta { domanda: n }
@@ -171,6 +199,8 @@ pub struct Condiviso {
     /// Domande all'utente in attesa, per numero.
     pub domande: Mutex<HashMap<u64, Domanda>>,
     pub prossima_domanda: AtomicU64,
+    /// Sessioni aperte che il regista non ha ancora messo tra quelle vive.
+    pub in_apertura: std::sync::atomic::AtomicUsize,
     pub pila: Mutex<crate::pila::Pila>,
     /// La sessione in primo piano nella finestra (0: nessuna).
     pub attiva: AtomicU64,
@@ -249,8 +279,13 @@ impl Condiviso {
 }
 
 /// Quello che ogni sessione sa di Regia: come cercare e chiedere un altro progetto.
-fn istruzioni(regia: &Path) -> String {
-    let r = format!("'{}'", regia.display().to_string().replace('\'', "'\\''"));
+/// Vuoto se il percorso di `regia` non si può scrivere com'è (non UTF-8, caratteri di
+/// controllo, apici inversi): meglio nessuna istruzione che un comando sbagliato.
+pub fn istruzioni(regia: &Path) -> String {
+    let Some(p) = regia.to_str().filter(|p| !p.chars().any(|c| c.is_control() || c == '`')) else {
+        return String::new();
+    };
+    let r = format!("'{}'", p.replace('\'', "'\\''"));
     format!(
         "Questa sessione gira in Regia, che tiene aperti più progetti. Se per il lavoro ti serve un altro progetto \
          della cartella dei progetti: `{r} progetti <parole>` lo cerca (nome e descrizione dal suo REGIA.md); \
@@ -277,6 +312,7 @@ fn apri_in(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result
             Err("il custode si sta fermando".into())
         }
         Ok(s) => {
+            st.in_apertura.fetch_add(1, Ordering::AcqRel);
             st.ordina(Ordine::Aperta(s, chi));
             Ok(id)
         }
@@ -426,7 +462,14 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 return Some(errore("domanda già chiusa"));
             };
             st.ordina(Ordine::Tutti(Evento::DomandaChiusa { domanda }));
-            if si { apri_in(st, &d.cartella, None).err().map(errore) } else { None }
+            if !si {
+                return None;
+            }
+            // Nel frattempo qualcuno l'ha già aperto: niente doppione.
+            if st.sessioni().iter().any(|s| stessa_cartella(&s.cartella, &d.cartella)) {
+                return None;
+            }
+            apri_in(st, &d.cartella, None).err().map(errore)
         }
         Richiesta::Chiudi { id } => match st.trova(id) {
             Some(s) => {
@@ -661,6 +704,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             Ok(Ordine::Aperta(s, chi)) => {
                 st.sessioni.lock().unwrap().push(s.clone());
+                st.in_apertura.fetch_sub(1, Ordering::AcqRel);
                 st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);
@@ -742,5 +786,17 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
         }
         iscritti.retain(|c| !c.morto.load(Ordering::Acquire));
         viste.retain(|(c, _)| !c.morto.load(Ordering::Acquire));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn istruzioni_solo_con_percorso_scrivibile() {
+        use std::path::Path;
+        assert!(super::istruzioni(Path::new("/Applications/Regia.app/Contents/MacOS/regia")).contains("'/Applications/Regia.app/Contents/MacOS/regia' progetti"));
+        assert!(super::istruzioni(Path::new("/a/l'x/regia")).contains("'/a/l'\\''x/regia'"));
+        assert_eq!(super::istruzioni(Path::new("/a/`x`/regia")), "");
+        assert_eq!(super::istruzioni(Path::new("/a/\nx/regia")), "");
     }
 }

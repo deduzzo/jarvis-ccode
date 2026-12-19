@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 pub const TETTO: usize = 12;
 pub const PER_ORA: usize = 3;
+/// Aperture automatiche all'ora in tutto, qualunque sessione le chieda.
+pub const GLOBALE: usize = 6;
 const ORA: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +27,10 @@ pub type Candidato = (PathBuf, Option<u64>);
 pub struct Aperture {
     /// Aperture automatiche fatte per conto di ogni sessione.
     fatte: HashMap<u64, Vec<Instant>>,
+    /// Tutte le aperture automatiche dell'ultima ora.
+    globali: Vec<Instant>,
+    /// Sessioni nate da un'apertura automatica: non ne aprono altre da sole.
+    automatiche: std::collections::HashSet<u64>,
 }
 
 impl Aperture {
@@ -40,15 +46,28 @@ impl Aperture {
         }
         let fatte = self.fatte.entry(chi).or_default();
         fatte.retain(|t| ora.duration_since(*t) < ORA);
-        if motivo_pulito(motivo).is_empty() || aperte >= TETTO || fatte.len() >= PER_ORA {
+        self.globali.retain(|t| ora.duration_since(*t) < ORA);
+        if motivo_pulito(motivo).is_empty()
+            || aperte >= TETTO
+            || fatte.len() >= PER_ORA
+            || self.globali.len() >= GLOBALE
+            || self.automatiche.contains(&chi)
+        {
             return Decisione::Chiedi(cartella);
         }
-        fatte.push(ora);
         Decisione::Apri(cartella)
+    }
+
+    /// L'apertura decisa per `chi` è riuscita e ha dato la sessione `nuova`: conta nella quota.
+    pub fn conferma(&mut self, ora: Instant, chi: u64, nuova: u64) {
+        self.fatte.entry(chi).or_default().push(ora);
+        self.globali.push(ora);
+        self.automatiche.insert(nuova);
     }
 
     pub fn dimentica(&mut self, vivi: &std::collections::HashSet<u64>) {
         self.fatte.retain(|id, _| vivi.contains(id));
+        self.automatiche.retain(|id| vivi.contains(id));
     }
 }
 
@@ -82,15 +101,48 @@ mod tests {
     fn al_piu_tre_aperture_all_ora() {
         let t = Instant::now();
         let mut a = Aperture::default();
-        for _ in 0..3 {
+        for i in 0..3 {
             assert!(matches!(a.decidi(t, 1, &uno(), "x", 2), Decisione::Apri(_)));
+            a.conferma(t, 1, 100 + i);
         }
         for _ in 0..7 {
             assert!(matches!(a.decidi(t, 1, &uno(), "x", 2), Decisione::Chiedi(_)));
         }
         // Un'altra sessione ha il suo conto; dopo un'ora il conto riparte.
         assert!(matches!(a.decidi(t, 2, &uno(), "x", 2), Decisione::Apri(_)));
+        a.conferma(t, 2, 200);
         assert!(matches!(a.decidi(t + ORA + Duration::from_secs(1), 1, &uno(), "x", 2), Decisione::Apri(_)));
+    }
+
+    #[test]
+    fn quota_solo_dopo_apertura_riuscita() {
+        let t = Instant::now();
+        let mut a = Aperture::default();
+        // Tre decisioni di aprire non confermate (aperture fallite): la quota resta intera.
+        for _ in 0..5 {
+            assert!(matches!(a.decidi(t, 1, &uno(), "x", 2), Decisione::Apri(_)));
+        }
+    }
+
+    #[test]
+    fn aperte_dal_coordinatore_non_aprono_da_sole() {
+        let t = Instant::now();
+        let mut a = Aperture::default();
+        assert!(matches!(a.decidi(t, 1, &uno(), "x", 2), Decisione::Apri(_)));
+        a.conferma(t, 1, 10);
+        // La sessione 10 è nata da un'apertura automatica: le sue richieste vanno all'utente.
+        assert!(matches!(a.decidi(t, 10, &uno(), "x", 2), Decisione::Chiedi(_)));
+    }
+
+    #[test]
+    fn tetto_complessivo_all_ora() {
+        let t = Instant::now();
+        let mut a = Aperture::default();
+        for chi in 1..=GLOBALE as u64 {
+            assert!(matches!(a.decidi(t, chi, &uno(), "x", 2), Decisione::Apri(_)), "{chi}");
+            a.conferma(t, chi, 100 + chi);
+        }
+        assert!(matches!(a.decidi(t, 50, &uno(), "x", 2), Decisione::Chiedi(_)));
     }
 
     #[test]

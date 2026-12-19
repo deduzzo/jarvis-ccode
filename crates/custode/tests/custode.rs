@@ -813,3 +813,39 @@ fn pila_dal_vero() {
     assert!(c.aspetta(Duration::from_secs(2), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
     cu.ferma();
 }
+
+/// Le domande di una sessione che esce si chiudono; una sessione non accumula domande senza limite.
+#[test]
+fn domande_pulite_all_uscita() {
+    let d = tempfile::tempdir().unwrap();
+    let nomi: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
+    let rif: Vec<&str> = nomi.iter().map(String::as_str).chain(["web"]).collect();
+    let cu = avvia_con_progetti(d.path(), &rif);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &d.path().join("dev/web"));
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    let mut chieste = Vec::new();
+    let mut rifiutate = 0;
+    for p in &nomi {
+        h.manda(&Richiesta::ChiediApertura { id, segreto: segreto.clone(), progetto: p.clone(), motivo: String::new() });
+        match h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) {
+            Some(Evento::Apertura { esito: protocollo::EsitoApertura::Chiesta { domanda } }) => chieste.push(domanda),
+            Some(Evento::Apertura { esito: protocollo::EsitoApertura::Rifiutata { .. } }) => rifiutate += 1,
+            altro => panic!("{altro:?}"),
+        }
+    }
+    assert_eq!(chieste.len(), 4, "al più 4 domande in attesa per sessione");
+    assert_eq!(rifiutate, 4);
+    c.manda(&Richiesta::Chiudi { id });
+    let mut restano: std::collections::HashSet<u64> = chieste.into_iter().collect();
+    while !restano.is_empty() {
+        match c.aspetta(S, |e| matches!(e, Evento::DomandaChiusa { .. })) {
+            Some(Evento::DomandaChiusa { domanda }) => assert!(restano.remove(&domanda), "{domanda}"),
+            altro => panic!("restano {restano:?}: {altro:?}"),
+        }
+    }
+    cu.ferma();
+}
