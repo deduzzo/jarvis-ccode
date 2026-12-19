@@ -41,8 +41,31 @@ Durante la prova: una sessione con una domanda in attesa non va nella pila.
 - Task 4: prova visiva con le foto interne; tastiera non provata a mano — costo: un difetto di tasti visibile solo all'uso.
 - Task 4: cartelle dei progetti solo nel file delle impostazioni (nessun editor di percorsi nel pannello) — costo: per cambiarle si modifica `impostazioni.json`.
 
+## Revisione finale
+
+Revisore nuovo sul ramo intero: nessun problema critico, i cinque punti del piano verificati.
+Corretti in un passaggio:
+- un clic su un terminale o sul fondo chiude la ricerca;
+- l'indice non è mai vuoto mentre si rilegge;
+- la finestra ripulisce la pila quando perde il custode o una sessione esce;
+- il ridisegno dopo un ridimensionamento non conta come attività;
+- il carattere si adatta alle sole sessioni del mosaico;
+- con tutte le sessioni nella pila c'è un messaggio al posto del tavolo vuoto (verificato con la foto);
+- «Pila (N)» mostra solo la pila;
+- la domanda mostra la cartella che si aprirà;
+- niente caratteri di controllo stampati da `regia progetti`;
+- il «Sì» apre sotto il lucchetto delle aperture.
+
+Senza test che fallisca prima, perché stanno nei gestori della finestra o sono corse non
+deterministiche: il clic che chiude la ricerca, la resa (carattere, messaggio, solo pila,
+cartella nel suggerimento), il «Sì» sotto il lucchetto.
+
+Limiti noti, invariati dalla tappa 1b: una sessione dello stesso utente può leggere il segreto
+di un'altra dalle variabili d'ambiente, e un processo staccato dall'albero sfugge al controllo
+della porta comandi. Il contenuto di un `REGIA.md` arriva agli agenti: un file scritto da altri
+potrebbe contenere istruzioni.
+
 ## Minori rinviati
 
-- Con un nome ambiguo la domanda propone il primo progetto trovato, e la finestra mostra solo il
-  nome: l'utente non vede quale delle due cartelle aprirà.
 - `regia chiudi` su una sessione ferma al dialogo di fiducia di Claude non la chiude subito.
+- Con due finestre collegate, la sessione «in primo piano» per la pila è quella dell'ultima finestra.
