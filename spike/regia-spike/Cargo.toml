@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 alacritty_terminal = "0.26.0"
+base64 = "0.22"
 block2 = "0.6"
 futures = "0.3.34"
 gpui = "0.3.0"

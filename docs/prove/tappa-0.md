@@ -65,10 +65,30 @@ Esito possibile: confermato, smentito, non provato.
 
 ## 5. Custode separato
 
-- **Domanda:** 
-- **Come è stata provata:** 
-- **Esito:** non provato
-- **Conseguenza per il progetto:** 
+- **Domanda:** un processo separato (il custode) può tenere PTY e terminali, così che la finestra si possa chiudere, uccidere e riaprire senza perdere sessioni né processi? Quanto costa in memoria e latenza?
+- **Come è stata provata:** `spike/custode` (socket Unix 0600 in cartella 0700, righe JSON: `elenco`, `apri`, `tasti`, `dimensione`, `schermo`; avvisi `cambiato` al più ogni 16 ms, `uscita`) e `spike/regia-spike/src/bin/finestra.rs`, che disegna gli schermi del custode e chiede `schermo` solo per le tessere visibili. Prova del piano: custode, 30 shell, finestra; 5 terminali scrivono una riga ogni 50 ms; `kill -9` della finestra; riavvio.
+
+| Controllo | Esito |
+|---|---|
+| Dopo `kill -9` della finestra il custode continua | ok: le sessioni 1 e 5 hanno continuato a scrivere (riga 1382 e 91 a finestra morta) |
+| Riavvio: stesse sessioni | ok: 30 sessioni, stessi id e stessi pid |
+| Processi figli mai terminati | ok: 30 su 30 vivi |
+| Contenuto | ok: la finestra riagganciata mostra la numerazione continua fino all'ultima riga scritta |
+| Richieste sbagliate | rispondono con `{"ev":"errore",…}`, il custode non cade |
+| Socket già in uso | il secondo custode rifiuta di partire |
+
+| Misura | Valore |
+|---|---|
+| Custode con 30 terminali (`phys_footprint`) | 41 MB |
+| Finestra agganciata, 30 tessere | 85 MB |
+| Totale dei due processi | 126 MB, contro 144 MB del processo unico con 30 terminali (sezione 2) |
+| Shell di prova (30 alberi `login` + `zsh`, RSS) | 590 MB: il costo vero sono i processi figli, non Regia |
+| Eco interna (tasto al PTY → risveglio del terminale, `cat`, 100 tasti) | mediana 0,08 ms, 90° percentile 0,12 ms |
+| Tasto dalla finestra → schermo ricevuto (`cat`, 100 tasti) | mediana 12,7 ms, 90° percentile 22,2 ms |
+| Messaggio `schermo` di una tessera 24×13 | circa 1,1 KB |
+
+- **Esito:** confermato.
+- **Conseguenza per il progetto:** la separazione regge e costa meno memoria del processo unico, perché la finestra non tiene le griglie. La latenza di 12,7 ms viene quasi tutta dall'attesa del fotogramma di 16 ms nel custode e dalla richiesta dello schermo dopo l'avviso. Il processo unico aspetta anche lui un fotogramma fisso di 16 ms dopo l'eco prima di disegnare; il confronto viene dal codice, non da una misura a parte. Per il prodotto: il primo cambiamento dopo un periodo di quiete si manda subito (poi al più uno ogni 16 ms) e insieme all'avviso viaggiano le righe cambiate, invece dell'avviso seguito dalla richiesta dello schermo intero. Lo stato intero resta per l'aggancio iniziale; durante il lavoro conviene mandare le differenze per riga: una tessera grande (140×75) pesa 15–20 KB a fotogramma.
 
 ## 6. Permessi nei due modi
 
