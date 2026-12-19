@@ -54,3 +54,29 @@ barra di una tessera stretta che nascondeva il nome della sessione: corretto.
 - «Consenti» su un permesso vero, dalla tessera.
 - I clic su «Da fare», su un'opzione di una domanda e su «Terminale».
 - Una sessione in standby scelta dalla ricerca (⌘K), segnata con ◌.
+
+## Revisione finale (opus, un passaggio di correzioni)
+
+Nessun problema critico; i cinque punti delicati e gli invarianti di sicurezza tengono, nessun
+blocco reciproco fra i lucchetti. Corretti, ciascuno con un test che prima falliva:
+- «Consenti» accanto a un comando accorciato: ora solo se il dettaglio si vede intero;
+- opzioni che sul pulsante sembrano uguali: la domanda va al terminale;
+- `stato.json` salvato da più fili insieme: un salvataggio alla volta, temporanei distinti;
+- un clic su una richiesta appena comparsa (meno di mezzo secondo) non vale;
+- un indirizzo WebFetch si consente da Regia solo se è ASCII (niente lettere che si confondono).
+
+Decisioni prese strada facendo (con il costo se sbagliate):
+- tetto di 4 richieste aperte per sessione — la quinta va solo al terminale;
+- le domande di Claude bloccano il terminale finché si risponde in Regia (al più 60 s): da Regia
+  solo domande singole, a scelta singola, con al più 6 opzioni; «Terminale» le rimanda subito lì;
+- due richieste uguali in corsa si chiudono insieme al primo esito — esito sicuro, decide il terminale;
+- da Regia si consente solo ciò che si vede per intero: Write, Edit, MCP, Glob e Grep solo dal
+  terminale;
+- memoria liberata = memoria dei processi della sessione misurata prima di chiuderla;
+- aprire il progetto di una sessione in standby la riprende, invece di aprirne una seconda;
+- una sessione ripresa non torna subito in standby: parte «sconosciuta» e la pila si azzera.
+
+Rinviati (minori): conferma «Fatto» a una richiesta appena scaduta; la finestra toglie la
+richiesta prima dell'esito; chiusura di una sessione mentre va in standby; percorso della
+cartella in standby confrontato senza risolvere i collegamenti; conteggi mosaico/pila/standby
+non separati nella striscia.
