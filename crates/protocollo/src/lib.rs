@@ -68,6 +68,8 @@ pub enum Richiesta {
     RispondiMockup { mockup: u64, esito: EsitoMockup },
     /// Dalla finestra (solo porta comandi): la richiesta torna al terminale, senza decisione.
     Lascia { richiesta: u64 },
+    /// Dalla finestra: `/voice` nella sessione, solo se può ricevere un prompt e c'è SoX.
+    Dettatura { id: u64 },
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
     RispondiDomanda { richiesta: u64, risposte: Vec<String> },
     /// Dalla finestra: minuti nella pila prima dello standby (1–1440).

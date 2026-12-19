@@ -52,6 +52,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -239,6 +240,7 @@ fn socket_privato_e_istanza_unica() {
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -516,6 +518,7 @@ fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
         regia: "/usr/bin/true".into(),
         conversazioni: d.path().join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: custode::Tempi {
             processo: Duration::from_secs(1),
             agente: Duration::from_secs(1),
@@ -566,6 +569,7 @@ fn coordinatore_chiede_e_verifica() {
         regia: "/usr/bin/true".into(),
         conversazioni: d.path().join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: custode::Tempi {
             processo: Duration::from_secs(1),
             agente: Duration::from_secs(1),
@@ -658,6 +662,7 @@ fn avvia_con_progetti(dati: &Path, progetti: &[&str]) -> Custode {
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: Default::default(),
         radici: vec![dev],
         libera: Default::default(),
@@ -799,6 +804,7 @@ fn pila_dal_vero() {
         regia: "/usr/bin/true".into(),
         conversazioni: d.path().join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
@@ -882,6 +888,7 @@ fn con_una_domanda_non_va_nella_pila() {
         regia: "/usr/bin/true".into(),
         conversazioni: d.path().join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![d.path().join("dev")],
         libera: Default::default(),
@@ -919,6 +926,7 @@ fn indice_pronto_all_avvio() {
         regia: "/usr/bin/true".into(),
         conversazioni: d.path().join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: Default::default(),
         radici: vec![d.path().join("dev")],
         libera: Default::default(),
@@ -944,6 +952,7 @@ fn ridimensionare_non_toglie_dalla_pila() {
         regia: "/usr/bin/true".into(),
         conversazioni: d.path().join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: custode::Tempi { giro: Duration::from_secs(3), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
@@ -1000,6 +1009,7 @@ fn chiusura_con_tanto_output_finale() {
         regia: "/usr/bin/true".into(),
         conversazioni: d.path().join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -1048,6 +1058,7 @@ fn con_una_sessione(d: &Path) -> (Custode, Cliente, u64, String) {
         regia: "/usr/bin/true".into(),
         conversazioni: d.join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -1228,6 +1239,7 @@ fn custode_con_standby(d: &Path) -> Custode {
         regia: "/usr/bin/true".into(),
         conversazioni: d.join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: custode::Tempi {
             giro: Duration::from_millis(200),
             pila: Duration::from_secs(1),
@@ -1683,6 +1695,7 @@ fn custode_con_zsh(d: &Path) -> Custode {
         regia: "/usr/bin/true".into(),
         conversazioni: d.join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: Default::default(),
         radici: vec![],
         libera: custode::Libera { shell: "/bin/zsh".into(), zdotdir: Some(zdot) },
@@ -2009,6 +2022,7 @@ fn avvia_svelto(dati: &Path) -> Custode {
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker: None,
+        rec: None,
         tempi: custode::Tempi { giro: Duration::from_millis(200), avvisi: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
@@ -2220,6 +2234,7 @@ fn avvia_con_docker(dati: &Path, docker: Option<std::path::PathBuf>) -> Custode 
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker,
+        rec: None,
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -2262,5 +2277,71 @@ fn pulizia_docker_assente() {
     c.manda(&Richiesta::ResiduiDocker);
     let Some(Evento::ResiduiDocker { voci, errore, .. }) = c.aspetta(S, |e| matches!(e, Evento::ResiduiDocker { .. })) else { panic!() };
     assert!(voci.is_empty() && errore.unwrap().contains("non trovato"));
+    cu.ferma();
+}
+
+fn avvia_con_rec(dati: &Path, rec: Option<std::path::PathBuf>) -> Custode {
+    Custode::avvia(Config {
+        dati: dati.to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker: None,
+        rec,
+        tempi: Default::default(),
+        radici: vec![],
+        libera: Default::default(),
+    })
+    .expect("avvio")
+}
+
+#[test]
+fn dettatura_solo_se_libera() {
+    let d = tempfile::tempdir().unwrap();
+    let rec = d.path().join("rec");
+    std::fs::write(&rec, "#!/bin/sh\n").unwrap();
+    let cu = avvia_con_rec(d.path(), Some(rec));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    // Stato non ancora noto: non scrive.
+    c.manda(&Richiesta::Dettatura { id: s });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("Dettatura"))).is_some());
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    // Con una richiesta aperta: rifiutata.
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Attendi { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}) });
+    let Some(Evento::RichiestaAperta { info }) = c.aspetta(S, |e| matches!(e, Evento::RichiestaAperta { .. })) else { panic!() };
+    c.manda(&Richiesta::Dettatura { id: s });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("richiesta aperta"))).is_some());
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, s).contains("/voice"));
+    // Chiusa la richiesta e di nuovo al prompt: /voice parte.
+    // Nessuna decisione sul permesso: la richiesta torna al terminale.
+    c.manda(&Richiesta::Lascia { richiesta: info.richiesta });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { .. })).is_some());
+    drop(h);
+    let mut stop = segnali(d.path());
+    stop.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    std::thread::sleep(Duration::from_millis(300));
+    c.manda(&Richiesta::Dettatura { id: s });
+    aspetta_testo(&mut c, s, "/voice");
+    cu.ferma();
+}
+
+#[test]
+fn dettatura_senza_sox_spiega() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_rec(d.path(), None);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    c.manda(&Richiesta::Dettatura { id: s });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("brew install sox"))).is_some());
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, s).contains("/voice"));
     cu.ferma();
 }

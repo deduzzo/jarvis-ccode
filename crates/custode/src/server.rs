@@ -720,19 +720,7 @@ pub fn fatto(st: &Condiviso, id: u64, testo: &str) {
 fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     let Some(p) = st.proposte.lock().unwrap().di(n).cloned() else { return Some(errore("proposta già chiusa")) };
     let Some(s) = st.trova(p.id) else { return Some(errore("la sessione non c'è più")) };
-    let sintesi = s.stato.lock().unwrap().sintesi();
-    let motivo = if st.richieste.lock().unwrap().ha_aperte(s.id) || sintesi == protocollo::Sintesi::AspettaTe {
-        Some("la sessione ha una richiesta aperta: rispondi prima a quella")
-    } else if sintesi == protocollo::Sintesi::Sconosciuto {
-        Some("lo stato della sessione non è noto: non scrivo")
-    } else if st.mockup.lock().unwrap().di_sessione(s.id) {
-        Some("la sessione aspetta la risposta a un mockup")
-    } else if s.bozza.load(Ordering::Acquire) {
-        Some("nella sessione c'è del testo non inviato: invialo o cancellalo prima")
-    } else {
-        None
-    };
-    if let Some(m) = motivo {
+    if let Some(m) = perche_non_scrivo(st, &s) {
         return Some(errore(format!("Proposta non inviata: {m}.")));
     }
     st.proposte.lock().unwrap().togli(n);
@@ -742,6 +730,43 @@ fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
         None
     } else {
         Some(errore("Proposta non inviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
+    }
+}
+
+/// Perché non si può scrivere adesso nella sessione, se non si può.
+fn perche_non_scrivo(st: &Condiviso, s: &Sessione) -> Option<&'static str> {
+    let sintesi = s.stato.lock().unwrap().sintesi();
+    let richieste = st.richieste.lock().unwrap().ha_aperte(s.id);
+    if richieste || sintesi == protocollo::Sintesi::AspettaTe {
+        Some("la sessione ha una richiesta aperta: rispondi prima a quella")
+    } else if sintesi == protocollo::Sintesi::Sconosciuto {
+        Some("lo stato della sessione non è noto: non scrivo")
+    } else if st.mockup.lock().unwrap().di_sessione(s.id) {
+        Some("la sessione aspetta la risposta a un mockup")
+    } else if s.bozza.load(Ordering::Acquire) {
+        Some("nella sessione c'è del testo non inviato: invialo o cancellalo prima")
+    } else {
+        None
+    }
+}
+
+/// `/voice` nella sessione: la dettatura di Claude Code. Stesse regole delle proposte, e serve SoX.
+fn dettatura(st: &Condiviso, id: u64) -> Option<Evento> {
+    let Some(s) = st.trova(id) else { return Some(errore("Dettatura: la sessione non c'è più.")) };
+    if s.libera {
+        return Some(errore("Dettatura: il terminale libero non è una sessione di Claude Code."));
+    }
+    if st.cfg.rec.as_ref().is_none_or(|r| !r.is_file()) {
+        return Some(errore("Dettatura: Claude Code registra la voce con SoX, che qui manca. Installalo con «brew install sox» e riprova."));
+    }
+    let lavora = s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::InProduzione;
+    if let Some(m) = perche_non_scrivo(st, &s).or(lavora.then_some("la sessione sta lavorando: aspetta che finisca il turno")) {
+        return Some(errore(format!("Dettatura non avviata: {m}.")));
+    }
+    if crate::coordinatore::consegna("/voice", || ricevibile(st, &s), |b| s.tasti(b.to_vec()), Duration::from_millis(400)) {
+        None
+    } else {
+        Some(errore("Dettatura non avviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
     }
 }
 
@@ -1050,6 +1075,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             Some(Evento::Fatto)
         }
         Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
+        Richiesta::Dettatura { id } => dettatura(st, id),
         Richiesta::FileSalvato { id, percorso } => {
             if let Some(s) = st.trova(id) {
                 let r = percorso.strip_prefix(&s.cartella).unwrap_or(&percorso).display().to_string();

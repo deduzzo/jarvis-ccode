@@ -107,6 +107,16 @@ impl Finestra {
         cx.notify();
     }
 
+    /// ⌘Q: con modifiche non salvate nell'editor chiede «Salva / Non salvare / Annulla», come ⌘W.
+    pub(crate) fn esci(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.da_salvare(cx) {
+            self.uscendo = true;
+            self.chiudi_sopra(false, window, cx);
+        } else {
+            cx.quit();
+        }
+    }
+
     /// ⌘S nell'editor.
     pub(crate) fn salva_editor(&mut self, cx: &mut Context<Self>) {
         let Some(Sopra::Editor { sessione, percorso, originale, stato, nota, chiudendo, .. }) = self.sopra.as_mut() else { return };
@@ -207,21 +217,40 @@ impl Finestra {
             Sopra::Editor { nome, stato, nota, chiudendo, .. } => {
                 let mut piede = div().flex().items_center().gap_2().text_size(px(12.));
                 if *chiudendo {
+                    let esce = self.uscendo;
                     piede = piede
-                        .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child("Modifiche non salvate."))
-                        .child(bottone("Salva e chiudi".into(), 0x1f5f57).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.salva_editor(cx);
-                            if !this.da_salvare(cx) {
+                        .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(if esce {
+                            "Modifiche non salvate: salvarle prima di uscire da Regia?"
+                        } else {
+                            "Modifiche non salvate."
+                        }))
+                        .child(bottone(if esce { "Salva ed esci" } else { "Salva e chiudi" }.into(), 0x1f5f57).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.salva_editor(cx);
+                                // Se il salvataggio non riesce l'errore resta in vista e non si esce.
+                                if !this.da_salvare(cx) {
+                                    if this.uscendo {
+                                        cx.quit();
+                                    }
+                                    this.chiudi_sopra(true, window, cx);
+                                }
+                            }),
+                        ))
+                        .child(bottone(if esce { "Esci senza salvare" } else { "Chiudi senza salvare" }.into(), 0x5a2a33).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                if this.uscendo {
+                                    cx.quit();
+                                }
                                 this.chiudi_sopra(true, window, cx);
-                            }
-                        })))
-                        .child(bottone("Chiudi senza salvare".into(), 0x5a2a33).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.chiudi_sopra(true, window, cx);
-                        })))
+                            }),
+                        ))
                         .child(bottone("Annulla".into(), 0x2a3346).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
+                            this.uscendo = false;
                             if let Some(Sopra::Editor { chiudendo, .. }) = this.sopra.as_mut() {
                                 *chiudendo = false;
                             }

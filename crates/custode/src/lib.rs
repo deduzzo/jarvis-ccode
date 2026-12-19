@@ -55,6 +55,8 @@ pub struct Config {
     pub conversazioni: PathBuf,
     /// Il comando `docker`, se c'è: serve a sapere quali sessioni hanno container attivi.
     pub docker: Option<PathBuf>,
+    /// Il comando `rec` di SoX, se c'è: senza, la dettatura di Claude Code non funziona.
+    pub rec: Option<PathBuf>,
     pub tempi: Tempi,
     /// Cartelle dei progetti finché la finestra non dice altro.
     pub radici: Vec<PathBuf>,
@@ -179,6 +181,15 @@ fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, 
 }
 
 /// Il primo `docker` eseguibile nel PATH o nei posti soliti di Docker Desktop e Homebrew.
+/// `rec` di SoX: nel PATH o nelle cartelle di Homebrew (le app avviate dal Finder hanno un PATH corto).
+pub fn rec_predefinito() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+        .map(|d| d.join("rec"))
+        .find(|p| p.is_file())
+}
+
 pub fn docker_predefinito() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)

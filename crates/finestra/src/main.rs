@@ -45,7 +45,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva, Dettatura]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -151,6 +151,8 @@ pub struct Finestra {
     retro_sveglia: bool,
     /// Il ritmo chiesto dall'animazione nell'ultimo fotogramma, in ms.
     retro_passo: Option<u32>,
+    /// ⌘Q in attesa della scelta sull'editor modificato.
+    pub(crate) uscendo: bool,
     /// Il pannello «Pulizia Docker», se aperto.
     pulizia: Option<pulizia_vista::PuliziaVista>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
@@ -1893,6 +1895,15 @@ impl Render for Finestra {
                 }
             }))
             .on_action(cx.listener(|this, _: &Salva, _, cx| this.salva_editor(cx)))
+            .on_action(cx.listener(|this, _: &Dettatura, _, cx| {
+                // Il custode controlla tutto (prompt libero, richieste, bozza, SoX) e spiega se rifiuta.
+                match this.attivo {
+                    Some(id) => this.coll.manda(Richiesta::Dettatura { id }),
+                    None => this.avviso = Some(("Dettatura: scegli prima una sessione.".into(), Instant::now())),
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Esci, window, cx| this.esci(window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -2031,16 +2042,20 @@ fn main() {
             KeyBinding::new("cmd-w", ChiudiSessione, None),
             KeyBinding::new("cmd-k", Cerca, None),
             KeyBinding::new("cmd-s", Salva, None),
+            KeyBinding::new("ctrl-alt-d", Dettatura, None),
         ]);
-        cx.set_menus([Menu::new("Regia").items([
-            MenuItem::action("Impostazioni…", ApriImpostazioni),
-            MenuItem::separator(),
-            MenuItem::action("Cerca progetti e sessioni…", Cerca),
-            MenuItem::action("Nuova sessione…", Nuova),
-            MenuItem::action("Chiudi sessione", ChiudiSessione),
-            MenuItem::separator(),
-            MenuItem::action("Esci da Regia", Esci),
-        ])]);
+        cx.set_menus([
+            Menu::new("Regia").items([
+                MenuItem::action("Impostazioni…", ApriImpostazioni),
+                MenuItem::separator(),
+                MenuItem::action("Cerca progetti e sessioni…", Cerca),
+                MenuItem::action("Nuova sessione…", Nuova),
+                MenuItem::action("Chiudi sessione", ChiudiSessione),
+                MenuItem::separator(),
+                MenuItem::action("Esci da Regia", Esci),
+            ]),
+            Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
+        ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let dati = dati.clone();
@@ -2154,6 +2169,7 @@ fn main() {
                         discussioni: Default::default(),
                         filtro_tag: None,
                         pulizia: None,
+                        uscendo: false,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
                         temi,
                         retro_imm: None,
