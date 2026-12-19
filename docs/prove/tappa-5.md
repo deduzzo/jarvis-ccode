@@ -142,3 +142,8 @@ prova con il custode reale, coordinatore simulato via `segnali.sock`.
   ferma il custode, scambia, riapre con `open` e toglie la vecchia. Con una 0.1.3 la cui finestra
   non parte, dopo 15 s torna la 0.1.2 e si riapre. Test `scambio_vero` (ignorato, con `AGG_*`).
   L'identificativo atteso è quello dell'app in uso, così l'app di prova si aggiorna solo con sé stessa.
+- Prova coi clic veri (app di prova, release finta 0.2.1): la guida si apre da menu, ⌘? e pulsante,
+  scorre, mostra le tabelle e si chiude con Esc. «Aggiorna» scarica e verifica, «Riavvia» chiude,
+  sostituisce e riapre in meno di un secondo. La prova ha trovato un difetto della 0.2.0: lo script
+  veniva scritto in una cartella di cache nuova e inesistente («script: No such file or
+  directory»); ora sta accanto all'app preparata (test `lo_script_va_accanto_all_app_preparata`).

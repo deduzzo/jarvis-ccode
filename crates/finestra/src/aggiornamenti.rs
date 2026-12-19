@@ -186,8 +186,13 @@ rm -rf {app}.vecchia
 }
 
 /// Avvia lo script staccato dalla finestra (sopravvive alla sua uscita).
-pub fn lancia(nuova: &Path, app: &Path, cache: &Path) -> Result<(), String> {
-    let s = cache.join("installa.sh");
+/// Lo script sta nella cartella della preparazione, accanto a `nuova/JCCode.app`.
+pub fn percorso_script(nuova: &Path) -> PathBuf {
+    nuova.parent().and_then(Path::parent).unwrap_or(Path::new("/tmp")).join("installa.sh")
+}
+
+pub fn lancia(nuova: &Path, app: &Path) -> Result<(), String> {
+    let s = percorso_script(nuova);
     std::fs::write(&s, script(nuova, app, std::process::id())).map_err(|e| format!("script: {e}"))?;
     let mut c = Command::new("/bin/sh");
     c.arg(&s).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -267,6 +272,15 @@ mod tests {
         // Sha256 sbagliato: niente.
         std::fs::write(d.path().join("JCCode-0.2.0.zip.sha256"), format!("{}  x\n", "0".repeat(64))).unwrap();
         assert!(prepara(&r, &d.path().join("cache")).unwrap_err().contains("sha256"));
+    }
+
+    /// Lo script va nella cartella dove l'app nuova è stata preparata, che esiste: `cache()` ne
+    /// crea una diversa a ogni chiamata.
+    #[test]
+    fn lo_script_va_accanto_all_app_preparata() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(percorso_script(&d.path().join("nuova/JCCode.app")), d.path().join("installa.sh"));
+        assert_ne!(cache(), cache());
     }
 
     /// Lo script sostituisce l'app quando il processo indicato è uscito, e la riapre.

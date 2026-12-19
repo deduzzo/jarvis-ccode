@@ -99,7 +99,7 @@ impl Finestra {
             cx.notify();
             return;
         };
-        match aggiornamenti::lancia(&app_nuova, &app, &aggiornamenti::cache()) {
+        match aggiornamenti::lancia(&app_nuova, &app) {
             Ok(()) => {
                 protocollo::nota!("aggiornamento: esco, lo script sostituisce {}", app.display());
                 self.aggiornamento = Some(Stato::Installazione(r));
