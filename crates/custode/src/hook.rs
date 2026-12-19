@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Eventi che Regia ascolta. Nessun hook stampa una decisione: gli hook osservano soltanto.
-pub const EVENTI: [&str; 9] = [
+pub const EVENTI: [&str; 11] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
@@ -14,6 +14,8 @@ pub const EVENTI: [&str; 9] = [
     "Stop",
     "StopFailure",
     "SessionEnd",
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 /// Racchiude un percorso tra apici singoli per la shell.
@@ -43,6 +45,16 @@ pub fn scrivi_impostazioni(dir: &Path, regia: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eventi_dei_sottoagenti() {
+        let d = tempfile::tempdir().unwrap();
+        let f = scrivi_impostazioni(d.path(), Path::new("/x/regia")).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+        for ev in ["SubagentStart", "SubagentStop"] {
+            assert!(v["hooks"][ev].is_array(), "manca {ev}");
+        }
+    }
 
     #[test]
     fn apici_nel_percorso() {

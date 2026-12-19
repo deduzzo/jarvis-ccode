@@ -14,9 +14,16 @@ pub struct StatoSessione {
     pub richieste: BTreeMap<String, u32>,
     /// Almeno un evento è arrivato.
     pub noto: bool,
+    /// Sottoagenti avviati e non ancora finiti, per `agent_id`.
+    pub sottoagenti: std::collections::BTreeSet<String>,
 }
 
 impl StatoSessione {
+    /// Quanti sottoagenti lavorano ora.
+    pub fn agenti(&self) -> usize {
+        self.sottoagenti.len()
+    }
+
     pub fn applica(&mut self, evento: &Value) {
         let Some(nome) = evento.get("hook_event_name").and_then(Value::as_str) else { return };
         let strumento = evento.get("tool_name").and_then(Value::as_str).unwrap_or("?");
@@ -27,6 +34,19 @@ impl StatoSessione {
                 self.vivo = true;
                 self.lavora = false;
                 self.richieste.clear();
+                self.sottoagenti.clear();
+            }
+            "SubagentStart" => {
+                self.vivo = true;
+                if let Some(id) = evento.get("agent_id").and_then(Value::as_str) {
+                    self.sottoagenti.insert(id.to_string());
+                }
+            }
+            "SubagentStop" => {
+                self.vivo = true;
+                if let Some(id) = evento.get("agent_id").and_then(Value::as_str) {
+                    self.sottoagenti.remove(id);
+                }
             }
             "UserPromptSubmit" => {
                 // Un nuovo prompt vuol dire che le richieste di prima sono state risposte o lasciate.
@@ -73,11 +93,21 @@ impl StatoSessione {
             "Stop" | "StopFailure" => {
                 self.vivo = true;
                 self.lavora = false;
+                // Un SubagentStop perso non deve gonfiare il conto per sempre: allo Stop restano
+                // solo se Claude dice che un sottoagente lavora ancora in background.
+                let in_background = evento
+                    .get("background_tasks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| v.iter().any(|t| t.get("type").and_then(Value::as_str) == Some("subagent")));
+                if !in_background {
+                    self.sottoagenti.clear();
+                }
             }
             "SessionEnd" => {
                 self.vivo = false;
                 self.lavora = false;
                 self.richieste.clear();
+                self.sottoagenti.clear();
             }
             _ => return,
         }
@@ -152,6 +182,36 @@ mod tests {
             json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "toolu_8", "tool_input": {"file_path": "a"}}),
         ]);
         assert_eq!(s.sintesi(), Sintesi::AspettaTe);
+    }
+
+    #[test]
+    fn sottoagenti_contati() {
+        let avvio = |id: &str| json!({"hook_event_name": "SubagentStart", "agent_id": id, "agent_type": "Explore"});
+        let fine = |id: &str| json!({"hook_event_name": "SubagentStop", "agent_id": id, "agent_type": "Explore"});
+        let s = con(&[json!({"hook_event_name": "UserPromptSubmit"}), avvio("a1"), avvio("a2"), avvio("a2"), fine("a1")]);
+        assert_eq!(s.agenti(), 1);
+        // Un sottoagente non è una richiesta: la sessione resta in produzione.
+        assert_eq!(s.sintesi(), Sintesi::InProduzione);
+    }
+
+    #[test]
+    fn sottoagenti_azzerati() {
+        let avvio = |id: &str| json!({"hook_event_name": "SubagentStart", "agent_id": id});
+        for chiude in [
+            json!({"hook_event_name": "SessionStart"}),
+            json!({"hook_event_name": "SessionEnd"}),
+            json!({"hook_event_name": "Stop", "background_tasks": [{"type": "shell", "status": "running"}]}),
+            json!({"hook_event_name": "Stop"}),
+        ] {
+            let s = con(&[avvio("a1"), avvio("a2"), chiude.clone()]);
+            assert_eq!(s.agenti(), 0, "{chiude}");
+        }
+        // Uno Stop con un sottoagente ancora in background non azzera.
+        let s = con(&[
+            avvio("a1"),
+            json!({"hook_event_name": "Stop", "background_tasks": [{"type": "subagent", "status": "running"}]}),
+        ]);
+        assert_eq!(s.agenti(), 1);
     }
 
     fn con(eventi: &[Value]) -> StatoSessione {
