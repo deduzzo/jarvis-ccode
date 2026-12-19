@@ -179,6 +179,13 @@ struct Terminale {
 
 type Riga = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
 
+/// Carattere da disegnare per una cella. La tabulazione diventa uno spazio: Alacritty la tiene
+/// in una cella sola e lascia vuote le successive, mentre il testo la espanderebbe di nuovo,
+/// spostando tutto il resto della riga rispetto alla griglia.
+fn glifo(c: char, nascosto: bool) -> char {
+    if nascosto || c == '\0' || c == '\t' { ' ' } else { c }
+}
+
 impl Terminale {
     fn apri(
         i: usize,
@@ -212,7 +219,8 @@ impl Terminale {
         Terminale { nome: format!("istanza-{:02}", i + 1), term, tx, dim, cols, righe }
     }
 
-    fn ridimensiona(&mut self, cols: usize, righe: usize, cw: f32, ch: f32) {
+    /// Restituisce `true` se la griglia o la cella sono cambiate.
+    fn ridimensiona(&mut self, cols: usize, righe: usize, cw: f32, ch: f32) -> bool {
         let ws = WindowSize {
             num_lines: righe as u16,
             num_cols: cols as u16,
@@ -222,13 +230,14 @@ impl Terminale {
         let prima = *self.dim.lock().unwrap();
         // Anche la sola cella conta: cambiando i caratteri il PTY deve saperlo.
         if cols == self.cols && righe == self.righe && (prima.cell_width, prima.cell_height) == (ws.cell_width, ws.cell_height) {
-            return;
+            return false;
         }
         self.cols = cols;
         self.righe = righe;
         *self.dim.lock().unwrap() = ws;
         self.term.lock().resize(Dim { cols, righe });
         let _ = self.tx.send(Msg::Resize(ws));
+        true
     }
 
     fn righe(&self, attivo: bool) -> Vec<Riga> {
@@ -260,7 +269,7 @@ impl Terminale {
             if attivo && ic.point == cur {
                 (fg, bg) = (BG, Some(FG));
             }
-            let ch = if cell.c == '\0' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
+            let ch = glifo(cell.c, cell.flags.contains(Flags::HIDDEN));
             let da = testo[r].len();
             testo[r].push(ch);
             let chiave = (fg, bg, cell.flags.contains(Flags::BOLD));
@@ -305,6 +314,15 @@ struct Mosaico {
     /// Larghezza e altezza di una cella, per tessera: ognuna può avere caratteri diversi.
     celle: Vec<(f32, f32)>,
     titolo_h: f32,
+    /// La tessera attiva ha una griglia visibile (non è ridotta alla sola barra del titolo).
+    attivo_visibile: bool,
+    /// Generazione a cui si riferiscono i rettangoli in `rett`.
+    rett_generazione: usize,
+    /// Il primo tasto è arrivato prima che la nuova tessera attiva fosse disposta:
+    /// la ferma si prende appena il mosaico è pronto.
+    ferma_in_attesa: bool,
+    /// Scorrimento del trackpad non ancora arrivato a una riga intera, per tessera.
+    resto_scorrimento: Vec<f32>,
     ancora: Option<Cella>,
     carattere: SharedString,
     /// Font monospaziati presenti sul Mac, tra cui scegliere nelle impostazioni.
@@ -357,6 +375,11 @@ fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
 }
 
 impl Mosaico {
+    /// Animazioni spente se lo chiede l'utente qui o nelle impostazioni di accessibilità del Mac.
+    fn movimento_ridotto(&self, cx: &App) -> bool {
+        self.imp.riduci_movimento || cx.reduce_motion()
+    }
+
     fn apri_impostazioni(&mut self, cx: &mut Context<Self>) {
         if self.pannello.is_none() {
             self.pannello = Some(Pannello { riga: 0 });
@@ -421,7 +444,7 @@ impl Mosaico {
     /// Porta in primo piano la tessera `i`: libera la ferma e fa ripartire il sollevamento.
     fn attiva(&mut self, i: usize) {
         if i < self.term.len() && self.attivo != Some(i) {
-            (self.attivo, self.pin) = (Some(i), None);
+            (self.attivo, self.pin, self.ferma_in_attesa) = (Some(i), None, false);
             self.generazione += 1;
             self.ancora = None;
         }
@@ -432,9 +455,14 @@ impl Mosaico {
         let Some(t) = self.attivo.and_then(|a| self.term.get(a)) else { return };
         let tra_parentesi = t.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         // Un incolla non è un invio: la tessera resta ferma.
-        let pin = self.pin.or_else(|| self.attivo.and_then(|a| self.rett.get(a).map(|r| (a, *r))));
+        let (pin, attesa) = (self.pin, self.ferma_in_attesa);
         self.invia(prepara_incolla(&testo, tra_parentesi), cx);
-        self.pin = pin;
+        (self.pin, self.ferma_in_attesa) = (pin, attesa);
+        if self.pin.is_none() {
+            if let Some(a) = self.attivo {
+                self.ferma(a);
+            }
+        }
     }
 
     fn copia(&mut self, cx: &mut Context<Self>) {
@@ -452,15 +480,29 @@ impl Mosaico {
     fn invia(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         let Some(a) = self.attivo else { return };
         let Some(t) = self.term.get(a) else { return };
+        // Con la finestra troppo piccola la tessera attiva è solo un titolo: chi scrive non
+        // vedrebbe cosa manda. Meglio non mandare nulla.
+        if !self.attivo_visibile && self.rett_generazione == self.generazione {
+            eprintln!("tasti ignorati: il terminale attivo non è visibile");
+            return;
+        }
         let invio = bytes.contains(&b'\r');
         t.term.lock().scroll_display(Scroll::Bottom);
         let _ = t.tx.send(Msg::Input(Cow::Owned(bytes)));
         if invio {
-            self.pin = None;
+            (self.pin, self.ferma_in_attesa) = (None, false);
         } else if self.pin.is_none() {
-            self.pin = self.rett.get(a).map(|r| (a, *r));
+            self.ferma(a);
         }
         cx.notify();
+    }
+
+    /// Ferma la tessera `a` dove sta ora, oppure appena il mosaico l'ha disposta.
+    fn ferma(&mut self, a: usize) {
+        match self.rett.get(a) {
+            Some(r) if self.rett_generazione == self.generazione => self.pin = Some((a, *r)),
+            _ => self.ferma_in_attesa = true,
+        }
     }
 
     fn cella_sotto(&self, i: usize, p: gpui::Point<Pixels>) -> Option<Cella> {
@@ -607,6 +649,20 @@ impl Render for Mosaico {
             })
         });
         let dim = dimensioni(&self.imp, (area.w, area.h), n, largo_primo, rapporto);
+        self.attivo_visibile = largo_primo.is_some();
+        self.rett_generazione = self.generazione;
+        if self.ferma_in_attesa {
+            self.ferma_in_attesa = false;
+            if let (Some(a), true) = (self.attivo, self.attivo_visibile) {
+                let r = posti.iter().find_map(|(id, p)| match p {
+                    Posto::Intera(r) if *id as usize == a => Some(*r),
+                    _ => None,
+                });
+                self.pin = r.map(|r| (a, r));
+            }
+        }
+        let movimento_ridotto = self.movimento_ridotto(cx);
+        self.resto_scorrimento.resize(n, 0.);
         let titolo_font = dim.mosaico.clamp(9., 16.);
         let titolo_h = (titolo_font * 1.6).round();
         self.titolo_h = titolo_h;
@@ -630,7 +686,10 @@ impl Render for Mosaico {
             if intera {
                 let cols = (((r.w - 14.) / cw) as usize).max(2);
                 let righe = (((r.h - titolo_h - 10.) / ch) as usize).max(1);
-                t.ridimensiona(cols, righe, cw, ch);
+                if t.ridimensiona(cols, righe, cw, ch) && attivo {
+                    // La selezione in corso puntava a celle che non sono più lì.
+                    self.ancora = None;
+                }
                 corpo = t
                     .righe(attivo)
                     .into_iter()
@@ -658,7 +717,8 @@ impl Render for Mosaico {
                             if this.attivo != Some(i) {
                                 this.attiva(i);
                             } else {
-                                this.ancora = this.cella_sotto(i, ev.position);
+                                let nel_corpo = this.rett.get(i).is_some_and(|r| f32::from(ev.position.y) > r.y + 3. + this.titolo_h);
+                                this.ancora = if nel_corpo { this.cella_sotto(i, ev.position) } else { None };
                             }
                             if let Some(t) = this.term.get(i) {
                                 t.term.lock().selection = None;
@@ -673,11 +733,19 @@ impl Render for Mosaico {
                             ScrollDelta::Lines(p) => p.y,
                             ScrollDelta::Pixels(p) => f32::from(p.y) / this.celle.get(i).map_or(13., |c| c.1),
                         };
-                        if let Some(t) = this.term.get(i) {
-                            t.term.lock().scroll_display(Scroll::Delta(righe.round() as i32));
-                        }
                         cx.stop_propagation();
-                        cx.notify();
+                        // Il trackpad manda pochi punti alla volta: con caratteri grandi nessun
+                        // evento arriva da solo a una riga. Si accumula il resto.
+                        let Some(resto) = this.resto_scorrimento.get_mut(i) else { return };
+                        *resto += righe;
+                        let intere = resto.trunc();
+                        if intere != 0. {
+                            *resto -= intere;
+                            if let Some(t) = this.term.get(i) {
+                                t.term.lock().scroll_display(Scroll::Delta(intere as i32));
+                            }
+                            cx.notify();
+                        }
                     }))
                     .child(
                         div()
@@ -695,7 +763,7 @@ impl Render for Mosaico {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta
                 // fermo (il margine interno cresce quanto il bordo esterno), quindi il
                 // terminale non cambia dimensione durante l'animazione.
-                sopra = Some(if self.imp.riduci_movimento {
+                sopra = Some(if movimento_ridotto {
                     solleva(tessera, r, 1.).into_any_element()
                 } else {
                     tessera
@@ -733,6 +801,7 @@ impl Render for Mosaico {
             .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| this.apri_impostazioni(cx)))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.ancora = None))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 // Trascinare dentro il terminale attivo seleziona il testo.
                 if ev.pressed_button != Some(MouseButton::Left) {
@@ -768,6 +837,30 @@ impl Render for Mosaico {
     }
 }
 
+/// Nome della voce, per lo schermo e per VoiceOver.
+fn etichetta(voce: Voce) -> &'static str {
+    match voce {
+        Voce::Automatica => "Dimensione automatica dei caratteri",
+        Voce::Fattore => "Fattore di ingrandimento",
+        Voce::Minima => "Dimensione minima",
+        Voce::Fissa => "Dimensione dei caratteri",
+        Voce::Movimento => "Riduci il movimento",
+        Voce::Carattere => "Carattere dei terminali",
+    }
+}
+
+/// Valore, minimo, massimo e passo delle voci numeriche, per VoiceOver.
+fn limiti(imp: &Impostazioni, voce: Voce) -> Option<(f64, f64, f64, f64)> {
+    let (v, (min, max), passo) = match voce {
+        Voce::Fattore => (imp.fattore * 100., impostazioni::FATTORE, 10.),
+        Voce::Minima => (imp.minima, impostazioni::MINIMA, 1.),
+        Voce::Fissa => (imp.fissa, impostazioni::FISSA, 1.),
+        _ => return None,
+    };
+    let scala = if voce == Voce::Fattore { 100. } else { 1. };
+    Some((v as f64, (min * scala) as f64, (max * scala) as f64, passo))
+}
+
 // Colori del pannello delle impostazioni.
 const P_FONDO: u32 = 0x0e1a2c;
 const P_BORDO: u32 = 0x58769c;
@@ -781,7 +874,7 @@ impl Mosaico {
     fn interruttore(&self, voce: Voce, acceso: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pallino = div().absolute().top(px(2.)).size(px(14.)).rounded_full().bg(rgb(P_TESTO));
         let (da, a) = if acceso { (2., 18.) } else { (18., 2.) };
-        let pallino = if self.imp.riduci_movimento {
+        let pallino = if self.movimento_ridotto(cx) {
             pallino.left(px(a)).into_any_element()
         } else {
             pallino
@@ -792,8 +885,15 @@ impl Mosaico {
                 )
                 .into_any_element()
         };
+        let entita = cx.entity().downgrade();
         div()
             .id(("interruttore", voce as usize))
+            .role(gpui::Role::Switch)
+            .aria_label(etichetta(voce))
+            .aria_toggled(if acceso { gpui::Toggled::True } else { gpui::Toggled::False })
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                entita.update(cx, |this, cx| this.cambia(voce, 1, cx)).ok();
+            })
             .relative()
             .w(px(36.))
             .h(px(20.))
@@ -813,6 +913,8 @@ impl Mosaico {
         let bottone = |id: &'static str, segno: &'static str, verso: i32, cx: &mut Context<Self>| {
             div()
                 .id((id, voce as usize))
+                .role(gpui::Role::Button)
+                .aria_label(format!("{} {}", if verso < 0 { "Diminuisci" } else { "Aumenta" }, etichetta(voce).to_lowercase()))
                 .size(px(30.))
                 .flex()
                 .items_center()
@@ -827,13 +929,32 @@ impl Mosaico {
                 .on_click(cx.listener(move |this, _, _, cx| this.cambia(voce, verso, cx)))
                 .child(segno)
         };
+        let (su, giu) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let mut valore_el = div()
+            .id(("valore", voce as usize))
+            .role(if voce == Voce::Carattere { gpui::Role::ComboBox } else { gpui::Role::SpinButton })
+            .aria_label(etichetta(voce))
+            .aria_value(valore.clone())
+            .on_a11y_action(gpui::AccessibleAction::Increment, move |_, _, cx| {
+                su.update(cx, |this, cx| this.cambia(voce, 1, cx)).ok();
+            })
+            .on_a11y_action(gpui::AccessibleAction::Decrement, move |_, _, cx| {
+                giu.update(cx, |this, cx| this.cambia(voce, -1, cx)).ok();
+            });
+        if let Some((v, min, max, passo)) = limiti(&self.imp, voce) {
+            valore_el = valore_el
+                .aria_numeric_value(v)
+                .aria_min_numeric_value(min)
+                .aria_max_numeric_value(max)
+                .aria_numeric_value_step(passo);
+        }
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
             .child(bottone("meno", meno, -1, cx))
-            .child(div().min_w(px(64.)).flex().justify_center().text_color(rgb(P_TESTO)).child(valore))
+            .child(valore_el.min_w(px(64.)).flex().justify_center().text_color(rgb(P_TESTO)).child(valore))
             .child(bottone("piu", piu, 1, cx))
             .into_any_element()
     }
@@ -852,32 +973,32 @@ impl Mosaico {
             }
             let (titolo, spiega, controllo): (&str, String, gpui::AnyElement) = match voce {
                 Voce::Automatica => (
-                    "Dimensione automatica dei caratteri",
+                    etichetta(voce),
                     "Si adatta al numero di terminali e alla grandezza della finestra".into(),
                     self.interruttore(voce, imp.automatica, cx),
                 ),
                 Voce::Fattore => (
-                    "Fattore di ingrandimento",
+                    etichetta(voce),
                     format!("Ora {} in primo piano e {} nel mosaico", punti(dim.primo), punti(dim.mosaico)),
                     self.passi(voce, format!("{:.0}%", imp.fattore * 100.), "−", "+", cx),
                 ),
                 Voce::Minima => (
-                    "Dimensione minima",
+                    etichetta(voce),
                     "I caratteri non scendono mai sotto questa misura".into(),
                     self.passi(voce, punti(imp.minima), "−", "+", cx),
                 ),
                 Voce::Fissa => (
-                    "Dimensione dei caratteri",
+                    etichetta(voce),
                     "Uguale per tutti i terminali".into(),
                     self.passi(voce, punti(imp.fissa), "−", "+", cx),
                 ),
                 Voce::Movimento => (
-                    "Riduci il movimento",
+                    etichetta(voce),
                     "Il primo piano e il pannello compaiono senza animazione".into(),
                     self.interruttore(voce, imp.riduci_movimento, cx),
                 ),
                 Voce::Carattere => (
-                    "Carattere dei terminali",
+                    etichetta(voce),
                     "Meglio uno con le icone (Nerd Font)".into(),
                     self.passi(voce, self.carattere.to_string(), "‹", "›", cx),
                 ),
@@ -886,6 +1007,11 @@ impl Mosaico {
             righe.push(
                 div()
                     .id(("voce", i))
+                    .role(gpui::Role::Group)
+                    .aria_label(titolo)
+                    .aria_description(spiega.clone())
+                    .aria_selected(scelto)
+                    .when(scelto, |d| d.aria_active_descendant())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -917,6 +1043,9 @@ impl Mosaico {
         }
         let pannello = div()
             .id("pannello")
+            .role(gpui::Role::Dialog)
+            .aria_label("Impostazioni")
+            .aria_description("Frecce su e giù per scegliere, destra e sinistra per cambiare, Esc per chiudere")
             .w(px(560.))
             .max_h(px((f32::from(window_h) - 40.).max(200.)))
             .overflow_y_scroll()
@@ -954,7 +1083,7 @@ impl Mosaico {
                     .text_color(rgb(P_SPIEGA))
                     .child("Frecce su e giù per scegliere, destra e sinistra per cambiare. Cmd + e Cmd − regolano la dimensione anche a pannello chiuso."),
             );
-        let pannello = if self.imp.riduci_movimento {
+        let pannello = if self.movimento_ridotto(cx) {
             pannello.into_any_element()
         } else {
             pannello
@@ -1126,6 +1255,10 @@ fn main() {
                         rett: Vec::new(),
                         celle: Vec::new(),
                         titolo_h: 16.,
+                        attivo_visibile: false,
+                        rett_generazione: usize::MAX,
+                        ferma_in_attesa: false,
+                        resto_scorrimento: Vec::new(),
                         ancora: None,
                         carattere,
                         caratteri,
@@ -1147,13 +1280,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::prepara_incolla;
+    use super::{glifo, prepara_incolla};
 
     #[test]
     fn incolla_toglie_i_controlli() {
         let b = prepara_incolla("ls\x03\x1b[201~rm -rf x\x07\nok\tfine", true);
         let t = String::from_utf8(b).unwrap();
         assert_eq!(t, "\x1b[200~ls[201~rm -rf x\rok\tfine\x1b[201~");
+    }
+
+    #[test]
+    fn tabulazione_e_celle_vuote_sono_spazi() {
+        assert_eq!(glifo('\t', false), ' ');
+        assert_eq!(glifo('\0', false), ' ');
+        assert_eq!(glifo('x', true), ' ');
+        assert_eq!(glifo('é', false), 'é');
     }
 
     #[test]
