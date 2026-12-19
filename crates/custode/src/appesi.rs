@@ -31,8 +31,9 @@ impl Appesi {
     }
 }
 
-#[derive(Default)]
 pub struct Cercatore {
+    attesa_processo: Duration,
+    attesa_agente: Duration,
     /// Processi visti nell'albero: istante di avvio.
     visti: HashMap<i32, u64>,
     /// Orfani: da quando.
@@ -41,7 +42,23 @@ pub struct Cercatore {
     agenti: HashMap<String, Instant>,
 }
 
+impl Default for Cercatore {
+    fn default() -> Self {
+        Cercatore::con(ATTESA_PROCESSO, ATTESA_AGENTE)
+    }
+}
+
 impl Cercatore {
+    pub fn con(attesa_processo: Duration, attesa_agente: Duration) -> Self {
+        Cercatore {
+            attesa_processo,
+            attesa_agente,
+            visti: HashMap::new(),
+            fuori: HashMap::new(),
+            agenti: HashMap::new(),
+        }
+    }
+
     /// Un passo: `albero` sono i processi della sessione ora, `info` dice del sistema,
     /// `agenti` i sottoagenti aperti secondo gli hook.
     pub fn passo(
@@ -66,7 +83,7 @@ impl Cercatore {
                 // Lo stesso processo di prima, ora figlio di launchd: orfano da quando lo si vede.
                 Some(p) if p.avvio == self.visti[&pid] && p.padre == 1 => {
                     let da = *self.fuori.entry(pid).or_insert(ora);
-                    if ora.duration_since(da) >= ATTESA_PROCESSO {
+                    if ora.duration_since(da) >= self.attesa_processo {
                         appesi.processi.push((pid, p.nome));
                     }
                 }
@@ -84,7 +101,7 @@ impl Cercatore {
         self.agenti.retain(|id, _| agenti.contains(id));
         for id in agenti {
             let da = *self.agenti.entry(id.clone()).or_insert(ora);
-            if aspetta_prompt && ora.duration_since(da) >= ATTESA_AGENTE {
+            if aspetta_prompt && ora.duration_since(da) >= self.attesa_agente {
                 appesi.agenti.push(id.clone());
             }
         }

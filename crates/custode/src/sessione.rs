@@ -131,6 +131,8 @@ pub struct Sessione {
     tx: EventLoopSender,
     pub proxy: Proxy,
     pub uscita_annunciata: AtomicBool,
+    /// La finestra la tiene ferma.
+    pub ferma: AtomicBool,
 }
 
 /// Come avviare una sessione.
@@ -216,6 +218,7 @@ impl Sessione {
             tx,
             proxy,
             uscita_annunciata: AtomicBool::new(false),
+            ferma: AtomicBool::new(false),
         })
     }
 

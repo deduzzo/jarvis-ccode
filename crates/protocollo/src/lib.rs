@@ -26,6 +26,11 @@ pub enum Richiesta {
     /// Scorre lo storico di `righe` (positivo: indietro). Sullo schermo alternativo manda frecce.
     Scorri { id: u64, righe: i32 },
     Segnale { id: u64, segreto: String, evento: serde_json::Value },
+    /// La finestra tiene ferma la sessione (qualcuno la usa) o la libera: il coordinatore non
+    /// scrive in una sessione ferma.
+    Ferma { id: u64, ferma: bool },
+    /// Impostazione «chiedi di chiudere gli appesi».
+    Coordinatore { attivo: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -98,6 +103,8 @@ pub enum Evento {
     /// Misure di una sessione: sottoagenti attivi, CPU (% di un core, sommata sull'albero dei
     /// processi), impronta in memoria e container Docker del suo progetto Compose.
     Misure { id: u64, agenti: u32, cpu: f32, memoria_mb: u32, docker: bool },
+    /// Processi e sottoagenti appesi; `chiesto`: Claude è stato avvisato e sono ancora lì.
+    Appesi { id: u64, processi: u32, agenti: u32, chiesto: bool },
     Errore { messaggio: String },
     Fatto,
 }

@@ -52,6 +52,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker: None,
+        tempi: Default::default(),
     })
     .expect("avvio")
 }
@@ -236,6 +237,7 @@ fn socket_privato_e_istanza_unica() {
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker: None,
+        tempi: Default::default(),
     });
     assert!(secondo.err().unwrap().to_string().contains("già in esecuzione"));
     // Il primo risponde ancora.
@@ -494,5 +496,51 @@ fn misure_a_chi_arriva_dopo() {
     tardi.manda(&Richiesta::Iscriviti);
     let (viste, _) = misure_di(&mut tardi, id, Duration::from_millis(500));
     assert!(!viste.is_empty());
+    cu.ferma();
+}
+
+/// Un processo rimasto orfano: il coordinatore aspetta che la finestra liberi la sessione,
+/// poi lo chiede nella sessione e, passata la verifica, segnala che è rimasto.
+#[test]
+fn coordinatore_chiede_e_verifica() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell(
+            "echo SEGRETO=$REGIA_SEGRETO; ( sleep 60 & echo $! > orfano.pid; sleep 1 ) & exec cat".into(),
+        ),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        tempi: custode::Tempi {
+            processo: Duration::from_secs(1),
+            agente: Duration::from_secs(1),
+            verifica: Duration::from_secs(2),
+            giro: Duration::from_millis(200),
+        },
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    c.manda(&Richiesta::Schermo { id });
+    let e = c.aspetta(S, |e| testo(e).contains("SEGRETO=")).expect("segreto a schermo");
+    let segreto: String =
+        testo(&e).split("SEGRETO=").nth(1).unwrap().chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    c.manda(&Richiesta::Ferma { id, ferma: true });
+    let mut h = Cliente::nuovo(d.path());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Appesi { id: x, processi: 1, chiesto: false, .. } if *x == id)).is_some());
+    // Ferma: niente scritto.
+    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("Regia: risultano")).is_none());
+    c.manda(&Richiesta::Ferma { id, ferma: false });
+    assert!(c.aspetta(S, |e| testo(e).contains("Regia: risultano ancora attivi")).is_some());
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Appesi { id: x, processi: 1, chiesto: true, .. } if *x == id)).is_some());
+    let pid: i32 = std::fs::read_to_string(d.path().join("orfano.pid")).unwrap().trim().parse().unwrap();
+    // SAFETY: il processo avviato da questo test.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
     cu.ferma();
 }

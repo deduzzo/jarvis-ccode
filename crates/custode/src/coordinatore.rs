@@ -1,0 +1,236 @@
+//! Il coordinatore: quando in una sessione restano processi o sottoagenti appesi, lo chiede a
+//! Claude, nella sessione stessa, e dopo due minuti verifica. Non chiude mai niente da sé.
+//!
+//! Scrive solo se la sessione aspetta un prompt, la finestra non la tiene ferma e non c'è una
+//! verifica in corso; per gli stessi appesi al più una volta ogni mezz'ora.
+
+use crate::appesi::Appesi;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+pub const VERIFICA: Duration = Duration::from_secs(120);
+pub const PAUSA: Duration = Duration::from_secs(30 * 60);
+
+/// Com'è la sessione nel momento della decisione.
+#[derive(Clone, Copy, Debug)]
+pub struct Contesto {
+    /// L'impostazione «chiedi di chiudere gli appesi».
+    pub attivo: bool,
+    pub aspetta_prompt: bool,
+    /// La finestra la tiene ferma: qualcuno la sta usando.
+    pub ferma: bool,
+}
+
+impl Contesto {
+    pub fn si_puo_scrivere(&self) -> bool {
+        self.attivo && self.aspetta_prompt && !self.ferma
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Azione {
+    /// Da scrivere nella sessione (testo, poi invio).
+    Chiedi(String),
+    /// Da mostrare nella barra: quanti appesi e se sono rimasti dopo la richiesta.
+    Avvisa { processi: u32, agenti: u32, chiesto: bool },
+}
+
+#[derive(Default)]
+struct PerSessione {
+    /// Ultima richiesta: quando e per quali appesi.
+    ultima: Option<(Instant, Vec<String>)>,
+    /// Richiesta fatta, da verificare.
+    verifica: Option<Instant>,
+    /// Dopo la verifica erano ancora lì.
+    rimasti: bool,
+    avvisato: (u32, u32, bool),
+}
+
+pub struct Coordinatore {
+    verifica: Duration,
+    sessioni: HashMap<u64, PerSessione>,
+}
+
+impl Default for Coordinatore {
+    fn default() -> Self {
+        Coordinatore::con(VERIFICA)
+    }
+}
+
+fn chiave(a: &Appesi) -> Vec<String> {
+    let mut k: Vec<String> = a.processi.iter().map(|(p, _)| format!("p{p}")).collect();
+    k.extend(a.agenti.iter().map(|id| format!("a{id}")));
+    k.sort();
+    k
+}
+
+/// Solo caratteri stampabili, al più `max`: il nome di un processo non deve poter portare
+/// sequenze di controllo nel terminale.
+fn pulito(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// Il testo da scrivere nella sessione, su una sola riga.
+pub fn messaggio(a: &Appesi) -> String {
+    let mut voci: Vec<String> =
+        a.processi.iter().take(8).map(|(pid, nome)| format!("processo {pid} ({})", pulito(nome, 32))).collect();
+    voci.extend(a.agenti.iter().take(8).map(|id| format!("sottoagente {}", pulito(id, 40))));
+    let altri = a.processi.len().saturating_sub(8) + a.agenti.len().saturating_sub(8);
+    if altri > 0 {
+        voci.push(format!("e altri {altri}"));
+    }
+    format!(
+        "Regia: risultano ancora attivi, forse dimenticati: {}. Se non servono più chiudili; se servono, lasciali e dimmelo in una riga.",
+        voci.join(", ")
+    )
+}
+
+impl Coordinatore {
+    pub fn con(verifica: Duration) -> Self {
+        Coordinatore { verifica, sessioni: HashMap::new() }
+    }
+
+    /// Decide che cosa fare per la sessione `id`. Una `Chiedi` non è ancora fatta: chi la
+    /// consegna chiama `chiesto` solo se l'ha scritta davvero.
+    pub fn passo(&mut self, id: u64, ora: Instant, a: &Appesi, c: &Contesto) -> Vec<Azione> {
+        let verifica = self.verifica;
+        let s = self.sessioni.entry(id).or_default();
+        let mut out = Vec::new();
+        if let Some(t) = s.verifica
+            && ora.duration_since(t) >= verifica
+        {
+            s.verifica = None;
+            s.rimasti = !a.vuoto();
+        }
+        if a.vuoto() {
+            s.rimasti = false;
+        }
+        let avviso = (a.processi.len() as u32, a.agenti.len() as u32, s.rimasti);
+        if avviso != s.avvisato {
+            s.avvisato = avviso;
+            out.push(Azione::Avvisa { processi: avviso.0, agenti: avviso.1, chiesto: avviso.2 });
+        }
+        let k = chiave(a);
+        let da_poco = s.ultima.as_ref().is_some_and(|(t, u)| *u == k && ora.duration_since(*t) < PAUSA);
+        if !a.vuoto() && c.si_puo_scrivere() && s.verifica.is_none() && !da_poco {
+            out.push(Azione::Chiedi(messaggio(a)));
+        }
+        out
+    }
+
+    /// La richiesta è stata scritta: si verifica fra due minuti.
+    pub fn chiesto(&mut self, id: u64, ora: Instant, a: &Appesi) {
+        let s = self.sessioni.entry(id).or_default();
+        s.ultima = Some((ora, chiave(a)));
+        s.verifica = Some(ora);
+    }
+
+    pub fn dimentica(&mut self, vivi: &HashSet<u64>) {
+        self.sessioni.retain(|id, _| vivi.contains(id));
+    }
+}
+
+/// Scrive la richiesta: ricontrolla appena prima (lo stato può essere cambiato dalla decisione),
+/// poi testo, pausa, invio. `false` se non ha scritto niente.
+pub fn consegna(testo: &str, ricontrolla: impl Fn() -> bool, mut scrivi: impl FnMut(&[u8]), pausa: Duration) -> bool {
+    if !ricontrolla() {
+        return false;
+    }
+    scrivi(testo.as_bytes());
+    std::thread::sleep(pausa);
+    scrivi(b"\r");
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn appesi() -> Appesi {
+        Appesi { processi: vec![(4242, "node".into())], agenti: vec![] }
+    }
+    const LIBERA: Contesto = Contesto { attivo: true, aspetta_prompt: true, ferma: false };
+
+    fn chiede(v: &[Azione]) -> bool {
+        v.iter().any(|a| matches!(a, Azione::Chiedi(_)))
+    }
+
+    #[test]
+    fn chiede_quando_si_puo() {
+        let mut c = Coordinatore::default();
+        let v = c.passo(1, Instant::now(), &appesi(), &LIBERA);
+        assert!(chiede(&v));
+        assert!(v.contains(&Azione::Avvisa { processi: 1, agenti: 0, chiesto: false }));
+    }
+
+    #[test]
+    fn non_scrive_se_ferma() {
+        let mut c = Coordinatore::default();
+        assert!(!chiede(&c.passo(1, Instant::now(), &appesi(), &Contesto { ferma: true, ..LIBERA })));
+    }
+
+    #[test]
+    fn non_scrive_se_aspetta_te() {
+        let mut c = Coordinatore::default();
+        assert!(!chiede(&c.passo(1, Instant::now(), &appesi(), &Contesto { aspetta_prompt: false, ..LIBERA })));
+        assert!(!chiede(&c.passo(1, Instant::now(), &appesi(), &Contesto { attivo: false, ..LIBERA })));
+    }
+
+    #[test]
+    fn ricontrolla_prima_di_scrivere() {
+        let mut scritto = Vec::new();
+        assert!(!consegna("x", || false, |b| scritto.extend_from_slice(b), Duration::ZERO));
+        assert!(scritto.is_empty());
+        assert!(consegna("x", || true, |b| scritto.extend_from_slice(b), Duration::ZERO));
+        assert_eq!(scritto, b"x\r");
+        // Non consegnata: alla prossima occasione si chiede ancora.
+        let mut c = Coordinatore::default();
+        let t0 = Instant::now();
+        assert!(chiede(&c.passo(1, t0, &appesi(), &LIBERA)));
+        assert!(chiede(&c.passo(1, t0 + Duration::from_secs(5), &appesi(), &LIBERA)));
+    }
+
+    #[test]
+    fn una_volta_ogni_mezzora() {
+        let mut c = Coordinatore::default();
+        let t0 = Instant::now();
+        c.passo(1, t0, &appesi(), &LIBERA);
+        c.chiesto(1, t0, &appesi());
+        for min in [3, 10, 29] {
+            assert!(!chiede(&c.passo(1, t0 + Duration::from_secs(min * 60), &appesi(), &LIBERA)), "{min}");
+        }
+        assert!(chiede(&c.passo(1, t0 + Duration::from_secs(31 * 60), &appesi(), &LIBERA)));
+        // Appesi diversi dopo la verifica: si può chiedere subito.
+        let mut c = Coordinatore::default();
+        c.chiesto(1, t0, &appesi());
+        let altri = Appesi { processi: vec![(7, "sleep".into())], agenti: vec![] };
+        assert!(chiede(&c.passo(1, t0 + Duration::from_secs(150), &altri, &LIBERA)));
+    }
+
+    #[test]
+    fn verifica_dopo_due_minuti() {
+        let t0 = Instant::now();
+        let rimasti_dopo = |dopo: &Appesi| {
+            let mut c = Coordinatore::default();
+            c.passo(1, t0, &appesi(), &LIBERA);
+            c.chiesto(1, t0, &appesi());
+            // Prima dei due minuti nessuna verifica e nessuna nuova richiesta.
+            let v = c.passo(1, t0 + Duration::from_secs(60), dopo, &LIBERA);
+            assert!(!chiede(&v) && !v.iter().any(|a| matches!(a, Azione::Avvisa { chiesto: true, .. })));
+            c.passo(1, t0 + Duration::from_secs(121), dopo, &LIBERA)
+        };
+        let spariti = rimasti_dopo(&Appesi::default());
+        assert!(!spariti.iter().any(|a| matches!(a, Azione::Avvisa { chiesto: true, .. })), "{spariti:?}");
+        let rimasti = rimasti_dopo(&appesi());
+        assert!(rimasti.contains(&Azione::Avvisa { processi: 1, agenti: 0, chiesto: true }), "{rimasti:?}");
+    }
+
+    #[test]
+    fn messaggio_su_una_riga_e_pulito() {
+        let a = Appesi { processi: vec![(9, "evil\x1b[2J\nname".into())], agenti: vec!["ab12".into()] };
+        let m = messaggio(&a);
+        assert!(!m.chars().any(|c| c.is_control()), "{m:?}");
+        assert!(m.contains("processo 9 (evil[2Jname)") && m.contains("sottoagente ab12"), "{m}");
+        assert!(m.starts_with("Regia: risultano ancora attivi, forse dimenticati: "));
+    }
+}

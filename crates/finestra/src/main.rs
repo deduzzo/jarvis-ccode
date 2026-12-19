@@ -68,13 +68,15 @@ pub struct Tessera {
     cache: Vec<Option<RigaPronta>>,
     /// Ultime misure: sottoagenti, CPU %, memoria MB, Docker.
     misure: Option<(u32, f32, u32, bool)>,
+    /// Appesi: processi, sottoagenti, già chiesto alla sessione.
+    appesi: (u32, u32, bool),
 }
 
 type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
 
 impl Tessera {
     fn nuova(info: Info) -> Self {
-        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None }
+        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None, appesi: (0, 0, false) }
     }
 }
 
@@ -85,6 +87,8 @@ pub struct Finestra {
     attivo: Option<u64>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
+    /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
+    ferma_inviata: Option<u64>,
     /// Per ogni tessera: da dove parte, dove va e quando è partito lo spostamento.
     corsa: HashMap<u64, (Rett, Rett, Instant)>,
     /// Cmd+W premuto su questa sessione: si aspetta la conferma.
@@ -192,6 +196,24 @@ impl Finestra {
         self.tessere.iter().find(|t| t.info.id == id)
     }
 
+    /// Dice al custode quale sessione è tenuta ferma, solo quando cambia.
+    fn sincronizza_ferma(&mut self) {
+        if !self.collegato {
+            return;
+        }
+        let ora = self.fermo.ferma.map(|f| f.id).or(self.fermo.in_attesa);
+        if ora == self.ferma_inviata {
+            return;
+        }
+        if let Some(prima) = self.ferma_inviata {
+            self.coll.manda(Richiesta::Ferma { id: prima, ferma: false });
+        }
+        if let Some(id) = ora {
+            self.coll.manda(Richiesta::Ferma { id, ferma: true });
+        }
+        self.ferma_inviata = ora;
+    }
+
     fn tessera_mut(&mut self, id: u64) -> Option<&mut Tessera> {
         self.tessere.iter_mut().find(|t| t.info.id == id)
     }
@@ -200,6 +222,9 @@ impl Finestra {
         match a {
             Arrivo::Collegato => {
                 self.collegato = true;
+                // Il custode non sa niente di questa finestra: impostazioni e fermo da capo.
+                self.ferma_inviata = None;
+                self.coll.manda(Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
                 self.coll.manda(Richiesta::Iscriviti);
             }
             Arrivo::Scollegato => {
@@ -280,6 +305,11 @@ impl Finestra {
             Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
                 if let Some(t) = self.tessera_mut(id) {
                     t.misure = Some((agenti, cpu, memoria_mb, docker));
+                }
+            }
+            Evento::Appesi { id, processi, agenti, chiesto } => {
+                if let Some(t) = self.tessera_mut(id) {
+                    t.appesi = (processi, agenti, chiesto);
                 }
             }
             Evento::Fatto => {}
@@ -514,6 +544,7 @@ impl Render for Finestra {
                 _ => None,
             })
         });
+        self.sincronizza_ferma();
         let movimento_ridotto = self.movimento_ridotto(cx);
         let adesso = Instant::now();
         let mut in_corsa = false;
@@ -926,6 +957,7 @@ fn main() {
                         collegato: false,
                         attivo: None,
                         fermo: Fermo::default(),
+                        ferma_inviata: None,
                         corsa: HashMap::new(),
                         visto: HashMap::new(),
                         disposizione: None,

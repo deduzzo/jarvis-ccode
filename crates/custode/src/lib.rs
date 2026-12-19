@@ -4,6 +4,7 @@
 pub mod hook;
 pub mod server;
 pub mod appesi;
+pub mod coordinatore;
 pub mod misure;
 pub mod sessione;
 pub mod stato_file;
@@ -42,6 +43,31 @@ pub struct Config {
     pub conversazioni: PathBuf,
     /// Il comando `docker`, se c'è: serve a sapere quali sessioni hanno container attivi.
     pub docker: Option<PathBuf>,
+    pub tempi: Tempi,
+}
+
+/// Tempi del coordinatore degli appesi.
+#[derive(Clone, Copy, Debug)]
+pub struct Tempi {
+    /// Da quanto un processo dev'essere orfano.
+    pub processo: std::time::Duration,
+    /// Da quanto un sottoagente dev'essere aperto mentre la sessione aspetta un prompt.
+    pub agente: std::time::Duration,
+    /// Dopo quanto si verifica una richiesta.
+    pub verifica: std::time::Duration,
+    /// Ogni quanto si cercano gli appesi.
+    pub giro: std::time::Duration,
+}
+
+impl Default for Tempi {
+    fn default() -> Self {
+        Tempi {
+            processo: appesi::ATTESA_PROCESSO,
+            agente: appesi::ATTESA_AGENTE,
+            verifica: coordinatore::VERIFICA,
+            giro: std::time::Duration::from_secs(5),
+        }
+    }
 }
 
 /// Il primo `docker` eseguibile nel PATH o nei posti soliti di Docker Desktop e Homebrew.
@@ -57,11 +83,23 @@ pub fn docker_predefinito() -> Option<PathBuf> {
 fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String>>>) {
     let mut cronometro = misure::Cronometro::default();
     let mut inviate: std::collections::HashMap<u64, misure::Valori> = Default::default();
+    let tempi = st.cfg.tempi;
+    let mut cercatori: std::collections::HashMap<u64, appesi::Cercatore> = Default::default();
+    let mut coord = coordinatore::Coordinatore::con(tempi.verifica);
+    let mut ultimo_giro = std::time::Instant::now();
     while !st.fine.load(Ordering::Acquire) {
         let ora = std::time::Instant::now();
         let sessioni = st.sessioni();
+        let giro = ora.duration_since(ultimo_giro) >= tempi.giro;
+        if giro {
+            ultimo_giro = ora;
+        }
         for s in sessioni.iter().filter(|s| !s.uscita()) {
-            let (cpu_ns, byte) = misure::campione(&misure::albero(s.pid as i32));
+            let albero = misure::albero(s.pid as i32);
+            if giro {
+                cerca_appesi(&st, s, &albero, ora, &mut cercatori, &mut coord);
+            }
+            let (cpu_ns, byte) = misure::campione(&albero);
             let valori = misure::Valori {
                 agenti: s.stato.lock().unwrap().agenti() as u32,
                 cpu: cronometro.cpu(s.id, ora, cpu_ns),
@@ -76,7 +114,59 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         let vivi = sessioni.iter().map(|s| s.id).collect();
         cronometro.dimentica(&vivi);
         inviate.retain(|id, _| vivi.contains(id));
-        dormi(&st, std::time::Duration::from_secs(1));
+        cercatori.retain(|id, _| vivi.contains(id));
+        coord.dimentica(&vivi);
+        dormi(&st, tempi.giro.min(std::time::Duration::from_secs(1)));
+    }
+}
+
+/// Un giro del coordinatore per la sessione `s`.
+fn cerca_appesi(
+    st: &Condiviso,
+    s: &sessione::Sessione,
+    albero: &[i32],
+    ora: std::time::Instant,
+    cercatori: &mut std::collections::HashMap<u64, appesi::Cercatore>,
+    coord: &mut coordinatore::Coordinatore,
+) {
+    let aspetta = |s: &sessione::Sessione| s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt;
+    let agenti: Vec<String> = s.stato.lock().unwrap().sottoagenti.iter().cloned().collect();
+    let aspetta_prompt = aspetta(s);
+    let tempi = st.cfg.tempi;
+    let trovati = cercatori
+        .entry(s.id)
+        .or_insert_with(|| appesi::Cercatore::con(tempi.processo, tempi.agente))
+        .passo(ora, albero, appesi::info_di, &agenti, aspetta_prompt);
+    let contesto = coordinatore::Contesto {
+        attivo: st.coordinatore.load(Ordering::Acquire),
+        aspetta_prompt,
+        ferma: s.ferma.load(Ordering::Acquire),
+    };
+    for azione in coord.passo(s.id, ora, &trovati, &contesto) {
+        match azione {
+            coordinatore::Azione::Avvisa { processi, agenti, chiesto } => {
+                let e = protocollo::Evento::Appesi { id: s.id, processi, agenti, chiesto };
+                st.ordina(server::Ordine::Appesi(s.id, e));
+            }
+            coordinatore::Azione::Chiedi(testo) => {
+                // Si ricontrolla appena prima di scrivere: lo stato può essere cambiato.
+                let ancora = || {
+                    st.coordinatore.load(Ordering::Acquire)
+                        && !s.ferma.load(Ordering::Acquire)
+                        && !s.uscita()
+                        && aspetta(s)
+                };
+                let scritto = coordinatore::consegna(
+                    &testo,
+                    ancora,
+                    |b| s.tasti(b.to_vec()),
+                    std::time::Duration::from_millis(400),
+                );
+                if scritto {
+                    coord.chiesto(s.id, ora, &trovati);
+                }
+            }
+        }
     }
 }
 
@@ -174,6 +264,7 @@ impl Custode {
             fine: AtomicBool::new(false),
             ordini: Mutex::new(tx),
             figli: Mutex::new(Default::default()),
+            coordinatore: AtomicBool::new(true),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));

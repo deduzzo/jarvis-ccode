@@ -19,11 +19,16 @@ pub enum Voce {
     Fissa,
     Movimento,
     Carattere,
+    Appesi,
 }
 
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
-    if imp.automatica { &[Automatica, Fattore, Minima, Movimento, Carattere] } else { &[Automatica, Fissa, Movimento, Carattere] }
+    if imp.automatica {
+        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi]
+    } else {
+        &[Automatica, Fissa, Movimento, Carattere, Appesi]
+    }
 }
 
 /// Pannello delle impostazioni aperto: la voce scelta con la tastiera.
@@ -77,6 +82,7 @@ impl Finestra {
             Voce::Minima => self.imp.minima += v,
             Voce::Fissa => self.imp.fissa += v,
             Voce::Movimento => self.imp.riduci_movimento = !self.imp.riduci_movimento,
+            Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
                     let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
@@ -92,6 +98,9 @@ impl Finestra {
         }
         if let Some(p) = self.pannello.as_mut() {
             p.riga = voci(&self.imp).iter().position(|x| *x == voce).unwrap_or(p.riga.min(voci(&self.imp).len() - 1));
+        }
+        if self.imp.chiedi_appesi != prima.chiedi_appesi {
+            self.coll.manda(protocollo::Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
         }
         if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
             eprintln!("impostazioni non salvate: {e}");
@@ -110,6 +119,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Fissa => "Dimensione dei caratteri",
         Voce::Movimento => "Riduci il movimento",
         Voce::Carattere => "Carattere dei terminali",
+        Voce::Appesi => "Chiedi di chiudere gli appesi",
     }
 }
 
@@ -260,6 +270,11 @@ impl Finestra {
                     etichetta(voce),
                     "Il primo piano e il pannello compaiono senza animazione".into(),
                     self.interruttore(voce, imp.riduci_movimento, cx),
+                ),
+                Voce::Appesi => (
+                    etichetta(voce),
+                    "Processi e sottoagenti dimenticati: Regia lo chiede alla sessione, che decide".into(),
+                    self.interruttore(voce, imp.chiedi_appesi, cx),
                 ),
                 Voce::Carattere => (
                     etichetta(voce),

@@ -36,11 +36,21 @@ pub struct Impostazioni {
     pub riduci_movimento: bool,
     /// Carattere dei terminali; se manca si sceglie il primo con le icone disponibile.
     pub carattere: Option<String>,
+    /// Il coordinatore chiede alle sessioni di chiudere processi e sottoagenti appesi.
+    pub chiedi_appesi: bool,
 }
 
 impl Default for Impostazioni {
     fn default() -> Self {
-        Self { automatica: true, fattore: 1.0, minima: 7.0, fissa: 12.0, riduci_movimento: false, carattere: None }
+        Self {
+            automatica: true,
+            fattore: 1.0,
+            minima: 7.0,
+            fissa: 12.0,
+            riduci_movimento: false,
+            carattere: None,
+            chiedi_appesi: true,
+        }
     }
 }
 
@@ -139,6 +149,17 @@ mod prove {
     use super::*;
 
     const R: f32 = 0.6;
+
+    /// Un file salvato prima che esistesse l'impostazione la lascia accesa.
+    #[test]
+    fn appesi_acceso_nei_file_vecchi() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        std::fs::write(&f, r#"{"automatica":true,"fattore":1.2}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert!(imp.chiedi_appesi);
+        assert!((imp.fattore - 1.2).abs() < 1e-6);
+    }
     fn auto() -> Impostazioni {
         Impostazioni::default()
     }

@@ -4,7 +4,7 @@
 //! aperte e uscite, stati, schermi. Così l'ordine è unico: `Aperta` prima di `Uscita`, l'elenco
 //! iniziale coerente con gli eventi che seguono, schermo completo e differenze sulla stessa base.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -47,6 +47,8 @@ pub struct Cliente {
     morto: Arc<AtomicBool>,
     /// Lo tocca solo il regista.
     iscritto: AtomicBool,
+    /// Sessioni che questo cliente tiene ferme: si liberano quando se ne va.
+    ferme: Mutex<HashSet<u64>>,
 }
 
 impl Cliente {
@@ -80,6 +82,7 @@ pub enum Ordine {
     Aperta(Arc<Sessione>, Arc<Cliente>),
     Stato(u64, Sintesi),
     Misure(u64, crate::misure::Valori),
+    Appesi(u64, Evento),
     Via(Arc<Cliente>),
 }
 
@@ -93,7 +96,9 @@ pub struct Condiviso {
     pub ordini: Mutex<Sender<Ordine>>,
     /// Pid dei processi di ogni sessione mai aperta, registrati appena nati e mai tolti:
     /// chi ne discende non comanda il custode.
-    pub figli: Mutex<std::collections::HashSet<u32>>,
+    pub figli: Mutex<HashSet<u32>>,
+    /// Impostazione «chiedi di chiudere gli appesi» (vera finché la finestra non dice altro).
+    pub coordinatore: AtomicBool,
 }
 
 impl Condiviso {
@@ -284,6 +289,23 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             }
             None => Some(errore(format!("sessione {id} inesistente"))),
         },
+        Richiesta::Ferma { id, ferma } => match st.trova(id) {
+            Some(s) => {
+                s.ferma.store(ferma, Ordering::Release);
+                let mut f = cliente.ferme.lock().unwrap();
+                if ferma {
+                    f.insert(id);
+                } else {
+                    f.remove(&id);
+                }
+                None
+            }
+            None => Some(errore(format!("sessione {id} inesistente"))),
+        },
+        Richiesta::Coordinatore { attivo } => {
+            st.coordinatore.store(attivo, Ordering::Release);
+            None
+        }
         Richiesta::Scorri { id, righe } => match st.trova(id) {
             Some(s) => {
                 s.scorri(righe);
@@ -353,7 +375,13 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
     let (tx, rx) = sync_channel::<String>(CODA);
     let morto = Arc::new(AtomicBool::new(false));
     let cliente =
-        Arc::new(Cliente { coda: tx, flusso, morto: morto.clone(), iscritto: AtomicBool::new(false) });
+        Arc::new(Cliente {
+        coda: tx,
+        flusso,
+        morto: morto.clone(),
+        iscritto: AtomicBool::new(false),
+        ferme: Mutex::new(HashSet::new()),
+    });
     // Scrittore dedicato. Non tiene il cliente: quando il cliente sparisce, sparisce anche il
     // mittente della coda e il ciclo finisce.
     thread::spawn(move || {
@@ -385,6 +413,11 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
         }
     }
     cliente.chiudi();
+    for id in cliente.ferme.lock().unwrap().drain() {
+        if let Some(s) = st.trova(id) {
+            s.ferma.store(false, Ordering::Release);
+        }
+    }
     st.clienti.lock().unwrap().retain(|c| !Arc::ptr_eq(c, &cliente));
     st.ordina(Ordine::Via(cliente));
 }
@@ -394,7 +427,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
     let mut viste: Vec<(Arc<Cliente>, HashMap<u64, Schermo>)> = Vec::new();
     let mut iscritti: Vec<Arc<Cliente>> = Vec::new();
     // Ultime misure di ogni sessione: chi si iscrive dopo le riceve subito.
-    let mut ultime: HashMap<u64, Evento> = HashMap::new();
+    let mut ultime: HashMap<(u64, u8), Evento> = HashMap::new();
     let a_tutti = |iscritti: &[Arc<Cliente>], e: &Evento| {
         for c in iscritti {
             c.manda(e);
@@ -445,7 +478,13 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
                     let e = Evento::Misure { id, agenti: v.agenti, cpu: v.cpu, memoria_mb: v.memoria_mb, docker: v.docker };
                     a_tutti(&iscritti, &e);
-                    ultime.insert(id, e);
+                    ultime.insert((id, 0), e);
+                }
+            }
+            Ok(Ordine::Appesi(id, e)) => {
+                if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
+                    a_tutti(&iscritti, &e);
+                    ultime.insert((id, 1), e);
                 }
             }
             Ok(Ordine::Via(c)) => {
@@ -486,7 +525,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
             st.salva();
             for id in uscite {
-                ultime.remove(&id);
+                ultime.retain(|(i, _), _| *i != id);
                 for (_, v) in viste.iter_mut() {
                     v.remove(&id);
                 }

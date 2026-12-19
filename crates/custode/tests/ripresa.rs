@@ -43,6 +43,7 @@ fn avvia(dati: &Path, prog: &Path) -> Custode {
         regia: "/usr/bin/true".into(),
         conversazioni: conversazioni(dati),
         docker: None,
+        tempi: Default::default(),
     })
     .unwrap()
 }
