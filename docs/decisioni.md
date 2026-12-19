@@ -50,3 +50,5 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-19 | Ripresa delle sessioni | `--resume` solo se la conversazione è salvata in `~/.claude/projects`; altrimenti `--session-id` con lo stesso uuid. |
 | 2026-12-19 | Arresto del custode | SIGTERM, SIGINT, SIGHUP chiudono le sessioni e aspettano fino a 3 s prima di uscire. La finestra riavvia un custode caduto. |
 | 2026-12-19 | Nome della finestra | L'eseguibile è `regia-finestra`: il disco di macOS non distingue `Regia` da `regia`. |
+| 2026-12-19 | Barra del titolo | Ogni sessione mostra i sottoagenti attivi («s01 (+3)»), CPU e memoria in tempo reale (icone attive con il valore) e un'icona se usa container Docker. |
+| 2026-12-19 | Agenti e processi appesi | Il coordinatore li cerca periodicamente ma non li chiude direttamente: chiede alla sessione di chiuderli e verifica che siano spariti. |
