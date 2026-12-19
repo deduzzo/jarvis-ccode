@@ -116,9 +116,21 @@ Scoperte:
 - **Esito:** confermato.
 - **Conseguenza per il progetto:** le due strade convivono. Il pulsante rapido risponde finché l'hook aspetta (8 s sono pochi per una persona: nel prodotto l'attesa va allungata, il dialogo nel terminale resta comunque disponibile da subito). Ogni richiesta ha il suo id e una risposta tardiva o doppia non può essere applicata a un'altra. Anche le domande (`AskUserQuestion`) si possono rispondere dalla scheda.
 
-## 7. Sessioni Claude vere, finestra in primo piano
+## 7. Sessioni vere
 
-- **Domanda:** 
-- **Come è stata provata:** 
-- **Esito:** non provato
-- **Conseguenza per il progetto:** 
+- **Domanda:** quanto costano davvero le sessioni Claude Code dentro custode e finestra, e quante ne regge il Mac da 32 GB?
+- **Come è stata provata:** custode e finestra della sezione 5; sessioni `claude --model haiku` (2.1.353) vere in `spike/hookprova`; misure con `spike/misura.sh` (impronta fisica da `footprint` per custode, finestra e processo `claude`; RSS per i discendenti) dopo 60 s di riposo.
+
+| Livello | Custode | Finestra | `claude` (media) | Server MCP e figli (media) | Memoria libera | Swap |
+|---|---|---|---|---|---|---|
+| 1 sessione | 3 MB | 45 MB | 87 MB | 5 processi, 529 MB | 70% | 0 |
+| 10 sessioni | 14 MB | 45 MB | 87 MB | 50 processi, 515 MB | 68% | 0 |
+
+- **Il costo vero sono i server MCP**, non Claude né Regia: circa 515 MB e 5 processi per sessione contro 87 MB di `claude`. Con `--strict-mcp-config` la sessione non ha figli e pesa 83 MB.
+- **Cinque sessioni al lavoro insieme** (stesso prompt, 10 aperte): finestra a 22–27 fotogrammi al secondo, costruzione media 0,17–0,26 ms per fotogramma, CPU della finestra 11,8% in media e 19,4% al massimo su 20 s. Il custode resta sotto l'1%.
+- **Riposo e ripresa:** chiudere 5 sessioni con `/exit` libera anche i loro server MCP (da 10 a 5 sessioni: da 50 a 26 processi figli). Avvio fino al prompt: nuova 1,3 s, `--continue` 1,9 s (conversazione ritrovata), `--strict-mcp-config` 1,8 s.
+- **Pulizia:** chiudere il custode chiude tutte le sessioni; nessun `claude` rimasto nella cartella di prova.
+- **30 sessioni non provate:** il piano chiede il via esplicito dell'utente prima di occupare circa 23 GB e lanciare 30 copie dei server MCP, e il via non c'è. Dalle misure: 30 × (87 + 515) MB ≈ 18 GB con i server MCP attuali, 30 × 83 MB ≈ 2,5 GB senza.
+
+- **Esito:** confermato fino a 10; 30 non provato (stima sopra).
+- **Conseguenza per il progetto:** Regia costa poco (custode + finestra ≈ 60 MB con 10 sessioni). Per arrivare a 30 la leva è condividere o spegnere i server MCP delle sessioni in riposo, non ottimizzare Regia. Mettere a riposo una sessione (uscita + `--continue`) costa meno di 2 s alla ripresa.

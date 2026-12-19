@@ -59,6 +59,10 @@ struct Finestra {
     carattere: SharedString,
     /// Misura della latenza: id misurato, istanti d'invio in attesa, tempi raccolti.
     misura: Option<(u32, VecDeque<Instant>, Vec<Duration>)>,
+    /// Contatore dei fotogrammi: quanti e quanto tempo per costruirli.
+    fotogrammi: u32,
+    speso: Duration,
+    da: Instant,
 }
 
 fn percorso_socket() -> PathBuf {
@@ -266,6 +270,7 @@ impl EntityInputHandler for Finestra {
 
 impl Render for Finestra {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t0 = Instant::now();
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         let fid = window.text_system().resolve_font(&font(self.carattere.clone()));
@@ -336,6 +341,16 @@ impl Render for Finestra {
         }
         for r in richieste {
             self.manda(r);
+        }
+        self.fotogrammi += 1;
+        self.speso += t0.elapsed();
+        if self.da.elapsed() >= Duration::from_secs(2) {
+            eprintln!(
+                "fotogrammi/s {:.1}  costruzione media {:.2} ms",
+                self.fotogrammi as f32 / self.da.elapsed().as_secs_f32(),
+                self.speso.as_secs_f32() * 1000. / self.fotogrammi.max(1) as f32
+            );
+            (self.fotogrammi, self.speso, self.da) = (0, Duration::ZERO, Instant::now());
         }
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         div()
@@ -438,6 +453,9 @@ fn main() {
                     fuoco,
                     carattere,
                     misura: latenza.map(|id| (id, VecDeque::new(), Vec::new())),
+                    fotogrammi: 0,
+                    speso: Duration::ZERO,
+                    da: Instant::now(),
                 };
                 f.manda(json!({"op": "elenco"}));
                 f
