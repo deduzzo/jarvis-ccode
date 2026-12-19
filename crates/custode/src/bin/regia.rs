@@ -1,0 +1,86 @@
+//! regia: comandi per il custode, con risposta JSON su una riga.
+//!
+//!   regia elenco
+//!   regia apri <cartella>
+//!   regia chiudi <id>
+//!   regia segnale      (dagli hook: evento su stdin; esce sempre 0 e senza output)
+
+use protocollo::{Evento, Richiesta, leggi_riga};
+use std::io::{BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+fn dati() -> PathBuf {
+    std::env::var_os("REGIA_DATI").map(PathBuf::from).unwrap_or_else(custode::dati_predefiniti)
+}
+
+/// Manda una richiesta e restituisce la prima risposta che non sia un aggiornamento.
+fn chiedi(r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
+    let mut s = UnixStream::connect(dati().join("custode.sock"))?;
+    s.set_read_timeout(Some(tempo))?;
+    s.set_write_timeout(Some(tempo))?;
+    let mut j = serde_json::to_string(r)?;
+    j.push('\n');
+    s.write_all(j.as_bytes())?;
+    let mut l = BufReader::new(s);
+    loop {
+        let Some(riga) = leggi_riga(&mut l)? else {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "il custode ha chiuso"));
+        };
+        let e: Evento = serde_json::from_str(&riga)?;
+        if !matches!(e, Evento::Righe { .. } | Evento::Stato { .. }) {
+            return Ok(e);
+        }
+    }
+}
+
+fn segnale() {
+    let (Ok(id), Ok(segreto)) = (std::env::var("REGIA_SESSIONE"), std::env::var("REGIA_SEGRETO")) else { return };
+    let Ok(id) = id.parse::<u64>() else { return };
+    let mut testo = String::new();
+    if std::io::stdin().take(1024 * 1024).read_to_string(&mut testo).is_err() {
+        return;
+    }
+    let Ok(evento) = serde_json::from_str(&testo) else { return };
+    let _ = chiedi(&Richiesta::Segnale { id, segreto, evento }, Duration::from_millis(500));
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let richiesta = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["segnale"] => {
+            // Un hook non deve mai bloccare né decidere: nessun output, sempre 0.
+            segnale();
+            return;
+        }
+        ["elenco"] => Richiesta::Elenco,
+        ["apri", c] => {
+            let p = PathBuf::from(c);
+            Richiesta::Apri { cartella: std::fs::canonicalize(&p).unwrap_or(p) }
+        }
+        ["chiudi", id] => match id.parse() {
+            Ok(id) => Richiesta::Chiudi { id },
+            Err(_) => {
+                eprintln!("id non valido: {id}");
+                std::process::exit(2);
+            }
+        },
+        _ => {
+            eprintln!("uso: regia elenco | apri <cartella> | chiudi <id>");
+            std::process::exit(2);
+        }
+    };
+    match chiedi(&richiesta, Duration::from_secs(10)) {
+        Ok(e) => {
+            println!("{}", serde_json::to_string(&e).unwrap());
+            if matches!(e, Evento::Errore { .. }) {
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            println!("{}", serde_json::json!({"ev": "errore", "messaggio": format!("custode non raggiungibile: {e}")}));
+            std::process::exit(1);
+        }
+    }
+}
