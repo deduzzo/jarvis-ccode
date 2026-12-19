@@ -40,6 +40,6 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-19 | Primo piano | La tessera attiva si solleva: sborda di 6 pt, superficie più chiara, ombra con luce dall'alto a sinistra, le altre arretrano all'80%. Animazione di 220 ms, spenta da «Riduci il movimento». |
 | 2026-12-19 | Dimensione dei caratteri | Automatica: il mosaico dipende da numero di terminali e finestra, il primo piano dalla sua larghezza. Fattore di ingrandimento (60–250%) e dimensione minima nelle impostazioni; in alternativa dimensione fissa. |
 | 2026-12-19 | Impostazioni | Pannello con Cmd+, (menu dell'app), sezioni Accessibilità e Generali, salvate in `~/Library/Application Support/Regia/impostazioni.json`. Cmd+ e Cmd− regolano la dimensione ovunque. |
-| 2026-12-19 | Esiti della tappa 0 | Cinque prove confermate, 30 sessioni vere non provate (stima ≈ 18 GB con i server MCP attuali). Esiti in `docs/prove/tappa-0.md`. |
+| 2026-12-19 | Esiti della tappa 0 | Cinque prove confermate, 30 sessioni vere non provate (stima tra ≈ 8 e ≈ 14 GB con i server MCP attuali). Esiti in `docs/prove/tappa-0.md`. |
 | 2026-12-19 | Custode separato | Confermato: possiede i terminali, la finestra può chiudersi e riagganciarsi. I requisiti di robustezza della revisione sono nella sezione 5 delle prove. |
 | 2026-12-19 | Misura della memoria | Impronta fisica (`footprint`) per i processi di Regia e di `claude`; RSS sommato per i figli. |
