@@ -66,13 +66,15 @@ pub struct Tessera {
     resto: f32,
     /// Righe già pronte per GPUI, ricostruite solo quando il custode le cambia.
     cache: Vec<Option<RigaPronta>>,
+    /// Ultime misure: sottoagenti, CPU %, memoria MB, Docker.
+    misure: Option<(u32, f32, u32, bool)>,
 }
 
 type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
 
 impl Tessera {
     fn nuova(info: Info) -> Self {
-        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new() }
+        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None }
     }
 }
 
@@ -274,6 +276,11 @@ impl Finestra {
             Evento::Errore { messaggio } => {
                 eprintln!("custode: {messaggio}");
                 self.avviso = Some((messaggio, Instant::now()));
+            }
+            Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
+                if let Some(t) = self.tessera_mut(id) {
+                    t.misure = Some((agenti, cpu, memoria_mb, docker));
+                }
             }
             Evento::Fatto => {}
         }

@@ -3,6 +3,7 @@
 
 pub mod hook;
 pub mod server;
+pub mod misure;
 pub mod sessione;
 pub mod stato_file;
 
@@ -38,6 +39,62 @@ pub struct Config {
     pub regia: PathBuf,
     /// Dove Claude Code salva le conversazioni (`~/.claude/projects`).
     pub conversazioni: PathBuf,
+    /// Il comando `docker`, se c'è: serve a sapere quali sessioni hanno container attivi.
+    pub docker: Option<PathBuf>,
+}
+
+/// Il primo `docker` eseguibile nel PATH o nei posti soliti di Docker Desktop e Homebrew.
+pub fn docker_predefinito() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(["/usr/local/bin", "/opt/homebrew/bin", "/Applications/Docker.app/Contents/Resources/bin"].map(PathBuf::from))
+        .map(|d| d.join("docker"))
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// Ogni secondo misura le sessioni e manda al regista ciò che è cambiato in modo visibile.
+fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String>>>) {
+    let mut cronometro = misure::Cronometro::default();
+    let mut inviate: std::collections::HashMap<u64, misure::Valori> = Default::default();
+    while !st.fine.load(Ordering::Acquire) {
+        let ora = std::time::Instant::now();
+        let sessioni = st.sessioni();
+        for s in sessioni.iter().filter(|s| !s.uscita()) {
+            let (cpu_ns, byte) = misure::campione(&misure::albero(s.pid as i32));
+            let valori = misure::Valori {
+                agenti: s.stato.lock().unwrap().agenti() as u32,
+                cpu: cronometro.cpu(s.id, ora, cpu_ns),
+                memoria_mb: (byte / (1 << 20)) as u32,
+                docker: docker.lock().unwrap().contains(&format!("regia-{}", s.id)),
+            };
+            if misure::da_mandare(inviate.get(&s.id), &valori) {
+                inviate.insert(s.id, valori);
+                st.ordina(server::Ordine::Misure(s.id, valori));
+            }
+        }
+        let vivi = sessioni.iter().map(|s| s.id).collect();
+        cronometro.dimentica(&vivi);
+        inviate.retain(|id, _| vivi.contains(id));
+        dormi(&st, std::time::Duration::from_secs(1));
+    }
+}
+
+/// Ogni 5 secondi chiede a Docker quali progetti Compose hanno container attivi.
+fn guarda_docker(st: Arc<Condiviso>, comando: PathBuf, progetti: Arc<Mutex<std::collections::HashSet<String>>>) {
+    while !st.fine.load(Ordering::Acquire) {
+        if let Some(p) = misure::progetti_docker(&comando, std::time::Duration::from_secs(3)) {
+            *progetti.lock().unwrap() = p;
+        }
+        dormi(&st, std::time::Duration::from_secs(5));
+    }
+}
+
+/// Dorme fino a `tempo`, ma si sveglia presto se il custode si ferma.
+fn dormi(st: &Condiviso, tempo: std::time::Duration) {
+    let fine = std::time::Instant::now() + tempo;
+    while std::time::Instant::now() < fine && !st.fine.load(Ordering::Acquire) {
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// `$CLAUDE_CONFIG_DIR/projects`, altrimenti `~/.claude/projects`.
@@ -133,6 +190,13 @@ impl Custode {
         let mut a = ascolti.into_iter();
         fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Comandi));
         fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Segnali));
+        let progetti = Arc::new(Mutex::new(std::collections::HashSet::new()));
+        let (s, p) = (st.clone(), progetti.clone());
+        fili.push(thread::spawn(move || misura(s, p)));
+        if let Some(comando) = st.cfg.docker.clone() {
+            let s = st.clone();
+            fili.push(thread::spawn(move || guarda_docker(s, comando, progetti)));
+        }
         Ok(Custode { st, socket, fili, _lock: lock })
     }
 

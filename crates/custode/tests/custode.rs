@@ -51,6 +51,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         comando: Comando::Shell(cmd.into()),
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
+        docker: None,
     })
     .expect("avvio")
 }
@@ -234,6 +235,7 @@ fn socket_privato_e_istanza_unica() {
         comando: Comando::Shell("cat".into()),
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
+        docker: None,
     });
     assert!(secondo.err().unwrap().to_string().contains("già in esecuzione"));
     // Il primo risponde ancora.
@@ -423,4 +425,74 @@ fn rotella_senza_scorrimento_alternativo() {
         assert_eq!(visto.contains("033"), atteso, "modo «{modo}»: {visto}");
         cu.ferma();
     }
+}
+
+/// Tutti gli eventi `Misure` della sessione `id` entro `tempo`, e se è arrivata l'uscita.
+fn misure_di(c: &mut Cliente, id: u64, tempo: Duration) -> (Vec<(f32, u32, bool)>, bool) {
+    use std::cell::RefCell;
+    let (viste, uscita) = (RefCell::new(Vec::new()), RefCell::new(false));
+    c.aspetta(tempo, |e| {
+        match e {
+            Evento::Misure { id: i, cpu, memoria_mb, docker, .. } if *i == id => {
+                viste.borrow_mut().push((*cpu, *memoria_mb, *docker))
+            }
+            Evento::Uscita { id: i } if *i == id => *uscita.borrow_mut() = true,
+            _ => {}
+        }
+        false
+    });
+    (viste.into_inner(), uscita.into_inner())
+}
+
+#[test]
+fn cpu_di_un_ciclo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "while :; do :; done");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let (viste, _) = misure_di(&mut c, id, Duration::from_secs(4));
+    assert!(viste.iter().any(|m| m.0 > 50.), "{viste:?}");
+    assert!(viste.iter().all(|m| m.1 > 0 && !m.2), "{viste:?}");
+    cu.ferma();
+}
+
+#[test]
+fn misure_solo_se_cambiano() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "sleep 30");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let (viste, _) = misure_di(&mut c, id, Duration::from_secs(5));
+    assert!(!viste.is_empty() && viste.len() <= 2, "{viste:?}");
+    cu.ferma();
+}
+
+#[test]
+fn niente_misure_dopo_uscita() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "sleep 1");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: i } if *i == id)).is_some());
+    let (viste, _) = misure_di(&mut c, id, Duration::from_secs(2));
+    assert!(viste.is_empty(), "{viste:?}");
+    cu.ferma();
+}
+
+/// Una finestra che si iscrive tardi riceve subito le ultime misure.
+#[test]
+fn misure_a_chi_arriva_dopo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "sleep 30");
+    let mut c = Cliente::nuovo(d.path());
+    let id = apri(&mut c, d.path());
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut tardi = Cliente::nuovo(d.path());
+    tardi.manda(&Richiesta::Iscriviti);
+    let (viste, _) = misure_di(&mut tardi, id, Duration::from_millis(500));
+    assert!(!viste.is_empty());
+    cu.ferma();
 }

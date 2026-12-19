@@ -42,6 +42,7 @@ fn avvia(dati: &Path, prog: &Path) -> Custode {
         comando: Comando::Programma(prog.into()),
         regia: "/usr/bin/true".into(),
         conversazioni: conversazioni(dati),
+        docker: None,
     })
     .unwrap()
 }

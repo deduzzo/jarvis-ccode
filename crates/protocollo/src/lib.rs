@@ -95,6 +95,9 @@ pub enum Evento {
         scorrimento: u32,
     },
     Uscita { id: u64 },
+    /// Misure di una sessione: sottoagenti attivi, CPU (% di un core, sommata sull'albero dei
+    /// processi), impronta in memoria e container Docker del suo progetto Compose.
+    Misure { id: u64, agenti: u32, cpu: f32, memoria_mb: u32, docker: bool },
     Errore { messaggio: String },
     Fatto,
 }

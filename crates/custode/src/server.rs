@@ -79,6 +79,7 @@ pub enum Ordine {
     /// Sessione appena aperta; il cliente che l'ha chiesta riceve `Aperta` anche se non è iscritto.
     Aperta(Arc<Sessione>, Arc<Cliente>),
     Stato(u64, Sintesi),
+    Misure(u64, crate::misure::Valori),
     Via(Arc<Cliente>),
 }
 
@@ -392,6 +393,8 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
 pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
     let mut viste: Vec<(Arc<Cliente>, HashMap<u64, Schermo>)> = Vec::new();
     let mut iscritti: Vec<Arc<Cliente>> = Vec::new();
+    // Ultime misure di ogni sessione: chi si iscrive dopo le riceve subito.
+    let mut ultime: HashMap<u64, Evento> = HashMap::new();
     let a_tutti = |iscritti: &[Arc<Cliente>], e: &Evento| {
         for c in iscritti {
             c.manda(e);
@@ -404,6 +407,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             Ok(Ordine::Iscrivi(c)) => {
                 if !iscritti.iter().any(|x| Arc::ptr_eq(x, &c)) {
                     c.manda(&Evento::Sessioni { sessioni: st.elenco() });
+                    for e in ultime.values() {
+                        c.manda(e);
+                    }
                     c.iscritto.store(true, Ordering::Release);
                     iscritti.push(c);
                 }
@@ -433,6 +439,14 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             Ok(Ordine::Stato(id, sintesi)) => {
                 a_tutti(&iscritti, &Evento::Stato { id, sintesi });
+            }
+            Ok(Ordine::Misure(id, v)) => {
+                // Mai per una sessione già uscita o non più tra quelle vive.
+                if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
+                    let e = Evento::Misure { id, agenti: v.agenti, cpu: v.cpu, memoria_mb: v.memoria_mb, docker: v.docker };
+                    a_tutti(&iscritti, &e);
+                    ultime.insert(id, e);
+                }
             }
             Ok(Ordine::Via(c)) => {
                 iscritti.retain(|x| !Arc::ptr_eq(x, &c));
@@ -472,6 +486,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
             st.salva();
             for id in uscite {
+                ultime.remove(&id);
                 for (_, v) in viste.iter_mut() {
                     v.remove(&id);
                 }
