@@ -161,6 +161,8 @@ pub struct Avvio<'a> {
     pub comando: &'a Comando,
     /// Righe aggiunte al prompt di sistema di Claude.
     pub istruzioni: &'a str,
+    /// Configurazione MCP (JSON) con il server di Regia; vuota: nessuno.
+    pub mcp: &'a str,
 }
 
 fn nome_di(cartella: &Path) -> String {
@@ -192,6 +194,8 @@ impl Sessione {
             // Solo il socket dei segnali: la sessione non riceve la cartella dei dati.
             ("REGIA_SEGNALI".to_string(), a.segnali.display().to_string()),
             ("COMPOSE_PROJECT_NAME".to_string(), format!("regia-{}", a.id)),
+            // `mostra_mockup` aspetta l'utente: la chiamata non va in sottofondo.
+            ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".to_string(), "0".to_string()),
         ]);
         let mut argomenti = vec![
             if a.riprendi { "--resume".to_string() } else { "--session-id".to_string() },
@@ -201,6 +205,10 @@ impl Sessione {
         ];
         let shell = match a.comando {
             Comando::Claude => {
+                if !a.mcp.is_empty() {
+                    argomenti.push("--mcp-config".into());
+                    argomenti.push(a.mcp.to_string());
+                }
                 if !a.istruzioni.is_empty() {
                     argomenti.push("--append-system-prompt".into());
                     argomenti.push(a.istruzioni.to_string());

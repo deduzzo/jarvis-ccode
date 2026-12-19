@@ -1373,3 +1373,140 @@ fn lasciata_al_terminale() {
     assert!(prima.elapsed() < Duration::from_secs(3));
     cu.ferma();
 }
+
+// ---- Mockup ----
+
+fn variante(nome: &str) -> protocollo::Variante {
+    protocollo::Variante { nome: nome.into(), url: "http://localhost:5173/".into() }
+}
+
+/// Manda il mockup dalla porta dei segnali, come `regia mcp`; il filo dà la risposta.
+fn mostra(d: &Path, id: u64, segreto: &str, varianti: Vec<protocollo::Variante>) -> std::thread::JoinHandle<Option<Evento>> {
+    let (d, segreto) = (d.to_path_buf(), segreto.to_string());
+    std::thread::spawn(move || {
+        let mut h = segnali(&d);
+        h.manda(&Richiesta::Mockup { id, segreto, varianti, domanda: "Quale?".into() });
+        h.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::RispostaMockup { .. } | Evento::Errore { .. }))
+    })
+}
+
+fn mockup_aperto(c: &mut Cliente) -> protocollo::InfoMockup {
+    match c.aspetta(S, |e| matches!(e, Evento::MockupAperto { .. })) {
+        Some(Evento::MockupAperto { info }) => info,
+        altro => panic!("{altro:?}"),
+    }
+}
+
+#[test]
+fn mockup_approvato() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = mostra(d.path(), id, &segreto, vec![variante("A"), variante("B")]);
+    let info = mockup_aperto(&mut c);
+    assert_eq!((info.id, info.varianti.len()), (id, 2));
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
+    assert_eq!(
+        filo.join().unwrap(),
+        Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }) })
+    );
+    assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { risposto: true, .. })).is_some());
+    cu.ferma();
+}
+
+#[test]
+fn mockup_con_modifica() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
+    let info = mockup_aperto(&mut c);
+    let esito = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria\x1b[2J\ntra i blocchi".into() };
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito });
+    let atteso = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria[2J\ntra i blocchi".into() };
+    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(atteso) }));
+    cu.ferma();
+}
+
+/// La chiamata si interrompe: il mockup si chiude e una risposta successiva non vale.
+#[test]
+fn chiamata_interrotta_niente_consegna() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Mockup { id, segreto, varianti: vec![variante("A")], domanda: "Quale?".into() });
+    let info = mockup_aperto(&mut c);
+    drop(h);
+    assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::MockupChiuso { mockup, risposto: false } if *mockup == info.mockup)).is_some());
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    cu.ferma();
+}
+
+#[test]
+fn mockup_dalla_porta_segnali_non_si_risponde() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
+    let info = mockup_aperto(&mut c);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato) }));
+    cu.ferma();
+}
+
+#[test]
+fn due_sessioni_due_mockup() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, a, sa) = con_una_sessione(d.path());
+    let altra = d.path().join("altra");
+    std::fs::create_dir_all(&altra).unwrap();
+    let b = apri(&mut c, &altra);
+    let sb = segreto_di(&mut c, b);
+    let fa = mostra(d.path(), a, &sa, vec![variante("A")]);
+    let ia = mockup_aperto(&mut c);
+    let fb = mostra(d.path(), b, &sb, vec![variante("B")]);
+    let ib = mockup_aperto(&mut c);
+    assert_eq!((ia.id, ib.id), (a, b));
+    c.manda(&Richiesta::RispondiMockup { mockup: ib.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: ia.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    assert_eq!(fb.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }) }));
+    assert_eq!(fa.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato) }));
+    cu.ferma();
+}
+
+#[test]
+fn con_un_mockup_non_va_nella_pila() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_standby(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    ferma(d.path(), id, &segreto);
+    let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
+    let info = mockup_aperto(&mut c);
+    assert!(c.aspetta(Duration::from_secs(4), |e| matches!(e, Evento::Pila { in_pila: true, .. } | Evento::Standby { .. })).is_none());
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    assert!(filo.join().unwrap().is_some());
+    cu.ferma();
+}
+
+#[test]
+fn url_non_ammesso_spiegato() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, _c, id, segreto) = con_una_sessione(d.path());
+    let fuori = protocollo::Variante { nome: "A".into(), url: "https://example.com/".into() };
+    match mostra(d.path(), id, &segreto, vec![fuori]).join().unwrap() {
+        Some(Evento::RispostaMockup { esito: Err(m) }) => assert!(m.contains("non locale"), "{m}"),
+        altro => panic!("{altro:?}"),
+    }
+    cu.ferma();
+}
+
+#[test]
+fn claude_con_il_server_mcp() {
+    let v: serde_json::Value = serde_json::from_str(&custode::server::configurazione_mcp(Path::new("/a b/regia"))).unwrap();
+    assert_eq!(v["mcpServers"]["regia"]["command"], "/a b/regia");
+    assert_eq!(v["mcpServers"]["regia"]["args"][0], "mcp");
+}

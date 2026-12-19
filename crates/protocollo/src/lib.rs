@@ -43,6 +43,10 @@ pub enum Richiesta {
     Attendi { id: u64, segreto: String, evento: serde_json::Value },
     /// Dalla finestra (solo porta comandi): risposta a un permesso.
     RispondiPermesso { richiesta: u64, consenti: bool },
+    /// Da `regia mcp` (porta dei segnali): mostra un mockup e aspetta la risposta dell'utente.
+    Mockup { id: u64, segreto: String, varianti: Vec<Variante>, domanda: String },
+    /// Dalla finestra (solo porta comandi): risposta a un mockup.
+    RispondiMockup { mockup: u64, esito: EsitoMockup },
     /// Dalla finestra (solo porta comandi): la richiesta torna al terminale, senza decisione.
     Lascia { richiesta: u64 },
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
@@ -131,6 +135,31 @@ pub enum Esito {
     Risposte { risposte: Vec<String> },
 }
 
+/// Una variante di un mockup: nome e indirizzo locale.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Variante {
+    pub nome: String,
+    pub url: String,
+}
+
+/// La risposta dell'utente a un mockup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "esito", rename_all = "snake_case")]
+pub enum EsitoMockup {
+    Approvato { variante: String },
+    Modifica { variante: String, commento: String },
+    Rimandato,
+}
+
+/// Un mockup aperto: numero del custode, sessione, domanda e varianti (già controllate).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InfoMockup {
+    pub mockup: u64,
+    pub id: u64,
+    pub domanda: String,
+    pub varianti: Vec<Variante>,
+}
+
 /// Un progetto trovato: `sessione` se è già aperto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProgettoInfo {
@@ -197,6 +226,12 @@ pub enum Evento {
     /// Una sessione chiede di aprire un progetto e il coordinatore ha un dubbio: decide l'utente.
     Domanda { domanda: u64, id: u64, progetto: String, cartella: PathBuf, motivo: String },
     DomandaChiusa { domanda: u64 },
+    /// A chi ha mandato `Mockup`: la risposta dell'utente, o perché non c'è.
+    RispostaMockup { esito: Result<EsitoMockup, String> },
+    /// Una sessione mostra un mockup e aspetta.
+    MockupAperto { info: InfoMockup },
+    /// Mockup chiuso: `risposto` se l'utente ha risposto, altrimenti la chiamata è finita.
+    MockupChiuso { mockup: u64, risposto: bool },
     /// Una sessione aspetta l'utente (permesso o domanda di Claude).
     RichiestaAperta { info: InfoRichiesta },
     /// Risposta data, scaduta o superata (la sessione è ripartita o uscita).

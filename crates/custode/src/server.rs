@@ -206,6 +206,9 @@ pub struct Condiviso {
     /// Permessi e domande di Claude aperti, e chi aspetta la loro risposta.
     pub richieste: Mutex<crate::richieste::Registro>,
     pub attese: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<protocollo::Esito>>>>,
+    /// Mockup aperti e chi aspetta la loro risposta.
+    pub mockup: Mutex<crate::mockup::Registro>,
+    pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
     pub pila: Mutex<crate::pila::Pila>,
     /// La sessione in primo piano nella finestra (0: nessuna).
     pub attiva: AtomicU64,
@@ -302,6 +305,7 @@ impl Condiviso {
             segnali: &self.cfg.dati.join("segnali.sock"),
             comando: &self.cfg.comando,
             istruzioni: &istruzioni(&self.cfg.regia),
+            mcp: &configurazione_mcp(&self.cfg.regia),
         })?);
         self.figli.lock().unwrap().insert(s.pid);
         Ok(s)
@@ -323,6 +327,12 @@ pub fn istruzioni(regia: &Path) -> String {
          (se è già aperto ti dice quale). Il coordinatore apre da solo quando è chiaro, altrimenti chiede all'utente. \
          Chiedilo solo se serve davvero."
     )
+}
+
+/// Il server MCP di Regia (`regia mcp`) per Claude Code. Vuota se il percorso non è UTF-8.
+pub fn configurazione_mcp(regia: &Path) -> String {
+    let Some(p) = regia.to_str() else { return String::new() };
+    serde_json::json!({ "mcpServers": { "regia": { "type": "stdio", "command": p, "args": ["mcp"] } } }).to_string()
 }
 
 fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
@@ -506,7 +516,11 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
     if porta == Porta::Segnali
         && !matches!(
             r,
-            Richiesta::Segnale { .. } | Richiesta::CercaDa { .. } | Richiesta::ChiediApertura { .. } | Richiesta::Attendi { .. }
+            Richiesta::Segnale { .. }
+                | Richiesta::CercaDa { .. }
+                | Richiesta::ChiediApertura { .. }
+                | Richiesta::Attendi { .. }
+                | Richiesta::Mockup { .. }
         )
     {
         return Some(errore("qui si accettano solo segnali"));
@@ -537,6 +551,26 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
         Richiesta::RispondiPermesso { richiesta, consenti } => {
             let esito = if consenti { protocollo::Esito::Consenti } else { protocollo::Esito::Nega };
             Some(risposta_dell_utente(st, richiesta, esito))
+        }
+        Richiesta::Mockup { id, segreto, varianti, domanda } => {
+            let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
+            Some(Evento::RispostaMockup { esito: attendi_mockup(st, cliente, &s, &varianti, &domanda) })
+        }
+        Richiesta::RispondiMockup { mockup, esito } => {
+            let esito = crate::mockup::commento(esito);
+            if !st.attese_mockup.lock().unwrap().contains_key(&mockup) {
+                return Some(errore("mockup già chiuso"));
+            }
+            match st.mockup.lock().unwrap().rispondi(mockup, &esito) {
+                Ok(_) => {
+                    if let Some(tx) = st.attese_mockup.lock().unwrap().remove(&mockup) {
+                        let _ = tx.send(esito);
+                    }
+                    st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup, risposto: true }));
+                    Some(Evento::Fatto)
+                }
+                Err(m) => Some(errore(m)),
+            }
         }
         Richiesta::Lascia { richiesta } => {
             if st.richieste.lock().unwrap().chiudi(richiesta) {
@@ -769,6 +803,45 @@ fn chiusa_dall_altra_parte(f: &UnixStream) -> bool {
     n == 0 || (n < 0 && !matches!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted))
 }
 
+/// Mostra il mockup e aspetta l'utente, senza scadenza: finisce con la risposta, l'uscita della
+/// sessione o la chiamata interrotta (connessione chiusa). Mai una consegna senza risposta.
+fn attendi_mockup(
+    st: &Condiviso,
+    cliente: &Cliente,
+    s: &Sessione,
+    varianti: &[protocollo::Variante],
+    domanda: &str,
+) -> Result<protocollo::EsitoMockup, String> {
+    let varianti = crate::mockup::controlla(varianti, &s.cartella)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let n = {
+        let mut reg = st.mockup.lock().unwrap();
+        if reg.di_sessione(s.id) {
+            return Err("c'è già un mockup aperto per questa sessione".into());
+        }
+        let info = reg.apri(s.id, domanda, varianti);
+        st.attese_mockup.lock().unwrap().insert(info.mockup, tx);
+        let n = info.mockup;
+        st.ordina(Ordine::Tutti(Evento::MockupAperto { info }));
+        n
+    };
+    let esito = loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(e) => break Ok(e),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("la sessione è uscita".into()),
+            Err(_) if chiusa_dall_altra_parte(&cliente.flusso) || st.fine.load(Ordering::Acquire) => {
+                break Err("chiamata interrotta".into());
+            }
+            Err(_) => {}
+        }
+    };
+    st.attese_mockup.lock().unwrap().remove(&n);
+    if st.mockup.lock().unwrap().chiudi(n) {
+        st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
+    }
+    esito
+}
+
 /// Risposta dalla finestra: vale la prima, entro la scadenza, del tipo giusto, finché qualcuno la
 /// aspetta.
 fn risposta_dell_utente(st: &Condiviso, n: u64, esito: protocollo::Esito) -> Evento {
@@ -908,6 +981,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                         let ss = &v.sessione;
                         c.manda(&Evento::Standby { id: ss.id, cartella: ss.cartella.clone(), liberati_mb: v.liberati_mb });
                     }
+                    for info in st.mockup.lock().unwrap().info() {
+                        c.manda(&Evento::MockupAperto { info });
+                    }
                     for info in st.richieste.lock().unwrap().info(Instant::now()) {
                         c.manda(&Evento::RichiestaAperta { info });
                     }
@@ -1014,6 +1090,11 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             for id in &uscite {
                 let via = st.richieste.lock().unwrap().chiudi_sessione(*id);
                 chiudi_richieste(&st, &via);
+                // Mockup: chi aspetta vede il canale chiuso e risponde «la sessione è uscita».
+                for n in st.mockup.lock().unwrap().chiudi_sessione(*id) {
+                    st.attese_mockup.lock().unwrap().remove(&n);
+                    a_tutti(&iscritti, &Evento::MockupChiuso { mockup: n, risposto: false });
+                }
             }
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
             st.salva();

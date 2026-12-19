@@ -714,8 +714,10 @@ impl Finestra {
             Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb } => {
                 self.risorse = Some(Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb });
             }
-            // Solo per `regia attendi`.
-            Evento::Decisione { .. } => {}
+            // Solo per `regia attendi` e `regia mcp`.
+            Evento::Decisione { .. } | Evento::RispostaMockup { .. } => {}
+            // Gestiti nel task 3 della tappa 3a.
+            Evento::MockupAperto { .. } | Evento::MockupChiuso { .. } => {}
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
