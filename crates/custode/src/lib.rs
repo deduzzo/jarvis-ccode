@@ -96,6 +96,7 @@ impl Custode {
             cfg,
             fine: AtomicBool::new(false),
             ordini: Mutex::new(tx),
+            figli: Mutex::new(Default::default()),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));

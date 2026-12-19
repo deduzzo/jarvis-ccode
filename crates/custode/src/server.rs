@@ -90,6 +90,9 @@ pub struct Condiviso {
     pub cfg: Config,
     pub fine: AtomicBool,
     pub ordini: Mutex<Sender<Ordine>>,
+    /// Pid dei processi di ogni sessione mai aperta, registrati appena nati e mai tolti:
+    /// chi ne discende non comanda il custode.
+    pub figli: Mutex<std::collections::HashSet<u32>>,
 }
 
 impl Condiviso {
@@ -130,7 +133,7 @@ impl Condiviso {
         let segreto = uuid::Uuid::new_v4().simple().to_string();
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
         let impostazioni = hook::scrivi_impostazioni(&dir, &self.cfg.regia)?;
-        Ok(Arc::new(Sessione::apri(Avvio {
+        let s = Arc::new(Sessione::apri(Avvio {
             id,
             cartella,
             uuid,
@@ -139,7 +142,9 @@ impl Condiviso {
             impostazioni: &impostazioni,
             segnali: &self.cfg.dati.join("segnali.sock"),
             comando: &self.cfg.comando,
-        })?))
+        })?);
+        self.figli.lock().unwrap().insert(s.pid);
+        Ok(s)
     }
 }
 
@@ -184,8 +189,8 @@ fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Vec<Evento> {
         .collect()
 }
 
-/// Il processo `pid` discende da uno dei `figli`?
-fn discende_da(pid: i32, figli: &[u32]) -> bool {
+/// Il processo `pid` discende da uno dei `figli`? Se il mittente stesso non si legge, sì.
+fn discende_da(pid: i32, figli: &std::collections::HashSet<u32>) -> bool {
     let mut p = pid;
     for _ in 0..64 {
         if p <= 1 {
@@ -206,11 +211,13 @@ fn discende_da(pid: i32, figli: &[u32]) -> bool {
             )
         };
         if n as usize != std::mem::size_of::<libc::proc_bsdinfo>() {
-            return false;
+            // Il mittente stesso illeggibile: si rifiuta. Un antenato illeggibile è di un altro
+            // utente (root): sopra di lui non ci sono sessioni.
+            return p == pid;
         }
         p = info.pbi_ppid as i32;
     }
-    false
+    true
 }
 
 /// Pid del processo all'altro capo del socket.
@@ -319,8 +326,8 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
 
 pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
     if porta == Porta::Comandi {
-        let figli: Vec<u32> = st.sessioni().iter().map(|s| s.pid).collect();
-        if pid_di(&flusso).is_some_and(|p| discende_da(p, &figli)) {
+        let figli = st.figli.lock().unwrap().clone();
+        if pid_di(&flusso).is_none_or(|p| discende_da(p, &figli)) {
             let mut f = flusso;
             let _ = f.set_write_timeout(Some(SCRITTURA_MAX));
             // Si legge la richiesta prima di rispondere: chi scrive dopo una chiusura vedrebbe
