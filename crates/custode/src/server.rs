@@ -1,4 +1,8 @@
-//! Socket, clienti e invio degli schermi.
+//! Socket, clienti e pubblicazione degli eventi.
+//!
+//! Un solo thread, il regista, pubblica tutto ciò che le finestre vedono: iscrizioni, sessioni
+//! aperte e uscite, stati, schermi. Così l'ordine è unico: `Aperta` prima di `Uscita`, l'elenco
+//! iniziale coerente con gli eventi che seguono, schermo completo e differenze sulla stessa base.
 
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
@@ -6,13 +10,13 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use protocollo::{Evento, Info, Linea, Richiesta, leggi_riga};
+use protocollo::{Evento, Info, Linea, Richiesta, Sintesi, leggi_riga};
 
 use crate::Config;
 use crate::hook;
@@ -25,14 +29,24 @@ const CODA: usize = 256;
 const SCRITTURA_MAX: Duration = Duration::from_secs(2);
 /// Byte accettati in un solo invio di tasti.
 pub const TASTI_MAX: usize = 1024 * 1024;
+/// Righe al più per messaggio: uno schermo grande va in più pezzi sotto il limite del protocollo.
+const RIGHE_PER_PEZZO: usize = 32;
+
+/// Da dove arriva un cliente.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Porta {
+    /// Finestra e comando `regia`: tutte le richieste, ma non dai processi delle sessioni.
+    Comandi,
+    /// Hook delle sessioni: solo `Segnale`.
+    Segnali,
+}
 
 pub struct Cliente {
     coda: SyncSender<String>,
     flusso: UnixStream,
+    morto: Arc<AtomicBool>,
+    /// Lo tocca solo il regista.
     iscritto: AtomicBool,
-    morto: AtomicBool,
-    /// Ultimo schermo mandato, per le sessioni che questo cliente guarda.
-    viste: Mutex<HashMap<u64, Schermo>>,
 }
 
 impl Cliente {
@@ -52,20 +66,32 @@ impl Cliente {
         }
     }
 
-    fn chiudi(&self) {
+    pub fn chiudi(&self) {
         self.morto.store(true, Ordering::Release);
         let _ = self.flusso.shutdown(Shutdown::Both);
     }
 }
 
+/// Ordini per il regista, eseguiti nell'ordine in cui arrivano.
+pub enum Ordine {
+    Iscrivi(Arc<Cliente>),
+    Guarda(Arc<Cliente>, u64),
+    /// Sessione appena aperta; il cliente che l'ha chiesta riceve `Aperta` anche se non è iscritto.
+    Aperta(Arc<Sessione>, Arc<Cliente>),
+    Stato(u64, Sintesi),
+    Via(Arc<Cliente>),
+}
+
 pub struct Condiviso {
+    /// Le modifica solo il regista; gli altri le leggono.
     pub sessioni: Mutex<Vec<Arc<Sessione>>>,
     pub clienti: Mutex<Vec<Arc<Cliente>>>,
     pub prossimo: AtomicU64,
     pub cfg: Config,
     pub fine: AtomicBool,
-    /// Chiamata dopo ogni apertura e chiusura, per salvare lo stato.
-    pub salva: Box<dyn Fn(&Condiviso) + Send + Sync>,
+    pub ordini: Mutex<Sender<Ordine>>,
+    /// Chiamata dal regista dopo ogni apertura e chiusura, per salvare lo stato.
+    pub salva: Box<dyn Fn(&[Arc<Sessione>]) + Send + Sync>,
 }
 
 impl Condiviso {
@@ -78,34 +104,28 @@ impl Condiviso {
     }
 
     fn elenco(&self) -> Vec<Info> {
-        // Copie degli Arc sotto il mutex globale, lettura fuori.
         self.sessioni().iter().map(|s| s.info()).collect()
     }
 
-    pub fn a_tutti(&self, e: &Evento) {
-        let clienti = self.clienti.lock().unwrap().clone();
-        for c in clienti.iter().filter(|c| c.iscritto.load(Ordering::Acquire)) {
-            c.manda(e);
-        }
+    pub fn ordina(&self, o: Ordine) {
+        let _ = self.ordini.lock().unwrap().send(o);
     }
 
-    /// Apre una sessione con id, uuid e cartella dati; `riprendi` usa `--resume`.
+    /// Apre una sessione (non ancora pubblicata: la pubblica il regista con `Ordine::Aperta`).
     pub fn apri(&self, id: u64, cartella: &Path, uuid: &str, riprendi: bool) -> std::io::Result<Arc<Sessione>> {
         let segreto = uuid::Uuid::new_v4().simple().to_string();
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
         let impostazioni = hook::scrivi_impostazioni(&dir, &self.cfg.regia)?;
-        let s = Arc::new(Sessione::apri(Avvio {
+        Ok(Arc::new(Sessione::apri(Avvio {
             id,
             cartella,
             uuid,
             segreto: &segreto,
             riprendi,
             impostazioni: &impostazioni,
-            dati: &self.cfg.dati,
+            segnali: &self.cfg.dati.join("segnali.sock"),
             comando: &self.cfg.comando,
-        })?);
-        self.sessioni.lock().unwrap().push(s.clone());
-        Ok(s)
+        })?))
     }
 }
 
@@ -113,8 +133,8 @@ fn errore(m: impl Into<String>) -> Evento {
     Evento::Errore { messaggio: m.into() }
 }
 
-/// Differenza tra l'ultimo schermo mandato e quello nuovo; `None` se uguali.
-fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Option<Evento> {
+/// Differenza tra l'ultimo schermo mandato e quello nuovo, in pezzi; vuota se uguali.
+fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Vec<Evento> {
     let completo = prima.is_none_or(|p| p.cols != ora.cols || p.righe != ora.righe);
     let linee: Vec<(u16, Linea)> = ora
         .linee
@@ -123,29 +143,95 @@ fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Option<Evento>
         .filter(|(i, l)| completo || prima.and_then(|p| p.linee.get(*i)) != Some(*l))
         .map(|(i, l)| (i as u16, l.clone()))
         .collect();
-    if !completo && linee.is_empty() && prima.is_some_and(|p| p.cursore == ora.cursore) {
-        return None;
+    let uguale = prima.is_some_and(|p| {
+        p.cursore == ora.cursore && p.app_cursore == ora.app_cursore && p.scorrimento == ora.scorrimento
+    });
+    if !completo && linee.is_empty() && uguale {
+        return Vec::new();
     }
-    Some(Evento::Righe { id, cols: ora.cols, righe: ora.righe, cursore: ora.cursore, completo, linee })
+    let pezzo = |completo: bool, linee: Vec<(u16, Linea)>| Evento::Righe {
+        id,
+        cols: ora.cols,
+        righe: ora.righe,
+        cursore: ora.cursore,
+        completo,
+        linee,
+        app_cursore: ora.app_cursore,
+        scorrimento: ora.scorrimento,
+    };
+    if linee.is_empty() {
+        return vec![pezzo(completo, linee)];
+    }
+    linee
+        .chunks(RIGHE_PER_PEZZO)
+        .enumerate()
+        // Solo il primo pezzo è «completo»: gli altri si applicano sopra.
+        .map(|(i, c)| pezzo(completo && i == 0, c.to_vec()))
+        .collect()
 }
 
-fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, r: Richiesta) -> Option<Evento> {
+/// Il processo `pid` discende da uno dei `figli`?
+fn discende_da(pid: i32, figli: &[u32]) -> bool {
+    let mut p = pid;
+    for _ in 0..64 {
+        if p <= 1 {
+            return false;
+        }
+        if figli.contains(&(p as u32)) {
+            return true;
+        }
+        // SAFETY: struttura semplice riempita dal kernel, dimensione passata esplicitamente.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let n = unsafe {
+            libc::proc_pidinfo(
+                p,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                std::mem::size_of::<libc::proc_bsdinfo>() as i32,
+            )
+        };
+        if n as usize != std::mem::size_of::<libc::proc_bsdinfo>() {
+            return false;
+        }
+        p = info.pbi_ppid as i32;
+    }
+    false
+}
+
+/// Pid del processo all'altro capo del socket.
+fn pid_di(f: &UnixStream) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: getsockopt su un socket valido, con buffer e lunghezza corretti.
+    let r = unsafe {
+        libc::getsockopt(f.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len)
+    };
+    (r == 0).then_some(pid)
+}
+
+fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
+    if porta == Porta::Segnali && !matches!(r, Richiesta::Segnale { .. }) {
+        return Some(errore("qui si accettano solo segnali"));
+    }
     match r {
         Richiesta::Iscriviti => {
-            cliente.iscritto.store(true, Ordering::Release);
-            Some(Evento::Sessioni { sessioni: st.elenco() })
+            st.ordina(Ordine::Iscrivi(cliente.clone()));
+            None
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
         Richiesta::Apri { cartella } => {
             let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
             let uuid = uuid::Uuid::new_v4().to_string();
             match st.apri(id, &cartella, &uuid, false) {
+                Ok(s) if st.fine.load(Ordering::Acquire) => {
+                    s.chiudi();
+                    Some(errore("il custode si sta fermando"))
+                }
                 Ok(s) => {
-                    (st.salva)(st);
-                    let e = Evento::Aperta { info: s.info() };
-                    st.a_tutti(&e);
-                    // Chi l'ha chiesta e non è iscritto riceve comunque la risposta.
-                    (!cliente.iscritto.load(Ordering::Acquire)).then_some(e)
+                    st.ordina(Ordine::Aperta(s, cliente.clone()));
+                    None
                 }
                 Err(e) => Some(errore(format!("apertura di {}: {e}", cartella.display()))),
             }
@@ -160,7 +246,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, r: Richiesta) -> Option<Even
         Richiesta::Tasti { id, b64 } => {
             let Some(s) = st.trova(id) else { return Some(errore(format!("sessione {id} inesistente"))) };
             match base64::engine::general_purpose::STANDARD.decode(b64) {
-                Ok(b) if b.len() > crate::server::TASTI_MAX => Some(errore("troppi tasti in un solo invio")),
+                Ok(b) if b.len() > TASTI_MAX => Some(errore("troppi tasti in un solo invio")),
                 Ok(b) => {
                     s.tasti(b);
                     None
@@ -168,6 +254,21 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, r: Richiesta) -> Option<Even
                 Err(e) => Some(errore(format!("base64: {e}"))),
             }
         }
+        Richiesta::Incolla { id, testo } => match st.trova(id) {
+            Some(_) if testo.len() > TASTI_MAX => Some(errore("testo troppo lungo da incollare")),
+            Some(s) => {
+                s.incolla(&testo);
+                None
+            }
+            None => Some(errore(format!("sessione {id} inesistente"))),
+        },
+        Richiesta::Scorri { id, righe } => match st.trova(id) {
+            Some(s) => {
+                s.scorri(righe);
+                None
+            }
+            None => Some(errore(format!("sessione {id} inesistente"))),
+        },
         Richiesta::Dimensione { id, cols, righe } => match st.trova(id) {
             Some(s) => {
                 s.dimensione(cols, righe);
@@ -176,63 +277,78 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, r: Richiesta) -> Option<Even
             None => Some(errore(format!("sessione {id} inesistente"))),
         },
         Richiesta::Schermo { id } => match st.trova(id) {
-            Some(s) => {
-                let ora = s.istantanea();
-                let e = differenza(id, None, &ora);
-                cliente.viste.lock().unwrap().insert(id, ora);
-                e
+            Some(_) => {
+                st.ordina(Ordine::Guarda(cliente.clone(), id));
+                None
             }
             None => Some(errore(format!("sessione {id} inesistente"))),
         },
         Richiesta::Segnale { id, segreto, evento } => {
             let Some(s) = st.trova(id) else { return Some(errore("segnale rifiutato")) };
-            if s.segreto.len() != segreto.len() || !s.segreto.bytes().zip(segreto.bytes()).fold(true, |ok, (a, b)| ok & (a == b)) {
+            let uguale = s.segreto.len() == segreto.len()
+                && s.segreto.bytes().zip(segreto.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+            if !uguale {
                 return Some(errore("segnale rifiutato"));
             }
-            let (prima, dopo) = {
-                let mut stato = s.stato.lock().unwrap();
-                let prima = stato.sintesi();
-                stato.applica(&evento);
-                (prima, stato.sintesi())
-            };
+            let mut stato = s.stato.lock().unwrap();
+            let prima = stato.sintesi();
+            stato.applica(&evento);
+            let dopo = stato.sintesi();
             if prima != dopo {
-                st.a_tutti(&Evento::Stato { id, sintesi: dopo });
+                // Ordinato tenendo il lock: due hook vicini arrivano al regista nell'ordine giusto.
+                st.ordina(Ordine::Stato(id, dopo));
             }
             Some(Evento::Fatto)
         }
     }
 }
 
-pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream) {
+pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
+    if porta == Porta::Comandi {
+        let figli: Vec<u32> = st.sessioni().iter().map(|s| s.pid).collect();
+        if pid_di(&flusso).is_some_and(|p| discende_da(p, &figli)) {
+            let mut f = flusso;
+            let _ = f.set_write_timeout(Some(SCRITTURA_MAX));
+            // Si legge la richiesta prima di rispondere: chi scrive dopo una chiusura vedrebbe
+            // solo «Broken pipe» invece del motivo.
+            let _ = f.set_read_timeout(Some(Duration::from_secs(1)));
+            if let Ok(copia) = f.try_clone() {
+                let _ = leggi_riga(&mut BufReader::new(copia));
+            }
+            let mut j = serde_json::to_string(&errore("le sessioni non possono comandare il custode")).unwrap();
+            j.push('\n');
+            let _ = f.write_all(j.as_bytes());
+            return;
+        }
+    }
     let (Ok(lettura), Ok(scrittura)) = (flusso.try_clone(), flusso.try_clone()) else { return };
     let _ = scrittura.set_write_timeout(Some(SCRITTURA_MAX));
     let (tx, rx) = sync_channel::<String>(CODA);
-    let cliente = Arc::new(Cliente {
-        coda: tx,
-        flusso,
-        iscritto: AtomicBool::new(false),
-        morto: AtomicBool::new(false),
-        viste: Mutex::new(HashMap::new()),
-    });
-    // Scrittore dedicato: chi legge le richieste non si blocca mai su una finestra lenta.
-    let c = cliente.clone();
+    let morto = Arc::new(AtomicBool::new(false));
+    let cliente =
+        Arc::new(Cliente { coda: tx, flusso, morto: morto.clone(), iscritto: AtomicBool::new(false) });
+    // Scrittore dedicato. Non tiene il cliente: quando il cliente sparisce, sparisce anche il
+    // mittente della coda e il ciclo finisce.
     thread::spawn(move || {
         let mut w = scrittura;
         for riga in rx {
             if w.write_all(riga.as_bytes()).is_err() {
-                c.chiudi();
+                morto.store(true, Ordering::Release);
+                let _ = w.shutdown(Shutdown::Both);
                 break;
             }
         }
     });
     st.clienti.lock().unwrap().push(cliente.clone());
     let mut r = BufReader::new(lettura);
-    while let Ok(Some(riga)) = leggi_riga(&mut r) {
+    while !st.fine.load(Ordering::Acquire)
+        && let Ok(Some(riga)) = leggi_riga(&mut r)
+    {
         if riga.trim().is_empty() {
             continue;
         }
         let risposta = match serde_json::from_str::<Richiesta>(&riga) {
-            Ok(q) => rispondi(&st, &cliente, q),
+            Ok(q) => rispondi(&st, &cliente, porta, q),
             Err(e) => Some(errore(format!("richiesta non valida: {e}"))),
         };
         if let Some(e) = risposta
@@ -243,47 +359,100 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream) {
     }
     cliente.chiudi();
     st.clienti.lock().unwrap().retain(|c| !Arc::ptr_eq(c, &cliente));
+    st.ordina(Ordine::Via(cliente));
 }
 
-/// Ogni 16 ms: righe cambiate a chi le guarda, uscite a tutti.
-pub fn fotogrammi(st: Arc<Condiviso>) {
+/// Il regista: esegue gli ordini e ogni 16 ms manda righe cambiate e uscite.
+pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
+    let mut viste: Vec<(Arc<Cliente>, HashMap<u64, Schermo>)> = Vec::new();
+    let mut iscritti: Vec<Arc<Cliente>> = Vec::new();
+    let a_tutti = |iscritti: &[Arc<Cliente>], e: &Evento| {
+        for c in iscritti {
+            c.manda(e);
+        }
+    };
+    let mut prossimo_giro = Instant::now() + FOTOGRAMMA;
     while !st.fine.load(Ordering::Acquire) {
-        thread::sleep(FOTOGRAMMA);
-        let clienti: Vec<Arc<Cliente>> = st.clienti.lock().unwrap().clone();
-        let mut uscite = Vec::new();
-        for s in st.sessioni() {
-            if s.proxy.cambiato.swap(false, Ordering::AcqRel) {
-                let guardano: Vec<&Arc<Cliente>> =
-                    clienti.iter().filter(|c| c.viste.lock().unwrap().contains_key(&s.id)).collect();
-                if !guardano.is_empty() {
+        let attesa = prossimo_giro.saturating_duration_since(Instant::now());
+        match ordini.recv_timeout(attesa) {
+            Ok(Ordine::Iscrivi(c)) => {
+                if !iscritti.iter().any(|x| Arc::ptr_eq(x, &c)) {
+                    c.manda(&Evento::Sessioni { sessioni: st.elenco() });
+                    c.iscritto.store(true, Ordering::Release);
+                    iscritti.push(c);
+                }
+            }
+            Ok(Ordine::Guarda(c, id)) => {
+                if let Some(s) = st.trova(id) {
                     let ora = s.istantanea();
-                    for c in guardano {
-                        let e = {
-                            let mut viste = c.viste.lock().unwrap();
-                            let e = differenza(s.id, viste.get(&s.id), &ora);
-                            viste.insert(s.id, ora.clone());
-                            e
-                        };
-                        if let Some(e) = e {
-                            c.manda(&e);
+                    for e in differenza(id, None, &ora) {
+                        c.manda(&e);
+                    }
+                    match viste.iter_mut().find(|(x, _)| Arc::ptr_eq(x, &c)) {
+                        Some((_, v)) => {
+                            v.insert(id, ora);
                         }
+                        None => viste.push((c, HashMap::from([(id, ora)]))),
                     }
                 }
             }
-            if s.proxy.uscito.load(Ordering::Acquire) && !s.uscita_annunciata.swap(true, Ordering::AcqRel) {
+            Ok(Ordine::Aperta(s, chi)) => {
+                st.sessioni.lock().unwrap().push(s.clone());
+                (st.salva)(&st.sessioni());
+                let e = Evento::Aperta { info: s.info() };
+                a_tutti(&iscritti, &e);
+                if !chi.iscritto.load(Ordering::Acquire) {
+                    chi.manda(&e);
+                }
+            }
+            Ok(Ordine::Stato(id, sintesi)) => {
+                a_tutti(&iscritti, &Evento::Stato { id, sintesi });
+            }
+            Ok(Ordine::Via(c)) => {
+                iscritti.retain(|x| !Arc::ptr_eq(x, &c));
+                viste.retain(|(x, _)| !Arc::ptr_eq(x, &c));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // Anche con ordini fitti, il giro dei fotogrammi arriva ogni 16 ms.
+        if Instant::now() < prossimo_giro {
+            continue;
+        }
+        prossimo_giro = Instant::now() + FOTOGRAMMA;
+        let mut uscite = Vec::new();
+        for s in st.sessioni() {
+            // Prima si legge «uscito», poi lo schermo: l'ultimo schermo arriva prima dell'uscita.
+            let uscito = s.proxy.uscito.load(Ordering::Acquire);
+            if s.proxy.cambiato.swap(false, Ordering::AcqRel) || uscito {
+                let guardano: Vec<usize> =
+                    (0..viste.len()).filter(|&i| viste[i].1.contains_key(&s.id)).collect();
+                if !guardano.is_empty() {
+                    let ora = s.istantanea();
+                    for i in guardano {
+                        let (c, v) = &mut viste[i];
+                        for e in differenza(s.id, v.get(&s.id), &ora) {
+                            c.manda(&e);
+                        }
+                        v.insert(s.id, ora.clone());
+                    }
+                }
+            }
+            if uscito && !s.uscita_annunciata.swap(true, Ordering::AcqRel) {
                 uscite.push(s.id);
             }
         }
         if !uscite.is_empty() {
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
-            (st.salva)(&st);
+            (st.salva)(&st.sessioni());
             for id in uscite {
-                for c in &clienti {
-                    c.viste.lock().unwrap().remove(&id);
+                for (_, v) in viste.iter_mut() {
+                    v.remove(&id);
                 }
-                st.a_tutti(&Evento::Uscita { id });
+                a_tutti(&iscritti, &Evento::Uscita { id });
             }
         }
-        st.clienti.lock().unwrap().retain(|c| !c.morto.load(Ordering::Acquire));
+        iscritti.retain(|c| !c.morto.load(Ordering::Acquire));
+        viste.retain(|(c, _)| !c.morto.load(Ordering::Acquire));
     }
 }

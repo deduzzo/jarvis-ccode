@@ -17,7 +17,11 @@ fn dati() -> PathBuf {
 
 /// Manda una richiesta e restituisce la prima risposta che non sia un aggiornamento.
 fn chiedi(r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
-    let mut s = UnixStream::connect(dati().join("custode.sock"))?;
+    chiedi_a(&dati().join("custode.sock"), r, tempo)
+}
+
+fn chiedi_a(socket: &std::path::Path, r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
+    let mut s = UnixStream::connect(socket)?;
     s.set_read_timeout(Some(tempo))?;
     s.set_write_timeout(Some(tempo))?;
     let mut j = serde_json::to_string(r)?;
@@ -35,15 +39,24 @@ fn chiedi(r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
     }
 }
 
+/// Dagli hook. Tutto il lavoro in un thread; il principale esce comunque dopo 500 ms.
 fn segnale() {
-    let (Ok(id), Ok(segreto)) = (std::env::var("REGIA_SESSIONE"), std::env::var("REGIA_SEGRETO")) else { return };
-    let Ok(id) = id.parse::<u64>() else { return };
-    let mut testo = String::new();
-    if std::io::stdin().take(1024 * 1024).read_to_string(&mut testo).is_err() {
-        return;
-    }
-    let Ok(evento) = serde_json::from_str(&testo) else { return };
-    let _ = chiedi(&Richiesta::Segnale { id, segreto, evento }, Duration::from_millis(500));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fatto = || -> Option<()> {
+            let id = std::env::var("REGIA_SESSIONE").ok()?.parse::<u64>().ok()?;
+            let segreto = std::env::var("REGIA_SEGRETO").ok()?;
+            let socket = std::env::var_os("REGIA_SEGNALI")?;
+            let mut testo = String::new();
+            std::io::stdin().take(1024 * 1024).read_to_string(&mut testo).ok()?;
+            let evento = serde_json::from_str(&testo).ok()?;
+            chiedi_a(socket.as_ref(), &Richiesta::Segnale { id, segreto, evento }, Duration::from_millis(400)).ok()?;
+            Some(())
+        };
+        let _ = fatto();
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(Duration::from_millis(500));
 }
 
 fn main() {
@@ -52,7 +65,8 @@ fn main() {
         ["segnale"] => {
             // Un hook non deve mai bloccare né decidere: nessun output, sempre 0.
             segnale();
-            return;
+            // Uscita immediata: il thread può essere ancora fermo sullo stdin.
+            std::process::exit(0);
         }
         ["elenco"] => Richiesta::Elenco,
         ["apri", c] => {

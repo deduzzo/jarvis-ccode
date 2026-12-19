@@ -236,3 +236,152 @@ fn socket_privato_e_istanza_unica() {
     assert!(c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })).is_some());
     cu.ferma();
 }
+
+#[test]
+fn sessione_non_comanda_il_custode() {
+    // Un processo dentro una sessione non può mandare tasti o aprire sessioni.
+    let d = tempfile::tempdir().unwrap();
+    let regia = env!("CARGO_BIN_EXE_regia");
+    let cmd = format!("REGIA_DATI='{}' '{regia}' elenco; cat", d.path().display());
+    let cu = avvia(d.path(), &cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    c.manda(&Richiesta::Schermo { id });
+    let e = c.aspetta(S, |e| testo(e).contains("\"ev\":\"")).expect("risposta di regia a schermo");
+    let t = testo(&e);
+    assert!(t.contains("errore") && t.contains("sessioni"), "{t}");
+    assert!(!t.contains("\"ev\":\"sessioni\""), "{t}");
+    cu.ferma();
+}
+
+#[test]
+fn le_sessioni_non_vedono_la_cartella_dati() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo DATI=[$REGIA_DATI] SEGNALI=[$REGIA_SEGNALI]; cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    c.manda(&Richiesta::Schermo { id });
+    let e = c.aspetta(S, |e| testo(e).contains("SEGNALI=[")).expect("variabili a schermo");
+    let t = testo(&e);
+    assert!(t.contains("DATI=[]"), "{t}");
+    assert!(t.contains("segnali.sock]"), "{t}");
+    cu.ferma();
+}
+
+#[test]
+fn il_socket_dei_segnali_accetta_solo_segnali() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "cat");
+    let s = UnixStream::connect(d.path().join("segnali.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let mut c = Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) };
+    c.manda(&Richiesta::Elenco);
+    assert!(matches!(c.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    cu.ferma();
+}
+
+#[test]
+fn segnale_entro_mezzo_secondo() {
+    // Lo stdin resta aperto: `regia segnale` deve uscire comunque entro 500 ms, con 0 e in silenzio.
+    let regia = env!("CARGO_BIN_EXE_regia");
+    let inizio = Instant::now();
+    let mut p = std::process::Command::new(regia)
+        .arg("segnale")
+        .env("REGIA_SESSIONE", "1")
+        .env("REGIA_SEGRETO", "x")
+        .env("REGIA_SEGNALI", "/nessun/socket")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = p.stdin.take().unwrap();
+    stdin.write_all(b"{\"hook_event_name\":\"Stop\"}").unwrap();
+    let uscita = loop {
+        if let Some(s) = p.try_wait().unwrap() {
+            break s;
+        }
+        assert!(inizio.elapsed() < Duration::from_millis(900), "ancora vivo dopo {:?}", inizio.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(stdin);
+    assert!(uscita.success());
+    let o = p.wait_with_output().unwrap();
+    assert!(o.stdout.is_empty() && o.stderr.is_empty());
+}
+
+#[test]
+fn tasti_vuoti_non_bloccano() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    c.manda(&Richiesta::Schermo { id });
+    tasti(&mut c, id, "");
+    tasti(&mut c, id, "dopo\r");
+    assert!(c.aspetta(S, |e| testo(e).contains("dopo")).is_some());
+    cu.ferma();
+}
+
+#[test]
+fn ultimo_schermo_prima_di_uscita() {
+    use std::cell::Cell;
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "read x; echo ULTIMA-RIGA");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    c.manda(&Richiesta::Schermo { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })).is_some());
+    tasti(&mut c, id, "\r");
+    let visto = Cell::new(false);
+    let e = c.aspetta(S, |e| {
+        if testo(e).contains("ULTIMA-RIGA") {
+            visto.set(true);
+        }
+        matches!(e, Evento::Uscita { .. })
+    });
+    assert!(visto.get(), "l'ultima riga non è arrivata prima dell'uscita");
+    assert!(e.is_some(), "uscita non arrivata");
+    cu.ferma();
+}
+
+#[test]
+fn schermo_grande_a_pezzi() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    c.manda(&Richiesta::Dimensione { id, cols: 300, righe: 200 });
+    std::thread::sleep(Duration::from_millis(100));
+    c.manda(&Richiesta::Schermo { id });
+    let primo = c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })).expect("completo");
+    let Evento::Righe { linee, righe, .. } = primo else { unreachable!() };
+    assert_eq!(righe, 200);
+    assert!(linee.len() < 200, "un solo pezzo da {} righe", linee.len());
+    let mut viste: std::collections::BTreeSet<u16> = linee.iter().map(|(i, _)| *i).collect();
+    while viste.len() < 200 {
+        let Some(Evento::Righe { linee, completo: false, .. }) = c.aspetta(S, |e| matches!(e, Evento::Righe { .. })) else {
+            panic!("pezzi mancanti: {} su 200", viste.len())
+        };
+        viste.extend(linee.iter().map(|(i, _)| *i));
+    }
+    cu.ferma();
+}
+
+#[test]
+fn chiusura_di_un_processo_che_ignora_sighup() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "trap '' HUP; while true; do sleep 1; done");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    std::thread::sleep(Duration::from_millis(300));
+    c.manda(&Richiesta::Chiudi { id });
+    assert!(c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    cu.ferma();
+}

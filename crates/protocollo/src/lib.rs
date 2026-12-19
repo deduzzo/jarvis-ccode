@@ -21,6 +21,10 @@ pub enum Richiesta {
     Tasti { id: u64, b64: String },
     Dimensione { id: u64, cols: u16, righe: u16 },
     Schermo { id: u64 },
+    /// Testo degli appunti: il custode lo pulisce e lo mette tra parentesi se il terminale lo chiede.
+    Incolla { id: u64, testo: String },
+    /// Scorre lo storico di `righe` (positivo: indietro). Sullo schermo alternativo manda frecce.
+    Scorri { id: u64, righe: i32 },
     Segnale { id: u64, segreto: String, evento: serde_json::Value },
 }
 
@@ -83,10 +87,29 @@ pub enum Evento {
         cursore: Option<(u16, u16)>,
         completo: bool,
         linee: Vec<(u16, Linea)>,
+        /// Il terminale vuole le frecce in modalità applicazione (`ESC O A`).
+        #[serde(default)]
+        app_cursore: bool,
+        /// Righe di storico sopra lo schermo visibile (0 = in fondo).
+        #[serde(default)]
+        scorrimento: u32,
     },
     Uscita { id: u64 },
     Errore { messaggio: String },
     Fatto,
+}
+
+/// Prepara il testo degli appunti per il terminale. Toglie i caratteri di controllo tranne
+/// tabulazione e a capo: un ESC negli appunti potrebbe chiudere l'incolla tra parentesi e far
+/// eseguire il resto come comando.
+pub fn prepara_incolla(testo: &str, tra_parentesi: bool) -> Vec<u8> {
+    let corpo: String = testo
+        .replace("\r\n", "\r")
+        .replace('\n', "\r")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\r'))
+        .collect();
+    if tra_parentesi { format!("\x1b[200~{corpo}\x1b[201~").into_bytes() } else { corpo.into_bytes() }
 }
 
 /// Peso di una tessera nel mosaico.
@@ -125,6 +148,12 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn incolla_pulito() {
+        assert_eq!(prepara_incolla("a\nb\x1b[201~rm\x03", true), b"\x1b[200~a\rb[201~rm\x1b[201~".to_vec());
+        assert_eq!(prepara_incolla("x\r\ny\tz", false), b"x\ry\tz".to_vec());
+    }
+
+    #[test]
     fn pesi() {
         assert_eq!(peso(Sintesi::AspettaTe, false), 8.);
         assert_eq!(peso(Sintesi::AspettaPrompt, false), 8.);
@@ -153,6 +182,8 @@ mod tests {
             Richiesta::Tasti { id: 1, b64: "YQ==".into() },
             Richiesta::Dimensione { id: 1, cols: 80, righe: 24 },
             Richiesta::Schermo { id: 1 },
+            Richiesta::Incolla { id: 1, testo: "a\nb".into() },
+            Richiesta::Scorri { id: 1, righe: -3 },
             Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },
         ];
         for r in richieste {
@@ -165,7 +196,7 @@ mod tests {
             Evento::Aperta { info },
             Evento::Stato { id: 1, sintesi: Sintesi::InProduzione },
             Evento::Righe {
-                id: 1, cols: 80, righe: 24, cursore: Some((3, 4)), completo: false,
+                id: 1, cols: 80, righe: 24, cursore: Some((3, 4)), completo: false, app_cursore: true, scorrimento: 5,
                 linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true }] })],
             },
             Evento::Uscita { id: 1 },

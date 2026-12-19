@@ -1,7 +1,7 @@
 //! Stato di una sessione ricavato dagli hook di Claude Code.
 
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::Sintesi;
 
@@ -11,7 +11,7 @@ pub struct StatoSessione {
     pub lavora: bool,
     /// Richieste aperte (permessi e domande). Chiave: nome dello strumento più input per i
     /// permessi (`PermissionRequest` non porta `tool_use_id`), `tool_use_id` per le domande.
-    pub richieste: BTreeSet<String>,
+    pub richieste: BTreeMap<String, u32>,
     /// Almeno un evento è arrivato.
     pub noto: bool,
 }
@@ -37,20 +37,22 @@ impl StatoSessione {
             "PreToolUse" => {
                 self.vivo = true;
                 self.lavora = true;
-                if strumento == "AskUserQuestion" {
-                    self.richieste.extend(chiave_id());
+                if strumento == "AskUserQuestion"
+                    && let Some(k) = chiave_id()
+                {
+                    *self.richieste.entry(k).or_default() += 1;
                 }
             }
             "PermissionRequest" => {
                 self.vivo = true;
-                self.richieste.insert(chiave_input());
+                *self.richieste.entry(chiave_input()).or_default() += 1;
             }
             "PostToolUse" | "PostToolUseFailure" => {
                 self.vivo = true;
                 self.lavora = true;
-                self.richieste.remove(&chiave_input());
+                self.togli(chiave_input());
                 if let Some(k) = chiave_id() {
-                    self.richieste.remove(&k);
+                    self.togli(k);
                 }
                 // Le domande tornano con le risposte nell'input: si chiudono per id.
             }
@@ -66,6 +68,16 @@ impl StatoSessione {
             _ => return,
         }
         self.noto = true;
+    }
+
+    /// Chiude una richiesta: due richieste identiche aperte insieme si chiudono una alla volta.
+    fn togli(&mut self, k: String) {
+        if let Some(n) = self.richieste.get_mut(&k) {
+            *n -= 1;
+            if *n == 0 {
+                self.richieste.remove(&k);
+            }
+        }
     }
 
     pub fn sintesi(&self) -> Sintesi {
@@ -156,6 +168,12 @@ mod tests {
     fn fallimento_post_tool_use_chiude_la_richiesta() {
         let s = con(&[ev("SessionStart"), ev("UserPromptSubmit"), ev_id("PermissionRequest", "a"), ev_id("PostToolUseFailure", "a")]);
         assert_eq!(s.sintesi(), Sintesi::InProduzione);
+    }
+
+    #[test]
+    fn richieste_identiche_contate() {
+        let s = con(&[ev("SessionStart"), ev("UserPromptSubmit"), ev_id("PermissionRequest", "ls"), ev_id("PermissionRequest", "ls"), ev_id("PostToolUse", "ls")]);
+        assert_eq!(s.sintesi(), Sintesi::AspettaTe);
     }
 
     #[test]

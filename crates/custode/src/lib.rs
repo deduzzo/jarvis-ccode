@@ -11,10 +11,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use server::Condiviso;
+use server::{Condiviso, Porta};
 
 /// Che cosa gira in una sessione.
 #[derive(Clone, Debug)]
@@ -44,15 +45,30 @@ pub fn dati_predefiniti() -> PathBuf {
 
 pub struct Custode {
     st: Arc<Condiviso>,
-    socket: PathBuf,
-    ascolto: Option<JoinHandle<()>>,
-    fotogrammi: Option<JoinHandle<()>>,
+    socket: [PathBuf; 2],
+    fili: Vec<JoinHandle<()>>,
     _lock: File,
 }
 
+fn ascolta(st: Arc<Condiviso>, ascolto: UnixListener, porta: Porta) -> JoinHandle<()> {
+    thread::spawn(move || {
+        for flusso in ascolto.incoming() {
+            if st.fine.load(Ordering::Acquire) {
+                break;
+            }
+            if let Ok(f) = flusso {
+                let s = st.clone();
+                thread::spawn(move || server::servi_cliente(s, f, porta));
+            }
+        }
+    })
+}
+
 impl Custode {
-    pub fn avvia(cfg: Config) -> io::Result<Custode> {
+    pub fn avvia(mut cfg: Config) -> io::Result<Custode> {
         std::fs::create_dir_all(&cfg.dati)?;
+        // Assoluta: le sessioni partono in altre cartelle e gli hook devono ritrovarla.
+        cfg.dati = std::fs::canonicalize(&cfg.dati)?;
         // Solo la cartella dei dati di Regia, che Regia crea e possiede.
         std::fs::set_permissions(&cfg.dati, std::fs::Permissions::from_mode(0o700))?;
         let lock = File::create(cfg.dati.join("custode.lock"))?;
@@ -63,52 +79,61 @@ impl Custode {
             }
             Err(TryLockError::Error(e)) => return Err(e),
         }
-        let socket = cfg.dati.join("custode.sock");
-        // Con il lock in mano, un socket rimasto è di un custode morto.
-        let _ = std::fs::remove_file(&socket);
-        let ascolto = UnixListener::bind(&socket)?;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
+        let mut ascolti = Vec::new();
+        for s in &socket {
+            // Con il lock in mano, un socket rimasto è di un custode morto.
+            let _ = std::fs::remove_file(s);
+            ascolti.push(UnixListener::bind(s)?);
+            std::fs::set_permissions(s, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let (tx, rx) = channel();
         let st = Arc::new(Condiviso {
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
             prossimo: AtomicU64::new(1),
             cfg,
             fine: AtomicBool::new(false),
+            ordini: Mutex::new(tx),
             salva: Box::new(|_| {}),
         });
         let s = st.clone();
-        let fotogrammi = thread::spawn(move || server::fotogrammi(s));
-        let s = st.clone();
-        let filo = thread::spawn(move || {
-            for flusso in ascolto.incoming() {
-                if s.fine.load(Ordering::Acquire) {
-                    break;
-                }
-                if let Ok(f) = flusso {
-                    let s = s.clone();
-                    thread::spawn(move || server::servi_cliente(s, f));
-                }
-            }
-        });
-        Ok(Custode { st, socket, ascolto: Some(filo), fotogrammi: Some(fotogrammi), _lock: lock })
+        let mut fili = vec![thread::spawn(move || server::regista(s, rx))];
+        let mut a = ascolti.into_iter();
+        fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Comandi));
+        fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Segnali));
+        Ok(Custode { st, socket, fili, _lock: lock })
     }
 
-    /// Chiude le sessioni e i clienti, toglie il socket.
-    pub fn ferma(mut self) {
-        self.st.fine.store(true, Ordering::Release);
-        let _ = UnixStream::connect(&self.socket);
-        if let Some(h) = self.ascolto.take() {
-            let _ = h.join();
+    /// Chiude le sessioni e i clienti, toglie i socket.
+    pub fn ferma(self) {
+        drop(self);
+    }
+
+    fn arresta(&mut self) {
+        if self.st.fine.swap(true, Ordering::AcqRel) {
+            return;
         }
-        if let Some(h) = self.fotogrammi.take() {
+        for s in &self.socket {
+            let _ = UnixStream::connect(s);
+        }
+        for c in self.st.clienti.lock().unwrap().iter() {
+            c.chiudi();
+        }
+        for h in self.fili.drain(..) {
             let _ = h.join();
         }
         for s in self.st.sessioni() {
             s.chiudi();
         }
-        for c in self.st.clienti.lock().unwrap().iter() {
-            let _ = c.manda(&protocollo::Evento::Fatto);
+        for s in &self.socket {
+            let _ = std::fs::remove_file(s);
         }
-        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+impl Drop for Custode {
+    fn drop(&mut self) {
+        self.arresta();
     }
 }

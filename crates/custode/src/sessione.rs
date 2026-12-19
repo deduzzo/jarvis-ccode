@@ -11,7 +11,8 @@ use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config as TermConfig, Term};
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use protocollo::{Info, Linea, StatoSessione, Tratto};
@@ -91,10 +92,8 @@ impl EventListener for Proxy {
     fn send_event(&self, e: Event) {
         match e {
             Event::Wakeup => self.cambiato.store(true, Ordering::Release),
-            Event::ChildExit(_) | Event::Exit => {
-                self.uscito.store(true, Ordering::Release);
-                self.cambiato.store(true, Ordering::Release);
-            }
+            // L'uscita vera la segna la sorveglianza, dopo che l'ultimo output è stato letto.
+            Event::ChildExit(_) | Event::Exit => self.cambiato.store(true, Ordering::Release),
             Event::PtyWrite(s) => self.scrivi(s),
             Event::TextAreaSizeRequest(f) => self.scrivi(f(*self.dim.lock().unwrap())),
             Event::ColorRequest(i, f) => {
@@ -113,6 +112,8 @@ pub struct Schermo {
     pub righe: u16,
     pub cursore: Option<(u16, u16)>,
     pub linee: Vec<Linea>,
+    pub app_cursore: bool,
+    pub scorrimento: u32,
 }
 
 pub struct Sessione {
@@ -121,7 +122,11 @@ pub struct Sessione {
     pub nome: String,
     pub uuid: String,
     pub segreto: String,
+    /// Processo figlio della PTY: chi ne discende non può comandare il custode.
+    pub pid: u32,
     pub stato: Mutex<StatoSessione>,
+    /// Serializza i ridimensionamenti: terminale e PTY ricevono le dimensioni nello stesso ordine.
+    ridim: Mutex<()>,
     term: Arc<FairMutex<Term<Proxy>>>,
     tx: EventLoopSender,
     pub proxy: Proxy,
@@ -136,7 +141,7 @@ pub struct Avvio<'a> {
     pub segreto: &'a str,
     pub riprendi: bool,
     pub impostazioni: &'a Path,
-    pub dati: &'a Path,
+    pub segnali: &'a Path,
     pub comando: &'a Comando,
 }
 
@@ -164,7 +169,8 @@ impl Sessione {
             ("COLORTERM".to_string(), "truecolor".to_string()),
             ("REGIA_SESSIONE".to_string(), a.id.to_string()),
             ("REGIA_SEGRETO".to_string(), a.segreto.to_string()),
-            ("REGIA_DATI".to_string(), a.dati.display().to_string()),
+            // Solo il socket dei segnali: la sessione non riceve la cartella dei dati.
+            ("REGIA_SEGNALI".to_string(), a.segnali.display().to_string()),
             ("COMPOSE_PROJECT_NAME".to_string(), format!("regia-{}", a.id)),
         ]);
         let mut argomenti = vec![
@@ -185,6 +191,7 @@ impl Sessione {
         };
         let opts = tty::Options { shell: Some(shell), working_directory: Some(a.cartella.to_path_buf()), drain_on_exit: true, env };
         let pty = tty::new(&opts, ws, a.id)?;
+        let pid = pty.child().id();
         let el = EventLoop::new(term.clone(), proxy.clone(), pty, true, false)?;
         let tx = el.channel();
         let _ = proxy.tx.set(tx.clone());
@@ -202,7 +209,9 @@ impl Sessione {
             nome: nome_di(a.cartella),
             uuid: a.uuid.to_string(),
             segreto: a.segreto.to_string(),
+            pid,
             stato: Mutex::new(StatoSessione::default()),
+            ridim: Mutex::new(()),
             term,
             tx,
             proxy,
@@ -220,16 +229,64 @@ impl Sessione {
         }
     }
 
+    /// Scrive nel terminale e torna in fondo allo storico. Un invio vuoto si scarta:
+    /// alacritty lo rimetterebbe in testa alla coda e bloccherebbe quelli dopo.
     pub fn tasti(&self, b: Vec<u8>) {
+        if b.is_empty() {
+            return;
+        }
+        {
+            let mut t = self.term.lock();
+            if t.grid().display_offset() != 0 {
+                t.scroll_display(Scroll::Bottom);
+                self.proxy.cambiato.store(true, Ordering::Release);
+            }
+        }
         let _ = self.tx.send(Msg::Input(Cow::Owned(b)));
     }
 
+    pub fn incolla(&self, testo: &str) {
+        let tra_parentesi = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        self.tasti(protocollo::prepara_incolla(testo, tra_parentesi));
+    }
+
+    /// Storico indietro (`righe` > 0) o avanti. Sullo schermo alternativo (vim, less) manda frecce.
+    pub fn scorri(&self, righe: i32) {
+        let (alternativo, app) = {
+            let t = self.term.lock();
+            (t.mode().contains(TermMode::ALT_SCREEN), t.mode().contains(TermMode::APP_CURSOR))
+        };
+        if alternativo {
+            let freccia: &[u8] = match (righe > 0, app) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            let n = righe.unsigned_abs().min(50) as usize;
+            let _ = self.tx.send(Msg::Input(Cow::Owned(freccia.repeat(n))));
+        } else {
+            self.term.lock().scroll_display(Scroll::Delta(righe));
+            self.proxy.cambiato.store(true, Ordering::Release);
+        }
+    }
+
+    /// Chiede la chiusura; se il programma ignora SIGHUP, dopo 3 s lo termina.
     pub fn chiudi(&self) {
         let _ = self.tx.send(Msg::Shutdown);
+        let (pid, uscito) = (self.pid, self.proxy.uscito.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            if !uscito.load(Ordering::Acquire) {
+                // SAFETY: segnale a un processo figlio di questa sessione.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
+        });
     }
 
     pub fn dimensione(&self, cols: u16, righe: u16) {
         let (cols, righe) = (cols.clamp(2, 1000), righe.clamp(1, 500));
+        let _uno_alla_volta = self.ridim.lock().unwrap();
         let ws = WindowSize { num_lines: righe, num_cols: cols, cell_width: 7, cell_height: 15 };
         *self.proxy.dim.lock().unwrap() = ws;
         self.term.lock().resize(Dim { cols: cols as usize, righe: righe as usize });
@@ -266,19 +323,36 @@ impl Sessione {
             if cell.flags.contains(Flags::INVERSE) {
                 (fg, bg) = (bg.unwrap_or(FONDO), Some(fg));
             }
-            let ch = if cell.c == '\0' || cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
-            linee[r].t.push(ch);
+            let nascosto = cell.flags.contains(Flags::HIDDEN);
+            let ch = if cell.c == '\0' || cell.c == '\t' || nascosto { ' ' } else { cell.c };
             let i = conta[r];
+            linee[r].t.push(ch);
             conta[r] += 1;
+            // I caratteri combinanti restano attaccati al loro carattere e contano negli indici.
+            if !nascosto && let Some(zw) = cell.zerowidth() {
+                for z in zw {
+                    linee[r].t.push(*z);
+                    conta[r] += 1;
+                }
+            }
+            let fine = conta[r];
             let grassetto = cell.flags.contains(Flags::BOLD);
             if fg == TESTO && bg.is_none() && !grassetto {
                 continue;
             }
             match linee[r].s.last_mut() {
-                Some(t) if t.fg == fg && t.bg == bg && t.grassetto == grassetto && t.a == i => t.a = i + 1,
-                _ => linee[r].s.push(Tratto { da: i, a: i + 1, fg, bg, grassetto }),
+                Some(t) if t.fg == fg && t.bg == bg && t.grassetto == grassetto && t.a == i => t.a = fine,
+                _ => linee[r].s.push(Tratto { da: i, a: fine, fg, bg, grassetto }),
             }
         }
-        Schermo { cols: cols as u16, righe: righe as u16, cursore, linee }
+        let modi = term.mode();
+        Schermo {
+            cols: cols as u16,
+            righe: righe as u16,
+            cursore,
+            linee,
+            app_cursore: modi.contains(TermMode::APP_CURSOR),
+            scorrimento: off as u32,
+        }
     }
 }
