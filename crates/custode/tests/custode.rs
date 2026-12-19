@@ -665,6 +665,18 @@ fn segreto_di(c: &mut Cliente, id: u64) -> String {
     testo(&e).split("SEGRETO=").nth(1).unwrap().chars().take_while(|c| c.is_ascii_hexdigit()).collect()
 }
 
+/// Chiede lo schermo finché contiene `ago`; restituisce il testo.
+fn aspetta_testo(c: &mut Cliente, id: u64, ago: &str) -> String {
+    let fine = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < fine {
+        c.manda(&Richiesta::Schermo { id });
+        if let Some(e) = c.aspetta(Duration::from_millis(500), |e| matches!(e, Evento::Righe { id: x, .. } if *x == id) && testo(e).contains(ago)) {
+            return testo(&e);
+        }
+    }
+    panic!("«{ago}» non comparso nella sessione {id}");
+}
+
 fn segnali(dati: &Path) -> Cliente {
     let s = UnixStream::connect(dati.join("segnali.sock")).expect("connessione");
     s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
@@ -1050,7 +1062,10 @@ fn permesso_consentito_dalla_finestra() {
     let filo = attendi(d.path(), id, &segreto, permesso_bash("touch prova.txt"));
     let info = richiesta_aperta(&mut c);
     assert_eq!(info.id, id);
-    assert_eq!(info.tipo, protocollo::TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch prova.txt".into() });
+    assert_eq!(
+        info.tipo,
+        protocollo::TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch prova.txt".into(), completo: true }
+    );
     c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: true });
     let fuori = filo.join().unwrap();
     assert!(fuori.contains(r#""behavior":"allow""#), "{fuori}");
@@ -1180,5 +1195,144 @@ fn hook_morto_chiude_la_richiesta() {
     assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::RichiestaChiusa { richiesta } if *richiesta == info.richiesta)).is_some());
     c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: true });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    cu.ferma();
+}
+
+// ---- Standby e ripresa ----
+
+/// Programma di prova: stampa gli argomenti ricevuti (per vedere `--resume`) e il segreto.
+fn programma_con_argomenti(d: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = d.join("finto-claude.sh");
+    std::fs::write(&p, "#!/bin/sh\necho ARGOMENTI=\"$1 $2\"\necho SEGRETO=$REGIA_SEGRETO\nexec cat\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+fn custode_con_standby(d: &Path) -> Custode {
+    Custode::avvia(Config {
+        dati: d.to_path_buf(),
+        comando: Comando::Programma(programma_con_argomenti(d)),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.join("conversazioni"),
+        docker: None,
+        tempi: custode::Tempi {
+            giro: Duration::from_millis(200),
+            pila: Duration::from_secs(1),
+            standby: Duration::from_secs(1),
+            ..Default::default()
+        },
+        radici: vec![],
+    })
+    .expect("avvio")
+}
+
+/// Porta la sessione a «aspetta un prompt, senza compiti».
+fn ferma(d: &Path, id: u64, segreto: &str) {
+    let mut h = segnali(d);
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.to_string(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+}
+
+fn uuid_di(c: &mut Cliente, id: u64) -> String {
+    c.manda(&Richiesta::Elenco);
+    match c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) {
+        Some(Evento::Sessioni { sessioni }) => sessioni.into_iter().find(|s| s.id == id).unwrap().uuid,
+        altro => panic!("{altro:?}"),
+    }
+}
+
+#[test]
+fn standby_e_ripresa_stesso_id() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_standby(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let uuid = uuid_di(&mut c, id);
+    // La conversazione esiste: la ripresa userà `--resume`.
+    // Come Claude Code: una cartella per progetto, un file per conversazione.
+    let progetto = d.path().join("conversazioni").join("-progetto");
+    std::fs::create_dir_all(&progetto).unwrap();
+    std::fs::write(progetto.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
+    ferma(d.path(), id, &segreto);
+    assert!(c.aspetta(Duration::from_secs(6), |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
+    assert!(c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    // Una finestra che arriva dopo la vede in standby.
+    let mut tardi = Cliente::nuovo(d.path());
+    tardi.manda(&Richiesta::Iscriviti);
+    assert!(tardi.aspetta(S, |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
+    c.manda(&Richiesta::Riprendi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == id)).is_some());
+    let schermo = aspetta_testo(&mut c, id, "ARGOMENTI=");
+    assert!(schermo.contains(&format!("ARGOMENTI=--resume {uuid}")), "{schermo}");
+    cu.ferma();
+}
+
+#[test]
+fn standby_sopravvive_al_riavvio() {
+    let d = tempfile::tempdir().unwrap();
+    let id = {
+        let cu = custode_con_standby(d.path());
+        let mut c = Cliente::nuovo(d.path());
+        c.manda(&Richiesta::Iscriviti);
+        let id = apri(&mut c, d.path());
+        let segreto = segreto_di(&mut c, id);
+        ferma(d.path(), id, &segreto);
+        assert!(c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+        cu.ferma();
+        id
+    };
+    let cu = custode_con_standby(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    match c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) {
+        Some(Evento::Sessioni { sessioni }) => assert!(sessioni.iter().all(|s| s.id != id), "ripresa da sola"),
+        altro => panic!("{altro:?}"),
+    }
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
+    // Un'apertura nuova, in un'altra cartella, non riusa il suo id.
+    let altra = d.path().join("altra");
+    std::fs::create_dir_all(&altra).unwrap();
+    assert_ne!(apri(&mut c, &altra), id);
+    cu.ferma();
+}
+
+/// Aprire la cartella di una sessione in standby la riprende, con lo stesso id.
+#[test]
+fn apertura_di_un_progetto_in_standby_lo_riprende() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_standby(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    ferma(d.path(), id, &segreto);
+    assert!(c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    assert_eq!(apri(&mut c, d.path()), id);
+    cu.ferma();
+}
+
+/// Ripresa chiesta mentre la sessione si sta ancora chiudendo: riparte una volta sola, dopo.
+#[test]
+fn ripresa_durante_la_chiusura() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_standby(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    ferma(d.path(), id, &segreto);
+    assert!(c.aspetta(Duration::from_secs(6), |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
+    c.manda(&Richiesta::Riprendi { id });
+    assert!(c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Aperta { info } if info.id == id)).is_some());
+    c.manda(&Richiesta::Elenco);
+    match c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) {
+        Some(Evento::Sessioni { sessioni }) => assert_eq!(sessioni.iter().filter(|s| s.id == id).count(), 1),
+        altro => panic!("{altro:?}"),
+    }
     cu.ferma();
 }

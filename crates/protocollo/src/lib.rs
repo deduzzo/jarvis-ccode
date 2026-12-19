@@ -45,6 +45,8 @@ pub enum Richiesta {
     RispondiPermesso { richiesta: u64, consenti: bool },
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
     RispondiDomanda { richiesta: u64, risposte: Vec<String> },
+    /// Dalla finestra: minuti nella pila prima dello standby (1–1440).
+    MinutiStandby { minuti: u32 },
     /// Dalla finestra: riporta nel mosaico una sessione della pila.
     Riprendi { id: u64 },
     /// Dalla finestra: la sessione in primo piano (non va nella pila).
@@ -99,8 +101,10 @@ pub struct DomandaClaude {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum TipoRichiesta {
-    /// Permesso per uno strumento; `dettaglio` è il comando o il file, già ripulito.
-    Permesso { strumento: String, dettaglio: String },
+    /// Permesso per uno strumento; `dettaglio` è il comando o il file, già ripulito. `completo`
+    /// se il dettaglio mostra tutto ciò che lo strumento farà: solo allora si può consentire da
+    /// Regia, altrimenti si può solo negare (e consentire dal terminale, che mostra tutto).
+    Permesso { strumento: String, dettaglio: String, completo: bool },
     Domanda { domande: Vec<DomandaClaude> },
 }
 
@@ -197,6 +201,11 @@ pub enum Evento {
     RichiestaChiusa { richiesta: u64 },
     /// A chi ha mandato `Attendi`: la risposta dell'utente, o nessuna.
     Decisione { esito: Option<Esito> },
+    /// La sessione è stata chiusa per liberare memoria; si riprende con lo stesso id.
+    /// `liberati_mb`: memoria dei suoi processi misurata subito prima della chiusura.
+    Standby { id: u64, cartella: PathBuf, liberati_mb: Option<u32> },
+    /// Non più in standby: ripresa (seguirà `Aperta` con lo stesso id) o chiusa per sempre.
+    FuoriStandby { id: u64 },
     /// La sessione entra nella pila delle ferme o ne esce.
     Pila { id: u64, in_pila: bool },
     Errore { messaggio: String },

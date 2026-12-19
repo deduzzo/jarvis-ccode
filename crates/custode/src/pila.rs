@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub const ATTESA: Duration = Duration::from_secs(30 * 60);
+/// Nella pila da tanto così, la sessione va in standby (scelta dell'utente: 2 ore).
+pub const STANDBY: Duration = Duration::from_secs(2 * 60 * 60);
 
 #[derive(Default)]
 pub struct Pila {
@@ -42,6 +44,11 @@ impl Pila {
         self.attivita(id, ora)
     }
 
+    /// Nella pila da almeno `standby` (dopo l'`attesa` per entrarci): va chiusa davvero.
+    pub fn da_standby(&self, id: u64, ora: Instant, attesa: Duration, standby: Duration) -> bool {
+        self.sessioni.get(&id).is_some_and(|s| s.1 && ora.duration_since(s.0) >= attesa + standby)
+    }
+
     pub fn in_pila(&self, id: u64) -> bool {
         self.sessioni.get(&id).is_some_and(|s| s.1)
     }
@@ -66,6 +73,29 @@ mod tests {
         assert_eq!(p.passo(1, t + 31 * M, true, ATTESA), Some(true));
         assert!(p.in_pila(1));
         assert_eq!(p.passo(1, t + 40 * M, true, ATTESA), None);
+    }
+
+    #[test]
+    fn standby_dopo_due_ore_nella_pila() {
+        let t = Instant::now();
+        let mut p = Pila::default();
+        let due_ore = 120 * M;
+        p.passo(1, t, true, ATTESA);
+        assert_eq!(p.passo(1, t + 31 * M, true, ATTESA), Some(true));
+        assert!(!p.da_standby(1, t + 149 * M, ATTESA, due_ore));
+        assert!(p.da_standby(1, t + 151 * M, ATTESA, due_ore));
+        // Un'attività la riporta nel mosaico e il conto riparte.
+        p.attivita(1, t + 151 * M);
+        assert!(!p.da_standby(1, t + 160 * M, ATTESA, due_ore));
+    }
+
+    #[test]
+    fn mai_standby_fuori_dalla_pila() {
+        let t = Instant::now();
+        let mut p = Pila::default();
+        p.passo(1, t, false, ATTESA);
+        assert!(!p.da_standby(1, t + 600 * M, ATTESA, 120 * M));
+        assert!(!p.da_standby(9, t + 600 * M, ATTESA, 120 * M));
     }
 
     #[test]

@@ -570,7 +570,11 @@ impl Finestra {
             }
             Evento::DomandaChiusa { domanda } => self.domande.retain(|d| d.0 != domanda),
             // Gestite nel task 4 (finestra).
-            Evento::RichiestaAperta { .. } | Evento::RichiestaChiusa { .. } | Evento::Decisione { .. } => {}
+            Evento::RichiestaAperta { .. }
+            | Evento::RichiestaChiusa { .. }
+            | Evento::Decisione { .. }
+            | Evento::Standby { .. }
+            | Evento::FuoriStandby { .. } => {}
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}

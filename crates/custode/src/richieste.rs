@@ -41,7 +41,7 @@ impl Registro {
         }
         // La risposta deve essere del tipo giusto: «Consenti» non risponde a una domanda.
         match (&a.tipo, &esito) {
-            (TipoRichiesta::Permesso { .. }, Esito::Consenti | Esito::Nega) => {}
+            (TipoRichiesta::Permesso { .. }, Esito::Nega) | (TipoRichiesta::Permesso { completo: true, .. }, Esito::Consenti) => {}
             (TipoRichiesta::Domanda { domande }, Esito::Risposte { risposte }) if risposte.len() == domande.len() => {}
             _ => return Err("risposta non adatta alla richiesta".into()),
         }
@@ -125,15 +125,31 @@ impl Registro {
 
 /// Testo venuto dalla sessione: senza caratteri di controllo, accorciato.
 pub fn pulito(s: &str) -> String {
-    s.chars()
-        .filter_map(|c| match c {
-            c if c.is_whitespace() && c.is_control() => Some(' '),
-            c if c.is_control() => None,
-            c => Some(c),
-        })
-        .take(TESTO_MAX)
-        .collect()
+    s.chars().filter_map(visibile).take(TESTO_MAX).collect()
 }
+
+/// Spazi di controllo come spazio; via gli altri caratteri di controllo e quelli di formato
+/// (direzione del testo, larghezza zero), che possono far sembrare un testo un altro.
+fn visibile(c: char) -> Option<char> {
+    let formato = matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}' | '\u{061C}');
+    match c {
+        c if c.is_whitespace() && c.is_control() => Some(' '),
+        c if c.is_control() || formato => None,
+        c => Some(c),
+    }
+}
+
+/// Strumenti il cui effetto sta tutto nel campo mostrato (gli altri campi non cambiano che cosa
+/// fanno): per questi, e solo se il campo non è stato accorciato né alterato, si può consentire.
+const CAMPO_UNICO: [(&str, &str); 7] = [
+    ("Bash", "command"),
+    ("WebFetch", "url"),
+    ("Read", "file_path"),
+    ("Glob", "pattern"),
+    ("Grep", "pattern"),
+    ("NotebookRead", "notebook_path"),
+    ("LS", "path"),
+];
 
 /// Dall'evento di un hook al tipo di richiesta; `None` se non è un permesso né una domanda.
 pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
@@ -147,7 +163,12 @@ pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
                 .iter()
                 .find_map(|k| input[*k].as_str().map(str::to_string))
                 .unwrap_or_else(|| input.to_string());
-            Some(TipoRichiesta::Permesso { strumento: pulito(strumento), dettaglio: pulito(&dettaglio) })
+            let mostrato = pulito(&dettaglio);
+            // Completo se è il campo che conta per lo strumento e si vede uguale, intero.
+            let completo = CAMPO_UNICO.iter().any(|(s, k)| *s == strumento && input[*k].as_str() == Some(dettaglio.as_str()))
+                && dettaglio.chars().all(|c| visibile(c) == Some(c) || c == '\n' || c == '\t')
+                && dettaglio.chars().count() <= TESTO_MAX;
+            Some(TipoRichiesta::Permesso { strumento: pulito(strumento), dettaglio: mostrato, completo })
         }
         ("PreToolUse", "AskUserQuestion") => {
             let domande = input["questions"]
@@ -178,7 +199,7 @@ mod tests {
     use serde_json::json;
 
     fn permesso() -> TipoRichiesta {
-        TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into() }
+        TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true }
     }
 
     #[test]
@@ -244,17 +265,35 @@ mod tests {
     }
 
     #[test]
+    fn consenti_solo_se_si_vede_tutto() {
+        let t = Instant::now();
+        let mut r = Registro::default();
+        let permesso = |ev: serde_json::Value| da_evento(&ev).unwrap();
+        let lungo = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": format!("ls {}; rm -rf ~", "x ".repeat(200))}}));
+        let bidi = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls \u{202E}fr- mr"}}));
+        let mcp = permesso(json!({"hook_event_name": "PermissionRequest", "tool_name": "mcp__x__y", "tool_input": {"path": "/a", "azione": "cancella"}}));
+        for tipo in [lungo, bidi, mcp] {
+            assert!(matches!(tipo, TipoRichiesta::Permesso { completo: false, .. }), "{tipo:?}");
+            let n = r.apri(1, tipo, t).unwrap();
+            assert!(r.rispondi(n, Esito::Consenti, t).is_err());
+            assert_eq!(r.rispondi(n, Esito::Nega, t), Ok(1));
+        }
+    }
+
+    #[test]
     fn testo_ripulito() {
         assert_eq!(pulito("rm\x1b[2J -rf\n/tmp"), "rm[2J -rf /tmp");
+        assert_eq!(pulito("a\u{202E}b\u{200B}c\u{2066}d"), "abcd");
         assert_eq!(pulito(&"x".repeat(400)).chars().count(), 300);
     }
 
     #[test]
     fn dagli_eventi_degli_hook() {
         let p = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "touch\tx"}}));
-        assert_eq!(p, Some(TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch x".into() }));
+        assert_eq!(p, Some(TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch x".into(), completo: true }));
         let f = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Write", "tool_input": {"file_path": "/a/b.rs", "content": "..."}}));
-        assert_eq!(f, Some(TipoRichiesta::Permesso { strumento: "Write".into(), dettaglio: "/a/b.rs".into() }));
+        // Del Write non si vede il contenuto: da Regia si può solo negare.
+        assert_eq!(f, Some(TipoRichiesta::Permesso { strumento: "Write".into(), dettaglio: "/a/b.rs".into(), completo: false }));
         let d = da_evento(&json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
             {"question": "Colore?", "header": "Colore", "multiSelect": false, "options": [{"label": "Blu", "description": "freddo"}, {"label": "Rosso"}]}
         ]}}));

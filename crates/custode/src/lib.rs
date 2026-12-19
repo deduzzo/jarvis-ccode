@@ -90,6 +90,8 @@ pub struct Tempi {
     pub giro: std::time::Duration,
     /// Inattività prima che una sessione ferma vada nella pila.
     pub pila: std::time::Duration,
+    /// Tempo nella pila prima dello standby (chiusura vera, ripresa con `--resume`).
+    pub standby: std::time::Duration,
 }
 
 impl Default for Tempi {
@@ -100,6 +102,7 @@ impl Default for Tempi {
             verifica: coordinatore::VERIFICA,
             giro: std::time::Duration::from_secs(5),
             pila: pila::ATTESA,
+            standby: pila::STANDBY,
         }
     }
 }
@@ -139,6 +142,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         for s in sessioni.iter().filter(|s| !s.uscita()) {
             let albero = misure::albero(s.pid as i32);
+            let mut vai_in_standby = false;
             if giro && s.attiva_da_sola()
                 && let Some(c) = st.pila.lock().unwrap().attivita(s.id, ora)
             {
@@ -156,9 +160,12 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                         stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
                     };
                 let attesa = std::time::Duration::from_secs(st.attesa_pila_s.load(Ordering::Acquire));
-                if let Some(c) = st.pila.lock().unwrap().passo(s.id, ora, ferma_senza_compiti, attesa) {
+                let standby = std::time::Duration::from_secs(st.standby_s.load(Ordering::Acquire));
+                let mut pila = st.pila.lock().unwrap();
+                if let Some(c) = pila.passo(s.id, ora, ferma_senza_compiti, attesa) {
                     st.ordina(server::Ordine::Pila(s.id, c));
                 }
+                vai_in_standby = ferma_senza_compiti && pila.da_standby(s.id, ora, attesa, standby) && !server::in_standby(&st, s.id);
                 if let Some(testo) = consegna {
                     in_consegna.insert(s.id);
                     let (st, s, tx) = (st.clone(), s.clone(), fatte_tx.clone());
@@ -186,6 +193,9 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                 memoria_mb: (byte / (1 << 20)) as u32,
                 docker: docker.lock().unwrap().contains(&format!("regia-{}", s.id)),
             };
+            if vai_in_standby {
+                server::metti_in_standby(&st, s, valori.memoria_mb);
+            }
             if misure::da_mandare(inviate.get(&s.id), &valori) {
                 inviate.insert(s.id, valori);
                 st.ordina(server::Ordine::Misure(s.id, valori));
@@ -273,7 +283,7 @@ pub fn conversazioni_predefinite() -> PathBuf {
 
 /// Claude Code ha salvato la conversazione `uuid`? Una sessione senza messaggi non viene salvata,
 /// e `--resume` su di lei fallirebbe.
-fn conversazione_salvata(radice: &std::path::Path, uuid: &str) -> bool {
+pub(crate) fn conversazione_salvata(radice: &std::path::Path, uuid: &str) -> bool {
     let nome = format!("{uuid}.jsonl");
     std::fs::read_dir(radice)
         .map(|voci| voci.flatten().any(|v| v.path().join(&nome).is_file()))
@@ -333,6 +343,7 @@ impl Custode {
         let (tx, rx) = channel();
         let cfg_radici = cfg.radici.clone();
         let attesa_pila = cfg.tempi.pila.as_secs().max(1);
+        let tempi_standby = cfg.tempi.standby.as_secs().max(1);
         let st = Arc::new(Condiviso {
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
@@ -357,11 +368,15 @@ impl Custode {
             pila: Mutex::new(Default::default()),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),
+            standby_s: AtomicU64::new(tempi_standby),
+            standby: Default::default(),
             radici: Mutex::new(cfg_radici),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
-        let massimo = salvato.sessioni.iter().map(|s| s.id + 1).max().unwrap_or(1);
+        let massimo = salvato.sessioni.iter().chain(salvato.standby.iter().map(|v| &v.sessione)).map(|s| s.id + 1).max().unwrap_or(1);
+        // Le sessioni in standby restano chiuse: si riprendono quando servono.
+        st.standby.lock().unwrap().extend(salvato.standby.iter().map(|v| (v.sessione.id, v.clone())));
         st.prossimo.store(salvato.prossimo_id.max(massimo), Ordering::Release);
         for s in &salvato.sessioni {
             match st.apri(s.id, &s.cartella, &s.uuid, conversazione_salvata(&st.cfg.conversazioni, &s.uuid)) {

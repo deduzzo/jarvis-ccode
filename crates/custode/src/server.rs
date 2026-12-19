@@ -208,6 +208,10 @@ pub struct Condiviso {
     /// La sessione in primo piano nella finestra (0: nessuna).
     pub attiva: AtomicU64,
     pub attesa_pila_s: AtomicU64,
+    /// Secondi nella pila prima dello standby.
+    pub standby_s: AtomicU64,
+    /// Sessioni chiuse per liberare memoria, per id.
+    pub standby: Mutex<std::collections::BTreeMap<u64, crate::stato_file::InStandby>>,
     pub radici: Mutex<Vec<std::path::PathBuf>>,
 }
 
@@ -258,11 +262,15 @@ impl Condiviso {
         let stato = crate::stato_file::StatoFile {
             versione: 1,
             prossimo_id: self.prossimo.load(Ordering::Acquire),
-            sessioni: self
-                .sessioni()
-                .iter()
-                .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone() })
-                .collect(),
+            sessioni: {
+                let standby = self.standby.lock().unwrap();
+                self.sessioni()
+                    .iter()
+                    .filter(|s| !standby.contains_key(&s.id))
+                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone() })
+                    .collect()
+            },
+            standby: self.standby.lock().unwrap().values().cloned().collect(),
         };
         if let Err(e) = stato.salva(&self.cfg.dati.join("stato.json")) {
             eprintln!("stato non salvato: {e}");
@@ -318,8 +326,65 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
     uguale.then_some(s)
 }
 
+/// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
+pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
+    let voce = crate::stato_file::InStandby {
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone() },
+        liberati_mb: Some(memoria_mb),
+        riprendi: false,
+    };
+    st.standby.lock().unwrap().insert(s.id, voce);
+    st.salva();
+    st.ordina(Ordine::Tutti(Evento::Standby { id: s.id, cartella: s.cartella.clone(), liberati_mb: Some(memoria_mb) }));
+    s.chiudi();
+}
+
+pub fn in_standby(st: &Condiviso, id: u64) -> bool {
+    st.standby.lock().unwrap().contains_key(&id)
+}
+
+/// Riprende una sessione in standby: `None` se non lo è. Se si sta ancora chiudendo, riparte
+/// appena è uscita (mai due processi con lo stesso id).
+pub fn riprendi_standby(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>) -> Option<Result<u64, String>> {
+    // Il lucchetto resta preso fino alla pubblicazione: due riprese insieme non aprono due volte.
+    let mut mappa = st.standby.lock().unwrap();
+    let voce = mappa.get_mut(&id)?;
+    if st.trova(id).is_some() || st.nascenti.lock().unwrap().iter().any(|s| s.id == id) {
+        voce.riprendi = true;
+        return Some(Ok(id));
+    }
+    let voce = mappa.remove(&id).expect("appena letta");
+    let ss = &voce.sessione;
+    let riprendi = crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid);
+    Some(match st.apri(id, &ss.cartella, &ss.uuid, riprendi) {
+        Ok(s) if st.fine.load(Ordering::Acquire) => {
+            s.chiudi();
+            mappa.insert(id, voce);
+            Err("il custode si sta fermando".into())
+        }
+        Ok(s) => {
+            st.nascenti.lock().unwrap().push(s.clone());
+            st.ordina(Ordine::Tutti(Evento::FuoriStandby { id }));
+            st.ordina(Ordine::Aperta(s, chi));
+            Ok(id)
+        }
+        Err(e) => {
+            let m = format!("ripresa di {}: {e}", ss.cartella.display());
+            mappa.insert(id, voce);
+            Err(m)
+        }
+    })
+}
+
 /// Apre una sessione in `cartella` e la pubblica. `chi` riceve `Aperta` anche se non è iscritto.
+/// Se la cartella ha una sessione in standby, riprende quella.
 fn apri_in(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result<u64, String> {
+    let ferma = st.standby.lock().unwrap().values().find(|v| v.sessione.cartella == cartella).map(|v| v.sessione.id);
+    if let Some(id) = ferma
+        && let Some(r) = riprendi_standby(st, id, chi.clone())
+    {
+        return r;
+    }
     let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
     let uuid = uuid::Uuid::new_v4().to_string();
     match st.apri(id, cartella, &uuid, false) {
@@ -471,13 +536,25 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             let risposte = risposte.iter().map(|r| crate::richieste::pulito(r)).collect();
             Some(risposta_dell_utente(st, richiesta, protocollo::Esito::Risposte { risposte }))
         }
+        Richiesta::MinutiStandby { minuti } => {
+            st.standby_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
+            None
+        }
         Richiesta::Riprendi { id } => {
+            if let Some(r) = riprendi_standby(st, id, Some(cliente.clone())) {
+                return r.err().map(errore);
+            }
             if let Some(c) = st.pila.lock().unwrap().riprendi(id, Instant::now()) {
                 st.ordina(Ordine::Pila(id, c));
             }
             None
         }
         Richiesta::Attiva { id } => {
+            if let Some(id) = id
+                && let Some(Err(e)) = riprendi_standby(st, id, Some(cliente.clone()))
+            {
+                return Some(errore(e));
+            }
             st.attiva.store(id.unwrap_or(0), Ordering::Release);
             if let Some(id) = id
                 && let Some(c) = st.pila.lock().unwrap().riprendi(id, Instant::now())
@@ -505,6 +582,13 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 return None;
             }
             apri_in(st, &d.cartella, None).err().map(errore)
+        }
+        // In standby: la si dimentica (la conversazione resta di Claude).
+        Richiesta::Chiudi { id } if st.standby.lock().unwrap().get(&id).is_some_and(|v| !v.riprendi) && st.trova(id).is_none() => {
+            st.standby.lock().unwrap().remove(&id);
+            st.salva();
+            st.ordina(Ordine::Tutti(Evento::FuoriStandby { id }));
+            Some(Evento::Fatto)
         }
         Richiesta::Chiudi { id } => match st.trova(id) {
             Some(s) => {
@@ -806,6 +890,10 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     for e in ultime.values() {
                         c.manda(e);
                     }
+                    for v in st.standby.lock().unwrap().values() {
+                        let ss = &v.sessione;
+                        c.manda(&Evento::Standby { id: ss.id, cartella: ss.cartella.clone(), liberati_mb: v.liberati_mb });
+                    }
                     for info in st.richieste.lock().unwrap().info(Instant::now()) {
                         c.manda(&Evento::RichiestaAperta { info });
                     }
@@ -909,6 +997,14 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
             st.salva();
+            // Ripresa chiesta mentre si chiudeva: ora può ripartire.
+            for id in &uscite {
+                if st.standby.lock().unwrap().get(id).is_some_and(|v| v.riprendi)
+                    && let Some(Err(e)) = riprendi_standby(&st, *id, None)
+                {
+                    eprintln!("sessione {id}: {e}");
+                }
+            }
             for id in uscite {
                 ultime.retain(|(i, _), _| *i != id);
                 for (_, v) in viste.iter_mut() {

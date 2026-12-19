@@ -11,16 +11,30 @@ pub struct SessioneSalvata {
     pub uuid: String,
 }
 
+/// Una sessione chiusa per liberare memoria: si riprende con lo stesso id e la stessa conversazione.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InStandby {
+    #[serde(flatten)]
+    pub sessione: SessioneSalvata,
+    #[serde(default)]
+    pub liberati_mb: Option<u32>,
+    /// Ripresa chiesta mentre si stava ancora chiudendo: riparte appena è uscita.
+    #[serde(skip)]
+    pub riprendi: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatoFile {
     pub versione: u32,
     pub prossimo_id: u64,
     pub sessioni: Vec<SessioneSalvata>,
+    #[serde(default)]
+    pub standby: Vec<InStandby>,
 }
 
 impl Default for StatoFile {
     fn default() -> Self {
-        StatoFile { versione: 1, prossimo_id: 1, sessioni: Vec::new() }
+        StatoFile { versione: 1, prossimo_id: 1, sessioni: Vec::new(), standby: Vec::new() }
     }
 }
 
