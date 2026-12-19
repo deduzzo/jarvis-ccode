@@ -816,6 +816,11 @@ fn attendi_mockup(
     let (tx, rx) = std::sync::mpsc::channel();
     let n = {
         let mut reg = st.mockup.lock().unwrap();
+        // Il regista annuncia l'uscita prima di ripulire i mockup: letto sotto lo stesso lucchetto,
+        // un mockup non nasce mai per una sessione già uscita.
+        if s.uscita_annunciata.load(Ordering::Acquire) {
+            return Err("la sessione è uscita".into());
+        }
         if reg.di_sessione(s.id) {
             return Err("c'è già un mockup aperto per questa sessione".into());
         }
@@ -1093,7 +1098,8 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 // Mockup: chi aspetta vede il canale chiuso e risponde «la sessione è uscita».
                 for n in st.mockup.lock().unwrap().chiudi_sessione(*id) {
                     st.attese_mockup.lock().unwrap().remove(&n);
-                    a_tutti(&iscritti, &Evento::MockupChiuso { mockup: n, risposto: false });
+                    // Per la coda degli ordini, come l'apertura: mai una chiusura prima dell'apertura.
+                    st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
                 }
             }
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));

@@ -5,6 +5,8 @@ use protocollo::{EsitoMockup, Variante};
 use serde_json::{Value, json};
 
 pub const PROTOCOLLO: &str = "2025-06-18";
+/// Le versioni che questo server sa parlare: una sconosciuta riceve la nostra.
+const VERSIONI: [&str; 3] = [PROTOCOLLO, "2025-03-26", "2024-11-05"];
 /// Ogni quanto si dice a Claude che si sta ancora aspettando.
 pub const AVANZAMENTO_S: u64 = 20;
 
@@ -64,7 +66,8 @@ pub fn azione(riga: &str) -> Azione {
     let ok = |r: Value| Azione::Rispondi(json!({ "jsonrpc": "2.0", "id": id.clone(), "result": r }));
     match metodo {
         "initialize" => {
-            let versione = m["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOLLO);
+            let chiesta = m["params"]["protocolVersion"].as_str().unwrap_or_default();
+            let versione = VERSIONI.into_iter().find(|v| *v == chiesta).unwrap_or(PROTOCOLLO);
             ok(json!({
                 "protocolVersion": versione,
                 "capabilities": { "tools": {} },
@@ -138,6 +141,10 @@ mod tests {
         assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
         assert!(v["result"]["capabilities"]["tools"].is_object());
         assert_eq!(v["result"]["serverInfo"]["name"], "regia");
+        let Azione::Rispondi(v) = r(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"9999-12-31"}})) else { panic!() };
+        assert_eq!(v["result"]["protocolVersion"], PROTOCOLLO, "versione sconosciuta: la nostra");
+        let Azione::Rispondi(v) = r(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})) else { panic!() };
+        assert_eq!(v["result"]["protocolVersion"], "2025-03-26");
         let Azione::Rispondi(p) = r(json!({"jsonrpc":"2.0","id":"a","method":"ping"})) else { panic!() };
         assert_eq!(p["result"], json!({}));
     }

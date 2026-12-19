@@ -128,21 +128,28 @@ fn mcp() {
         }
     };
     let passo = std::env::var("REGIA_AVANZAMENTO_S").ok().and_then(|s| s.parse().ok()).unwrap_or(mcp::AVANZAMENTO_S).max(1);
-    let in_corso: Arc<Mutex<HashMap<String, UnixStream>>> = Default::default();
+    // Chiamate in corso: la voce nasce qui, prima del filo, e l'annullamento la toglie. Chi
+    // trova la sua voce tolta non risponde; il collegamento, quando c'è, si chiude.
+    let in_corso: Arc<Mutex<HashMap<String, Option<UnixStream>>>> = Default::default();
     for riga in std::io::stdin().lock().lines() {
         let Ok(riga) = riga else { break };
         match mcp::azione(&riga) {
             Azione::Rispondi(v) => scrivi(&v),
             Azione::Niente => {}
             Azione::Annulla(id) => {
-                if let Some(s) = in_corso.lock().unwrap().remove(&id.to_string()) {
+                if let Some(Some(s)) = in_corso.lock().unwrap().remove(&id.to_string()) {
                     let _ = s.shutdown(std::net::Shutdown::Both);
                 }
             }
             Azione::Chiama { id, varianti, domanda, avanzamento } => {
+                let chiave = id.to_string();
+                if in_corso.lock().unwrap().insert(chiave.clone(), None).is_some() {
+                    // Stesso id di una chiamata ancora aperta: JSON-RPC non lo ammette.
+                    scrivi(&mcp::esito(id, Err("id già in uso da un'altra chiamata".into())));
+                    continue;
+                }
                 let (fuori, in_corso, scrivi) = (fuori.clone(), in_corso.clone(), scrivi.clone());
                 std::thread::spawn(move || {
-                    let chiave = id.to_string();
                     let finito = Arc::new(AtomicBool::new(false));
                     if let Some(token) = avanzamento {
                         let (fuori, finito) = (fuori.clone(), finito.clone());
@@ -161,7 +168,11 @@ fn mcp() {
                     let r = (|| -> Result<protocollo::EsitoMockup, String> {
                         let (sid, segreto, socket) = sessione().ok_or("non si è dentro una sessione di Regia")?;
                         let mut s = UnixStream::connect(&socket).map_err(|e| format!("Regia non raggiungibile: {e}"))?;
-                        in_corso.lock().unwrap().insert(chiave.clone(), s.try_clone().map_err(|e| e.to_string())?);
+                        let copia = s.try_clone().map_err(|e| e.to_string())?;
+                        match in_corso.lock().unwrap().get_mut(&chiave) {
+                            Some(posto) => *posto = Some(copia),
+                            None => return Err("annullata".into()),
+                        }
                         let mut j = serde_json::to_string(&Richiesta::Mockup { id: sid, segreto, varianti, domanda }).map_err(|e| e.to_string())?;
                         j.push('\n');
                         s.write_all(j.as_bytes()).map_err(|e| e.to_string())?;
@@ -175,8 +186,8 @@ fn mcp() {
                             }
                         }
                     })();
-                    // Annullata da Claude: nessuna risposta.
-                    let annullata = in_corso.lock().unwrap().remove(&chiave).is_none() && r.is_err();
+                    // Annullata da Claude (voce già tolta): nessuna risposta, qualunque sia l'esito.
+                    let annullata = in_corso.lock().unwrap().remove(&chiave).is_none();
                     let _o = fuori.lock().unwrap();
                     finito.store(true, Ordering::Release);
                     drop(_o);
@@ -188,7 +199,7 @@ fn mcp() {
         }
     }
     // Claude ha chiuso: le chiamate in corso si interrompono.
-    for (_, s) in in_corso.lock().unwrap().drain() {
+    for s in in_corso.lock().unwrap().drain().filter_map(|(_, s)| s) {
         let _ = s.shutdown(std::net::Shutdown::Both);
     }
 }

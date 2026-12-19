@@ -1592,3 +1592,67 @@ fn regia_mcp_annullato() {
     assert!(p.wait().unwrap().success());
     cu.ferma();
 }
+
+/// Regia non raggiungibile: la chiamata risponde con un errore, non resta appesa.
+#[test]
+fn regia_mcp_senza_custode_risponde() {
+    use std::io::{BufRead, Write};
+    let d = tempfile::tempdir().unwrap();
+    let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .arg("mcp")
+        .env("REGIA_SESSIONE", "1")
+        .env("REGIA_SEGRETO", "x")
+        .env("REGIA_SEGNALI", d.path().join("manca.sock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut dentro = p.stdin.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    let fuori = p.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for l in std::io::BufReader::new(fuori).lines().map_while(Result::ok) {
+            let _ = tx.send(serde_json::from_str(&l).unwrap());
+        }
+    });
+    writeln!(dentro, "{}", serde_json::json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mostra_mockup",
+        "arguments":{"varianti":[{"nome":"A","url":"http://localhost/"}],"domanda":"?"}}})).unwrap();
+    let r = rx.recv_timeout(Duration::from_secs(5)).expect("una risposta");
+    assert_eq!((r["id"].clone(), r["result"]["isError"].clone()), (serde_json::json!(5), serde_json::json!(true)));
+    drop(dentro);
+    assert!(p.wait().unwrap().success());
+}
+
+/// Annullata subito dopo la chiamata: il mockup non resta aperto e nessuna risposta arriva.
+#[test]
+fn regia_mcp_annullato_subito() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .arg("mcp")
+        .env("REGIA_SESSIONE", id.to_string())
+        .env("REGIA_SEGRETO", &segreto)
+        .env("REGIA_SEGNALI", d.path().join("segnali.sock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut dentro = p.stdin.take().unwrap();
+    let chiama = serde_json::json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"mostra_mockup",
+        "arguments":{"varianti":[{"nome":"A","url":"http://localhost/"}],"domanda":"?"}}});
+    let annulla = serde_json::json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}});
+    dentro.write_all(format!("{chiama}\n{annulla}\n").as_bytes()).unwrap();
+    // Se si è aperto, deve chiudersi da sé.
+    if let Some(Evento::MockupAperto { info }) = c.aspetta(Duration::from_secs(2), |e| matches!(e, Evento::MockupAperto { .. })) {
+        assert!(
+            c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::MockupChiuso { mockup, .. } if *mockup == info.mockup)).is_some(),
+            "mockup rimasto aperto dopo l'annullamento"
+        );
+    }
+    drop(dentro);
+    let out = p.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty(), "risposta dopo l'annullamento");
+    cu.ferma();
+}

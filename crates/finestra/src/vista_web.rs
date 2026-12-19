@@ -8,7 +8,8 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use block2::Block;
+use block2::{Block, RcBlock};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 use gpui::{NativeView, Window};
 use objc2::{
     class,
@@ -30,12 +31,6 @@ static RIFIUTATO: Mutex<Option<String>> = Mutex::new(None);
 /// L'ultimo indirizzo rifiutato dalla vista web, una volta sola.
 pub fn rifiutato() -> Option<String> {
     RIFIUTATO.lock().unwrap().take()
-}
-
-pub struct VistaWeb {
-    pub vista: NativeView,
-    _oggetto: Retained<AnyObject>,
-    _delegato: Retained<AnyObject>,
 }
 
 fn ns_string(testo: &CStr) -> Retained<AnyObject> {
@@ -126,6 +121,31 @@ fn delegato() -> Retained<AnyObject> {
     }
 }
 
+/// Regole di contenuto: si blocca ogni richiesta (anche immagini, script, fetch) tranne le
+/// pagine locali. Le espressioni dei filtri di WebKit non hanno l'alternativa: una regola per host.
+const REGOLE: &CStr = cr#"[
+ {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+ {"trigger":{"url-filter":"^https?://localhost[:/?#]"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^https?://localhost$"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^https?://127\\.0\\.0\\.1[:/?#]"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^https?://127\\.0\\.0\\.1$"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^https?://\\[::1\\]"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^file:"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+ {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}
+]"#;
+
+pub struct VistaWeb {
+    pub vista: NativeView,
+    oggetto: Retained<AnyObject>,
+    _delegato: Retained<AnyObject>,
+    /// Le regole sono attive: si può caricare.
+    pronta: Rc<Cell<bool>>,
+    /// Indirizzo chiesto prima che le regole fossero pronte.
+    in_attesa: Rc<RefCell<Option<String>>>,
+}
+
 impl VistaWeb {
     pub fn nuova<V: 'static>(window: &mut Window, cx: &mut gpui::Context<V>) -> Self {
         // SAFETY: classi di WebKit, chiamate sul thread principale.
@@ -145,32 +165,66 @@ impl VistaWeb {
             let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
             let _: () = msg_send![&*vista, setValue: &*no, forKey: &*ns_string(c"drawsBackground")];
             let nativa = NativeView::new(NonNull::from(&*vista).cast(), window, cx).expect("le finestre macOS ospitano viste native");
-            VistaWeb { vista: nativa, _oggetto: vista, _delegato: delegato }
+            let (pronta, in_attesa) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(None::<String>)));
+            // Le regole si compilano in sottofondo; fino ad allora non si carica nulla, e se la
+            // compilazione fallisce non si caricherà mai.
+            let fine = {
+                let (vista, pronta, in_attesa) = (vista.clone(), pronta.clone(), in_attesa.clone());
+                RcBlock::new(move |lista: *mut AnyObject, _errore: *mut AnyObject| {
+                    if lista.is_null() {
+                        *RIFIUTATO.lock().unwrap() = Some("regole della vista web non compilate: pagina non caricata".into());
+                        return;
+                    }
+                    let conf: *mut AnyObject = msg_send![&*vista, configuration];
+                    let utente: *mut AnyObject = msg_send![conf, userContentController];
+                    let _: () = msg_send![utente, addContentRuleList: lista];
+                    pronta.set(true);
+                    if let Some(u) = in_attesa.borrow_mut().take() {
+                        carica(&vista, &u);
+                    }
+                })
+            };
+            let negozio: *mut AnyObject = msg_send![class!(WKContentRuleListStore), defaultStore];
+            let _: () = msg_send![
+                negozio,
+                compileContentRuleListForIdentifier: &*ns_string(c"regia-mockup-solo-locali"),
+                encodedContentRuleList: &*ns_string(REGOLE),
+                completionHandler: &*fine
+            ];
+            VistaWeb { vista: nativa, oggetto: vista, _delegato: delegato, pronta, in_attesa }
         }
     }
-}
 
-impl VistaWeb {
-    /// Apre un indirizzo passando dal delegato, come un clic su un collegamento.
-    pub fn naviga(&self, indirizzo: &str) {
-        let Ok(c) = std::ffi::CString::new(indirizzo) else { return };
-        // SAFETY: classi di Foundation e WebKit, sul thread principale.
-        unsafe {
-            let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*ns_string(&c)];
-            if url.is_null() {
-                *RIFIUTATO.lock().unwrap() = Some(indirizzo.to_string());
-                return;
-            }
-            let richiesta: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: url];
-            let _: *mut AnyObject = msg_send![&*self._oggetto, loadRequest: richiesta];
-        }
-    }
-}
-
-impl VistaWeb {
     /// Apre la variante di un mockup della sessione in `cartella`.
     pub fn mostra(&self, indirizzo: &str, cartella: PathBuf) {
         *CARTELLA.lock().unwrap() = Some(cartella);
-        self.naviga(indirizzo);
+        if self.pronta.get() {
+            carica(&self.oggetto, indirizzo);
+        } else {
+            *self.in_attesa.borrow_mut() = Some(indirizzo.to_string());
+        }
+    }
+}
+
+/// Carica un indirizzo passando dal delegato. I file si aprono con accesso in lettura alla sola
+/// cartella della sessione.
+fn carica(vista: &AnyObject, indirizzo: &str) {
+    let Ok(c) = std::ffi::CString::new(indirizzo) else { return };
+    // SAFETY: classi di Foundation e WebKit, sul thread principale.
+    unsafe {
+        let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*ns_string(&c)];
+        if url.is_null() {
+            *RIFIUTATO.lock().unwrap() = Some(indirizzo.to_string());
+            return;
+        }
+        if indirizzo.starts_with("file://") {
+            let cartella = CARTELLA.lock().unwrap().clone().unwrap_or_default();
+            let Ok(cc) = std::ffi::CString::new(cartella.to_string_lossy().into_owned()) else { return };
+            let radice: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_string(&cc), isDirectory: true];
+            let _: *mut AnyObject = msg_send![vista, loadFileURL: url, allowingReadAccessToURL: radice];
+        } else {
+            let richiesta: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: url];
+            let _: *mut AnyObject = msg_send![vista, loadRequest: richiesta];
+        }
     }
 }
