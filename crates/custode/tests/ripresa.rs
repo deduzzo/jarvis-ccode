@@ -1,0 +1,141 @@
+//! Stato su disco e ripresa delle sessioni dopo un riavvio del custode.
+
+use custode::{Comando, Config, Custode};
+use protocollo::{Evento, Richiesta, leggi_riga};
+use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn chiedi(dati: &Path, r: &Richiesta, f: impl Fn(&Evento) -> bool) -> Option<Evento> {
+    let s = UnixStream::connect(dati.join("custode.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let mut w = s.try_clone().unwrap();
+    let mut j = serde_json::to_string(r).unwrap();
+    j.push('\n');
+    w.write_all(j.as_bytes()).unwrap();
+    let mut l = BufReader::new(s);
+    let fine = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < fine {
+        if let Ok(Some(riga)) = leggi_riga(&mut l) {
+            let e: Evento = serde_json::from_str(&riga).unwrap();
+            if f(&e) {
+                return Some(e);
+            }
+        }
+    }
+    None
+}
+
+/// Programma finto al posto di `claude`: scrive i suoi argomenti in `argomenti.txt` della cartella e resta vivo.
+fn finto(dir: &Path) -> PathBuf {
+    let p = dir.join("claude-finto.sh");
+    std::fs::write(&p, "#!/bin/sh\necho \"$@\" >> argomenti.txt\nexec cat\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+fn avvia(dati: &Path, prog: &Path) -> Custode {
+    Custode::avvia(Config { dati: dati.into(), comando: Comando::Programma(prog.into()), regia: "/usr/bin/true".into() }).unwrap()
+}
+
+fn sessioni(dati: &Path) -> Vec<protocollo::Info> {
+    match chiedi(dati, &Richiesta::Elenco, |e| matches!(e, Evento::Sessioni { .. })) {
+        Some(Evento::Sessioni { sessioni }) => sessioni,
+        _ => panic!("nessun elenco"),
+    }
+}
+
+fn apri(dati: &Path, cartella: &Path) -> u64 {
+    match chiedi(dati, &Richiesta::Apri { cartella: cartella.into() }, |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. })) {
+        Some(Evento::Aperta { info }) => info.id,
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn ripresa_dopo_riavvio() {
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path().join("dati");
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let prog = finto(d.path());
+    let cu = avvia(&dati, &prog);
+    apri(&dati, &a);
+    apri(&dati, &b);
+    std::thread::sleep(Duration::from_millis(300));
+    let prima = sessioni(&dati);
+    assert_eq!(prima.len(), 2);
+    cu.ferma();
+    std::thread::sleep(Duration::from_millis(300));
+    let cu = avvia(&dati, &prog);
+    std::thread::sleep(Duration::from_millis(500));
+    let dopo = sessioni(&dati);
+    let chiave = |v: &[protocollo::Info]| {
+        let mut k: Vec<_> = v.iter().map(|i| (i.id, i.cartella.clone(), i.uuid.clone())).collect();
+        k.sort();
+        k
+    };
+    assert_eq!(chiave(&prima), chiave(&dopo));
+    for i in &dopo {
+        let args = std::fs::read_to_string(i.cartella.join("argomenti.txt")).unwrap();
+        let righe: Vec<&str> = args.lines().collect();
+        assert!(righe[0].starts_with(&format!("--session-id {}", i.uuid)), "{args}");
+        assert!(righe.last().unwrap().starts_with(&format!("--resume {}", i.uuid)), "{args}");
+    }
+    cu.ferma();
+}
+
+#[test]
+fn cartella_sparita() {
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path().join("dati");
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let prog = finto(d.path());
+    let cu = avvia(&dati, &prog);
+    apri(&dati, &a);
+    let id_b = apri(&dati, &b);
+    cu.ferma();
+    std::fs::remove_dir_all(&a).unwrap();
+    let cu = avvia(&dati, &prog);
+    std::thread::sleep(Duration::from_millis(300));
+    let dopo = sessioni(&dati);
+    assert_eq!(dopo.iter().map(|i| i.id).collect::<Vec<_>>(), vec![id_b]);
+    let stato = std::fs::read_to_string(dati.join("stato.json")).unwrap();
+    assert!(!stato.contains(&*a.to_string_lossy()), "{stato}");
+    cu.ferma();
+}
+
+#[test]
+fn stato_rotto() {
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path().join("dati");
+    std::fs::create_dir_all(&dati).unwrap();
+    std::fs::write(dati.join("stato.json"), "{ non è json").unwrap();
+    let cu = avvia(&dati, &finto(d.path()));
+    assert!(sessioni(&dati).is_empty());
+    assert!(dati.join("stato.json.rotto").exists());
+    cu.ferma();
+}
+
+#[test]
+fn id_non_riusati() {
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path().join("dati");
+    let a = d.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    let prog = finto(d.path());
+    let cu = avvia(&dati, &prog);
+    let primo = apri(&dati, &a);
+    chiedi(&dati, &Richiesta::Chiudi { id: primo }, |e| matches!(e, Evento::Fatto));
+    std::thread::sleep(Duration::from_millis(500));
+    cu.ferma();
+    let cu = avvia(&dati, &prog);
+    let secondo = apri(&dati, &a);
+    assert!(secondo > primo, "{secondo} non è dopo {primo}");
+    cu.ferma();
+}

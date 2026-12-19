@@ -4,6 +4,7 @@
 pub mod hook;
 pub mod server;
 pub mod sessione;
+pub mod stato_file;
 
 use std::fs::{File, TryLockError};
 use std::io;
@@ -95,8 +96,18 @@ impl Custode {
             cfg,
             fine: AtomicBool::new(false),
             ordini: Mutex::new(tx),
-            salva: Box::new(|_| {}),
         });
+        // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
+        let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
+        let massimo = salvato.sessioni.iter().map(|s| s.id + 1).max().unwrap_or(1);
+        st.prossimo.store(salvato.prossimo_id.max(massimo), Ordering::Release);
+        for s in &salvato.sessioni {
+            match st.apri(s.id, &s.cartella, &s.uuid, true) {
+                Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
+                Err(e) => eprintln!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
+            }
+        }
+        st.salva();
         let s = st.clone();
         let mut fili = vec![thread::spawn(move || server::regista(s, rx))];
         let mut a = ascolti.into_iter();

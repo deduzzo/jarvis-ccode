@@ -90,8 +90,6 @@ pub struct Condiviso {
     pub cfg: Config,
     pub fine: AtomicBool,
     pub ordini: Mutex<Sender<Ordine>>,
-    /// Chiamata dal regista dopo ogni apertura e chiusura, per salvare lo stato.
-    pub salva: Box<dyn Fn(&[Arc<Sessione>]) + Send + Sync>,
 }
 
 impl Condiviso {
@@ -105,6 +103,22 @@ impl Condiviso {
 
     fn elenco(&self) -> Vec<Info> {
         self.sessioni().iter().map(|s| s.info()).collect()
+    }
+
+    /// Salva quali sessioni riprendere. La chiama il regista dopo ogni apertura e uscita.
+    pub fn salva(&self) {
+        let stato = crate::stato_file::StatoFile {
+            versione: 1,
+            prossimo_id: self.prossimo.load(Ordering::Acquire),
+            sessioni: self
+                .sessioni()
+                .iter()
+                .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone() })
+                .collect(),
+        };
+        if let Err(e) = stato.salva(&self.cfg.dati.join("stato.json")) {
+            eprintln!("stato non salvato: {e}");
+        }
     }
 
     pub fn ordina(&self, o: Ordine) {
@@ -398,7 +412,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             Ok(Ordine::Aperta(s, chi)) => {
                 st.sessioni.lock().unwrap().push(s.clone());
-                (st.salva)(&st.sessioni());
+                st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);
                 if !chi.iscritto.load(Ordering::Acquire) {
@@ -444,7 +458,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
         }
         if !uscite.is_empty() {
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
-            (st.salva)(&st.sessioni());
+            st.salva();
             for id in uscite {
                 for (_, v) in viste.iter_mut() {
                     v.remove(&id);
