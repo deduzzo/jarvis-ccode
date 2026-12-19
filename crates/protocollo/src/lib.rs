@@ -17,6 +17,8 @@ pub enum Richiesta {
     Iscriviti,
     Elenco,
     Apri { cartella: PathBuf },
+    /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
+    ApriLibero { da: u64, comando: String },
     Chiudi { id: u64 },
     Tasti { id: u64, b64: String },
     Dimensione { id: u64, cols: u16, righe: u16 },
@@ -227,6 +229,9 @@ pub struct Info {
     pub nome: String,
     pub uuid: String,
     pub sintesi: Sintesi,
+    /// Terminale libero: fuori dal mosaico, dalla pila e dallo stato salvato.
+    #[serde(default)]
+    pub libera: bool,
 }
 
 /// Tratto di stile su una riga, in colonne del terminale `[da, a)`.
@@ -377,7 +382,7 @@ mod tests {
 
     #[test]
     fn andata_e_ritorno() {
-        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe };
+        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false };
         let richieste = vec![
             Richiesta::Iscriviti,
             Richiesta::Elenco,

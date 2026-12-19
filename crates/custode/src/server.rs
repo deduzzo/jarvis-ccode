@@ -247,7 +247,7 @@ impl Condiviso {
                 nome: p.nome.clone(),
                 cartella: p.cartella.clone(),
                 descrizione: p.descrizione.clone(),
-                sessione: sessioni.iter().find(|s| stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id),
+                sessione: sessioni.iter().find(|s| !s.libera && stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id),
             })
             .collect()
     }
@@ -275,7 +275,7 @@ impl Condiviso {
                 let standby = self.standby.lock().unwrap();
                 self.sessioni()
                     .iter()
-                    .filter(|s| !standby.contains_key(&s.id))
+                    .filter(|s| !standby.contains_key(&s.id) && !s.libera)
                     .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone() })
                     .collect()
             },
@@ -306,6 +306,7 @@ impl Condiviso {
             comando: &self.cfg.comando,
             istruzioni: &istruzioni(&self.cfg.regia),
             mcp: &configurazione_mcp(&self.cfg.regia),
+            libero: None,
         })?);
         self.figli.lock().unwrap().insert(s.pid);
         Ok(s)
@@ -415,6 +416,79 @@ fn apri_in(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result
         }
         Err(e) => Err(format!("apertura di {}: {e}", cartella.display())),
     }
+}
+
+/// Il comando di un terminale libero: una riga sola, senza caratteri di controllo.
+pub fn comando_libero(c: &str) -> String {
+    c.chars().map(|x| if x.is_control() { ' ' } else { x }).take(500).collect::<String>().trim().to_string()
+}
+
+/// Testo fra apici singoli per zsh.
+fn tra_apici(p: &Path) -> String {
+    format!("'{}'", p.display().to_string().replace('\'', "'\\''"))
+}
+
+/// I file di zsh del terminale libero: leggono quelli dell'utente, poi scrivono il comando nella
+/// riga con `print -rz` (si esegue solo con l'Invio). Il comando arriva per variabile d'ambiente,
+/// mai su disco.
+fn file_zsh(dir: &Path, utente: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let (u, z) = (tra_apici(utente), tra_apici(dir));
+    let passo = |f: &str| format!("ZDOTDIR=${{_REGIA_U:-{u}}}; [[ -r $ZDOTDIR/{f} ]] && . $ZDOTDIR/{f}; typeset -g _REGIA_U=$ZDOTDIR; ZDOTDIR={z}\n");
+    std::fs::write(dir.join(".zshenv"), passo(".zshenv"))?;
+    std::fs::write(dir.join(".zprofile"), passo(".zprofile"))?;
+    std::fs::write(dir.join(".zshrc"), passo(".zshrc"))?;
+    std::fs::write(
+        dir.join(".zlogin"),
+        "ZDOTDIR=$_REGIA_U; [[ -r $ZDOTDIR/.zlogin ]] && . $ZDOTDIR/.zlogin; unset _REGIA_U\n\
+         [[ -n $REGIA_COMANDO ]] && print -rz -- \"$REGIA_COMANDO\"; unset REGIA_COMANDO\n",
+    )
+}
+
+/// Apre un terminale libero nella cartella della sessione `da`.
+fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Result<u64, String> {
+    let cartella = st.trova(da).map(|s| s.cartella.clone()).ok_or("sessione inesistente")?;
+    let comando = comando_libero(comando);
+    let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+    let l = &st.cfg.libera;
+    let zsh = l.shell.file_name().is_some_and(|n| n == "zsh");
+    let zdot = st.cfg.dati.join("sessioni").join(id.to_string()).join("zsh");
+    let zdot = match (&l.zdotdir, zsh) {
+        (Some(u), true) => file_zsh(&zdot, u).ok().map(|_| zdot),
+        _ => None,
+    };
+    let s = Arc::new(
+        Sessione::apri(Avvio {
+            id,
+            cartella: &cartella,
+            uuid: "",
+            segreto: "",
+            riprendi: false,
+            impostazioni: Path::new(""),
+            segnali: Path::new(""),
+            comando: &st.cfg.comando,
+            istruzioni: "",
+            mcp: "",
+            libero: Some(crate::sessione::Libero { shell: &l.shell, zdotdir: zdot.as_deref(), comando: &comando }),
+        })
+        .map_err(|e| format!("terminale libero: {e}"))?,
+    );
+    st.figli.lock().unwrap().insert(s.pid);
+    if st.fine.load(Ordering::Acquire) {
+        s.chiudi();
+        return Err("il custode si sta fermando".into());
+    }
+    if zdot.is_none() && !comando.is_empty() {
+        // Altre shell: il comando come digitato, senza Invio.
+        let (s, c) = (s.clone(), comando.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            s.tasti(c.into_bytes());
+        });
+    }
+    st.nascenti.lock().unwrap().push(s.clone());
+    st.ordina(Ordine::Aperta(s, Some(chi)));
+    Ok(id)
 }
 
 fn errore(m: impl Into<String>) -> Evento {
@@ -532,6 +606,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
         Richiesta::Apri { cartella } => apri_in(st, &cartella, Some(cliente.clone())).err().map(errore),
+        Richiesta::ApriLibero { da, comando } => apri_libero(st, da, &comando, cliente.clone()).err().map(errore),
         Richiesta::CercaDa { id, segreto, testo } => match segreto_giusto(st, id, &segreto) {
             Some(_) => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
             None => Some(errore("richiesta rifiutata")),

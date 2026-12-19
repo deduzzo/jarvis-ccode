@@ -45,6 +45,7 @@ fn avvia(dati: &Path, prog: &Path) -> Custode {
         docker: None,
         tempi: Default::default(),
         radici: vec![],
+        libera: Default::default(),
     })
     .unwrap()
 }

@@ -42,7 +42,7 @@ fn main() {
         libc::pthread_sigmask(libc::SIG_BLOCK, &i, std::ptr::null_mut());
         i
     };
-    match Custode::avvia(Config { dati: dati.clone(), comando, regia, conversazioni: custode::conversazioni_predefinite(), docker: custode::docker_predefinito(), tempi: Default::default(), radici: custode::radici_predefinite() }) {
+    match Custode::avvia(Config { dati: dati.clone(), comando, regia, conversazioni: custode::conversazioni_predefinite(), docker: custode::docker_predefinito(), tempi: Default::default(), radici: custode::radici_predefinite(), libera: Default::default() }) {
         Ok(c) => {
             eprintln!("custode in ascolto in {}", dati.display());
             let mut segnale = 0;

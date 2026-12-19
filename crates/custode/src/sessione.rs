@@ -147,6 +147,8 @@ pub struct Sessione {
     pub ferme: Mutex<std::collections::HashSet<usize>>,
     /// Una persona ha scritto dall'ultimo prompt inviato: forse c'è una bozza nella riga.
     pub bozza: AtomicBool,
+    /// Terminale libero (vedi `Libero`).
+    pub libera: bool,
 }
 
 /// Come avviare una sessione.
@@ -163,6 +165,16 @@ pub struct Avvio<'a> {
     pub istruzioni: &'a str,
     /// Configurazione MCP (JSON) con il server di Regia; vuota: nessuno.
     pub mcp: &'a str,
+    /// Terminale libero: la shell dell'utente al posto del comando.
+    pub libero: Option<Libero<'a>>,
+}
+
+/// Come avviare un terminale libero.
+pub struct Libero<'a> {
+    pub shell: &'a Path,
+    /// Con zsh: la cartella dei file che scrivono il comando nella riga (`print -z`).
+    pub zdotdir: Option<&'a Path>,
+    pub comando: &'a str,
 }
 
 fn nome_di(cartella: &Path) -> String {
@@ -186,7 +198,18 @@ impl Sessione {
         };
         let cfg = TermConfig { scrolling_history: STORICO, ..TermConfig::default() };
         let term = Arc::new(FairMutex::new(Term::new(cfg, &Dim { cols, righe }, proxy.clone())));
-        let env = HashMap::from([
+        let mut env = HashMap::from([
+            ("TERM".to_string(), "xterm-256color".to_string()),
+            ("COLORTERM".to_string(), "truecolor".to_string()),
+        ]);
+        if let Some(l) = &a.libero {
+            // Niente segreto né socket: è la shell dell'utente, non una sessione di Regia.
+            if let Some(z) = l.zdotdir {
+                env.insert("ZDOTDIR".into(), z.display().to_string());
+                env.insert("REGIA_COMANDO".into(), l.comando.to_string());
+            }
+        }
+        let env = if a.libero.is_some() { env } else { HashMap::from([
             ("TERM".to_string(), "xterm-256color".to_string()),
             ("COLORTERM".to_string(), "truecolor".to_string()),
             ("REGIA_SESSIONE".to_string(), a.id.to_string()),
@@ -196,7 +219,7 @@ impl Sessione {
             ("COMPOSE_PROJECT_NAME".to_string(), format!("regia-{}", a.id)),
             // `mostra_mockup` aspetta l'utente: la chiamata non va in sottofondo.
             ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".to_string(), "0".to_string()),
-        ]);
+        ]) };
         let mut argomenti = vec![
             if a.riprendi { "--resume".to_string() } else { "--session-id".to_string() },
             a.uuid.to_string(),
@@ -212,7 +235,9 @@ impl Sessione {
             argomenti.push("--append-system-prompt".into());
             argomenti.push(a.istruzioni.to_string());
         }
-        let shell = match a.comando {
+        let shell = if let Some(l) = &a.libero {
+            tty::Shell::new(l.shell.display().to_string(), vec!["-il".into()])
+        } else { match a.comando {
             Comando::Claude => {
                 // Shell di login interattiva: trova `claude` con il PATH dell'utente.
                 let mut v = vec!["-ilc".to_string(), "exec claude \"$@\"".to_string(), "zsh".to_string()];
@@ -221,7 +246,7 @@ impl Sessione {
             }
             Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), vec!["-c".into(), c.clone()]),
             Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
-        };
+        } };
         let opts = tty::Options { shell: Some(shell), working_directory: Some(a.cartella.to_path_buf()), drain_on_exit: true, env };
         let pty = tty::new(&opts, ws, a.id)?;
         let pid = pty.child().id();
@@ -253,6 +278,7 @@ impl Sessione {
             uscita_annunciata: AtomicBool::new(false),
             ferme: Mutex::new(Default::default()),
             bozza: AtomicBool::new(false),
+            libera: a.libero.is_some(),
         })
     }
 
@@ -263,6 +289,7 @@ impl Sessione {
             nome: self.nome.clone(),
             uuid: self.uuid.clone(),
             sintesi: self.stato.lock().unwrap().sintesi(),
+            libera: self.libera,
         }
     }
 

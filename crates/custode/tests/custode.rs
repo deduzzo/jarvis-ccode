@@ -54,6 +54,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         docker: None,
         tempi: Default::default(),
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio")
 }
@@ -240,7 +241,9 @@ fn socket_privato_e_istanza_unica() {
         docker: None,
         tempi: Default::default(),
         radici: vec![],
-    });
+        libera: Default::default(),
+    })
+;
     assert!(secondo.err().unwrap().to_string().contains("già in esecuzione"));
     // Il primo risponde ancora.
     let mut c = Cliente::nuovo(&dati);
@@ -521,6 +524,7 @@ fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
             ..Default::default()
         },
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -570,6 +574,7 @@ fn coordinatore_chiede_e_verifica() {
             ..Default::default()
         },
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -655,6 +660,7 @@ fn avvia_con_progetti(dati: &Path, progetti: &[&str]) -> Custode {
         docker: None,
         tempi: Default::default(),
         radici: vec![dev],
+        libera: Default::default(),
     })
     .expect("avvio")
 }
@@ -795,6 +801,7 @@ fn pila_dal_vero() {
         docker: None,
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -877,6 +884,7 @@ fn con_una_domanda_non_va_nella_pila() {
         docker: None,
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![d.path().join("dev")],
+        libera: Default::default(),
     })
     .expect("avvio");
     std::thread::sleep(Duration::from_millis(300));
@@ -913,6 +921,7 @@ fn indice_pronto_all_avvio() {
         docker: None,
         tempi: Default::default(),
         radici: vec![d.path().join("dev")],
+        libera: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -937,6 +946,7 @@ fn ridimensionare_non_toglie_dalla_pila() {
         docker: None,
         tempi: custode::Tempi { giro: Duration::from_secs(3), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -992,6 +1002,7 @@ fn chiusura_con_tanto_output_finale() {
         docker: None,
         tempi: Default::default(),
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -1039,6 +1050,7 @@ fn con_una_sessione(d: &Path) -> (Custode, Cliente, u64, String) {
         docker: None,
         tempi: Default::default(),
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d);
@@ -1223,6 +1235,7 @@ fn custode_con_standby(d: &Path) -> Custode {
             ..Default::default()
         },
         radici: vec![],
+        libera: Default::default(),
     })
     .expect("avvio")
 }
@@ -1655,4 +1668,76 @@ fn regia_mcp_annullato_subito() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty(), "risposta dopo l'annullamento");
     cu.ferma();
+}
+
+// ---- Terminale libero ----
+
+/// Custode di prova con zsh e una cartella di file di zsh vuota (niente configurazione dell'utente).
+fn custode_con_zsh(d: &Path) -> Custode {
+    let zdot = d.join("zdot-utente");
+    std::fs::create_dir_all(&zdot).unwrap();
+    std::fs::write(zdot.join(".zshrc"), "PROMPT='utente> '\n").unwrap();
+    Custode::avvia(Config {
+        dati: d.to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.join("conversazioni"),
+        docker: None,
+        tempi: Default::default(),
+        radici: vec![],
+        libera: custode::Libera { shell: "/bin/zsh".into(), zdotdir: Some(zdot) },
+    })
+    .expect("avvio")
+}
+
+fn apri_libero(c: &mut Cliente, da: u64, comando: &str) -> protocollo::Info {
+    c.manda(&Richiesta::ApriLibero { da, comando: comando.into() });
+    match c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.libera) || matches!(e, Evento::Errore { .. })) {
+        Some(Evento::Aperta { info }) => info,
+        altro => panic!("terminale libero: {altro:?}"),
+    }
+}
+
+/// Il comando è nella riga della shell ma non parte: parte con l'Invio dell'utente.
+#[test]
+fn terminale_libero_comando_scritto_non_eseguito() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_zsh(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    // Un a capo dentro il comando non deve diventare un Invio.
+    let info = apri_libero(&mut c, id, "echo PRIMA$((6*7))\necho SECONDA$((2*3))");
+    assert_eq!(info.cartella.file_name(), d.path().file_name());
+    aspetta_testo(&mut c, info.id, "utente> echo PRIMA$((6*7))");
+    std::thread::sleep(Duration::from_millis(800));
+    let ora = schermo_ora(&mut c, info.id);
+    assert!(!ora.contains("PRIMA42") && !ora.contains("SECONDA6"), "eseguito senza Invio:\n{ora}");
+    tasti(&mut c, info.id, "\r");
+    aspetta_testo(&mut c, info.id, "PRIMA42");
+    cu.ferma();
+}
+
+/// Non va nello stato salvato, non va nella pila, e resta se la sessione d'origine esce.
+#[test]
+fn terminale_libero_non_salvato_ne_in_pila() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_zsh(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let info = apri_libero(&mut c, id, "ls");
+    c.manda(&Richiesta::MinutiPila { minuti: 0 });
+    c.manda(&Richiesta::Chiudi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: u } if *u == id)).is_some());
+    assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::Uscita { id: u } if *u == info.id) || matches!(e, Evento::Pila { id: u, .. } if *u == info.id)).is_none());
+    let stato = std::fs::read_to_string(d.path().join("stato.json")).unwrap_or_default();
+    assert!(!stato.contains(&format!("\"id\":{}", info.id)) && !stato.contains(&format!("\"id\": {}", info.id)), "{stato}");
+    cu.ferma();
+}
+
+/// Lo schermo intero della sessione, adesso.
+fn schermo_ora(c: &mut Cliente, id: u64) -> String {
+    c.manda(&Richiesta::Schermo { id });
+    c.aspetta(S, |e| matches!(e, Evento::Righe { id: x, completo: true, .. } if *x == id)).map(|e| testo(&e)).unwrap_or_default()
 }

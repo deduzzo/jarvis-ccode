@@ -53,6 +53,24 @@ pub struct Config {
     pub tempi: Tempi,
     /// Cartelle dei progetti finché la finestra non dice altro.
     pub radici: Vec<PathBuf>,
+    /// La shell dei terminali liberi.
+    pub libera: Libera,
+}
+
+/// La shell dei terminali liberi e dove sono i file di zsh dell'utente.
+#[derive(Clone, Debug)]
+pub struct Libera {
+    pub shell: PathBuf,
+    /// Cartella dei file di zsh dell'utente (`$ZDOTDIR` o la casa); `None`: nessun comando pronto con zsh.
+    pub zdotdir: Option<PathBuf>,
+}
+
+impl Default for Libera {
+    fn default() -> Self {
+        let shell = std::env::var_os("SHELL").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| "/bin/zsh".into());
+        let zdotdir = std::env::var_os("ZDOTDIR").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+        Libera { shell, zdotdir }
+    }
 }
 
 /// `~/dev`, se c'è.
@@ -147,6 +165,8 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         let mut sessioni_byte = 0u64;
         for s in sessioni.iter().filter(|s| !s.uscita()) {
+            // I terminali liberi non vanno in pila né in standby e non hanno compiti.
+            let giro = giro && !s.libera;
             let albero = misure::albero(s.pid as i32);
             let mut vai_in_standby = false;
             if giro && s.attiva_da_sola()

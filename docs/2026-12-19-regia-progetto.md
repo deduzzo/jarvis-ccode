@@ -323,3 +323,5 @@ Claude Code 2.1.353 ha `/voice` (dettatura, serve SoX) e `/voice call` (conversa
 con il login di claude.ai); Codex CLI 0.177.4 ha `/realtime` (conversazione vocale, voce e
 dispositivi a scelta). Da verificare nella tappa 4: il permesso del microfono di macOS per un
 processo avviato dal custode, e che `/realtime` usi l'abbonamento ChatGPT.
+Decisione dell'utente: il coordinatore scelto usa la sua voce nativa (`/voice call` per Claude,
+`/realtime` per Codex), attivabile come opzione.
