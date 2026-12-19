@@ -45,6 +45,8 @@ contiene la prova.
 - Jarvis CCode 0.3.0 in `/Applications`, con s01 e il coordinatore ripresi dopo il passaggio dai dati di Regia.
 - Coordinatore Claude: fiducia nella cartella data su indicazione dell'utente; alla richiesta «fai fare una revisione avversariale di s01 a glm» ha chiesto la revisione, l'utente l'ha confermata, GLM l'ha eseguita (s01 è vuoto: nessun problema inventato) e il coordinatore ne ha riportato l'esito nella scheda.
 
+- Aggiornamento automatico vero: la 0.3.0 installata ha mostrato «Jarvis CCode 0.3.1 disponibile · Aggiorna»; con «Aggiorna» e «Riavvia» è passata alla 0.3.1, col custode nuovo e le sessioni riprese.
+
 ## Rimandato dal progetto
 
 - Conferma automatica dei ritocchi minori ai mockup: il progetto la rimanda a dopo la prima versione.
@@ -54,4 +56,3 @@ contiene la prova.
 
 - La giornata d'uso con 10 sessioni (condizione di fine della tappa 1) e le impressioni su cui correggere.
 - La dettatura con un microfono vero.
-- Il primo «Aggiorna» nell'installazione vera: Jarvis CCode 0.3.0 è in `/Applications` con le sessioni riprese; la 0.3.1 è pubblicata e comparirà nella barra.
