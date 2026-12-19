@@ -24,12 +24,28 @@ NOTE=$(awk -v t="## [v$V]" 'index($0, t) == 1 {d=1; next} /^## \[/{d=0} d' "$C" 
 cargo test --workspace >/dev/null
 ./crates/finestra/impacchetta.sh >/dev/null
 mkdir -p target/rilasci
+# Notarizzazione: solo se l'app è firmata Developer ID e c'è il profilo «jarvis-ccode» salvato con
+# `xcrun notarytool store-credentials jarvis-ccode`. Apple controlla l'app e le si attacca il
+# biglietto, così si apre senza avvisi anche fuori dal Mac di chi la crea.
+NOTA=""
+if codesign -dvv "target/Jarvis CCode.app" 2>&1 | grep -q 'Authority=Developer ID Application' \
+   && xcrun notarytool history --keychain-profile jarvis-ccode >/dev/null 2>&1; then
+  NOTA=jarvis-ccode
+  ditto -c -k --keepParent "target/Jarvis CCode.app" target/rilasci/da-notarizzare.zip
+  xcrun notarytool submit target/rilasci/da-notarizzare.zip --keychain-profile "$NOTA" --wait | tail -3
+  rm -f target/rilasci/da-notarizzare.zip
+  xcrun stapler staple "target/Jarvis CCode.app"
+fi
 Z="target/rilasci/jarvis-ccode-$V.zip"
 rm -f "$Z"
 ditto -c -k --keepParent "target/Jarvis CCode.app" "$Z"
 ( cd target/rilasci && shasum -a 256 "jarvis-ccode-$V.zip" > "jarvis-ccode-$V.zip.sha256" )
 # L'immagine disco da scaricare per la prima installazione (trascina in Applicazioni).
 G=$(./crates/finestra/crea-dmg.sh 2>/dev/null | tail -1)
+if [ -n "$NOTA" ]; then
+  xcrun notarytool submit "$G" --keychain-profile "$NOTA" --wait | tail -3
+  xcrun stapler staple "$G"
+fi
 git add Cargo.toml Cargo.lock "$C"
 git commit -q -m "rilascio $V"
 trap - ERR
