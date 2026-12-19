@@ -46,3 +46,7 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-19 | Permessi nei due modi | Dialogo nel terminale e pulsante rapido attivi insieme, vale la prima risposta; attesa dell'hook più lunga di 8 s; domande anche dalla scheda. |
 | 2026-12-19 | Memoria di una sessione | Impronta ≈ 455 MB (85 `claude` + ≈ 370 server MCP), ≈ 270 MB recuperati all'uscita; sostituisce i 775 MB misurati come RSS. |
 | 2026-12-19 | Prova con 30 sessioni | Rimandata all'inizio della tappa 2, quando standby e server MCP condivisi esistono. |
+| 2026-12-19 | Esiti della tappa 1 | Mosaico con dieci sessioni vere funzionante; tre difetti trovati e corretti. Esiti e misure in `docs/prove/tappa-1.md`. |
+| 2026-12-19 | Ripresa delle sessioni | `--resume` solo se la conversazione è salvata in `~/.claude/projects`; altrimenti `--session-id` con lo stesso uuid. |
+| 2026-12-19 | Arresto del custode | SIGTERM, SIGINT, SIGHUP chiudono le sessioni e aspettano fino a 3 s prima di uscire. La finestra riavvia un custode caduto. |
+| 2026-12-19 | Nome della finestra | L'eseguibile è `regia-finestra`: il disco di macOS non distingue `Regia` da `regia`. |

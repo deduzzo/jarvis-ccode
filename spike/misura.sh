@@ -10,7 +10,7 @@ print "custode: $(mb $C) MB, cpu $(ps -o %cpu= -p $C | tr -d ' ')%"
 [[ -n "$F" ]] && print "finestra: $(mb $F) MB, cpu $(ps -o %cpu= -p $F | tr -d ' ')%"
 n=0; tc=0; tm=0; pc=0; pm=0; nm=0
 for s in $(pgrep -P $C); do
-  for cl in $(pgrep -P $s -x claude 2>/dev/null; pgrep -P $s claude 2>/dev/null | sort -u); do
+  for cl in $s $(pgrep -P $s -x claude 2>/dev/null; pgrep -P $s claude 2>/dev/null | sort -u); do
     [[ "$(ps -o comm= -p $cl)" == *claude* ]] || continue
     n=$((n+1))
     tc=$(( tc + $(mb $cl) )); pc=$(( pc + $(ps -o %cpu= -p $cl | tr -d ' ') ))
