@@ -163,7 +163,7 @@ fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, 
     st.consegna_coord.store(true, Ordering::Release);
     let (st, s) = (st.clone(), s.clone());
     thread::spawn(move || {
-        let scritto = coordinatore::consegna(&testo, || server::libera_per_prompt(&st, &s), |b| s.tasti(b.to_vec()), std::time::Duration::from_millis(400));
+        let scritto = s.consegna(&testo, || server::libera_per_prompt(&st, &s), std::time::Duration::from_millis(400));
         // Non scritto: l'avviso torna in coda (la voce no, si riprova da sola al prossimo giro).
         if !scritto {
             if voce {
@@ -267,12 +267,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                                 && !s.uscita()
                                 && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
                         };
-                        let scritto = coordinatore::consegna(
-                            &testo,
-                            ancora,
-                            |b| s.tasti(b.to_vec()),
-                            std::time::Duration::from_millis(400),
-                        );
+                        let scritto = s.consegna(&testo, ancora, std::time::Duration::from_millis(400));
                         let _ = tx.send((s.id, scritto.then(std::time::Instant::now)));
                     });
                 }

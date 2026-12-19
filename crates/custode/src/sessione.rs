@@ -58,6 +58,25 @@ fn indice(i: usize) -> u32 {
     }
 }
 
+/// Il colore da dire a un programma che lo chiede (OSC 4/10/11): sempre RGB. Il custode non sa
+/// quale tema usa la finestra: risponde con i colori di «Notte», il tema predefinito.
+fn risposta_colore(i: usize) -> u32 {
+    const NOTTE: [u32; 16] = [
+        0x1b2b44, 0xff6b6b, 0xa6e22e, 0xffd089, 0x6fa8ff, 0xc792ea, 0x5ee0d0, 0xc8d3e6, 0x4a6187, 0xff8f8f, 0xc3f36a, 0xffe2a8,
+        0x9cc4ff, 0xdcb6f5, 0x8fe8d6, 0xffffff,
+    ];
+    if i == NamedColor::Background as usize {
+        return 0x0a1526;
+    }
+    let c = indice(i);
+    match c {
+        PREDEFINITO_TESTO => 0xdbe6f8,
+        PREDEFINITO_FONDO => 0x0a1526,
+        c if c & INDICE != 0 => NOTTE[(c & 0xf) as usize],
+        c => c,
+    }
+}
+
 fn colore(c: Color) -> Option<u32> {
     match c {
         Color::Spec(Rgb { r, g, b }) => Some(((r as u32) << 16) | ((g as u32) << 8) | b as u32),
@@ -101,7 +120,7 @@ impl EventListener for Proxy {
             Event::PtyWrite(s) => self.scrivi(s),
             Event::TextAreaSizeRequest(f) => self.scrivi(f(*self.dim.lock().unwrap())),
             Event::ColorRequest(i, f) => {
-                let c = indice(i);
+                let c = risposta_colore(i);
                 self.scrivi(f(Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 }));
             }
             _ => {}
@@ -118,6 +137,11 @@ pub struct Schermo {
     pub linee: Vec<Linea>,
     pub app_cursore: bool,
     pub scorrimento: u32,
+}
+
+enum Trattenuto {
+    Tasti(Vec<u8>),
+    Incolla(String),
 }
 
 pub struct Sessione {
@@ -143,6 +167,9 @@ pub struct Sessione {
     pub ferme: Mutex<std::collections::HashSet<usize>>,
     /// Una persona ha scritto dall'ultimo prompt inviato: forse c'è una bozza nella riga.
     pub bozza: AtomicBool,
+    /// Durante una consegna di Regia i tasti delle persone si tengono qui e si scrivono dopo:
+    /// così la cancellazione di una consegna fallita non tocca il loro testo.
+    trattenuti: Mutex<Option<Vec<Trattenuto>>>,
     /// Terminale libero (vedi `Libero`).
     pub libera: bool,
     /// La sessione del coordinatore.
@@ -317,6 +344,7 @@ impl Sessione {
             uscita_annunciata: AtomicBool::new(false),
             ferme: Mutex::new(Default::default()),
             bozza: AtomicBool::new(false),
+            trattenuti: Mutex::new(None),
             libera: a.libero.is_some(),
             coordinatore: matches!(a.ruolo, Ruolo::Coordinatore(_)),
             sola_lettura: a.ruolo == Ruolo::SolaLettura,
@@ -355,6 +383,46 @@ impl Sessione {
     pub fn incolla(&self, testo: &str) {
         let tra_parentesi = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         self.tasti(protocollo::prepara_incolla(testo, tra_parentesi));
+    }
+
+    /// Tasti di una persona: subito, o dopo la consegna in corso.
+    pub fn tasti_persona(&self, b: Vec<u8>) {
+        let mut t = self.trattenuti.lock().unwrap();
+        match t.as_mut() {
+            Some(v) => v.push(Trattenuto::Tasti(b)),
+            None => self.tasti(b),
+        }
+    }
+
+    /// Incolla di una persona: subito, o dopo la consegna in corso.
+    pub fn incolla_persona(&self, testo: &str) {
+        let mut t = self.trattenuti.lock().unwrap();
+        match t.as_mut() {
+            Some(v) => v.push(Trattenuto::Incolla(testo.to_string())),
+            None => self.incolla(testo),
+        }
+    }
+
+    /// Consegna di Regia (testo, pausa, ricontrollo, Invio): intanto i tasti delle persone
+    /// aspettano, poi si scrivono nell'ordine in cui sono arrivati.
+    pub fn consegna(&self, testo: &str, ricontrolla: impl Fn() -> bool, pausa: std::time::Duration) -> bool {
+        {
+            let mut t = self.trattenuti.lock().unwrap();
+            if t.is_some() {
+                // Un'altra consegna è in corso: non si mescolano.
+                return false;
+            }
+            *t = Some(Vec::new());
+        }
+        let fatto = crate::coordinatore::consegna(testo, ricontrolla, |b| self.tasti(b.to_vec()), pausa);
+        let mut t = self.trattenuti.lock().unwrap();
+        for x in t.take().unwrap_or_default() {
+            match x {
+                Trattenuto::Tasti(b) => self.tasti(b),
+                Trattenuto::Incolla(s) => self.incolla(&s),
+            }
+        }
+        fatto
     }
 
     /// Storico indietro (`righe` > 0) o avanti. Sullo schermo alternativo (vim, less) manda frecce.
@@ -515,5 +583,21 @@ impl Sessione {
             app_cursore: modi.contains(TermMode::APP_CURSOR),
             scorrimento: off as u32,
         }
+    }
+}
+
+#[cfg(test)]
+mod prove_colori {
+    use super::*;
+
+    #[test]
+    fn colori_chiesti_in_rgb() {
+        assert_eq!(risposta_colore(1), 0xff6b6b);
+        assert_eq!(risposta_colore(15), 0xffffff);
+        assert_eq!(risposta_colore(256), 0xdbe6f8, "testo");
+        assert_eq!(risposta_colore(257), 0x0a1526, "fondo");
+        assert_eq!(risposta_colore(16), 0x000000);
+        assert_eq!(risposta_colore(232), 0x080808);
+        assert_eq!(risposta_colore(259), 0x1b2b44, "dim nero: il nero");
     }
 }

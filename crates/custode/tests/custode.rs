@@ -2200,25 +2200,33 @@ fn codex_invio_dell_utente_apre_il_turno() {
 
 // ---- Pulizia Docker ----
 
-/// Un `docker` finto: elenchi fissi, e ogni rimozione scritta in `rimossi.txt`.
+/// Un `docker` finto: elenchi fissi, e ogni rimozione scritta in `rimossi.txt`. Il file
+/// `contesto` cambia l'indirizzo del daemon, `etichetta_volume` l'etichetta attuale del volume.
 fn docker_finto(dir: &Path) -> std::path::PathBuf {
     let p = dir.join("docker");
-    let registro = dir.join("rimossi.txt");
+    let d = dir.display();
     std::fs::write(
         &p,
         format!(
             r#"#!/bin/sh
 case "$1 $2" in
-  "ps -a") printf 'a1\tregia-1-web-1\trunning\tregia-1\na9\tregia-9-db-1\texited\tregia-9\nx0\tmio\trunning\taltro\n' ;;
+  "context inspect") if [ -f "{d}/contesto" ]; then cat "{d}/contesto"; else echo unix:///var/run/docker.sock; fi ;;
+  "ps -a") printf 'a1\tregia-1-web-1\trunning\tregia-1\na9\tregia-9-db-1\texited\tregia-9\nx0\tmio\trunning\taltro\nb9\tfalso\texited\t regia-9\n' ;;
   "ps --format") ;;
   "network ls") printf 'n9\tregia-9_default\tregia-9\n' ;;
   "volume ls") printf 'regia-9_dati\tregia-9_dati\tregia-9\n' ;;
-  "image ls") ;;
+  "image ls") echo sha256:i9 ;;
+  "image inspect") printf 'sha256:i9\tvecchia:1\tregia-9\n' ;;
+  "inspect --type")
+    case "$6" in
+      regia-9_dati) if [ -f "{d}/etichetta_volume" ]; then printf '%s\tfalse\n' "$(cat "{d}/etichetta_volume")"; else printf 'regia-9\tfalse\n'; fi ;;
+      a1) printf 'regia-1\ttrue\n' ;;
+      *) printf 'regia-9\tfalse\n' ;;
+    esac ;;
   "system df") printf 'Images\t1GB\t0B\nBuild Cache\t2GB\t1GB\n' ;;
-  *) echo "$@" >> "{}" ;;
+  *) echo "$@" >> "{d}/rimossi.txt" ;;
 esac
-"#,
-            registro.display()
+"#
         ),
     )
     .unwrap();
@@ -2256,7 +2264,8 @@ fn pulizia_docker_ricontrolla_e_rimuove() {
     assert_eq!(errore, None);
     assert!(cache.unwrap().starts_with("2GB"));
     // La sessione 1 è aperta e «mio» non è di Regia: restano fuori.
-    assert_eq!(voci.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a9", "n9", "regia-9_dati"]);
+    // «b9» ha un'etichetta con uno spazio: non è esattamente regia-9.
+    assert_eq!(voci.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a9", "n9", "regia-9_dati", "sha256:i9"]);
     assert!(voci.iter().all(|r| r.sessione == 9));
     // Una voce della sessione aperta, mandata lo stesso: saltata.
     let mut chieste = voci.clone();
@@ -2265,7 +2274,43 @@ fn pulizia_docker_ricontrolla_e_rimuove() {
     let Some(Evento::DockerRimossi { esiti }) = c.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::DockerRimossi { .. })) else { panic!() };
     assert!(esiti.iter().find(|(r, _)| r.id == "a1").unwrap().1.as_ref().unwrap().contains("saltata"));
     let rimossi = std::fs::read_to_string(bin.path().join("rimossi.txt")).unwrap();
-    assert_eq!(rimossi, "rm -f a9\nnetwork rm n9\nvolume rm regia-9_dati\n");
+    // Le immagini senza potare i genitori, che non sono stati scelti.
+    assert_eq!(rimossi, "rm -f a9\nnetwork rm n9\nvolume rm regia-9_dati\nimage rm --no-prune sha256:i9\n");
+    cu.ferma();
+}
+
+#[test]
+fn pulizia_docker_salta_chi_e_cambiato() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_docker(d.path(), Some(docker_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::ResiduiDocker);
+    let Some(Evento::ResiduiDocker { voci, .. }) = c.aspetta(S, |e| matches!(e, Evento::ResiduiDocker { .. })) else { panic!() };
+    // Dopo la scelta il volume è stato ricreato per un'altra sessione (anche lei chiusa).
+    std::fs::write(bin.path().join("etichetta_volume"), "regia-12").unwrap();
+    c.manda(&Richiesta::RimuoviDocker { voci });
+    let Some(Evento::DockerRimossi { esiti }) = c.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::DockerRimossi { .. })) else { panic!() };
+    assert!(esiti.iter().find(|(r, _)| r.id == "regia-9_dati").unwrap().1.as_ref().unwrap().contains("saltat"));
+    let rimossi = std::fs::read_to_string(bin.path().join("rimossi.txt")).unwrap();
+    assert!(!rimossi.contains("volume rm"), "{rimossi}");
+    cu.ferma();
+}
+
+#[test]
+fn pulizia_docker_solo_locale() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_docker(d.path(), Some(docker_finto(bin.path())));
+    std::fs::write(bin.path().join("contesto"), "tcp://10.1.2.3:2376\n").unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::ResiduiDocker);
+    let Some(Evento::ResiduiDocker { voci, errore, .. }) = c.aspetta(S, |e| matches!(e, Evento::ResiduiDocker { .. })) else { panic!() };
+    assert!(voci.is_empty() && errore.unwrap().contains("locale"));
+    let finta = protocollo::Residuo { tipo: protocollo::TipoResiduo::Volume, id: "regia-9_dati".into(), nome: "regia-9_dati".into(), sessione: 9 };
+    c.manda(&Richiesta::RimuoviDocker { voci: vec![finta] });
+    assert!(c.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::DockerRimossi { .. })).is_some());
+    assert!(!bin.path().join("rimossi.txt").exists(), "niente rimosso su un daemon remoto");
     cu.ferma();
 }
 
@@ -2343,5 +2388,48 @@ fn dettatura_senza_sox_spiega() {
     assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("brew install sox"))).is_some());
     std::thread::sleep(Duration::from_millis(600));
     assert!(!schermo_ora(&mut c, s).contains("/voice"));
+    cu.ferma();
+}
+
+#[test]
+fn dettatura_non_cancella_i_tasti_dell_utente() {
+    let d = tempfile::tempdir().unwrap();
+    let rec = d.path().join("rec");
+    std::fs::write(&rec, "#!/bin/sh\n").unwrap();
+    let cu = avvia_con_rec(d.path(), Some(rec));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    // Da un'altra finestra l'utente scrive mentre la dettatura aspetta i 400 ms prima dell'Invio.
+    let dati = d.path().to_path_buf();
+    let altra = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let mut w = Cliente::nuovo(&dati);
+        use base64::Engine;
+        w.manda(&Richiesta::Tasti { id: s, b64: base64::engine::general_purpose::STANDARD.encode("zqx") });
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    c.manda(&Richiesta::Dettatura { id: s });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("Dettatura"))).is_some(), "con una bozza non parte");
+    altra.join().unwrap();
+    aspetta_testo(&mut c, s, "zqx");
+    assert!(!schermo_ora(&mut c, s).contains("/vo"), "il testo della dettatura è stato tolto");
+    cu.ferma();
+}
+
+#[test]
+fn dettatura_non_va_a_codex() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: false });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) else { panic!() };
+    c.manda(&Richiesta::Dettatura { id: info.id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("/realtime"))).is_some());
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, info.id).contains("/voice"));
     cu.ferma();
 }

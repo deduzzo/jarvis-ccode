@@ -44,7 +44,8 @@ impl Finestra {
         let cols = (((w - 16.) / cw) as u16).max(10);
         let righe = (((h - testa_h - 12.) / ch) as u16).max(2);
         self.celle.insert(id, (cw, ch));
-        let tema = self.tema.clone();
+        // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
+        let tema = crate::temi::notte();
         let t = self.tessere.iter_mut().find(|t| t.info.id == id)?;
         if t.inviate != (cols, righe) {
             t.inviate = (cols, righe);
@@ -102,6 +103,7 @@ impl Finestra {
                 .border_1()
                 .border_color(rgb(if attivo { VIOLA } else { 0x3b3466 }))
                 .bg(rgb(if attivo { 0x0f1530 } else { FONDO_FASCIA }))
+                .text_color(rgb(tema.testo))
                 .overflow_hidden()
                 .on_mouse_down(
                     MouseButton::Left,

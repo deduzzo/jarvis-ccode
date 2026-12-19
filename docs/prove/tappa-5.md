@@ -1,0 +1,42 @@
+# Tappa 5 — rifiniture: prova vera
+
+Data: 19 dicembre 2026.
+
+## Pulizia Docker
+
+- Risorse vere create a mano con l'etichetta di Compose `regia-99` (container fermo, rete,
+  volume, da `alpine` già presente: nessun download). Il pannello «Pulizia Docker» le ha
+  elencate con l'avviso sul volume e la conferma con il conto
+  (`tappa-5-docker.png`); la rimozione dal custode le ha tolte tutte e tre, nient'altro toccato.
+- Dopo la revisione: solo Docker locale (contesto `unix://`, niente `DOCKER_HOST` remoto),
+  ogni voce ricontrollata subito prima di rimuoverla (etichetta esatta della sua sessione,
+  sessione non viva, container scelto fermo non ripartito), immagini senza potare i genitori,
+  elenco e rimozione in un filo a parte.
+
+## Temi
+
+- Notte, Carta, Fosforo, Ambra; i colori ANSI viaggiano come indici e li risolve il tema, gli
+  RGB espliciti restano (`tappa-5-tema-carta.png`, `tappa-5-tema-fosforo.png`).
+
+## Effetto retrò
+
+- I 14 profili di cool-retro-term con i valori dei sorgenti originali, più tre di Regia.
+  Conversione dei colori con la stessa formula dell'originale; rasterizzazione, rumore, riga
+  luminosa, sfarfallio, sincronismo, tremolio, persistenza, bagliore, sfasamento, luce ambiente.
+  Foto: `tappa-5-retro-neon-cyan.png`, `tappa-5-retro-ambra.png`, `tappa-5-retro-apple.png`.
+- Costo di costruzione misurato con 10 tessere: 0,3–0,4 ms per fotogramma, sotto la soglia di
+  2 ms. Regia mostra il costo nelle impostazioni e avvisa quando alleggerisce l'effetto.
+- Non resi: curvatura dello schermo e caratteri d'epoca (GPUI non deforma l'immagine).
+
+## Dettatura
+
+- Sessione Claude vera: senza SoX Regia spiega «brew install sox» e non scrive. Con un `rec`
+  finto nel PATH `/voice` è partito e Claude ha risposto «Turned on voice mode (hold)».
+- Attenzione: `/voice` è un interruttore di Claude Code che si salva nelle sue impostazioni
+  globali (`voiceEnabled`, `voice` in `~/.claude/settings.json`): vale per tutte le sessioni.
+
+## Da controllare a mano
+
+- ⌃⌥D e il menu «Sessione → Dettatura» con un microfono vero (serve SoX).
+- ⌘Q con un file modificato nell'editor: «Salva ed esci / Esci senza salvare / Annulla».
+- Effetto retrò a finestra in primo piano: fluidità e avviso di costo.

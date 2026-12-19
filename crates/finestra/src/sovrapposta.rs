@@ -278,7 +278,8 @@ impl Finestra {
             ),
             Sopra::Libero => {
                 let (cw, ch) = (rapporto * f, (f * 1.3).round());
-                let tema = self.tema.clone();
+                // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
+                let tema = crate::temi::notte();
                 let corpo = match self.libero.as_mut() {
                     None => div().text_color(rgb(0x9fb0c8)).child("Apro il terminale…").into_any_element(),
                     Some(t) => {
@@ -306,6 +307,7 @@ impl Finestra {
                             .font_family(self.carattere.clone())
                             .text_size(px(f))
                             .line_height(px(ch))
+                            .text_color(rgb(tema.testo))
                             .children(linee)
                             .into_any_element()
                     }

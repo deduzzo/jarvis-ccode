@@ -502,9 +502,13 @@ pub fn apri_dal_coordinatore(st: &Condiviso, chi: u64, nome: &str, sola: bool, m
 }
 
 /// Le sessioni i cui container non si toccano: aperte (anche coordinatore e libere) e in standby.
+/// Sessioni vive per la pulizia Docker: prima lo standby, poi nascenti e aperte. Una ripresa
+/// passa da standby a nascente: letta in quest'ordine, la sessione si vede comunque in uno dei due.
 fn vive_per_docker(st: &Condiviso) -> std::collections::HashSet<u64> {
-    let mut v: std::collections::HashSet<u64> = st.tutte().iter().map(|s| s.id).collect();
-    v.extend(st.standby.lock().unwrap().keys().copied());
+    let mut v: std::collections::HashSet<u64> = st.standby.lock().unwrap().keys().copied().collect();
+    let nascenti: Vec<u64> = st.nascenti.lock().unwrap().iter().map(|s| s.id).collect();
+    v.extend(nascenti);
+    v.extend(st.tutte().iter().map(|s| s.id));
     v
 }
 
@@ -690,11 +694,10 @@ pub fn consegna_domande(st: &Arc<Condiviso>) {
         );
         let (st, s) = (st.clone(), s.clone());
         thread::spawn(move || {
-            let scritto = crate::coordinatore::consegna(
+            let scritto = s.consegna(
                 &testo,
                 // Chiusa o annullata nel frattempo: non si scrive, e il testo si cancella.
                 || libera_per_prompt(&st, &s) && st.discussioni.lock().unwrap().esiste(q.n),
-                |b| s.tasti(b.to_vec()),
                 Duration::from_millis(400),
             );
             if scritto {
@@ -726,7 +729,7 @@ fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     st.proposte.lock().unwrap().togli(n);
     st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: true }));
     // Nel filo di questa connessione: 400 ms, con il controllo ripetuto prima dell'Invio.
-    if crate::coordinatore::consegna(&p.testo, || ricevibile(st, &s), |b| s.tasti(b.to_vec()), Duration::from_millis(400)) {
+    if s.consegna(&p.testo, || ricevibile(st, &s), Duration::from_millis(400)) {
         None
     } else {
         Some(errore("Proposta non inviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
@@ -756,6 +759,10 @@ fn dettatura(st: &Condiviso, id: u64) -> Option<Evento> {
     if s.libera {
         return Some(errore("Dettatura: il terminale libero non è una sessione di Claude Code."));
     }
+    let codex = s.coordinatore && st.coord.lock().unwrap().modo == protocollo::ModoCoordinatore::Codex;
+    if codex {
+        return Some(errore("Dettatura: /voice è di Claude Code; il coordinatore ChatGPT (Codex) parla con /realtime."));
+    }
     if st.cfg.rec.as_ref().is_none_or(|r| !r.is_file()) {
         return Some(errore("Dettatura: Claude Code registra la voce con SoX, che qui manca. Installalo con «brew install sox» e riprova."));
     }
@@ -763,7 +770,8 @@ fn dettatura(st: &Condiviso, id: u64) -> Option<Evento> {
     if let Some(m) = perche_non_scrivo(st, &s).or(lavora.then_some("la sessione sta lavorando: aspetta che finisca il turno")) {
         return Some(errore(format!("Dettatura non avviata: {m}.")));
     }
-    if crate::coordinatore::consegna("/voice", || ricevibile(st, &s), |b| s.tasti(b.to_vec()), Duration::from_millis(400)) {
+    // Solo al prompt, anche al secondo controllo: a turno iniziato /voice non va in coda.
+    if s.consegna("/voice", || libera_per_prompt(st, &s), Duration::from_millis(400)) {
         None
     } else {
         Some(errore("Dettatura non avviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
@@ -1029,7 +1037,7 @@ fn forse_bozza(s: &Sessione, b: &[u8]) -> bool {
     testo && s.stato.lock().unwrap().sintesi() != Sintesi::AspettaTe
 }
 
-fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
+fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
     if porta == Porta::Segnali
         && !matches!(
             r,
@@ -1061,12 +1069,21 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             Some(Evento::EsitoStrumento { esito })
         }
         Richiesta::ConfermaDiscussione { discussione, si } => conferma_discussione(st, discussione, si),
-        Richiesta::ResiduiDocker => Some(residui_docker(st)),
+        Richiesta::ResiduiDocker => {
+            let (st2, cliente2) = (st.clone(), cliente.clone());
+            std::thread::spawn(move || cliente2.manda(&residui_docker(&st2)));
+            None
+        }
         Richiesta::RimuoviDocker { voci } => {
             let Some(docker) = st.cfg.docker.clone() else { return Some(errore("Docker non trovato")) };
-            let esiti = crate::pulizia::rimuovi(&docker, &voci, &vive_per_docker(st));
-            cliente.manda(&Evento::DockerRimossi { esiti });
-            Some(residui_docker(st))
+            // In un filo suo: la connessione della finestra resta libera per tasti e richieste.
+            let (st2, cliente2) = (st.clone(), cliente.clone());
+            std::thread::spawn(move || {
+                let esiti = crate::pulizia::rimuovi(&docker, &voci, || vive_per_docker(&st2));
+                cliente2.manda(&Evento::DockerRimossi { esiti });
+                cliente2.manda(&residui_docker(&st2));
+            });
+            None
         }
         Richiesta::ChiudiDiscussione { discussione } => {
             let aperte = st.discussioni.lock().unwrap().chiudi(discussione);
@@ -1215,7 +1232,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                     // chiude `notify`) e la riga torna vuota.
                     let codex = s.coordinatore && st.coord.lock().unwrap().modo == protocollo::ModoCoordinatore::Codex;
                     let invio = b.contains(&b'\r');
-                    s.tasti(b);
+                    s.tasti_persona(b);
                     if codex && invio {
                         s.bozza.store(false, Ordering::Release);
                         let mut stato = s.stato.lock().unwrap();
@@ -1238,7 +1255,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 if forse_bozza(&s, testo.as_bytes()) {
                     s.bozza.store(true, Ordering::Release);
                 }
-                s.incolla(&testo);
+                s.incolla_persona(&testo);
                 None
             }
             None => Some(errore(format!("sessione {id} inesistente"))),

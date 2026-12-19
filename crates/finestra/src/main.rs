@@ -1202,6 +1202,10 @@ impl EntityInputHandler for Finestra {
         self.marcato = None;
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+        // Il pannello Docker non ha campi: neanche il testo composto va alle sessioni sotto.
+        if self.pulizia.is_some() {
+            return;
+        }
         if self.sopra.is_some() {
             if !testo.is_empty() {
                 self.al_libero(testo.as_bytes().to_vec());
@@ -1897,9 +1901,19 @@ impl Render for Finestra {
             .on_action(cx.listener(|this, _: &Salva, _, cx| this.salva_editor(cx)))
             .on_action(cx.listener(|this, _: &Dettatura, _, cx| {
                 // Il custode controlla tutto (prompt libero, richieste, bozza, SoX) e spiega se rifiuta.
-                match this.attivo {
+                // Solo alla sessione in vista: con editor, terminale libero, ricerca o pannelli aperti
+                // la sessione attiva è coperta e non si sa a chi andrebbe.
+                let coperta = this.sopra.is_some()
+                    || this.pannello.is_some()
+                    || this.ricerca.is_some()
+                    || this.pulizia.is_some()
+                    || this.mockup.in_vista.is_some()
+                    || this.mockup.sospeso.is_some();
+                match this.attivo.filter(|_| this.attivo_visibile && !coperta) {
                     Some(id) => this.coll.manda(Richiesta::Dettatura { id }),
-                    None => this.avviso = Some(("Dettatura: scegli prima una sessione.".into(), Instant::now())),
+                    None => {
+                        this.avviso = Some(("Dettatura: chiudi ciò che copre le sessioni e scegline una.".into(), Instant::now()))
+                    }
                 }
                 cx.notify();
             }))

@@ -13,7 +13,8 @@ const TEMPO: Duration = Duration::from_secs(15);
 
 /// `regia-12` → 12. Niente altro: un progetto con un altro nome non è di Regia.
 pub fn sessione_di(progetto: &str) -> Option<u64> {
-    let n = progetto.trim().strip_prefix("regia-")?;
+    // Corrispondenza esatta: un'etichetta con spazi non è di Regia.
+    let n = progetto.strip_prefix("regia-")?;
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || n.len() > 18 {
         return None;
     }
@@ -26,14 +27,16 @@ pub fn leggi(tipo: &TipoResiduo, uscita: &str, vive: &HashSet<u64>) -> Vec<Resid
     uscita
         .lines()
         .filter_map(|l| {
-            let c: Vec<&str> = l.split('\t').map(str::trim).collect();
+            let c: Vec<&str> = l.trim_end_matches('\r').split('\t').collect();
             let (id, nome, stato, progetto) = match (container, c.as_slice()) {
                 (true, [id, nome, stato, progetto]) => (*id, *nome, *stato, *progetto),
                 (false, [id, nome, progetto]) => (*id, *nome, "", *progetto),
                 _ => return None,
             };
             let sessione = sessione_di(progetto)?;
-            if id.is_empty() || vive.contains(&sessione) {
+            // Un identificativo Docker vero: niente spazi né caratteri strani.
+            let buono = |x: &str| !x.is_empty() && x.len() <= 255 && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-:".contains(&b));
+            if !buono(id) || vive.contains(&sessione) {
                 return None;
             }
             let tipo = match tipo {
@@ -84,8 +87,23 @@ fn esegui(docker: &Path, args: &[&str]) -> Result<String, String> {
     if stato.success() { Ok(testo) } else { Err(errore.trim().lines().last().unwrap_or("docker ha dato errore").to_string()) }
 }
 
+/// Solo il Docker di questo Mac: con un daemon remoto (DOCKER_HOST o contesto tcp/ssh) niente pulizia.
+fn locale(docker: &Path) -> Result<(), String> {
+    let remoto = |h: &str| format!("Docker non è locale ({h}): la pulizia lavora solo sul Docker di questo Mac");
+    if let Ok(h) = std::env::var("DOCKER_HOST")
+        && !h.is_empty()
+        && !h.starts_with("unix://")
+    {
+        return Err(remoto(&h));
+    }
+    let h = esegui(docker, &["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])?;
+    let h = h.trim();
+    if h.starts_with("unix://") { Ok(()) } else { Err(remoto(h)) }
+}
+
 /// Tutti i residui, e la riga della cache di build.
 pub fn elenca(docker: &Path, vive: &HashSet<u64>) -> Result<(Vec<Residuo>, Option<String>), String> {
+    locale(docker)?;
     let filtro = format!("label={ETICHETTA}");
     let lab = format!("{{{{.Label \"{ETICHETTA}\"}}}}");
     let mut v = leggi(
@@ -110,13 +128,37 @@ pub fn elenca(docker: &Path, vive: &HashSet<u64>) -> Result<(Vec<Residuo>, Optio
     Ok((v, cache))
 }
 
-/// Rimuove le voci scelte che risultano ancora residui adesso (stesso tipo e id); le altre si
-/// saltano con il motivo.
-pub fn rimuovi(docker: &Path, voci: &[Residuo], vive: &HashSet<u64>) -> Vec<(Residuo, Option<String>)> {
-    let adesso = match elenca(docker, vive) {
-        Ok((v, _)) => v,
-        Err(e) => return voci.iter().map(|r| (r.clone(), Some(e.clone()))).collect(),
+/// Subito prima di rimuovere: la risorsa c'è ancora, ha esattamente l'etichetta della sua sessione,
+/// la sessione non è viva e un container scelto fermo non è ripartito.
+fn conferma(docker: &Path, r: &Residuo, vive: &HashSet<u64>) -> Result<(), String> {
+    if vive.contains(&r.sessione) {
+        return Err("la sessione è di nuovo aperta: saltata".into());
+    }
+    let (tipo, etichette) = match r.tipo {
+        TipoResiduo::Container { .. } => ("container", ".Config.Labels"),
+        TipoResiduo::Rete => ("network", ".Labels"),
+        TipoResiduo::Volume => ("volume", ".Labels"),
+        TipoResiduo::Immagine => ("image", ".Config.Labels"),
     };
+    let acceso = if tipo == "container" { "{{.State.Running}}" } else { "false" };
+    let formato = format!("{{{{index {etichette} \"{ETICHETTA}\"}}}}\t{acceso}");
+    let fuori = esegui(docker, &["inspect", "--type", tipo, "--format", &formato, &r.id]).map_err(|_| "non c'è più: saltata".to_string())?;
+    let mut c = fuori.trim_end_matches(['\n', '\r']).split('\t');
+    if c.next() != Some(format!("regia-{}", r.sessione).as_str()) {
+        return Err("l'etichetta è cambiata nel frattempo: saltata".into());
+    }
+    if matches!(r.tipo, TipoResiduo::Container { attivo: false }) && c.next() == Some("true") {
+        return Err("il container è ripartito nel frattempo: saltato".into());
+    }
+    Ok(())
+}
+
+/// Rimuove le voci scelte, ognuna ricontrollata subito prima (con le sessioni vive di quel
+/// momento); quelle cambiate si saltano con il motivo.
+pub fn rimuovi(docker: &Path, voci: &[Residuo], vive: impl Fn() -> HashSet<u64>) -> Vec<(Residuo, Option<String>)> {
+    if let Err(e) = locale(docker) {
+        return voci.iter().map(|r| (r.clone(), Some(e.clone()))).collect();
+    }
     // Prima i container, che tengono occupati reti, volumi e immagini.
     let mut ordine: Vec<&Residuo> = voci.iter().collect();
     ordine.sort_by_key(|r| match r.tipo {
@@ -128,15 +170,15 @@ pub fn rimuovi(docker: &Path, voci: &[Residuo], vive: &HashSet<u64>) -> Vec<(Res
     ordine
         .into_iter()
         .map(|r| {
-            let ora = adesso.iter().find(|x| x.id == r.id && std::mem::discriminant(&x.tipo) == std::mem::discriminant(&r.tipo));
-            let esito = match ora {
-                None => Some("cambiata nel frattempo (sessione riaperta o già rimossa): saltata".to_string()),
-                Some(x) => {
-                    let args: Vec<&str> = match x.tipo {
-                        TipoResiduo::Container { .. } => vec!["rm", "-f", &x.id],
-                        TipoResiduo::Rete => vec!["network", "rm", &x.id],
-                        TipoResiduo::Volume => vec!["volume", "rm", &x.id],
-                        TipoResiduo::Immagine => vec!["image", "rm", &x.id],
+            let esito = match conferma(docker, r, &vive()) {
+                Err(m) => Some(m),
+                Ok(()) => {
+                    let args: Vec<&str> = match r.tipo {
+                        TipoResiduo::Container { .. } => vec!["rm", "-f", &r.id],
+                        TipoResiduo::Rete => vec!["network", "rm", &r.id],
+                        TipoResiduo::Volume => vec!["volume", "rm", &r.id],
+                        // Senza potare: i genitori senza nome non sono stati scelti.
+                        TipoResiduo::Immagine => vec!["image", "rm", "--no-prune", &r.id],
                     };
                     esegui(docker, &args).err()
                 }
@@ -153,7 +195,7 @@ mod tests {
     #[test]
     fn sessione_dal_progetto() {
         assert_eq!(sessione_di("regia-12"), Some(12));
-        for p in ["regia-", "regia-1a", "altro-3", "xregia-1", "regia--1", "regia-1_x"] {
+        for p in ["regia-", "regia-1a", "altro-3", "xregia-1", "regia--1", "regia-1_x", " regia-1", "regia-1 "] {
             assert_eq!(sessione_di(p), None, "{p}");
         }
     }
