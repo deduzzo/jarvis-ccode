@@ -23,7 +23,7 @@ ditto -c -k --keepParent target/Regia.app "$Z"
 git add Cargo.toml Cargo.lock
 git commit -q -m "rilascio $V"
 trap - ERR
-git tag "v$V"
+git tag -a "v$V" -m "Regia $V"
 git push -q origin main "v$V"
 gh release create "v$V" "$Z" "$Z.sha256" --title "Regia $V" --notes "$NOTE" || {
   echo "tag v$V pubblicato ma release non creata; per finire:"
