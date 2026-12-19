@@ -1,0 +1,375 @@
+//! Pannello delle impostazioni (Cmd+,): accessibilità e generali. Ripreso dalla prova.
+
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt as _, App, BoxShadow, Context, FontWeight, MouseButton, Pixels, div, ease_out_quint,
+    point, prelude::*, px, rgb,
+};
+
+use crate::Finestra;
+use crate::impostazioni::{self, Impostazioni};
+
+/// Le voci del pannello delle impostazioni, nell'ordine in cui compaiono.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Voce {
+    Automatica,
+    Fattore,
+    Minima,
+    Fissa,
+    Movimento,
+    Carattere,
+}
+
+pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
+    use Voce::*;
+    if imp.automatica { &[Automatica, Fattore, Minima, Movimento, Carattere] } else { &[Automatica, Fissa, Movimento, Carattere] }
+}
+
+/// Pannello delle impostazioni aperto: la voce scelta con la tastiera.
+pub struct Pannello {
+    pub riga: usize,
+}
+
+
+impl Finestra {
+    /// Animazioni spente se lo chiede l'utente qui o nelle impostazioni di accessibilità del Mac.
+    pub fn movimento_ridotto(&self, cx: &App) -> bool {
+        self.imp.riduci_movimento || cx.reduce_motion()
+    }
+
+    pub fn apri_impostazioni(&mut self, cx: &mut Context<Self>) {
+        if self.pannello.is_none() {
+            self.pannello = Some(Pannello { riga: 0 });
+            self.ancora = None;
+            self.aperture += 1;
+            cx.notify();
+        }
+    }
+
+    pub fn chiudi_impostazioni(&mut self, cx: &mut Context<Self>) {
+        self.pannello = None;
+        cx.notify();
+    }
+
+    pub fn tasto_pannello(&mut self, tasto: &str, cx: &mut Context<Self>) {
+        let n = voci(&self.imp).len();
+        let Some(p) = self.pannello.as_mut() else { return };
+        let voce = voci(&self.imp)[p.riga.min(n - 1)];
+        match tasto {
+            "escape" => return self.chiudi_impostazioni(cx),
+            "up" => p.riga = (p.riga + n - 1) % n,
+            "down" | "tab" => p.riga = (p.riga + 1) % n,
+            "left" | "-" => return self.cambia(voce, -1, cx),
+            "right" | "+" | "=" | "space" | "enter" => return self.cambia(voce, 1, cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Cambia una voce di un passo (`verso` ±1), salva e ridisegna.
+    pub fn cambia(&mut self, voce: Voce, verso: i32, cx: &mut Context<Self>) {
+        let v = verso as f32;
+        let (prima, carattere_prima) = (self.imp.clone(), self.carattere.clone());
+        match voce {
+            Voce::Automatica => self.imp.automatica = !self.imp.automatica,
+            Voce::Fattore => self.imp.fattore += 0.1 * v,
+            Voce::Minima => self.imp.minima += v,
+            Voce::Fissa => self.imp.fissa += v,
+            Voce::Movimento => self.imp.riduci_movimento = !self.imp.riduci_movimento,
+            Voce::Carattere => {
+                if !self.caratteri.is_empty() {
+                    let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
+                    let n = self.caratteri.len() as i32;
+                    self.carattere = self.caratteri[(ora + verso).rem_euclid(n) as usize].clone();
+                    self.imp.carattere = Some(self.carattere.to_string());
+                }
+            }
+        }
+        self.imp = std::mem::take(&mut self.imp).sistemata();
+        if self.imp == prima && self.carattere == carattere_prima {
+            return;
+        }
+        if let Some(p) = self.pannello.as_mut() {
+            p.riga = voci(&self.imp).iter().position(|x| *x == voce).unwrap_or(p.riga.min(voci(&self.imp).len() - 1));
+        }
+        if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
+            eprintln!("impostazioni non salvate: {e}");
+        }
+        cx.notify();
+    }
+
+}
+
+/// Nome della voce, per lo schermo e per VoiceOver.
+fn etichetta(voce: Voce) -> &'static str {
+    match voce {
+        Voce::Automatica => "Dimensione automatica dei caratteri",
+        Voce::Fattore => "Fattore di ingrandimento",
+        Voce::Minima => "Dimensione minima",
+        Voce::Fissa => "Dimensione dei caratteri",
+        Voce::Movimento => "Riduci il movimento",
+        Voce::Carattere => "Carattere dei terminali",
+    }
+}
+
+/// Valore, minimo, massimo e passo delle voci numeriche, per VoiceOver.
+fn limiti(imp: &Impostazioni, voce: Voce) -> Option<(f64, f64, f64, f64)> {
+    let (v, (min, max), passo) = match voce {
+        Voce::Fattore => (imp.fattore * 100., impostazioni::FATTORE, 10.),
+        Voce::Minima => (imp.minima, impostazioni::MINIMA, 1.),
+        Voce::Fissa => (imp.fissa, impostazioni::FISSA, 1.),
+        _ => return None,
+    };
+    let scala = if voce == Voce::Fattore { 100. } else { 1. };
+    Some((v as f64, (min * scala) as f64, (max * scala) as f64, passo))
+}
+
+// Colori del pannello delle impostazioni.
+const P_FONDO: u32 = 0x0e1a2c;
+const P_BORDO: u32 = 0x58769c;
+const P_SCELTA: u32 = 0x15294a;
+const P_ACCENTO: u32 = 0x5ee0d0;
+const P_TESTO: u32 = 0xe8f0ff;
+const P_SPIEGA: u32 = 0x9fb3d1;
+
+impl Finestra {
+    /// Interruttore acceso/spento: il pallino scorre da una parte all'altra.
+    fn interruttore(&self, voce: Voce, acceso: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let pallino = div().absolute().top(px(2.)).size(px(14.)).rounded_full().bg(rgb(P_TESTO));
+        let (da, a) = if acceso { (2., 18.) } else { (18., 2.) };
+        let pallino = if self.movimento_ridotto(cx) {
+            pallino.left(px(a)).into_any_element()
+        } else {
+            pallino
+                .with_animation(
+                    ("pallino", voce as usize * 2 + acceso as usize),
+                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    move |el, e| el.left(px(da + (a - da) * e)),
+                )
+                .into_any_element()
+        };
+        let entita = cx.entity().downgrade();
+        div()
+            .id(("interruttore", voce as usize))
+            .role(gpui::Role::Switch)
+            .aria_label(etichetta(voce))
+            .aria_toggled(if acceso { gpui::Toggled::True } else { gpui::Toggled::False })
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                entita.update(cx, |this, cx| this.cambia(voce, 1, cx)).ok();
+            })
+            .relative()
+            .w(px(36.))
+            .h(px(20.))
+            .flex_none()
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(if acceso { P_ACCENTO } else { P_BORDO }))
+            .bg(rgb(if acceso { 0x1f7f76 } else { 0x1a2b45 }))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.cambia(voce, 1, cx)))
+            .child(pallino)
+            .into_any_element()
+    }
+
+    /// Valore con i due pulsanti per diminuirlo e aumentarlo.
+    fn passi(&self, voce: Voce, valore: String, meno: &'static str, piu: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let bottone = |id: &'static str, segno: &'static str, verso: i32, cx: &mut Context<Self>| {
+            div()
+                .id((id, voce as usize))
+                .role(gpui::Role::Button)
+                .aria_label(format!("{} {}", if verso < 0 { "Diminuisci" } else { "Aumenta" }, etichetta(voce).to_lowercase()))
+                .size(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(P_BORDO))
+                .bg(rgb(0x13223a))
+                .text_color(rgb(P_TESTO))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x1d3354)).border_color(rgb(P_ACCENTO)))
+                .on_click(cx.listener(move |this, _, _, cx| this.cambia(voce, verso, cx)))
+                .child(segno)
+        };
+        let (su, giu) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let mut valore_el = div()
+            .id(("valore", voce as usize))
+            .role(if voce == Voce::Carattere { gpui::Role::ComboBox } else { gpui::Role::SpinButton })
+            .aria_label(etichetta(voce))
+            .aria_value(valore.clone())
+            .on_a11y_action(gpui::AccessibleAction::Increment, move |_, _, cx| {
+                su.update(cx, |this, cx| this.cambia(voce, 1, cx)).ok();
+            })
+            .on_a11y_action(gpui::AccessibleAction::Decrement, move |_, _, cx| {
+                giu.update(cx, |this, cx| this.cambia(voce, -1, cx)).ok();
+            });
+        if let Some((v, min, max, passo)) = limiti(&self.imp, voce) {
+            valore_el = valore_el
+                .aria_numeric_value(v)
+                .aria_min_numeric_value(min)
+                .aria_max_numeric_value(max)
+                .aria_numeric_value_step(passo);
+        }
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(bottone("meno", meno, -1, cx))
+            .child(valore_el.min_w(px(64.)).flex().justify_center().text_color(rgb(P_TESTO)).child(valore))
+            .child(bottone("piu", piu, 1, cx))
+            .into_any_element()
+    }
+
+    pub fn vista_pannello(&self, scelta: usize, dim: impostazioni::Dimensioni, window_h: Pixels, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let imp = &self.imp;
+        let punti = |v: f32| if v.fract() == 0. { format!("{v:.0} pt") } else { format!("{v:.1} pt") };
+        let mut righe: Vec<gpui::AnyElement> = Vec::new();
+        let sezione = |nome: &'static str| {
+            div().pt_3().pb_1().px_4().text_size(px(11.)).text_color(rgb(P_ACCENTO)).child(nome).into_any_element()
+        };
+        righe.push(sezione("Accessibilità"));
+        for (i, &voce) in voci(imp).iter().enumerate() {
+            if voce == Voce::Carattere {
+                righe.push(sezione("Generali"));
+            }
+            let (titolo, spiega, controllo): (&str, String, gpui::AnyElement) = match voce {
+                Voce::Automatica => (
+                    etichetta(voce),
+                    "Si adatta al numero di terminali e alla grandezza della finestra".into(),
+                    self.interruttore(voce, imp.automatica, cx),
+                ),
+                Voce::Fattore => (
+                    etichetta(voce),
+                    format!("Ora {} in primo piano e {} nel mosaico", punti(dim.primo), punti(dim.mosaico)),
+                    self.passi(voce, format!("{:.0}%", imp.fattore * 100.), "−", "+", cx),
+                ),
+                Voce::Minima => (
+                    etichetta(voce),
+                    "I caratteri non scendono mai sotto questa misura".into(),
+                    self.passi(voce, punti(imp.minima), "−", "+", cx),
+                ),
+                Voce::Fissa => (
+                    etichetta(voce),
+                    "Uguale per tutti i terminali".into(),
+                    self.passi(voce, punti(imp.fissa), "−", "+", cx),
+                ),
+                Voce::Movimento => (
+                    etichetta(voce),
+                    "Il primo piano e il pannello compaiono senza animazione".into(),
+                    self.interruttore(voce, imp.riduci_movimento, cx),
+                ),
+                Voce::Carattere => (
+                    etichetta(voce),
+                    "Meglio uno con le icone (Nerd Font)".into(),
+                    self.passi(voce, self.carattere.to_string(), "‹", "›", cx),
+                ),
+            };
+            let scelto = i == scelta;
+            righe.push(
+                div()
+                    .id(("voce", i))
+                    .role(gpui::Role::Group)
+                    .aria_label(titolo)
+                    .aria_description(spiega.clone())
+                    .aria_selected(scelto)
+                    .when(scelto, |d| d.aria_active_descendant())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .mx_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if scelto { gpui::hsla(0.47, 0.67, 0.62, 0.55) } else { gpui::hsla(0., 0., 0., 0.) })
+                    .when(scelto, |d| d.bg(rgb(P_SCELTA)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(p) = this.pannello.as_mut() {
+                            p.riga = i;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().text_size(px(13.)).text_color(rgb(P_TESTO)).child(titolo))
+                            .child(div().text_size(px(12.)).text_color(rgb(P_SPIEGA)).child(spiega)),
+                    )
+                    .child(controllo)
+                    .into_any_element(),
+            );
+        }
+        let pannello = div()
+            .id("pannello")
+            .role(gpui::Role::Dialog)
+            .aria_label("Impostazioni")
+            .aria_description("Frecce su e giù per scegliere, destra e sinistra per cambiare, Esc per chiudere")
+            .w(px(560.))
+            .max_h(px((f32::from(window_h) - 40.).max(200.)))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .pb_3()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(P_BORDO))
+            .bg(rgb(P_FONDO))
+            .shadow(vec![
+                BoxShadow { color: gpui::hsla(0., 0., 0., 0.6), offset: point(px(0.), px(24.)), blur_radius: px(60.), spread_radius: px(0.), inset: false },
+                BoxShadow { color: gpui::hsla(0., 0., 1., 0.06), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+            ])
+            .font_family(".SystemUIFont")
+            .line_height(px(17.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_5()
+                    .pt_4()
+                    .pb_1()
+                    .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(P_TESTO)).child("Impostazioni"))
+                    .child(div().text_size(px(11.)).text_color(rgb(P_SPIEGA)).child("Esc per chiudere")),
+            )
+            .children(righe)
+            .child(
+                div()
+                    .px_5()
+                    .pt_3()
+                    .text_size(px(11.))
+                    .text_color(rgb(P_SPIEGA))
+                    .child("Frecce su e giù per scegliere, destra e sinistra per cambiare. Cmd + e Cmd − regolano la dimensione anche a pannello chiuso."),
+            );
+        let pannello = if self.movimento_ridotto(cx) {
+            pannello.into_any_element()
+        } else {
+            pannello
+                .with_animation(
+                    ("entra", self.aperture),
+                    Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                    |el, e| el.opacity(e).mt(px((1. - e) * 16.)),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("velo")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::hsla(0.6, 0.5, 0.02, 0.55))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.chiudi_impostazioni(cx)))
+            .child(pannello)
+            .into_any_element()
+    }
+}
+

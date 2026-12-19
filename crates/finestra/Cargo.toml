@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [[bin]]
-name = "Regia"
+name = "regia-finestra"
 path = "src/main.rs"
 
 [dependencies]
@@ -16,3 +16,7 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[features]
+# Foto della finestra su file ogni secondo (REGIA_FOTO): solo per le prove.
+foto = ["gpui_platform/test-support"]

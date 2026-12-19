@@ -1,0 +1,25 @@
+#!/bin/zsh
+# Crea target/Regia.app con la finestra, il custode e il comando `regia`.
+# La finestra si chiama regia-finestra: il disco di macOS non distingue Regia da regia.
+# macOS concede i permessi alle app con un identificativo, non ai binari nudi.
+set -e
+cd "$(dirname "$0")/../.."
+cargo build --release -p finestra -p custode
+A="target/Regia.app"
+rm -rf "$A"
+mkdir -p "$A/Contents/MacOS"
+cp target/release/regia-finestra target/release/regia-custode target/release/regia "$A/Contents/MacOS/"
+cat > "$A/Contents/Info.plist" <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>it.deduzzo.regia</string>
+<key>CFBundleName</key><string>Regia</string>
+<key>CFBundleExecutable</key><string>regia-finestra</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+P
+codesign --force --sign - "$A" 2>/dev/null
+echo "$PWD/$A"

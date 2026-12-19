@@ -1,4 +1,785 @@
+//! Regia: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
+//! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
+
+mod collegamento;
 mod griglia;
+mod impostazioni;
+mod pannello;
 mod tasti;
 
-fn main() {}
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use futures::StreamExt as _;
+use gpui::{
+    Animation, AnimationExt as _, App, Bounds, BoxShadow, ClipboardItem, Context, ElementInputHandler,
+    EntityInputHandler, FocusHandle, FontWeight, HighlightStyle, KeyBinding, KeyDownEvent, Menu, MenuItem,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, StyledText,
+    UTF16Selection, Window, WindowBounds, WindowOptions, actions, canvas, div, font, point, prelude::*, px, rgb,
+    size,
+};
+use gpui_platform::application;
+use mosaico::{Ferma, Posto, Rett, Tessera as Peso, disponi};
+use protocollo::{Evento, Info, Richiesta};
+
+use collegamento::{Arrivo, Collegamento};
+use griglia::{Griglia, Punto};
+use impostazioni::{Impostazioni, dimensioni};
+use pannello::{Pannello, Voce};
+
+actions!(regia, [ApriImpostazioni, Esci, Chiudi]);
+
+const FG: u32 = 0xdbe6f8;
+const BG: u32 = 0x0a1526;
+/// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
+const MARGINE: f32 = 8.0;
+/// Il «tavolo» su cui stanno le tessere, più scuro delle tessere stesse.
+const TAVOLO: u32 = 0x050b16;
+/// Fondo della tessera in primo piano: un filo più chiaro, come una superficie più vicina.
+const BG_SOPRA: u32 = 0x13243e;
+const SELEZIONE: u32 = 0x9cc4ff;
+/// Quanto la tessera in primo piano sborda oltre il suo spazio, a sollevamento completo.
+const SOLLEVO: f32 = 6.0;
+
+/// `~/Library/Application Support/Regia`, o `REGIA_DATI`.
+fn dati() -> PathBuf {
+    if let Some(d) = std::env::var_os("REGIA_DATI") {
+        return PathBuf::from(d);
+    }
+    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    casa.join("Library/Application Support/Regia")
+}
+
+pub struct Tessera {
+    info: Info,
+    griglia: Griglia,
+    /// Ultime dimensioni mandate al custode.
+    inviate: (u16, u16),
+    /// Scorrimento del trackpad non ancora arrivato a una riga intera.
+    resto: f32,
+}
+
+pub struct Finestra {
+    tessere: Vec<Tessera>,
+    coll: Collegamento,
+    collegato: bool,
+    attivo: Option<u64>,
+    /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
+    pin: Option<(u64, Rett)>,
+    /// Il primo tasto è arrivato prima che la tessera fosse disposta: la ferma si prende dopo.
+    ferma_in_attesa: bool,
+    /// Cresce a ogni cambio di tessera attiva: fa ripartire l'animazione del sollevamento.
+    generazione: usize,
+    rett: HashMap<u64, Rett>,
+    celle: HashMap<u64, (f32, f32)>,
+    rett_generazione: usize,
+    attivo_visibile: bool,
+    titolo_h: f32,
+    pub(crate) ancora: Option<(u64, Punto)>,
+    selezione: Option<(u64, Punto, Punto)>,
+    pub(crate) carattere: SharedString,
+    pub(crate) caratteri: Vec<SharedString>,
+    pub(crate) imp: Impostazioni,
+    pub(crate) pannello: Option<Pannello>,
+    pub(crate) aperture: usize,
+    fuoco: FocusHandle,
+    avviso: Option<(String, Instant)>,
+    fotogrammi: u32,
+    speso: Duration,
+    da: Instant,
+}
+
+/// Stato «sollevato» della tessera attiva, con `e` da 0 a 1.
+fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
+    let d = SOLLEVO * e;
+    let nero = |a: f32| gpui::hsla(0., 0., 0., a * e);
+    el.left(px(r.x + 2. - d))
+        .top(px(r.y + 2. - d))
+        .w(px(r.w - 4. + 2. * d))
+        .h(px(r.h - 4. + 2. * d))
+        .p(px(d))
+        .shadow(vec![
+            // Luce dall'alto a sinistra. Ombra di contatto, vicina e netta.
+            BoxShadow { color: nero(0.55), offset: point(px(3. * e), px(4. * e)), blur_radius: px(8.), spread_radius: px(0.), inset: false },
+            // Ombra lontana, ampia e morbida: dà l'altezza.
+            BoxShadow { color: nero(0.48), offset: point(px(10. * e), px(14. * e)), blur_radius: px(28.), spread_radius: px(0.), inset: false },
+            // Appena un alone del colore del bordo.
+            BoxShadow { color: gpui::hsla(0.47, 0.7, 0.6, 0.06 * e), offset: point(px(0.), px(0.)), blur_radius: px(16.), spread_radius: px(1.), inset: false },
+            // Filo di luce sul bordo alto.
+            BoxShadow { color: gpui::hsla(0., 0., 1., 0.10 * e), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+        ])
+}
+
+/// Riga pronta per GPUI: testo e stili per intervalli di byte, senza sovrapposizioni.
+fn riga_stilizzata(
+    l: &protocollo::Linea,
+    sel: Option<Range<usize>>,
+    cursore: Option<usize>,
+) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+    let n = l.t.chars().count();
+    let mut stile: Vec<(u32, Option<u32>, bool)> = vec![(FG, None, false); n];
+    for t in &l.s {
+        for s in stile.iter_mut().take((t.a as usize).min(n)).skip(t.da as usize) {
+            *s = (t.fg, t.bg, t.grassetto);
+        }
+    }
+    if let Some(r) = sel {
+        for s in stile.iter_mut().take(r.end.min(n)).skip(r.start) {
+            *s = (BG, Some(SELEZIONE), s.2);
+        }
+    }
+    if let Some(c) = cursore.filter(|c| *c < n) {
+        stile[c] = (BG, Some(FG), stile[c].2);
+    }
+    let byte: Vec<usize> = l.t.char_indices().map(|(b, _)| b).chain(std::iter::once(l.t.len())).collect();
+    let mut hl = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let k = stile[i];
+        let mut j = i + 1;
+        while j < n && stile[j] == k {
+            j += 1;
+        }
+        if k != (FG, None, false) {
+            hl.push((
+                byte[i]..byte[j],
+                HighlightStyle {
+                    color: Some(rgb(k.0).into()),
+                    background_color: k.1.map(|b| rgb(b).into()),
+                    font_weight: k.2.then_some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+            ));
+        }
+        i = j;
+    }
+    (l.t.clone().into(), hl)
+}
+
+impl Finestra {
+    fn tessera(&self, id: u64) -> Option<&Tessera> {
+        self.tessere.iter().find(|t| t.info.id == id)
+    }
+
+    fn tessera_mut(&mut self, id: u64) -> Option<&mut Tessera> {
+        self.tessere.iter_mut().find(|t| t.info.id == id)
+    }
+
+    fn arrivo(&mut self, a: Arrivo) {
+        match a {
+            Arrivo::Collegato => {
+                self.collegato = true;
+                self.coll.manda(Richiesta::Iscriviti);
+            }
+            Arrivo::Scollegato => self.collegato = false,
+            Arrivo::Evento(e) => self.evento(e),
+        }
+    }
+
+    fn evento(&mut self, e: Evento) {
+        match e {
+            Evento::Sessioni { sessioni } => {
+                self.tessere = sessioni
+                    .into_iter()
+                    .map(|info| Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0. })
+                    .collect();
+                self.tessere.sort_by_key(|t| t.info.id);
+                for t in &self.tessere {
+                    self.coll.manda(Richiesta::Schermo { id: t.info.id });
+                }
+                if self.attivo.is_some_and(|a| self.tessera(a).is_none()) {
+                    (self.attivo, self.pin) = (None, None);
+                }
+            }
+            Evento::Aperta { info } => {
+                let id = info.id;
+                if self.tessera(id).is_none() {
+                    self.tessere.push(Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0. });
+                    self.tessere.sort_by_key(|t| t.info.id);
+                    self.coll.manda(Richiesta::Schermo { id });
+                }
+            }
+            Evento::Stato { id, sintesi } => {
+                if let Some(t) = self.tessera_mut(id) {
+                    t.info.sintesi = sintesi;
+                }
+            }
+            Evento::Righe { id, .. } => {
+                if let Some(t) = self.tessera_mut(id) {
+                    t.griglia.applica(&e);
+                }
+            }
+            Evento::Uscita { id } => {
+                self.tessere.retain(|t| t.info.id != id);
+                if self.attivo == Some(id) {
+                    (self.attivo, self.pin, self.ferma_in_attesa) = (None, None, false);
+                }
+                if self.selezione.is_some_and(|s| s.0 == id) {
+                    self.selezione = None;
+                }
+            }
+            Evento::Errore { messaggio } => {
+                eprintln!("custode: {messaggio}");
+                self.avviso = Some((messaggio, Instant::now()));
+            }
+            Evento::Fatto => {}
+        }
+    }
+
+    /// Porta in primo piano la tessera `id`: libera la ferma e fa ripartire il sollevamento.
+    fn attiva(&mut self, id: u64) {
+        if self.attivo != Some(id) {
+            (self.attivo, self.pin, self.ferma_in_attesa) = (Some(id), None, false);
+            self.generazione += 1;
+            self.ancora = None;
+            self.selezione = None;
+        }
+    }
+
+    /// Scrive nella tessera attiva. Il primo tasto la ferma; l'Invio la rilascia.
+    fn invia(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let Some(a) = self.attivo else { return };
+        // Con la finestra troppo piccola la tessera attiva è solo un titolo: chi scrive non
+        // vedrebbe che cosa manda. Meglio non mandare nulla.
+        if !self.attivo_visibile && self.rett_generazione == self.generazione {
+            return;
+        }
+        let invio = bytes.contains(&b'\r');
+        self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(&bytes) });
+        if invio {
+            (self.pin, self.ferma_in_attesa) = (None, false);
+        } else if self.pin.is_none() {
+            self.ferma(a);
+        }
+        self.selezione = None;
+        cx.notify();
+    }
+
+    /// Ferma la tessera `a` dove sta ora, oppure appena il mosaico l'ha disposta.
+    fn ferma(&mut self, a: u64) {
+        match self.rett.get(&a) {
+            Some(r) if self.rett_generazione == self.generazione => self.pin = Some((a, *r)),
+            _ => self.ferma_in_attesa = true,
+        }
+    }
+
+    fn incolla(&mut self, cx: &mut Context<Self>) {
+        let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
+        let Some(a) = self.attivo else { return };
+        if !self.attivo_visibile {
+            return;
+        }
+        // Un incolla non è un invio: la tessera resta ferma.
+        self.coll.manda(Richiesta::Incolla { id: a, testo });
+        if self.pin.is_none() {
+            self.ferma(a);
+        }
+        cx.notify();
+    }
+
+    fn copia(&mut self, cx: &mut Context<Self>) {
+        let Some((id, a, b)) = self.selezione else { return };
+        if let Some(t) = self.tessera(id) {
+            let s = t.griglia.testo(a, b);
+            if !s.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(s));
+            }
+        }
+    }
+
+    fn punto_sotto(&self, id: u64, p: gpui::Point<Pixels>) -> Option<Punto> {
+        let (r, (cw, ch), t) = (self.rett.get(&id)?, self.celle.get(&id)?, self.tessera(id)?);
+        let car = ((f32::from(p.x) - r.x - 7.) / cw).floor().clamp(0., t.griglia.cols.max(1) as f32 - 1.);
+        let riga = ((f32::from(p.y) - r.y - 3. - self.titolo_h) / ch).floor().clamp(0., t.griglia.righe.max(1) as f32 - 1.);
+        Some(Punto { riga: riga as u16, car: car as u16 })
+    }
+
+    fn tasto(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = &k.modifiers;
+        let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
+        if m.platform && matches!(k.key.as_str(), "+" | "=" | "-") {
+            self.cambia(grandezza, if k.key == "-" { -1 } else { 1 }, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.pannello.is_some() {
+            let tasto = if k.key == "tab" && m.shift { "up" } else { k.key.as_str() };
+            if !m.platform {
+                self.tasto_pannello(tasto, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if m.platform {
+            match k.key.as_str() {
+                "v" => self.incolla(cx),
+                "c" => self.copia(cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let app = self.attivo.and_then(|a| self.tessera(a)).is_some_and(|t| t.griglia.app_cursore);
+        let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) else { return };
+        self.invia(bytes, cx);
+        cx.stop_propagation();
+    }
+}
+
+/// Riceve dal sistema il testo composto: tasti morti, Alt e metodi di immissione.
+impl EntityInputHandler for Finestra {
+    fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        None
+    }
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if !testo.is_empty() && self.pannello.is_none() {
+            self.invia(testo.as_bytes().to_vec(), cx);
+        }
+    }
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, _: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
+        // Composizione in corso (per esempio ` in attesa della vocale): si aspetta il testo finale.
+    }
+    fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        None
+    }
+    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for Finestra {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t0 = Instant::now();
+        let vp = window.viewport_size();
+        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+        let fid = window.text_system().resolve_font(&font(self.carattere.clone()));
+        // Larghezza di un carattere per punto di dimensione: dipende dal font scelto.
+        let rapporto = window
+            .text_system()
+            .em_advance(fid, px(100.))
+            .map(|a| f32::from(a) / 100.)
+            .ok()
+            .filter(|r| r.is_finite() && (0.3..=1.2).contains(r))
+            .unwrap_or(0.6);
+        let n = self.tessere.len();
+        let pesi: Vec<Peso> = self
+            .tessere
+            .iter()
+            .map(|t| Peso {
+                id: t.info.id,
+                peso: if self.attivo == Some(t.info.id) { impostazioni::PESO_ATTIVO } else { impostazioni::PESO_RIPOSO },
+            })
+            .collect();
+        let ferma = self.pin.map(|(id, rett)| Ferma { id, rett });
+        let area = Rett { x: MARGINE, y: MARGINE, w: (vw - 2. * MARGINE).max(0.), h: (vh - 2. * MARGINE).max(0.) };
+        let posti = disponi(area, &pesi, ferma);
+        let largo_primo = self.attivo.and_then(|a| {
+            posti.iter().find_map(|(id, p)| match p {
+                Posto::Intera(r) if *id == a => Some(r.w),
+                _ => None,
+            })
+        });
+        let dim = dimensioni(&self.imp, (area.w, area.h), n.max(1), largo_primo, rapporto);
+        self.attivo_visibile = largo_primo.is_some();
+        self.rett_generazione = self.generazione;
+        if self.ferma_in_attesa {
+            self.ferma_in_attesa = false;
+            if let (Some(a), true) = (self.attivo, self.attivo_visibile) {
+                self.pin = posti.iter().find_map(|(id, p)| match p {
+                    Posto::Intera(r) if *id == a => Some((a, *r)),
+                    _ => None,
+                });
+            }
+        }
+        let movimento_ridotto = self.movimento_ridotto(cx);
+        let titolo_font = dim.mosaico.clamp(9., 16.);
+        let titolo_h = (titolo_font * 1.6).round();
+        self.titolo_h = titolo_h;
+        let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(n);
+        let mut sopra = None;
+        let mut dimensioni_nuove = Vec::new();
+        for (id, posto) in posti {
+            let (r, intera) = match posto {
+                Posto::Intera(r) => (r, true),
+                Posto::SoloTitolo(r) => (r, false),
+            };
+            self.rett.insert(id, r);
+            let attivo = self.attivo == Some(id);
+            let f = if attivo { dim.primo } else { dim.mosaico };
+            let (cw, ch) = (rapporto * f, (f * 1.3).round());
+            self.celle.insert(id, (cw, ch));
+            let selezione = self.selezione.filter(|s| s.0 == id);
+            let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
+            let mut corpo = Vec::new();
+            if intera {
+                let cols = (((r.w - 14.) / cw) as u16).max(2);
+                let righe = (((r.h - titolo_h - 10.) / ch) as u16).max(1);
+                if t.inviate != (cols, righe) {
+                    t.inviate = (cols, righe);
+                    dimensioni_nuove.push(Richiesta::Dimensione { id, cols, righe });
+                }
+                let g = &t.griglia;
+                let (sa, sb) = selezione.map(|(_, a, b)| if a <= b { (a, b) } else { (b, a) }).unzip();
+                corpo = g
+                    .linee
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| {
+                        let i = i as u16;
+                        let sel = sa.zip(sb).and_then(|(a, b)| {
+                            (i >= a.riga && i <= b.riga).then(|| {
+                                let da = if i == a.riga { a.car as usize } else { 0 };
+                                let fino = if i == b.riga { b.car as usize + 1 } else { usize::MAX };
+                                da..fino
+                            })
+                        });
+                        let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i).map(|c| c.1 as usize);
+                        let (testo, hl) = riga_stilizzata(l, sel, cur);
+                        div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
+                    })
+                    .collect();
+            }
+            let nome = t.info.nome.clone();
+            let titolo = if intera && t.griglia.scorrimento > 0 {
+                format!("{nome}  ↑{}", t.griglia.scorrimento)
+            } else {
+                nome
+            };
+            let tessera = div()
+                .absolute()
+                .left(px(r.x + 2.))
+                .top(px(r.y + if intera { 2. } else { 0. }))
+                .w(px(r.w - 4.))
+                .h(px(r.h - if intera { 4. } else { 1. }))
+                .bg(rgb(if attivo { BG_SOPRA } else { BG }))
+                .text_size(px(f))
+                .line_height(px(ch))
+                .border_1()
+                .border_color(rgb(if attivo { 0x5ee0d0 } else { 0x294366 }))
+                .rounded_md()
+                .overflow_hidden()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        if this.attivo != Some(id) {
+                            this.attiva(id);
+                        } else {
+                            let nel_corpo = this.rett.get(&id).is_some_and(|r| f32::from(ev.position.y) > r.y + 3. + this.titolo_h);
+                            this.ancora = if nel_corpo { this.punto_sotto(id, ev.position).map(|p| (id, p)) } else { None };
+                            this.selezione = None;
+                        }
+                        this.fuoco.focus(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                    cx.stop_propagation();
+                    let ch = this.celle.get(&id).map_or(13., |c| c.1);
+                    let righe = match ev.delta {
+                        ScrollDelta::Lines(p) => p.y,
+                        ScrollDelta::Pixels(p) => f32::from(p.y) / ch,
+                    };
+                    let Some(t) = this.tessere.iter_mut().find(|t| t.info.id == id) else { return };
+                    // Il trackpad manda pochi punti alla volta: si accumula il resto.
+                    t.resto += righe;
+                    let intere = t.resto.trunc();
+                    if intere != 0. {
+                        t.resto -= intere;
+                        this.coll.manda(Richiesta::Scorri { id, righe: intere as i32 });
+                    }
+                }))
+                .child(
+                    div()
+                        .h(px(titolo_h))
+                        .text_size(px(titolo_font))
+                        .line_height(px(titolo_h))
+                        .px_1()
+                        .bg(rgb(0x14294a))
+                        .text_color(rgb(0xe8f0ff))
+                        .whitespace_nowrap()
+                        .child(titolo),
+                )
+                .child(div().px_1().children(corpo));
+            if attivo {
+                // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
+                sopra = Some(if movimento_ridotto {
+                    solleva(tessera, r, 1.).into_any_element()
+                } else {
+                    tessera
+                        .with_animation(
+                            ("sopra", self.generazione),
+                            Animation::new(Duration::from_millis(220)).with_easing(|t: f32| t * t * (3. - 2. * t)),
+                            move |el, e| solleva(el, r, e),
+                        )
+                        .into_any_element()
+                });
+            } else {
+                elementi.push(tessera.opacity(if self.attivo.is_some() { 0.8 } else { 1. }).into_any_element());
+            }
+        }
+        for d in dimensioni_nuove {
+            self.coll.manda(d);
+        }
+        elementi.extend(sopra);
+        if self.tessere.is_empty() {
+            elementi.push(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(".SystemUIFont")
+                    .text_size(px(15.))
+                    .text_color(rgb(0x9fb3d1))
+                    .child(if self.collegato { "Nessuna sessione." } else { "Collegamento al custode…" })
+                    .into_any_element(),
+            );
+        }
+        let avviso = self.avviso.as_ref().filter(|(_, quando)| quando.elapsed() < Duration::from_secs(6)).map(|(m, _)| m.clone());
+        let scollegato = !self.collegato && !self.tessere.is_empty();
+        self.fotogrammi += 1;
+        self.speso += t0.elapsed();
+        if self.da.elapsed() >= Duration::from_secs(2) {
+            if std::env::var_os("REGIA_FOTOGRAMMI").is_some() {
+                eprintln!(
+                    "fotogrammi/s {:.1}  costruzione media {:.2} ms",
+                    self.fotogrammi as f32 / self.da.elapsed().as_secs_f32(),
+                    self.speso.as_secs_f32() * 1000. / self.fotogrammi.max(1) as f32
+                );
+            }
+            (self.fotogrammi, self.speso, self.da) = (0, Duration::ZERO, Instant::now());
+        }
+        let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
+        let pannello_aperto = self.pannello.is_some();
+        div()
+            .size_full()
+            .relative()
+            .bg(rgb(TAVOLO))
+            .font_family(self.carattere.clone())
+            .text_color(rgb(FG))
+            .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| this.apri_impostazioni(cx)))
+            .on_action(cx.listener(|this, _: &Chiudi, _, cx| {
+                if this.pannello.is_some() {
+                    this.chiudi_impostazioni(cx);
+                } else {
+                    // Esc senza nulla da chiudere è del terminale (vim, Claude Code…).
+                    cx.propagate();
+                }
+            }))
+            .track_focus(&self.fuoco)
+            .on_key_down(cx.listener(Self::tasto))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.ancora = None))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                // Trascinare dentro il terminale attivo seleziona il testo.
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let Some((id, ancora)) = this.ancora else { return };
+                let Some(qui) = this.punto_sotto(id, ev.position) else { return };
+                this.selezione = Some((id, ancora, qui));
+                cx.notify();
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        if !pannello_aperto {
+                            window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(elementi)
+            .children(scollegato.then(|| {
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(0x3a1c22))
+                            .border_1()
+                            .border_color(rgb(0xff8f8f))
+                            .font_family(".SystemUIFont")
+                            .text_size(px(12.))
+                            .child("Custode non raggiungibile: le sessioni restano vive, riprovo a collegarmi."),
+                    )
+            }))
+            .children(avviso.map(|m| {
+                div()
+                    .absolute()
+                    .bottom(px(14.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(0x14294a))
+                            .border_1()
+                            .border_color(rgb(0x58769c))
+                            .font_family(".SystemUIFont")
+                            .text_size(px(12.))
+                            .child(m),
+                    )
+            }))
+            .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
+    }
+}
+
+fn main() {
+    let dati = dati();
+    application().run(move |cx: &mut App| {
+        cx.on_action(|_: &Esci, cx| cx.quit());
+        cx.bind_keys([
+            KeyBinding::new("cmd-,", ApriImpostazioni, None),
+            KeyBinding::new("cmd-q", Esci, None),
+            KeyBinding::new("escape", Chiudi, None),
+        ]);
+        cx.set_menus([Menu::new("Regia").items([
+            MenuItem::action("Impostazioni…", ApriImpostazioni),
+            MenuItem::separator(),
+            MenuItem::action("Esci da Regia", Esci),
+        ])]);
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let dati = dati.clone();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions { title: Some("Regia".into()), ..Default::default() }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let (coll, mut arrivi) = Collegamento::avvia(dati.clone());
+                    cx.spawn(async move |this, cx| {
+                        while let Some(primo) = arrivi.next().await {
+                            // Tutto ciò che è già arrivato in un solo aggiornamento, poi al più un
+                            // fotogramma ogni 16 ms.
+                            let mut lotto = vec![primo];
+                            while let Ok(a) = arrivi.try_recv() {
+                                lotto.push(a);
+                            }
+                            let vivo = this.update(cx, |this: &mut Finestra, cx| {
+                                for a in lotto {
+                                    this.arrivo(a);
+                                }
+                                cx.notify();
+                            });
+                            if vivo.is_err() {
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(16)).await;
+                        }
+                    })
+                    .detach();
+                    #[cfg(feature = "foto")]
+                    if let Some(percorso) = std::env::var_os("REGIA_FOTO") {
+                        cx.spawn_in(window, async move |_, cx| loop {
+                            cx.background_executor().timer(Duration::from_secs(1)).await;
+                            match cx.update(|window, _| window.render_to_image().and_then(|i| Ok(i.save(&percorso)?))) {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => eprintln!("foto: {e:#}"),
+                                Err(_) => break,
+                            }
+                        })
+                        .detach();
+                    }
+                    let imp = Impostazioni::carica(&impostazioni::percorso());
+                    let presenti = cx.text_system().all_font_names();
+                    let caratteri: Vec<SharedString> = [
+                        "JetBrainsMono Nerd Font", "MesloLGS NF", "Hack Nerd Font", "FiraCode Nerd Font", "SF Mono", "Menlo",
+                        "Monaco", "Courier New",
+                    ]
+                    .into_iter()
+                    .filter(|f| presenti.iter().any(|p| p == f))
+                    .map(SharedString::from)
+                    .collect();
+                    let carattere: SharedString = imp
+                        .carattere
+                        .clone()
+                        .filter(|c| caratteri.iter().any(|x| x == c))
+                        .map(SharedString::from)
+                        .or_else(|| caratteri.first().cloned())
+                        .unwrap_or_else(|| "Menlo".into());
+                    let fuoco = cx.focus_handle();
+                    fuoco.focus(window, cx);
+                    Finestra {
+                        tessere: Vec::new(),
+                        coll,
+                        collegato: false,
+                        attivo: None,
+                        pin: None,
+                        ferma_in_attesa: false,
+                        generazione: 0,
+                        rett: HashMap::new(),
+                        celle: HashMap::new(),
+                        rett_generazione: usize::MAX,
+                        attivo_visibile: false,
+                        titolo_h: 16.,
+                        ancora: None,
+                        selezione: None,
+                        carattere,
+                        caratteri,
+                        imp,
+                        pannello: None,
+                        aperture: 0,
+                        fuoco,
+                        avviso: None,
+                        fotogrammi: 0,
+                        speso: Duration::ZERO,
+                        da: Instant::now(),
+                    }
+                })
+            },
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocollo::{Linea, Tratto};
+
+    #[test]
+    fn stili_senza_sovrapposizioni() {
+        let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true }] };
+        let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0));
+        assert_eq!(t.as_ref(), "àbc def");
+        // Gli intervalli sono in byte, ordinati e non sovrapposti.
+        let mut fine = 0;
+        for (r, _) in &hl {
+            assert!(r.start >= fine && r.end > r.start && t.is_char_boundary(r.start) && t.is_char_boundary(r.end));
+            fine = r.end;
+        }
+        // Cursore sul primo carattere (à, due byte).
+        assert_eq!(hl[0].0, 0..2);
+    }
+}
