@@ -197,7 +197,7 @@ Si risponde in due modi, a scelta dell'utente (deciso):
 - **Nel terminale:** il dialogo originale di Claude Code, dentro la tessera. È la strada principale e funziona sempre.
 - **Dalla card «Da fare»:** un pulsante rapido «Consenti» e uno «Nega» accanto alla richiesta, per le richieste semplici.
 
-Come convivono (proposta, da confermare nella tappa 0): l'hook `PermissionRequest` avvisa Regia e aspetta pochi secondi; se l'utente usa il pulsante in quel tempo, l'hook porta la risposta; altrimenti l'hook lascia fare e compare il dialogo nel terminale. Se la tappa 0 mostra che le due strade non possono convivere in modo affidabile, resta solo il terminale.
+Come convivono (confermato nella tappa 0): il dialogo nel terminale e il pulsante rapido sono attivi insieme dall'inizio, e vale la prima risposta. L'hook `PermissionRequest` avvisa Regia con un id per richiesta e aspetta la risposta del pulsante più di 8 secondi, perché una persona ci mette di più; scaduto il tempo, la richiesta resta solo nel terminale e una risposta tardiva non vale. Se l'utente risponde nel terminale, Regia chiude la scheda «Da fare» appena la sessione riparte. Allo stesso modo le domande di Claude (`AskUserQuestion`) si rispondono dalla scheda con un hook `PreToolUse`.
 
 Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre un'azione dell'utente.
 
@@ -258,10 +258,10 @@ La voce diventa testo e segue lo stesso percorso dei comandi scritti. È l'ultim
 
 Il peso sta nelle sessioni, non in Regia. Le leve, in ordine di effetto:
 
-1. **Standby:** una sessione ferma viene chiusa e ripresa con `claude --resume` quando serve. Oggi libera circa 775 MB.
+1. **Standby:** una sessione ferma viene chiusa e ripresa con `claude --resume <id>` quando serve (1,3 s nella tappa 0). Oggi ha un'impronta di circa 455 MB (85 MB `claude`, ≈ 370 MB di server MCP) e il sistema ne recupera circa 270, perché parte delle pagine è condivisa.
 2. **Server MCP condivisi:** i server che lo permettono girano una volta sola per tutte le sessioni, invece di una copia per sessione. Vale solo per i server che accettano più client e li tengono separati; gli altri restano per sessione.
 
-Le due leve non si sommano: con i server condivisi, lo standby di una sessione libera circa 250 MB e non 775. La striscia delle risorse mostra la memoria davvero liberata, misurata prima e dopo, non una stima.
+Le due leve non si sommano: con i server condivisi, lo standby di una sessione libera circa 85 MB e non 270. La striscia delle risorse mostra la memoria davvero liberata, misurata prima e dopo, non una stima.
 3. **Disegno:** si ridisegna solo ciò che cambia, con al più un fotogramma ogni 16 ms; le tessere in standby non si ridisegnano.
 4. **Storico dei terminali:** 2.000 righe per le tessere, come nella prova.
 
@@ -287,7 +287,7 @@ Ogni tappa produce un'app che si può usare.
 | --- | --- | --- |
 | 0. Prove che possono cambiare il progetto | Tastiera italiana, incolla, selezione e scorrimento in un terminale vero; mosaico pesato con 30 tessere e dimensione minima; terminale, vista web ed editor nella stessa finestra; permessi con scadenza, risposta tardiva e chiusura improvvisa, e convivenza tra dialogo nel terminale e pulsante rapido; custode separato con finestra che si chiude e si riaggancia, e suo costo in memoria; 1, 10 e 30 sessioni Claude vere con la finestra in primo piano | Ogni prova ha un esito scritto e nessuna smentisce le scelte di questo documento |
 | 1. Mosaico | Custode e finestra, sessioni, terminali veri, disposizione pesata, tessera ferma, titoli, stati dagli hook | L'utente lavora un giorno con 10 sessioni dentro Regia senza tornare al terminale di prima |
-| 2. Richieste | Permessi e domande nella tessera, card «Da fare» con le regole fisse, striscia delle risorse, standby e ripresa | Un permesso si approva da Regia e una sessione ferma libera davvero memoria |
+| 2. Richieste | Prima di tutto la misura con 30 sessioni Claude vere, rimandata dalla tappa 0; poi permessi e domande nella tessera, card «Da fare» con le regole fisse, striscia delle risorse, standby e ripresa | Un permesso si approva da Regia, una sessione ferma libera davvero memoria e 30 sessioni stanno nei 32 GB |
 | 3. Finestre | Mockup con `mostra_mockup`, editor, anteprima immagini, terminale libero | Due sessioni completano un ciclo di mockup, modifica compresa |
 | 4. Coordinatore | Sessione dedicata, tag e filtri, consigli, sessioni che si parlano | Un comando scritto raggiunge la sessione giusta e una discussione a tre si vede nel mosaico |
 | 5. Rifiniture | Temi, effetto retrò, pulizia Docker, voce | Ciascuna a sé |

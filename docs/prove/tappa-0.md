@@ -15,7 +15,7 @@ Esito possibile: confermato, smentito, non provato.
 | 6. Permessi nei due modi | confermato | Dialogo nel terminale e pulsante rapido sono attivi insieme fin dall'inizio; anche le domande si rispondono dalla scheda |
 | 7. Sessioni vere | confermato fino a 10, 30 non provato | Il peso sono i server MCP (≈ 370 MB a sessione contro 85 MB di `claude`, impronta fisica); 30 sessioni tra ≈ 8 e ≈ 14 GB stimati |
 
-## Modifiche proposte al progetto (da approvare)
+## Modifiche al progetto (approvate e applicate il 2026-12-19)
 
 1. **Permessi, sezione «Come convivono»:** il testo dice che il dialogo compare quando l'hook lascia fare. Nella prova compare subito, mentre l'hook aspetta. Proposta: «Il dialogo nel terminale e il pulsante rapido sono attivi insieme dall'inizio; vale la prima risposta. L'hook aspetta fino a N secondi (più di 8: una persona ci mette di più); quando l'utente risponde nel terminale, Regia chiude la scheda appena la sessione riparte.»
 2. **30 sessioni (non provato):** proposta: lasciare la tappa 0 chiusa con la stima e rifare la misura con 30 sessioni all'inizio della tappa 2, quando standby e server MCP condivisi esistono e la misura dice qualcosa sul prodotto; oppure farla ora con il via dell'utente.

@@ -43,3 +43,6 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-19 | Esiti della tappa 0 | Cinque prove confermate, 30 sessioni vere non provate (stima tra ≈ 8 e ≈ 14 GB con i server MCP attuali). Esiti in `docs/prove/tappa-0.md`. |
 | 2026-12-19 | Custode separato | Confermato: possiede i terminali, la finestra può chiudersi e riagganciarsi. I requisiti di robustezza della revisione sono nella sezione 5 delle prove. |
 | 2026-12-19 | Misura della memoria | Impronta fisica (`footprint`) per i processi di Regia e di `claude`; RSS sommato per i figli. |
+| 2026-12-19 | Permessi nei due modi | Dialogo nel terminale e pulsante rapido attivi insieme, vale la prima risposta; attesa dell'hook più lunga di 8 s; domande anche dalla scheda. |
+| 2026-12-19 | Memoria di una sessione | Impronta ≈ 455 MB (85 `claude` + ≈ 370 server MCP), ≈ 270 MB recuperati all'uscita; sostituisce i 775 MB misurati come RSS. |
+| 2026-12-19 | Prova con 30 sessioni | Rimandata all'inizio della tappa 2, quando standby e server MCP condivisi esistono. |
