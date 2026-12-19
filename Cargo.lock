@@ -1143,7 +1143,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "custode"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -1507,7 +1507,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "finestra"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -3518,7 +3518,7 @@ dependencies = [
 
 [[package]]
 name = "mosaico"
-version = "0.3.2"
+version = "0.3.3"
 
 [[package]]
 name = "moxcms"
@@ -4648,7 +4648,7 @@ dependencies = [
 
 [[package]]
 name = "protocollo"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde",
  "serde_json",

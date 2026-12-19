@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.3.3] - 2026-12-19 23:19
+
 ### Novità
 
 - Icona nuova di Jarvis CCode: il mosaico con la sessione in primo piano.
