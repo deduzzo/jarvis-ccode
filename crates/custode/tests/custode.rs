@@ -849,3 +849,36 @@ fn domande_pulite_all_uscita() {
     }
     cu.ferma();
 }
+
+/// Una sessione con una domanda in attesa non va nella pila: i bottoni resterebbero nascosti.
+#[test]
+fn con_una_domanda_non_va_nella_pila() {
+    let d = tempfile::tempdir().unwrap();
+    for p in ["api", "web"] {
+        std::fs::create_dir_all(d.path().join("dev").join(p)).unwrap();
+    }
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
+        radici: vec![d.path().join("dev")],
+    })
+    .expect("avvio");
+    std::thread::sleep(Duration::from_millis(300));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &d.path().join("dev/web"));
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::ChiediApertura { id, segreto: segreto.clone(), progetto: "api".into(), motivo: String::new() });
+    assert!(h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })).is_some());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+    assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
+    cu.ferma();
+}

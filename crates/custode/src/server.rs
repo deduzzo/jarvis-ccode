@@ -133,7 +133,11 @@ pub fn pulisci_domande(st: &Condiviso, vivi: &std::collections::HashSet<u64>) {
 fn chiedi_apertura(st: &Condiviso, chi: u64, nome: &str, motivo: &str) -> protocollo::EsitoApertura {
     use crate::aperture::Decisione;
     use protocollo::EsitoApertura as E;
-    let sessioni = st.sessioni();
+    // Decisione, apertura e conteggio sotto lo stesso lucchetto, con l'elenco letto dopo averlo
+    // preso: due richieste insieme non passano un limite che ne lascia passare una sola, né
+    // aprono due volte la stessa cartella. Contano anche le sessioni non ancora pubblicate.
+    let mut aperture = st.aperture.lock().unwrap();
+    let sessioni = st.tutte();
     let candidati: Vec<crate::aperture::Candidato> = st
         .indice
         .lock()
@@ -145,11 +149,7 @@ fn chiedi_apertura(st: &Condiviso, chi: u64, nome: &str, motivo: &str) -> protoc
             (p.cartella.clone(), aperta)
         })
         .collect();
-    // Decisione, apertura e conteggio sotto lo stesso lucchetto: due richieste insieme non
-    // passano entrambe un limite che ne lascia passare una sola. Contano anche le sessioni
-    // aperte ma non ancora pubblicate dal regista.
-    let mut aperture = st.aperture.lock().unwrap();
-    let aperte = sessioni.len() + st.in_apertura.load(Ordering::Acquire);
+    let aperte = sessioni.len();
     let ora = Instant::now();
     match aperture.decidi(ora, chi, &candidati, motivo, aperte) {
         Decisione::Apri(c) => match apri_in(st, &c, None) {
@@ -200,7 +200,7 @@ pub struct Condiviso {
     pub domande: Mutex<HashMap<u64, Domanda>>,
     pub prossima_domanda: AtomicU64,
     /// Sessioni aperte che il regista non ha ancora messo tra quelle vive.
-    pub in_apertura: std::sync::atomic::AtomicUsize,
+    pub nascenti: Mutex<Vec<Arc<Sessione>>>,
     pub pila: Mutex<crate::pila::Pila>,
     /// La sessione in primo piano nella finestra (0: nessuna).
     pub attiva: AtomicU64,
@@ -209,6 +209,19 @@ pub struct Condiviso {
 }
 
 impl Condiviso {
+    /// Le sessioni vive più quelle aperte e non ancora pubblicate, ciascuna una volta.
+    pub fn tutte(&self) -> Vec<Arc<Sessione>> {
+        // Prima le nascenti: una che nel frattempo diventa viva compare almeno una volta.
+        let nascenti = self.nascenti.lock().unwrap().clone();
+        let mut v = self.sessioni();
+        for n in nascenti {
+            if !v.iter().any(|s| s.id == n.id) {
+                v.push(n);
+            }
+        }
+        v
+    }
+
     /// Progetti che corrispondono a `testo`, con la sessione aperta in ciascuno.
     pub fn cerca(&self, testo: &str) -> Vec<protocollo::ProgettoInfo> {
         let sessioni = self.sessioni();
@@ -312,7 +325,7 @@ fn apri_in(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result
             Err("il custode si sta fermando".into())
         }
         Ok(s) => {
-            st.in_apertura.fetch_add(1, Ordering::AcqRel);
+            st.nascenti.lock().unwrap().push(s.clone());
             st.ordina(Ordine::Aperta(s, chi));
             Ok(id)
         }
@@ -466,7 +479,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 return None;
             }
             // Nel frattempo qualcuno l'ha già aperto: niente doppione.
-            if st.sessioni().iter().any(|s| stessa_cartella(&s.cartella, &d.cartella)) {
+            if st.tutte().iter().any(|s| stessa_cartella(&s.cartella, &d.cartella)) {
                 return None;
             }
             apri_in(st, &d.cartella, None).err().map(errore)
@@ -704,7 +717,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             Ok(Ordine::Aperta(s, chi)) => {
                 st.sessioni.lock().unwrap().push(s.clone());
-                st.in_apertura.fetch_sub(1, Ordering::AcqRel);
+                st.nascenti.lock().unwrap().retain(|x| x.id != s.id);
                 st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);

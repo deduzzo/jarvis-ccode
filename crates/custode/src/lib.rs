@@ -141,6 +141,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                 let ferma_senza_compiti = senza_appesi
                     && !s.occupata()
                     && st.attiva.load(Ordering::Acquire) != s.id
+                    && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
                     && {
                         let stato = s.stato.lock().unwrap();
                         stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
@@ -186,8 +187,14 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         inviate.retain(|id, _| vivi.contains(id));
         cercatori.retain(|id, _| vivi.contains(id));
         st.pila.lock().unwrap().dimentica(&vivi);
-        st.aperture.lock().unwrap().dimentica(&vivi);
-        server::pulisci_domande(&st, &vivi);
+        {
+            // Sotto il lucchetto delle aperture: una sessione appena aperta è già tra le tutte.
+            let mut aperture = st.aperture.lock().unwrap();
+            let tutte = st.tutte().iter().map(|s| s.id).collect();
+            aperture.dimentica(&tutte);
+            drop(aperture);
+            server::pulisci_domande(&st, &tutte);
+        }
         coord.dimentica(&vivi);
         dormi(&st, tempi.giro.min(std::time::Duration::from_secs(1)));
     }
@@ -329,7 +336,7 @@ impl Custode {
             aperture: Mutex::new(Default::default()),
             domande: Mutex::new(Default::default()),
             prossima_domanda: AtomicU64::new(0),
-            in_apertura: Default::default(),
+            nascenti: Default::default(),
             pila: Mutex::new(Default::default()),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),
