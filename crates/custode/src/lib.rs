@@ -160,7 +160,15 @@ fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, 
     st.consegna_coord.store(true, Ordering::Release);
     let (st, s) = (st.clone(), s.clone());
     thread::spawn(move || {
-        let scritto = coordinatore::consegna(&testo, || !s.uscita() && !s.bozza.load(Ordering::Acquire), |b| s.tasti(b.to_vec()), std::time::Duration::from_millis(400));
+        let scritto = coordinatore::consegna(&testo, || server::libera_per_prompt(&st, &s), |b| s.tasti(b.to_vec()), std::time::Duration::from_millis(400));
+        // Non scritto: l'avviso torna in coda (la voce no, si riprova da sola al prossimo giro).
+        if !scritto {
+            if voce {
+                st.coord.lock().unwrap().voce_avviata = false;
+            } else {
+                st.avvisi.lock().unwrap().rimetti(testo.clone());
+            }
+        }
         // Codex non ha hook: il turno comincia ora, finisce con `notify`.
         if scritto && modo == protocollo::ModoCoordinatore::Codex {
             s.stato.lock().unwrap().applica(&serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));

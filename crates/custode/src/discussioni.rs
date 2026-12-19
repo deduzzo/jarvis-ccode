@@ -102,10 +102,21 @@ impl Discussioni {
     }
 
     /// Chi aspettava ha smesso (chiamata interrotta): la domanda si toglie.
-    pub fn annulla(&mut self, n: u64) {
-        if let Some(q) = self.domande.remove(&n) {
-            self.ricalcola(q.discussione);
+    /// Vero se così la discussione, mai confermata e ormai vuota, si chiude.
+    pub fn annulla(&mut self, n: u64) -> bool {
+        let Some(q) = self.domande.remove(&n) else { return false };
+        let vuota = !self.domande.values().any(|x| x.discussione == q.discussione);
+        if vuota && self.discussioni.get(&q.discussione).is_some_and(|d| !d.confermata) {
+            self.discussioni.remove(&q.discussione);
+            return true;
         }
+        self.ricalcola(q.discussione);
+        false
+    }
+
+    /// La domanda `n` è ancora aperta.
+    pub fn esiste(&self, n: u64) -> bool {
+        self.domande.contains_key(&n)
     }
 
     fn ricalcola(&mut self, d: u64) {
@@ -263,5 +274,18 @@ mod tests {
         let q = r.chiedi(5, 6, "p", "b").unwrap();
         let (ds, qs) = r.chiudi_sessione(6);
         assert_eq!((ds, qs.len()), (vec![q.discussione], 1));
+    }
+
+    #[test]
+    fn annullata_la_prima_la_discussione_sparisce() {
+        let mut r = Discussioni::default();
+        let q = r.chiedi(1, 2, "p", "vecchia").unwrap();
+        assert!(r.annulla(q.n), "discussione mai confermata e vuota: chiusa");
+        assert!(r.info(q.discussione).is_none());
+        let q2 = r.chiedi(1, 2, "p", "nuova").unwrap();
+        assert_eq!(r.info(q2.discussione).unwrap().argomento, "nuova");
+        r.conferma(q2.discussione, true).unwrap();
+        assert!(!r.annulla(q2.n), "confermata: resta");
+        assert!(!r.esiste(q2.n));
     }
 }

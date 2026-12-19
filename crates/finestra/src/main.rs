@@ -621,8 +621,11 @@ impl Finestra {
                         ("⇄", richieste::accorciato(&format!("Chiedere a «{progetto}»: {argomento}"), 70), String::new())
                     }
                 };
+                // Discussioni e aperture si decidono anche da qui: quelle chieste dal coordinatore
+                // non hanno una tessera nel mosaico.
                 let conferma = match &v {
-                    richieste::DaFare::Discussione { discussione, .. } => Some(*discussione),
+                    richieste::DaFare::Discussione { discussione, .. } => Some(Richiesta::ConfermaDiscussione { discussione: *discussione, si: true }),
+                    richieste::DaFare::Apertura { domanda, .. } => Some(Richiesta::Rispondi { domanda: *domanda, si: true }),
                     _ => None,
                 };
                 let mockup = match &v {
@@ -642,17 +645,29 @@ impl Finestra {
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(nome))
                     .child(div().flex_1().overflow_hidden().text_color(rgb(0xc8d3e6)).child(testo))
                     .child(div().flex_none().text_color(rgb(0x7f8ea8)).child(eta))
-                    .children(conferma.map(|n| {
+                    .children(conferma.map(|r| {
+                        let apertura = matches!(r, Richiesta::Rispondi { .. });
                         let b = |testo: &'static str, colore: u32, si: bool| {
+                            let r = match &r {
+                                Richiesta::ConfermaDiscussione { discussione, .. } => Richiesta::ConfermaDiscussione { discussione: *discussione, si },
+                                Richiesta::Rispondi { domanda, .. } => Richiesta::Rispondi { domanda: *domanda, si },
+                                altra => altra.clone(),
+                            };
                             div().flex_none().px_1().rounded_sm().bg(rgb(colore)).text_color(rgb(0xe8f0ff)).child(testo).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
-                                    this.coll.manda(Richiesta::ConfermaDiscussione { discussione: n, si });
+                                    if let Richiesta::Rispondi { domanda, .. } = &r {
+                                        let n = *domanda;
+                                        this.domande.retain(|q| q.0 != n);
+                                    }
+                                    this.coll.manda(r.clone());
                                     cx.stop_propagation();
+                                    cx.notify();
                                 }),
                             )
                         };
-                        div().flex_none().flex().gap_1().child(b("Consenti", 0x1f5f57, true)).child(b("Nega", 0x5a2a33, false))
+                        let (si, no) = if apertura { ("Sì", "No") } else { ("Consenti", "Nega") };
+                        div().flex_none().flex().gap_1().child(b(si, 0x1f5f57, true)).child(b(no, 0x5a2a33, false))
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1316,7 +1331,7 @@ impl Render for Finestra {
             // Dal coordinatore: proposta o consiglio sotto il terminale, discussione nel titolo.
             let riga_coord = if intera { self.riga_coordinatore(id, ch, cx) } else { None };
             let extra_h = if riga_coord.is_some() { ch } else { 0. };
-            let segno_discussione = self.segno_discussione(id, movimento_ridotto, cx);
+            let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             if intera {

@@ -200,8 +200,14 @@ impl Finestra {
 
     /// Nel titolo: la discussione da confermare (Consenti/Nega) o quella in corso, con il segno di
     /// chi aspetta e la chiusura.
-    pub(crate) fn segno_discussione(&self, id: u64, movimento_ridotto: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let d = self.discussioni.values().find(|d| d.da == id && !d.confermata).or_else(|| self.discussioni.values().find(|d| d.confermata && (d.da == id || d.a == id)))?;
+    pub(crate) fn segni_discussione(&self, id: u64, movimento_ridotto: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // Prima quelle da confermare, poi quelle in corso: ognuna con i suoi comandi.
+        let mut v: Vec<&protocollo::InfoDiscussione> = self.discussioni.values().filter(|d| d.da == id && !d.confermata).collect();
+        v.extend(self.discussioni.values().filter(|d| d.confermata && (d.da == id || d.a == id)));
+        v.into_iter().filter_map(|d| self.segno_discussione(d, id, movimento_ridotto, cx)).collect()
+    }
+
+    fn segno_discussione(&self, d: &protocollo::InfoDiscussione, id: u64, movimento_ridotto: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let n = d.discussione;
         if !d.confermata {
             let sugg = format!("La sessione vuole chiedere a «{}»:\n{}", d.progetto, d.argomento);

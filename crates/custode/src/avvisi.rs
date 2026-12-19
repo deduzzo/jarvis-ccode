@@ -12,6 +12,8 @@ pub struct Avvisi {
     coda: Vec<String>,
     persi: usize,
     ultimo: Option<Instant>,
+    /// Un messaggio già pronto ma non consegnato: si riprova per primo, senza aspettare.
+    riprova: Option<String>,
 }
 
 impl Avvisi {
@@ -31,7 +33,14 @@ impl Avvisi {
     /// Il messaggio da mandare ora, se ce n'è uno e il coordinatore è libero e l'ultimo è
     /// partito da almeno `intervallo`. Svuota la coda.
     pub fn pronto(&mut self, ora: Instant, libero: bool, intervallo: Duration) -> Option<String> {
-        if self.coda.is_empty() || !libero || self.ultimo.is_some_and(|u| ora.duration_since(u) < intervallo) {
+        if !libero {
+            return None;
+        }
+        if let Some(m) = self.riprova.take() {
+            self.ultimo = Some(ora);
+            return Some(m);
+        }
+        if self.coda.is_empty() || self.ultimo.is_some_and(|u| ora.duration_since(u) < intervallo) {
             return None;
         }
         self.ultimo = Some(ora);
@@ -43,6 +52,11 @@ impl Avvisi {
         self.coda.clear();
         self.persi = 0;
         Some(m)
+    }
+
+    /// La consegna non è riuscita (il coordinatore non era più libero): si riprova.
+    pub fn rimetti(&mut self, m: String) {
+        self.riprova = Some(m);
     }
 
     pub fn in_coda(&self) -> usize {
@@ -84,5 +98,15 @@ mod tests {
         assert_eq!(a.in_coda(), CODA_MAX, "si accumulano senza crescere");
         let m = a.pronto(t0 + Duration::from_secs(600), true, INTERVALLO).unwrap();
         assert!(m.contains("s39") && !m.contains("s0:") && m.contains("altri 10"), "{m}");
+    }
+
+    #[test]
+    fn avviso_non_consegnato_torna_in_coda() {
+        let mut a = Avvisi::default();
+        let t0 = Instant::now();
+        a.aggiungi("s1: ha finito".into());
+        let m = a.pronto(t0, true, INTERVALLO).unwrap();
+        a.rimetti(m.clone());
+        assert_eq!(a.pronto(t0 + Duration::from_secs(1), true, INTERVALLO).as_deref(), Some(m.as_str()), "riprovato subito");
     }
 }

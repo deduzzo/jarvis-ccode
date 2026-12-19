@@ -503,12 +503,25 @@ pub fn apri_dal_coordinatore(st: &Condiviso, chi: u64, nome: &str, sola: bool, m
 
 /// Libera per ricevere un prompt: ferma sul prompt, senza richieste, bozze o scritture in corso.
 pub fn libera_per_prompt(st: &Condiviso, s: &Sessione) -> bool {
-    !s.occupata()
-        && !s.uscita()
-        && !s.bozza.load(Ordering::Acquire)
-        && !st.richieste.lock().unwrap().ha_aperte(s.id)
-        && !st.mockup.lock().unwrap().di_sessione(s.id)
-        && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
+    ricevibile(st, s) && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
+}
+
+/// Può ricevere un prompt (anche in coda a un turno in corso). Un lucchetto alla volta: in
+/// un'espressione unica i temporanei resterebbero presi insieme, nell'ordine opposto agli hook.
+pub fn ricevibile(st: &Condiviso, s: &Sessione) -> bool {
+    if s.occupata() || s.uscita() || s.bozza.load(Ordering::Acquire) {
+        return false;
+    }
+    let richieste = st.richieste.lock().unwrap().ha_aperte(s.id);
+    if richieste {
+        return false;
+    }
+    let mockup = st.mockup.lock().unwrap().di_sessione(s.id);
+    if mockup {
+        return false;
+    }
+    let sintesi = s.stato.lock().unwrap().sintesi();
+    matches!(sintesi, protocollo::Sintesi::AspettaPrompt | protocollo::Sintesi::InProduzione)
 }
 
 /// Le chiamate in attesa delle domande ricevono l'errore.
@@ -562,6 +575,10 @@ fn attendi_domanda(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &serde_js
         if s.uscita_annunciata.load(Ordering::Acquire) {
             return Err("la sessione è uscita".into());
         }
+        // Letto sotto lo stesso lucchetto della pulizia all'uscita: mai una domanda a chi è già uscito.
+        if bersaglio.as_ref().is_some_and(|b| b.uscita_annunciata.load(Ordering::Acquire)) {
+            return Err(format!("la sessione «{progetto}» è uscita"));
+        }
         let q = reg.chiedi(s.id, bersaglio.as_ref().map_or(0, |b| b.id), &progetto, testo)?;
         st.attese_domande.lock().unwrap().insert(q.n, tx);
         q
@@ -581,8 +598,11 @@ fn attendi_domanda(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &serde_js
     };
     if st.attese_domande.lock().unwrap().remove(&q.n).is_some() {
         // Interrotta da chi chiedeva: la domanda non serve più.
-        st.discussioni.lock().unwrap().annulla(q.n);
-        annuncia_discussione(st, q.discussione);
+        if st.discussioni.lock().unwrap().annulla(q.n) {
+            st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione: q.discussione }));
+        } else {
+            annuncia_discussione(st, q.discussione);
+        }
     }
     let nome = st.discussioni.lock().unwrap().info(q.discussione).map_or(progetto, |i| i.progetto);
     esito.map(|r| serde_json::json!({ "testo_per_te": format!("Risposta dalla sessione «{nome}»:\n{r}"), "risposta": r }))
@@ -655,7 +675,8 @@ pub fn consegna_domande(st: &Arc<Condiviso>) {
         thread::spawn(move || {
             let scritto = crate::coordinatore::consegna(
                 &testo,
-                || libera_per_prompt(&st, &s),
+                // Chiusa o annullata nel frattempo: non si scrive, e il testo si cancella.
+                || libera_per_prompt(&st, &s) && st.discussioni.lock().unwrap().esiste(q.n),
                 |b| s.tasti(b.to_vec()),
                 Duration::from_millis(400),
             );
@@ -699,11 +720,12 @@ fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     }
     st.proposte.lock().unwrap().togli(n);
     st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: true }));
-    let testo = p.testo.clone();
-    thread::spawn(move || {
-        crate::coordinatore::consegna(&testo, || !s.uscita(), |b| s.tasti(b.to_vec()), Duration::from_millis(400));
-    });
-    None
+    // Nel filo di questa connessione: 400 ms, con il controllo ripetuto prima dell'Invio.
+    if crate::coordinatore::consegna(&p.testo, || ricevibile(st, &s), |b| s.tasti(b.to_vec()), Duration::from_millis(400)) {
+        None
+    } else {
+        Some(errore("Proposta non inviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
+    }
 }
 
 fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
@@ -1139,7 +1161,22 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                     if forse_bozza(&s, &b) {
                         s.bozza.store(true, Ordering::Release);
                     }
+                    // Codex non ha hook: l'Invio dell'utente nel coordinatore apre il turno (lo
+                    // chiude `notify`) e la riga torna vuota.
+                    let codex = s.coordinatore && st.coord.lock().unwrap().modo == protocollo::ModoCoordinatore::Codex;
+                    let invio = b.contains(&b'\r');
                     s.tasti(b);
+                    if codex && invio {
+                        s.bozza.store(false, Ordering::Release);
+                        let mut stato = s.stato.lock().unwrap();
+                        let prima = stato.sintesi();
+                        stato.applica(&serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));
+                        let dopo = stato.sintesi();
+                        drop(stato);
+                        if prima != dopo {
+                            st.ordina(Ordine::Tutti(Evento::Stato { id: s.id, sintesi: dopo }));
+                        }
+                    }
                     None
                 }
                 Err(e) => Some(errore(format!("base64: {e}"))),
@@ -1634,10 +1671,13 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             // Uscita vera (non standby, non arresto del custode): la scheda non serve più.
             if !st.fine.load(Ordering::Acquire) {
-                let standby = st.standby.lock().unwrap();
+                let vere: Vec<u64> = {
+                    let standby = st.standby.lock().unwrap();
+                    uscite.iter().copied().filter(|id| !standby.contains_key(id)).collect()
+                };
                 let mut schede = st.schede.lock().unwrap();
-                for id in uscite.iter().filter(|id| !standby.contains_key(id)) {
-                    schede.togli(*id);
+                for id in vere {
+                    schede.togli(id);
                 }
             }
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));

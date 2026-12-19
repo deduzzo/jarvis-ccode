@@ -33,3 +33,16 @@ tessere, discussione da confermare (Consenti/Nega) e discussione in attesa con i
 - Clic sui tag della fascia (filtro del mosaico) e clic nella fascia per scrivere al coordinatore.
 - «Voce all'avvio» con un microfono vero: `/voice call` (Claude) e `/realtime` (Codex).
 - Salvataggio dall'editor (⌘S) e avviso al coordinatore.
+
+## Revisione Codex (un passaggio) e correzioni
+
+- Stallo fra lucchetti (hook contro `elenca_sessioni`, e nei controlli «sessione libera»): un
+  lucchetto alla volta. Test `hook_e_elenco_senza_stallo`, fermo senza la correzione.
+- Proposta, avvisi e domande ricontrollano tutto (richieste, bozza, mockup, discussione ancora
+  aperta) prima dell'Invio; un avviso non consegnato torna in coda.
+- Una domanda non nasce per una sessione appena uscita; una discussione mai confermata e
+  annullata si chiude.
+- Coordinatore Codex: l'Invio dell'utente apre il turno e toglie la bozza
+  (`codex_invio_dell_utente_apre_il_turno`).
+- Finestra: Sì/No in «Da fare» per le aperture chieste dal coordinatore; una tessera mostra tutte
+  le sue discussioni, ognuna con la sua chiusura.

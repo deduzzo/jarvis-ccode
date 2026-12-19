@@ -158,34 +158,34 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
     }
 }
 
+/// Un lucchetto alla volta, mai annidati: gli hook li prendono in un altro ordine.
 fn elenca(st: &Condiviso) -> Value {
-    let schede = st.schede.lock().unwrap();
-    let richieste = st.richieste.lock().unwrap();
-    let mockup = st.mockup.lock().unwrap();
-    let mut v: Vec<Value> = st
-        .sessioni()
-        .iter()
-        .filter(|s| !s.libera && !s.coordinatore)
-        .map(|s| {
-            json!({
-                "id": s.id,
-                "nome": s.nome,
-                "cartella": s.cartella,
-                "stato": s.stato.lock().unwrap().sintesi().etichetta(),
-                "sola_lettura": s.sola_lettura,
-                "richieste_aperte": richieste.ha_aperte(s.id),
-                "mockup_da_vedere": mockup.di_sessione(s.id),
-                "scheda": schede.di(s.id),
-            })
-        })
-        .collect();
-    for (id, voce) in st.standby.lock().unwrap().iter() {
+    let mut v: Vec<Value> = Vec::new();
+    for s in st.sessioni().iter().filter(|s| !s.libera && !s.coordinatore) {
+        let stato = s.stato.lock().unwrap().sintesi().etichetta();
+        let richieste = st.richieste.lock().unwrap().ha_aperte(s.id);
+        let mockup = st.mockup.lock().unwrap().di_sessione(s.id);
+        let scheda = st.schede.lock().unwrap().di(s.id).cloned();
+        v.push(json!({
+            "id": s.id,
+            "nome": s.nome,
+            "cartella": s.cartella,
+            "stato": stato,
+            "sola_lettura": s.sola_lettura,
+            "richieste_aperte": richieste,
+            "mockup_da_vedere": mockup,
+            "scheda": scheda,
+        }));
+    }
+    let standby: Vec<(u64, std::path::PathBuf)> = st.standby.lock().unwrap().iter().map(|(id, voce)| (*id, voce.sessione.cartella.clone())).collect();
+    for (id, cartella) in standby {
+        let scheda = st.schede.lock().unwrap().di(id).cloned();
         v.push(json!({
             "id": id,
-            "nome": voce.sessione.cartella.file_name().map(|n| n.to_string_lossy().into_owned()),
-            "cartella": voce.sessione.cartella,
+            "nome": cartella.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "cartella": cartella,
             "stato": "standby",
-            "scheda": schede.di(*id),
+            "scheda": scheda,
         }));
     }
     json!({ "sessioni": v })

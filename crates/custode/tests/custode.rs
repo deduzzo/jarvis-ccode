@@ -2136,3 +2136,50 @@ fn proposta_ritirata_dal_coordinatore() {
     assert!(strumento(d.path(), k, &seg_k, "ritira_proposta", serde_json::json!({"id": s})).is_err(), "niente da ritirare");
     cu.ferma();
 }
+
+/// Hook e strumenti del coordinatore insieme: nessuno stallo fra i lucchetti.
+#[test]
+fn hook_e_elenco_senza_stallo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let fine = std::time::Instant::now() + Duration::from_secs(3);
+    let dati = d.path().to_path_buf();
+    let hook = std::thread::spawn(move || {
+        while std::time::Instant::now() < fine {
+            for e in ["UserPromptSubmit", "Stop"] {
+                segnali(&dati).manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": e, "prompt": "x"}) });
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        }
+    });
+    while std::time::Instant::now() < fine {
+        strumento(d.path(), k, &seg_k, "elenca_sessioni", serde_json::json!({})).unwrap();
+    }
+    hook.join().unwrap();
+    cu.ferma();
+}
+
+/// Coordinatore Codex: un Invio dell'utente apre il turno e toglie la bozza (Codex non ha hook).
+#[test]
+fn codex_invio_dell_utente_apre_il_turno() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: false });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) else { panic!() };
+    let k = info.id;
+    assert_eq!(info.sintesi, Sintesi::AspettaPrompt, "Codex è pronto appena parte");
+    use base64::Engine as _;
+    let b64 = |t: &str| base64::engine::general_purpose::STANDARD.encode(t);
+    c.manda(&Richiesta::Tasti { id: k, b64: b64("ciao") });
+    std::thread::sleep(Duration::from_millis(200));
+    c.manda(&Richiesta::Tasti { id: k, b64: b64("\r") });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Stato { id, sintesi: Sintesi::InProduzione } if *id == k)).is_some());
+    cu.ferma();
+}
