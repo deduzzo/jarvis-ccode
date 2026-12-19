@@ -19,6 +19,8 @@ fn sigterm_chiude_le_sessioni() {
     // Una sessione che ignora SIGHUP: senza una chiusura vera sopravvive al custode.
     let prova = "trap '' HUP; echo $$ > pid; while :; do sleep 1; done";
     let mut cu = Command::new(env!("CARGO_BIN_EXE_regia-custode"))
+        // Il diario del custode di prova resta nella cartella della prova.
+        .env("REGIA_DIARI", d.path().join("diari"))
         .arg("--dati")
         .arg(&dati)
         .arg("--comando-prova")

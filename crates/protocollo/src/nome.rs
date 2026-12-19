@@ -10,6 +10,13 @@ const VECCHI: [&str; 2] = ["JCCode", "Regia"];
 /// Sposta dati e diari dalle cartelle col nome vecchio a quelle nuove, una volta sola: solo se le
 /// nuove non ci sono ancora. Va chiamata prima di aprire qualunque file dei dati.
 pub fn migra(casa: &Path) {
+    // Un custode vivo con un nome vecchio usa ancora quei dati: si aspetta che si fermi.
+    let vivo = VECCHI.iter().any(|v| {
+        std::os::unix::net::UnixStream::connect(casa.join("Library/Application Support").join(v).join("custode.sock")).is_ok()
+    });
+    if vivo {
+        return;
+    }
     for base in ["Library/Application Support", "Library/Logs"] {
         let nuova = casa.join(base).join(NOME);
         if nuova.exists() {
@@ -25,7 +32,8 @@ pub fn migra(casa: &Path) {
     }
 }
 
-/// `migra` sulla casa dell'utente, se i dati non sono stati spostati altrove per le prove.
+/// `migra` sulla casa dell'utente, se i dati non sono stati spostati altrove per le prove. Solo
+/// la finestra la chiama: il custode riceve sempre la sua cartella con `--dati`.
 pub fn migra_se_serve() {
     if std::env::var_os("REGIA_DATI").is_some() {
         return;
@@ -52,5 +60,19 @@ mod tests {
         std::fs::write(vecchia.join("stato.json"), "vecchio").unwrap();
         super::migra(d.path());
         assert_eq!(std::fs::read_to_string(nuova.join("stato.json")).unwrap(), "{}");
+    }
+
+    /// Con un custode vivo nella cartella vecchia non si sposta niente: gli si toglierebbero i
+    /// dati sotto i piedi.
+    #[test]
+    fn con_un_custode_vivo_non_si_sposta_niente() {
+        // Corto: un socket Unix non accetta percorsi lunghi.
+        let d = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let vecchia = d.path().join("Library/Application Support/Regia");
+        std::fs::create_dir_all(&vecchia).unwrap();
+        let _vivo = std::os::unix::net::UnixListener::bind(vecchia.join("custode.sock")).unwrap();
+        super::migra(d.path());
+        assert!(vecchia.is_dir());
+        assert!(!d.path().join("Library/Application Support/jarvis-ccode").exists());
     }
 }

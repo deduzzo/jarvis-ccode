@@ -152,3 +152,9 @@ prova con il custode reale, coordinatore simulato via `segnali.sock`.
   (`jarvis-ccode-X.zip`) e cartelle di dati, diari e cache. Al primo avvio si spostano le cartelle
   col nome di prima (JCCode o Regia). Il percorso dell'app ha uno spazio: hook tra apici, MCP con
   comando e argomenti separati, Codex con stringhe TOML.
+- Difetto trovato all'installazione vera: il test `sigterm_chiude_le_sessioni` avvia il binario del
+  custode senza `REGIA_DATI`, e il custode spostava i dati dell'utente nelle cartelle col nome
+  nuovo mentre la Regia installata li usava. Ora lo spostamento lo fa solo la finestra, e non
+  sposta niente se nella cartella vecchia risponde un custode
+  (`con_un_custode_vivo_non_si_sposta_niente`, rosso → verde); il diario dei custodi di prova
+  resta nella cartella della prova. Lo stato dell'utente non si è perso.

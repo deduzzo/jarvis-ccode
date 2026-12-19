@@ -11,7 +11,6 @@ fn main() {
         // SAFETY: all'avvio, prima di creare thread.
         unsafe { std::env::remove_var(k) };
     }
-    protocollo::nome::migra_se_serve();
     protocollo::diario::avvia("custode");
     let mut dati = dati_predefiniti();
     let mut comando = Comando::Claude;
