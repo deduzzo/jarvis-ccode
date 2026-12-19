@@ -50,8 +50,16 @@ use mosaico::{Ferma, Posto, Rett, Tessera, disponi};
 use gpui_platform::application;
 
 mod impostazioni;
+mod sovrapposto;
 
-actions!(regia, [ApriImpostazioni, Esci]);
+actions!(regia, [ApriImpostazioni, Esci, ApriWeb, ApriEditor, Chiudi]);
+
+/// Pannello aperto sopra il mosaico.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sopra {
+    Web,
+    Editor,
+}
 
 /// Le voci del pannello delle impostazioni, nell'ordine in cui compaiono.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -331,6 +339,10 @@ struct Mosaico {
     pannello: Option<Pannello>,
     /// Cresce a ogni apertura del pannello: fa ripartire la sua animazione d'ingresso.
     aperture: usize,
+    sopra: Option<Sopra>,
+    /// Creati alla prima apertura, poi tenuti: riaprirli è immediato.
+    web: Option<sovrapposto::VistaWeb>,
+    editor: Option<(String, gpui::Entity<gpui_component::input::EditorState>)>,
     fuoco: FocusHandle,
     fotogrammi: u32,
     speso: Duration,
@@ -375,6 +387,114 @@ fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
 }
 
 impl Mosaico {
+    fn apri_sopra(&mut self, quale: Sopra, window: &mut Window, cx: &mut Context<Self>) {
+        self.pannello = None;
+        self.sopra = Some(quale);
+        self.aperture += 1;
+        match quale {
+            Sopra::Web => {
+                let web = self.web.get_or_insert_with(|| sovrapposto::VistaWeb::nuova(window, cx));
+                // La pagina vede i tasti prima di GPUI: Esc e Cmd+1/2 restano nostri lo stesso.
+                web.vista.reserve_action::<Chiudi>();
+                web.vista.reserve_action::<ApriEditor>();
+                window.focus(&gpui::Focusable::focus_handle(&web.vista, cx), cx);
+            }
+            Sopra::Editor => {
+                let (_, stato) = self.editor.get_or_insert_with(|| {
+                    let (percorso, testo) = sovrapposto::file_editor();
+                    let stato = cx.new(|cx| {
+                        gpui_component::input::EditorState::new(window, cx).language("rust").default_value(testo)
+                    });
+                    (percorso, stato)
+                });
+                window.focus(&gpui::Focusable::focus_handle(stato.read(cx), cx), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn chiudi_sopra(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sopra = None;
+        self.fuoco.focus(window, cx);
+        cx.notify();
+    }
+
+    fn vista_sopra(&self, quale: Sopra, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (titolo, corpo): (String, gpui::AnyElement) = match quale {
+            Sopra::Web => (
+                "Anteprima (solo indirizzi locali)".into(),
+                self.web.as_ref().map(|w| w.vista.clone().into_any_element()).unwrap_or_else(|| div().into_any_element()),
+            ),
+            Sopra::Editor => match &self.editor {
+                Some((percorso, stato)) => (
+                    percorso.clone(),
+                    gpui_component::input::Editor::new(stato).h(gpui::relative(1.)).into_any_element(),
+                ),
+                None => (String::new(), div().into_any_element()),
+            },
+        };
+        let finestra = div()
+            .id("sopra")
+            .role(gpui::Role::Dialog)
+            .aria_label(titolo.clone())
+            .w(gpui::relative(0.84))
+            .h(gpui::relative(0.84))
+            .flex()
+            .flex_col()
+            .rounded_xl()
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(P_BORDO))
+            .bg(rgb(P_FONDO))
+            .shadow(vec![BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.6),
+                offset: point(px(0.), px(24.)),
+                blur_radius: px(60.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .font_family(".SystemUIFont")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .h(px(34.))
+                    .px_4()
+                    .text_size(px(12.))
+                    .border_b_1()
+                    .border_color(rgb(0x1d3354))
+                    .child(div().text_color(rgb(P_TESTO)).child(titolo))
+                    .child(div().text_color(rgb(P_SPIEGA)).child("Esc o clic fuori per chiudere · Cmd+1 anteprima · Cmd+2 editor")),
+            )
+            .child(div().flex_1().min_h_0().child(corpo));
+        let finestra = if self.movimento_ridotto(cx) {
+            finestra.into_any_element()
+        } else {
+            finestra
+                .with_animation(
+                    ("sopra-entra", self.aperture),
+                    Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                    |el, e| el.opacity(e).mt(px((1. - e) * 16.)),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("velo-sopra")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::hsla(0.6, 0.5, 0.02, 0.5))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.chiudi_sopra(window, cx)))
+            .child(finestra)
+            .into_any_element()
+    }
+
     /// Animazioni spente se lo chiede l'utente qui o nelle impostazioni di accessibilità del Mac.
     fn movimento_ridotto(&self, cx: &App) -> bool {
         self.imp.riduci_movimento || cx.reduce_motion()
@@ -517,6 +637,10 @@ impl Mosaico {
     fn tasto(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        if self.sopra.is_some() {
+            // I tasti sono della pagina o dell'editor, mai del terminale sotto.
+            return;
+        }
         let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
         if m.platform && matches!(k.key.as_str(), "+" | "=" | "-") {
             self.cambia(grandezza, if k.key == "-" { -1 } else { 1 }, cx);
@@ -590,7 +714,7 @@ impl EntityInputHandler for Mosaico {
     }
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
-        if !testo.is_empty() && self.pannello.is_none() {
+        if !testo.is_empty() && self.pannello.is_none() && self.sopra.is_none() {
             self.invia(testo.as_bytes().to_vec(), cx);
         }
     }
@@ -791,7 +915,7 @@ impl Render for Mosaico {
             (self.fotogrammi, self.speso, self.da) = (0, Duration::ZERO, Instant::now());
         }
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
-        let pannello_aperto = self.pannello.is_some();
+        let pannello_aperto = self.pannello.is_some() || self.sopra.is_some();
         div()
             .size_full()
             .relative()
@@ -799,6 +923,18 @@ impl Render for Mosaico {
             .font_family(self.carattere.clone())
             .text_color(rgb(FG))
             .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| this.apri_impostazioni(cx)))
+            .on_action(cx.listener(|this, _: &ApriWeb, window, cx| this.apri_sopra(Sopra::Web, window, cx)))
+            .on_action(cx.listener(|this, _: &ApriEditor, window, cx| this.apri_sopra(Sopra::Editor, window, cx)))
+            .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
+                if this.pannello.is_some() {
+                    this.chiudi_impostazioni(cx);
+                } else if this.sopra.is_some() {
+                    this.chiudi_sopra(window, cx);
+                } else {
+                    // Esc senza nulla da chiudere è del terminale (vim, Claude Code…).
+                    cx.propagate();
+                }
+            }))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.ancora = None))
@@ -833,6 +969,7 @@ impl Render for Mosaico {
                 .size_full(),
             )
             .children(elementi)
+            .children(self.sopra.map(|s| self.vista_sopra(s, cx)))
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
     }
 }
@@ -1127,9 +1264,20 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         cx.on_action(|_: &Esci, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-,", ApriImpostazioni, None), KeyBinding::new("cmd-q", Esci, None)]);
+        gpui_component::init(cx);
+        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+        cx.bind_keys([
+            KeyBinding::new("cmd-,", ApriImpostazioni, None),
+            KeyBinding::new("cmd-q", Esci, None),
+            KeyBinding::new("cmd-1", ApriWeb, None),
+            KeyBinding::new("cmd-2", ApriEditor, None),
+            KeyBinding::new("escape", Chiudi, None),
+        ]);
         cx.set_menus([Menu::new("Regia").items([
             MenuItem::action("Impostazioni…", ApriImpostazioni),
+            MenuItem::separator(),
+            MenuItem::action("Anteprima web", ApriWeb),
+            MenuItem::action("Editor", ApriEditor),
             MenuItem::separator(),
             MenuItem::action("Esci da Regia", Esci),
         ])]);
@@ -1171,6 +1319,11 @@ fn main() {
                                 let esito = this.update(cx, |this: &mut Mosaico, cx| match riga.trim() {
                                     "incolla" => this.incolla(cx),
                                     "copia" => this.copia(cx),
+                                    // «naviga URL» prova il filtro della vista web senza cliccare.
+                                    c if c.starts_with("naviga ") => match &this.web {
+                                        Some(w) => w.naviga(c["naviga ".len()..].trim()),
+                                        None => eprintln!("vista web non ancora aperta"),
+                                    },
                                     // «attiva 3» porta in primo piano istanza-03.
                                     c if c.starts_with("attiva ") => {
                                         match c["attiva ".len()..].trim().parse::<usize>() {
@@ -1265,6 +1418,9 @@ fn main() {
                         imp,
                         pannello: None,
                         aperture: 0,
+                        sopra: None,
+                        web: None,
+                        editor: None,
                         fuoco,
                         fotogrammi: 0,
                         speso: Duration::ZERO,

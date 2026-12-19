@@ -38,10 +38,30 @@ Esito possibile: confermato, smentito, non provato.
 
 ## 4. Terminale, vista web ed editor nella stessa finestra
 
-- **Domanda:** 
-- **Come è stata provata:** 
-- **Esito:** non provato
-- **Conseguenza per il progetto:** 
+- **Domanda:** una vista web (WKWebView) e l'editor di `gpui-component` possono stare sopra i terminali nella stessa finestra GPUI, senza rubare la tastiera e a quale costo di memoria?
+- **Come è stata provata:** nell'app della prova (non in un `insieme.rs` a parte, vedi registro), Cmd+1 apre l'anteprima web e Cmd+2 l'editor con un file Rust, in un pannello sopra il mosaico; Esc o un clic fuori chiudono. Provato con lo strumento di controllo dell'app e il canale comandi; misure con `footprint`, 12 terminali.
+
+| Controllo | Esito |
+|---|---|
+| Il pannello copre il terminale, non il contrario | ok (vista web nativa e editor) |
+| Testo scritto in un campo della pagina resta nella pagina | ok, il terminale sotto non riceve nulla |
+| Esc con il cursore in un campo della pagina chiude | ok (`reserve_action`) |
+| Dopo Esc si scrive di nuovo nel terminale | ok |
+| Clic fuori dal pannello chiude | ok |
+| Navigazione: `https://example.com`, `file:///etc/hosts`, `http://localhost.example.com` | rifiutate, riga su stderr |
+| Navigazione: `http://127.0.0.1:8765/` | ammessa, pagina mostrata |
+| Archivio dati della vista web | non persistente (`nonPersistentDataStore`) |
+| Editor: evidenziazione Rust | ok (tree-sitter) |
+| Editor: scrivere, Cmd+F, copia e incolla; clic su un collegamento esterno | da controllare a mano (lo strumento non scrive nell'editor in sottofondo e non clicca collegamenti) |
+
+| Memoria (`phys_footprint`) | MB |
+|---|---|
+| App con 12 terminali, senza pannelli | 116 |
+| Con la vista web aperta | 125 (+9), più 46 nei processi di WebKit (contenuto 27, GPU 14, rete 5) |
+| Con anche l'editor aperto | 181 (+56) |
+
+- **Esito:** confermato, con una sorpresa sulla memoria dell'editor.
+- **Conseguenza per il progetto:** la vista web costa poco e si può tenere viva. L'editor di `gpui-component` costa circa 56 MB alla prima apertura (grammatica, temi, tree-sitter): va creato solo quando serve e liberato alla chiusura, oppure sostituito da un visualizzatore più leggero per la sola lettura. Il `Root` di `gpui-component` non va usato come radice della finestra: lega Tab alla navigazione tra controlli e lo toglierebbe alla shell.
 
 ## 5. Custode separato
 
