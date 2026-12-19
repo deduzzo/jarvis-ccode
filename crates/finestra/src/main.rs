@@ -574,7 +574,8 @@ impl Finestra {
             | Evento::RichiestaChiusa { .. }
             | Evento::Decisione { .. }
             | Evento::Standby { .. }
-            | Evento::FuoriStandby { .. } => {}
+            | Evento::FuoriStandby { .. }
+            | Evento::Risorse { .. } => {}
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}

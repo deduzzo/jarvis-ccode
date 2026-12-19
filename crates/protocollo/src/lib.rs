@@ -201,6 +201,9 @@ pub enum Evento {
     RichiestaChiusa { richiesta: u64 },
     /// A chi ha mandato `Attendi`: la risposta dell'utente, o nessuna.
     Decisione { esito: Option<Esito> },
+    /// Memoria del Mac e delle sessioni. `fuori`: sessioni `claude` aperte fuori da Regia (pid,
+    /// MB); `liberati_mb`: memoria liberata dalle sessioni in standby.
+    Risorse { memoria_gb: u32, libera_pct: u8, sessioni_mb: u32, mcp_mb: u32, fuori: Vec<(u32, u32)>, liberati_mb: u32 },
     /// La sessione è stata chiusa per liberare memoria; si riprende con lo stesso id.
     /// `liberati_mb`: memoria dei suoi processi misurata subito prima della chiusura.
     Standby { id: u64, cartella: PathBuf, liberati_mb: Option<u32> },

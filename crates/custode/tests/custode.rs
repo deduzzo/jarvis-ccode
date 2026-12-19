@@ -1336,3 +1336,19 @@ fn ripresa_durante_la_chiusura() {
     }
     cu.ferma();
 }
+
+// ---- Risorse ----
+
+#[test]
+fn risorse_alla_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, _) = con_una_sessione(d.path());
+    let r = c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Risorse { .. }));
+    let Some(Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, .. }) = r else { panic!("{r:?}") };
+    assert!(memoria_gb >= 1 && libera_pct <= 100 && sessioni_mb >= 1, "{memoria_gb} {libera_pct} {sessioni_mb} (sessione {id})");
+    // Chi arriva dopo le riceve subito.
+    let mut tardi = Cliente::nuovo(d.path());
+    tardi.manda(&Richiesta::Iscriviti);
+    assert!(tardi.aspetta(S, |e| matches!(e, Evento::Risorse { .. })).is_some());
+    cu.ferma();
+}

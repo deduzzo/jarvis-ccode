@@ -10,6 +10,7 @@ pub mod misure;
 pub mod pila;
 pub mod progetti;
 pub mod richieste;
+pub mod risorse;
 pub mod sessione;
 pub mod stato_file;
 
@@ -124,6 +125,8 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
     let mut cercatori: std::collections::HashMap<u64, appesi::Cercatore> = Default::default();
     let mut coord = coordinatore::Coordinatore::con(tempi.verifica);
     let mut ultimo_giro = std::time::Instant::now();
+    let mut risorse_inviate: Option<risorse::Risorse> = None;
+    let mut ultime_risorse = std::time::Instant::now() - RISORSE_OGNI;
     // Consegne in corso, fuori da questo filo: le misure non aspettano i 400 ms.
     let (fatte_tx, fatte) = std::sync::mpsc::channel::<(u64, Option<std::time::Instant>)>();
     let mut in_consegna: std::collections::HashSet<u64> = Default::default();
@@ -140,6 +143,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         if giro {
             ultimo_giro = ora;
         }
+        let mut sessioni_byte = 0u64;
         for s in sessioni.iter().filter(|s| !s.uscita()) {
             let albero = misure::albero(s.pid as i32);
             let mut vai_in_standby = false;
@@ -187,6 +191,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                 }
             }
             let (cpu_ns, byte) = misure::campione(&albero);
+            sessioni_byte += byte;
             let valori = misure::Valori {
                 agenti: s.stato.lock().unwrap().agenti() as u32,
                 cpu: cronometro.cpu(s.id, ora, cpu_ns),
@@ -199,6 +204,21 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             if misure::da_mandare(inviate.get(&s.id), &valori) {
                 inviate.insert(s.id, valori);
                 st.ordina(server::Ordine::Misure(s.id, valori));
+            }
+        }
+        if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
+            ultime_risorse = ora;
+            let r = misura_risorse(&st, &sessioni, sessioni_byte);
+            if risorse::da_mandare(risorse_inviate.as_ref(), &r) {
+                st.ordina(server::Ordine::Risorse(protocollo::Evento::Risorse {
+                    memoria_gb: r.memoria_gb,
+                    libera_pct: r.libera_pct,
+                    sessioni_mb: r.sessioni_mb,
+                    mcp_mb: r.mcp_mb,
+                    fuori: r.fuori.clone(),
+                    liberati_mb: r.liberati_mb,
+                }));
+                risorse_inviate = Some(r);
             }
         }
         let vivi = sessioni.iter().map(|s| s.id).collect();
@@ -217,6 +237,33 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         coord.dimentica(&vivi);
         dormi(&st, tempi.giro.min(std::time::Duration::from_secs(1)));
+    }
+}
+
+const RISORSE_OGNI: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Memoria del Mac, delle sessioni e dei loro server MCP, sessioni fuori da Regia.
+fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni_byte: u64) -> risorse::Risorse {
+    let processi = risorse::processi();
+    let mb = |pids: &[i32]| (misure::campione(pids).1 >> 20) as u32;
+    let mcp_mb = sessioni
+        .iter()
+        .filter(|s| !s.uscita())
+        .flat_map(|s| risorse::mcp_di(s.pid as i32, &processi))
+        .map(|p| mb(&misure::albero(p)))
+        .sum();
+    let fuori = risorse::fuori_da_regia(std::process::id() as i32, &processi)
+        .into_iter()
+        .map(|p| (p as u32, mb(&misure::albero(p))))
+        .collect();
+    let (memoria_gb, libera_pct) = risorse::memoria_mac();
+    risorse::Risorse {
+        memoria_gb,
+        libera_pct,
+        sessioni_mb: (sessioni_byte >> 20) as u32,
+        mcp_mb,
+        fuori,
+        liberati_mb: st.standby.lock().unwrap().values().filter_map(|v| v.liberati_mb).sum(),
     }
 }
 

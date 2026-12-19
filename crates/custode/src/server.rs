@@ -85,6 +85,8 @@ pub enum Ordine {
     Pila(u64, bool),
     Stato(u64, Sintesi),
     Misure(u64, crate::misure::Valori),
+    /// Risorse del Mac: a tutti, e a chi si iscrive dopo.
+    Risorse(Evento),
     Appesi(u64, Evento),
     Via(Arc<Cliente>),
 }
@@ -940,6 +942,11 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             Ok(Ordine::Stato(id, sintesi)) => {
                 a_tutti(&iscritti, &Evento::Stato { id, sintesi });
+            }
+            Ok(Ordine::Risorse(e)) => {
+                a_tutti(&iscritti, &e);
+                // Id 0: nessuna sessione ha questo id, l'uscita di una sessione non la toglie.
+                ultime.insert((0, 0), e);
             }
             Ok(Ordine::Misure(id, v)) => {
                 // Mai per una sessione già uscita o non più tra quelle vive.
