@@ -133,7 +133,8 @@ impl Finestra {
                         .children(self.coord.1.then(|| div().flex_none().text_color(rgb(0x9fb3d1)).child("voce")))
                         .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
                         .child(div().flex_1())
-                        .children(tags),
+                        .children(tags)
+                        .child(self.scambia_coordinatore(cx)),
                 )
                 .child(
                     div()
@@ -146,6 +147,39 @@ impl Finestra {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Il pulsante nella barra del coordinatore che passa da Claude a ChatGPT (Codex) e viceversa.
+    /// Il custode chiude il coordinatore di prima e avvia l'altro con la stessa voce.
+    fn scambia_coordinatore(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (modo, voce, _) = self.coord;
+        let (altro, nome) = match modo {
+            ModoCoordinatore::Codex => (ModoCoordinatore::Claude, "Claude"),
+            _ => (ModoCoordinatore::Codex, "Codex"),
+        };
+        let spiega = format!("Passa il coordinatore a {}: riparte da capo, le sessioni restano come sono", if nome == "Codex" { "ChatGPT (Codex)" } else { "Claude" });
+        div()
+            .flex_none()
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x3b3466))
+            .bg(rgb(0x16142c))
+            .text_color(rgb(0xc9bdf5))
+            .cursor_pointer()
+            .child(format!("⇄ {nome}"))
+            .id("scambia-coordinatore")
+            .tooltip(move |_, cx| cx.new(|_| Suggerimento(spiega.clone())).into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.coord.0 = altro;
+                    this.coll.manda(Richiesta::ScegliCoordinatore { modo: altro, voce });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
     }
 
     /// Sotto il terminale di una tessera: il prompt proposto (con Invia e Scarta) o il consiglio.

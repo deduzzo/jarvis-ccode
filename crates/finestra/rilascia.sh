@@ -28,13 +28,31 @@ mkdir -p target/rilasci
 # `xcrun notarytool store-credentials jarvis-ccode`. Apple controlla l'app e le si attacca il
 # biglietto, così si apre senza avvisi anche fuori dal Mac di chi la crea.
 NOTA=""
+# Manda un file ad Apple e aspetta l'esito controllando ogni 30 s (fino a 2 ore): `--wait` cade
+# sui timeout di rete mentre Apple lavora ancora. Poi attacca il biglietto (riprova: arriva in ritardo).
+notarizza() {
+  local f="$1" invio="$2" id stato
+  id=$(xcrun notarytool submit "$invio" --keychain-profile "$NOTA" 2>&1 | awk '/^ *id:/{print $2; exit}')
+  [ -n "$id" ] || { echo "notarizzazione: invio non riuscito"; return 1; }
+  echo "notarizzazione di $(basename "$f"): richiesta $id"
+  for _ in {1..240}; do
+    stato=$(xcrun notarytool info "$id" --keychain-profile "$NOTA" 2>/dev/null | awk '/status:/{print $2}')
+    case "$stato" in
+      Accepted) break ;;
+      Invalid|Rejected) xcrun notarytool log "$id" --keychain-profile "$NOTA"; return 1 ;;
+    esac
+    sleep 30
+  done
+  [ "$stato" = Accepted ] || { echo "notarizzazione: nessuna risposta da Apple in 2 ore ($id)"; return 1; }
+  for _ in {1..10}; do xcrun stapler staple "$f" >/dev/null && return 0; sleep 30; done
+  echo "notarizzazione accettata ma biglietto non attaccato a $f"; return 1
+}
 if codesign -dvv "target/Jarvis CCode.app" 2>&1 | grep -q 'Authority=Developer ID Application' \
    && xcrun notarytool history --keychain-profile jarvis-ccode >/dev/null 2>&1; then
   NOTA=jarvis-ccode
   ditto -c -k --keepParent "target/Jarvis CCode.app" target/rilasci/da-notarizzare.zip
-  xcrun notarytool submit target/rilasci/da-notarizzare.zip --keychain-profile "$NOTA" --wait | tail -3
+  notarizza "target/Jarvis CCode.app" target/rilasci/da-notarizzare.zip
   rm -f target/rilasci/da-notarizzare.zip
-  xcrun stapler staple "target/Jarvis CCode.app"
 fi
 Z="target/rilasci/jarvis-ccode-$V.zip"
 rm -f "$Z"
@@ -43,8 +61,7 @@ ditto -c -k --keepParent "target/Jarvis CCode.app" "$Z"
 # L'immagine disco da scaricare per la prima installazione (trascina in Applicazioni).
 G=$(./crates/finestra/crea-dmg.sh 2>/dev/null | tail -1)
 if [ -n "$NOTA" ]; then
-  xcrun notarytool submit "$G" --keychain-profile "$NOTA" --wait | tail -3
-  xcrun stapler staple "$G"
+  notarizza "$G" "$G"
 fi
 git add Cargo.toml Cargo.lock "$C"
 git commit -q -m "rilascio $V"

@@ -16,6 +16,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Icona nuova di Jarvis CCode: il mosaico con la sessione in primo piano.
 - Per la prima installazione c'è l'immagine disco (`jarvis-ccode-X.dmg`): si apre e si trascina Jarvis CCode in Applicazioni.
 - README in italiano, inglese, spagnolo, francese e tedesco.
+- Nella barra del coordinatore un pulsante passa da Claude a ChatGPT (Codex) e viceversa con un clic.
+- App e immagine disco firmate con il Developer ID e notarizzate da Apple: si aprono senza avvisi.
 
 ### Miglioramenti
 
