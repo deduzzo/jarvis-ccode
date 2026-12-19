@@ -73,7 +73,15 @@ impl Schede {
 /// Caratteri che non si vedono ma cambiano il testo: direzionali, a larghezza zero, BOM,
 /// trattino morbido. Quello che l'utente legge deve essere quello che parte.
 pub fn invisibile(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+    matches!(c,
+        // Formato (Cf), separatori di riga e paragrafo (Zl, Zp), uniti invisibili.
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{0600}'..='\u{0605}' | '\u{06DD}' | '\u{070F}' | '\u{08E2}'
+        | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+        | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        // Tag, selettori di variante supplementari, uso privato e piani non assegnati.
+        | '\u{E0000}'..='\u{E0FFF}' | '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}')
 }
 
 /// Una riga sola, senza caratteri di controllo né direzionali, al più `max` caratteri.
@@ -121,5 +129,11 @@ mod tests {
         assert_eq!(t.ultimo_prompt, "aggiungi i test per favore");
         assert!(s.dagli_hook(2, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"})).is_none(), "uguale: niente");
         assert!(s.dagli_hook(2, &json!({"hook_event_name": "Stop"})).is_none());
+    }
+
+    #[test]
+    fn invisibili_tolti() {
+        let t = "a\u{E0041}\u{FE0F}\u{3164}\u{E000}\u{2028}\u{115F}\u{1D173}\u{F0001}b è ✓";
+        assert_eq!(riga(t, 100), "ab è ✓");
     }
 }

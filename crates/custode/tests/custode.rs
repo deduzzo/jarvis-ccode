@@ -1969,3 +1969,33 @@ fn proposta_senza_caratteri_invisibili() {
     assert_eq!(info.motivo, "ab");
     cu.ferma();
 }
+
+#[test]
+fn regia_mcp_strumento_dal_vero() {
+    use std::io::{BufRead, Write};
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .args(["mcp", "--coordinatore"])
+        .env("REGIA_SESSIONE", k.to_string())
+        .env("REGIA_SEGRETO", &seg_k)
+        .env("REGIA_SEGNALI", d.path().join("segnali.sock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut dentro = p.stdin.take().unwrap();
+    let fuori = std::io::BufReader::new(p.stdout.take().unwrap());
+    let mut righe = fuori.lines();
+    writeln!(dentro, "{}", serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"elenca_sessioni","arguments":{}}})).unwrap();
+    let r: serde_json::Value = serde_json::from_str(&righe.next().unwrap().unwrap()).unwrap();
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(r["result"]["structuredContent"]["sessioni"][0]["id"], s);
+    drop(dentro);
+    let _ = p.wait();
+    cu.ferma();
+}

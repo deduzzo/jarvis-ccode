@@ -4,6 +4,8 @@
 //!   regia apri <cartella>
 //!   regia chiudi <id>
 //!   regia segnale      (dagli hook: evento su stdin; esce sempre 0 e senza output)
+//!   regia mcp [--coordinatore]                     (server MCP su stdio)
+//!   regia notifica-codex                           (fine turno del coordinatore Codex)
 //!   regia progetti [parole]                        (anche da una sessione)
 //!   regia apri-progetto <nome> --motivo "…"        (solo da una sessione)
 
@@ -11,6 +13,7 @@ use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn dati() -> PathBuf {
@@ -112,96 +115,144 @@ fn decisione(evento: &serde_json::Value, esito: &protocollo::Esito) -> Option<se
 
 /// Server MCP di Regia su stdio: risponde ai messaggi e inoltra `mostra_mockup` al custode.
 /// Ogni chiamata aspetta in un suo filo; intanto si leggono ancora ping e annullamenti.
-fn mcp() {
+fn mcp(ruolo: custode::mcp::Ruolo) {
     use custode::mcp::{self, Azione};
-    use std::collections::HashMap;
     use std::io::BufRead;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
     let fuori = Arc::new(Mutex::new(std::io::stdout()));
-    let scrivi = {
-        let fuori = fuori.clone();
-        move |v: &serde_json::Value| {
-            let mut o = fuori.lock().unwrap();
-            let _ = writeln!(o, "{v}");
-            let _ = o.flush();
-        }
-    };
     let passo = std::env::var("REGIA_AVANZAMENTO_S").ok().and_then(|s| s.parse().ok()).unwrap_or(mcp::AVANZAMENTO_S).max(1);
     // Chiamate in corso: la voce nasce qui, prima del filo, e l'annullamento la toglie. Chi
     // trova la sua voce tolta non risponde; il collegamento, quando c'è, si chiude.
-    let in_corso: Arc<Mutex<HashMap<String, Option<UnixStream>>>> = Default::default();
+    let in_corso: InCorso = Default::default();
     for riga in std::io::stdin().lock().lines() {
         let Ok(riga) = riga else { break };
-        match mcp::azione(&riga) {
-            Azione::Rispondi(v) => scrivi(&v),
+        match mcp::azione_come(&riga, ruolo) {
+            Azione::Rispondi(v) => scrivi(&fuori, &v),
             Azione::Niente => {}
             Azione::Annulla(id) => {
                 if let Some(Some(s)) = in_corso.lock().unwrap().remove(&id.to_string()) {
                     let _ = s.shutdown(std::net::Shutdown::Both);
                 }
             }
-            Azione::Chiama { id, varianti, domanda, avanzamento } => {
-                let chiave = id.to_string();
-                if in_corso.lock().unwrap().insert(chiave.clone(), None).is_some() {
-                    // Stesso id di una chiamata ancora aperta: JSON-RPC non lo ammette.
-                    scrivi(&mcp::esito(id, Err("id già in uso da un'altra chiamata".into())));
-                    continue;
-                }
-                let (fuori, in_corso, scrivi) = (fuori.clone(), in_corso.clone(), scrivi.clone());
-                std::thread::spawn(move || {
-                    let finito = Arc::new(AtomicBool::new(false));
-                    if let Some(token) = avanzamento {
-                        let (fuori, finito) = (fuori.clone(), finito.clone());
-                        std::thread::spawn(move || {
-                            for n in 1.. {
-                                std::thread::sleep(Duration::from_secs(passo));
-                                let mut o = fuori.lock().unwrap();
-                                if finito.load(Ordering::Acquire) {
-                                    break;
-                                }
-                                let _ = writeln!(o, "{}", mcp::avanzamento(&token, n));
-                                let _ = o.flush();
-                            }
-                        });
-                    }
-                    let r = (|| -> Result<protocollo::EsitoMockup, String> {
-                        let (sid, segreto, socket) = sessione().ok_or("non si è dentro una sessione di Regia")?;
-                        let mut s = UnixStream::connect(&socket).map_err(|e| format!("Regia non raggiungibile: {e}"))?;
-                        let copia = s.try_clone().map_err(|e| e.to_string())?;
-                        match in_corso.lock().unwrap().get_mut(&chiave) {
-                            Some(posto) => *posto = Some(copia),
-                            None => return Err("annullata".into()),
-                        }
-                        let mut j = serde_json::to_string(&Richiesta::Mockup { id: sid, segreto, varianti, domanda }).map_err(|e| e.to_string())?;
-                        j.push('\n');
-                        s.write_all(j.as_bytes()).map_err(|e| e.to_string())?;
-                        let mut l = BufReader::new(s);
-                        loop {
-                            let riga = leggi_riga(&mut l).ok().flatten().ok_or("chiamata interrotta")?;
-                            match serde_json::from_str::<Evento>(&riga) {
-                                Ok(Evento::RispostaMockup { esito }) => return esito,
-                                Ok(Evento::Errore { messaggio }) => return Err(messaggio),
-                                _ => {}
-                            }
-                        }
-                    })();
-                    // Annullata da Claude (voce già tolta): nessuna risposta, qualunque sia l'esito.
-                    let annullata = in_corso.lock().unwrap().remove(&chiave).is_none();
-                    let _o = fuori.lock().unwrap();
-                    finito.store(true, Ordering::Release);
-                    drop(_o);
-                    if !annullata {
-                        scrivi(&mcp::esito(id, r));
-                    }
-                });
-            }
+            Azione::Chiama { id, varianti, domanda, avanzamento } => chiama(
+                &fuori,
+                &in_corso,
+                passo,
+                id,
+                avanzamento,
+                move |sid, segreto| Richiesta::Mockup { id: sid, segreto, varianti, domanda },
+                |e| match e {
+                    Evento::RispostaMockup { esito } => Some(esito),
+                    _ => None,
+                },
+                mcp::esito,
+            ),
+            Azione::Strumento { id, nome, argomenti, avanzamento } => chiama(
+                &fuori,
+                &in_corso,
+                passo,
+                id,
+                avanzamento,
+                move |sid, segreto| Richiesta::Strumento { id: sid, segreto, nome, argomenti },
+                |e| match e {
+                    Evento::EsitoStrumento { esito } => Some(esito),
+                    _ => None,
+                },
+                mcp::esito_strumento,
+            ),
         }
     }
     // Claude ha chiuso: le chiamate in corso si interrompono.
     for s in in_corso.lock().unwrap().drain().filter_map(|(_, s)| s) {
         let _ = s.shutdown(std::net::Shutdown::Both);
     }
+}
+
+type InCorso = Arc<Mutex<std::collections::HashMap<String, Option<UnixStream>>>>;
+type Fuori = Arc<Mutex<std::io::Stdout>>;
+
+fn scrivi(fuori: &Fuori, v: &serde_json::Value) {
+    let mut o = fuori.lock().unwrap();
+    let _ = writeln!(o, "{v}");
+    let _ = o.flush();
+}
+
+/// Una chiamata che aspetta il custode in un suo filo, con l'avanzamento periodico; la risposta
+/// non si scrive se nel frattempo Claude l'ha annullata.
+#[allow(clippy::too_many_arguments)]
+fn chiama<T: Send + 'static>(
+    fuori: &Fuori,
+    in_corso: &InCorso,
+    passo: u64,
+    id: serde_json::Value,
+    avanzamento: Option<serde_json::Value>,
+    richiesta: impl FnOnce(u64, String) -> Richiesta + Send + 'static,
+    estrai: fn(Evento) -> Option<Result<T, String>>,
+    risposta: fn(serde_json::Value, Result<T, String>) -> serde_json::Value,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let chiave = id.to_string();
+    if in_corso.lock().unwrap().insert(chiave.clone(), None).is_some() {
+        // Stesso id di una chiamata ancora aperta: JSON-RPC non lo ammette.
+        scrivi(fuori, &risposta(id, Err("id già in uso da un'altra chiamata".into())));
+        return;
+    }
+    let (fuori, in_corso) = (fuori.clone(), in_corso.clone());
+    std::thread::spawn(move || {
+        let finito = Arc::new(AtomicBool::new(false));
+        if let Some(token) = avanzamento {
+            let (fuori, finito) = (fuori.clone(), finito.clone());
+            std::thread::spawn(move || {
+                for n in 1.. {
+                    std::thread::sleep(Duration::from_secs(passo));
+                    let mut o = fuori.lock().unwrap();
+                    if finito.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = writeln!(o, "{}", custode::mcp::avanzamento(&token, n));
+                    let _ = o.flush();
+                }
+            });
+        }
+        let r = (|| -> Result<T, String> {
+            let (sid, segreto, socket) = sessione().ok_or("non si è dentro una sessione di Regia")?;
+            let mut s = UnixStream::connect(&socket).map_err(|e| format!("Regia non raggiungibile: {e}"))?;
+            let copia = s.try_clone().map_err(|e| e.to_string())?;
+            match in_corso.lock().unwrap().get_mut(&chiave) {
+                Some(posto) => *posto = Some(copia),
+                None => return Err("annullata".into()),
+            }
+            let mut j = serde_json::to_string(&richiesta(sid, segreto)).map_err(|e| e.to_string())?;
+            j.push('\n');
+            s.write_all(j.as_bytes()).map_err(|e| e.to_string())?;
+            let mut l = BufReader::new(s);
+            loop {
+                let riga = leggi_riga(&mut l).ok().flatten().ok_or("chiamata interrotta")?;
+                match serde_json::from_str::<Evento>(&riga) {
+                    Ok(Evento::Errore { messaggio }) => return Err(messaggio),
+                    Ok(e) => {
+                        if let Some(r) = estrai(e) {
+                            return r;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })();
+        // Annullata da Claude (voce già tolta): nessuna risposta, qualunque sia l'esito.
+        let annullata = in_corso.lock().unwrap().remove(&chiave).is_none();
+        let o = fuori.lock().unwrap();
+        finito.store(true, Ordering::Release);
+        drop(o);
+        if !annullata {
+            scrivi(&fuori, &risposta(id, r));
+        }
+    });
+}
+
+/// Codex, a fine turno (`notify`): per Regia è l'hook Stop del coordinatore. Esce sempre 0.
+fn notifica_codex() {
+    let Some((id, segreto, socket)) = sessione() else { return };
+    let _ = chiedi_a(&socket, &Richiesta::Segnale { id, segreto, evento: serde_json::json!({ "hook_event_name": "Stop" }) }, Duration::from_secs(3));
 }
 
 /// Id, segreto e socket dei segnali, se si è dentro una sessione di Regia.
@@ -280,7 +331,16 @@ fn main() {
     }
     let richiesta = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["mcp"] => {
-            mcp();
+            mcp(custode::mcp::Ruolo::Sessione);
+            std::process::exit(0);
+        }
+        ["mcp", "--coordinatore"] => {
+            mcp(custode::mcp::Ruolo::Coordinatore);
+            std::process::exit(0);
+        }
+        // Codex aggiunge in coda il JSON dell'evento: non serve.
+        ["notifica-codex", ..] => {
+            notifica_codex();
             std::process::exit(0);
         }
         ["attendi"] => {

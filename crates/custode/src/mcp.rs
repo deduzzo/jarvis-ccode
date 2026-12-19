@@ -16,6 +16,8 @@ pub enum Azione {
     Rispondi(Value),
     /// Chiamata a `mostra_mockup`: aspettare l'utente e poi rispondere con `esito`.
     Chiama { id: Value, varianti: Vec<Variante>, domanda: String, avanzamento: Option<Value> },
+    /// Uno strumento eseguito dal custode (`Richiesta::Strumento`).
+    Strumento { id: Value, nome: String, argomenti: Value, avanzamento: Option<Value> },
     /// Claude non aspetta più la chiamata `id`.
     Annulla(Value),
     Niente,
@@ -47,8 +49,43 @@ fn errore(id: Value, codice: i64, messaggio: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": codice, "message": messaggio } })
 }
 
-/// Da una riga ricevuta all'azione.
+/// Per chi lavora il server: una sessione o il coordinatore.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ruolo {
+    Sessione,
+    Coordinatore,
+}
+
+fn schema(proprieta: Value, richiesti: &[&str]) -> Value {
+    json!({ "type": "object", "properties": proprieta, "required": richiesti })
+}
+
+/// Gli strumenti del coordinatore, eseguiti dal custode.
+pub fn strumenti_coordinatore() -> Vec<Value> {
+    let id = json!({ "type": "integer", "description": "Id della sessione (da elenca_sessioni)" });
+    vec![
+        json!({ "name": "elenca_sessioni", "description": "Le sessioni aperte e in standby: id, nome, cartella, stato, scheda (compito, attività, consiglio, tag), richieste aperte.", "inputSchema": schema(json!({}), &[]) }),
+        json!({ "name": "leggi_schermo", "description": "Le ultime righe del terminale di una sessione.", "inputSchema": schema(json!({ "id": id, "righe": { "type": "integer", "description": "Quante righe (al più 200, predefinito 60)" } }), &["id"]) }),
+        json!({ "name": "aggiorna_scheda", "description": "Aggiorna compito, attività, consiglio e tag di una sessione: il consiglio compare nella sua tessera, i tag filtrano il mosaico. Solo i campi dati cambiano.", "inputSchema": schema(json!({ "id": id, "compito": { "type": "string" }, "attivita": { "type": "string" }, "consiglio": { "type": "string" }, "tag": { "type": "array", "items": { "type": "string" }, "maxItems": 8 } }), &["id"]) }),
+        json!({ "name": "proponi_prompt", "description": "Propone un prompt per una sessione: compare nella tessera e parte solo se l'utente preme «Invia». Una proposta nuova sostituisce la precedente della stessa sessione.", "inputSchema": schema(json!({ "id": id, "testo": { "type": "string" }, "motivo": { "type": "string", "description": "Perché, in una riga" } }), &["id", "testo", "motivo"]) }),
+        json!({ "name": "standby", "description": "Mette in standby una sessione ferma su un prompt e senza richieste, per liberare memoria.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
+        json!({ "name": "riprendi", "description": "Riprende una sessione in standby.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
+        json!({ "name": "apri_sessione", "description": "Apre una sessione su un progetto della cartella dei progetti. In sola lettura (predefinito) apre subito, per informarsi; in scrittura chiede all'utente.", "inputSchema": schema(json!({ "progetto": { "type": "string" }, "sola_lettura": { "type": "boolean" }, "motivo": { "type": "string" } }), &["progetto"]) }),
+    ]
+}
+
+/// Gli strumenti di una sessione di lavoro.
+pub fn strumenti_sessione() -> Vec<Value> {
+    vec![strumento()]
+}
+
+/// Da una riga ricevuta all'azione, per una sessione.
 pub fn azione(riga: &str) -> Azione {
+    azione_come(riga, Ruolo::Sessione)
+}
+
+/// Da una riga ricevuta all'azione.
+pub fn azione_come(riga: &str, ruolo: Ruolo) -> Azione {
     if riga.trim().is_empty() {
         return Azione::Niente;
     }
@@ -75,11 +112,23 @@ pub fn azione(riga: &str) -> Azione {
             }))
         }
         "ping" => ok(json!({})),
-        "tools/list" => ok(json!({ "tools": [strumento()] })),
+        "tools/list" => ok(json!({ "tools": match ruolo {
+            Ruolo::Sessione => strumenti_sessione(),
+            Ruolo::Coordinatore => strumenti_coordinatore(),
+        } })),
         "tools/call" => {
             let p = &m["params"];
-            if p["name"] != "mostra_mockup" {
+            let nome = p["name"].as_str().unwrap_or_default();
+            let elenco = match ruolo {
+                Ruolo::Sessione => strumenti_sessione(),
+                Ruolo::Coordinatore => strumenti_coordinatore(),
+            };
+            if !elenco.iter().any(|t| t["name"] == nome) {
                 return Azione::Rispondi(errore(id, -32602, "strumento sconosciuto"));
+            }
+            if nome != "mostra_mockup" {
+                let argomenti = if p["arguments"].is_object() { p["arguments"].clone() } else { json!({}) };
+                return Azione::Strumento { id, nome: nome.to_string(), argomenti, avanzamento: p["_meta"].get("progressToken").cloned() };
             }
             let a = &p["arguments"];
             let varianti = serde_json::from_value::<Vec<Variante>>(a["varianti"].clone());
@@ -113,6 +162,24 @@ pub fn esito(id: Value, e: Result<EsitoMockup, String>) -> Value {
         }
         Err(m) => (format!("Mockup non mostrato: {m}"), json!({ "errore": m }), true),
     };
+    json!({ "jsonrpc": "2.0", "id": id, "result": {
+        "content": [{ "type": "text", "text": testo }],
+        "structuredContent": strutturato,
+        "isError": errore
+    } })
+}
+
+/// La risposta a `tools/call` per uno strumento eseguito dal custode.
+pub fn esito_strumento(id: Value, e: Result<Value, String>) -> Value {
+    let (testo, strutturato, errore) = match e {
+        // Una risposta testuale (per esempio quella di un'altra sessione) si dà com'è.
+        Ok(v) => match v.get("testo_per_te").and_then(Value::as_str) {
+            Some(t) => (t.to_string(), v.clone(), false),
+            None => (serde_json::to_string_pretty(&v).unwrap_or_default(), v, false),
+        },
+        Err(m) => (m.clone(), json!({ "errore": m }), true),
+    };
+    let strutturato = if strutturato.is_object() { strutturato } else { json!({ "valore": strutturato }) };
     json!({ "jsonrpc": "2.0", "id": id, "result": {
         "content": [{ "type": "text", "text": testo }],
         "structuredContent": strutturato,
@@ -201,5 +268,32 @@ mod tests {
         assert_eq!(v["result"]["structuredContent"]["esito"], "modifica");
         let e = esito(json!(8), Err("chiamata interrotta".into()));
         assert_eq!(e["result"]["isError"], true);
+    }
+
+    #[test]
+    fn strumenti_del_coordinatore() {
+        let v = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
+        let Azione::Rispondi(r) = azione_come(&v, Ruolo::Coordinatore) else { panic!() };
+        let nomi: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "standby", "riprendi", "apri_sessione"] {
+            assert!(nomi.contains(&n), "{n} in {nomi:?}");
+        }
+        assert!(!nomi.contains(&"mostra_mockup"));
+        let c = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"leggi_schermo","arguments":{"id":4}}}).to_string();
+        assert_eq!(
+            azione_come(&c, Ruolo::Coordinatore),
+            Azione::Strumento { id: json!(3), nome: "leggi_schermo".into(), argomenti: json!({"id":4}), avanzamento: None }
+        );
+        // Una sessione normale non li ha.
+        let Azione::Rispondi(e) = azione_come(&c, Ruolo::Sessione) else { panic!() };
+        assert!(e["error"].is_object(), "{e}");
+    }
+
+    #[test]
+    fn esito_strumento_in_testo() {
+        let v = esito_strumento(json!(5), Ok(json!({"sessioni": []})));
+        assert_eq!(v["result"]["isError"], false);
+        assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("sessioni"));
+        assert_eq!(esito_strumento(json!(5), Err("no".into()))["result"]["isError"], true);
     }
 }
