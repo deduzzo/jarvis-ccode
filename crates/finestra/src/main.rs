@@ -6,6 +6,7 @@ mod griglia;
 mod impostazioni;
 mod mosaico_vista;
 mod pannello;
+mod ricerca;
 mod tasti;
 
 use std::collections::HashMap;
@@ -32,12 +33,14 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca]);
 
 const FG: u32 = 0xdbe6f8;
 const BG: u32 = 0x0a1526;
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
+/// Altezza della barra di ricerca in alto.
+const BARRA_H: f32 = 30.0;
 /// Il «tavolo» su cui stanno le tessere, più scuro delle tessere stesse.
 const TAVOLO: u32 = 0x050b16;
 /// Fondo della tessera in primo piano: un filo più chiaro, come una superficie più vicina.
@@ -95,6 +98,10 @@ pub struct Finestra {
     domande: Vec<(u64, u64, String, String)>,
     /// Sessioni nella pila delle ferme, dall'ultima entrata.
     pila: Vec<u64>,
+    /// Ricerca aperta: campo e risultato scelto.
+    ricerca: Option<(ricerca::Campo, usize)>,
+    /// La sessione attiva che il custode conosce.
+    attiva_inviata: Option<Option<u64>>,
     /// Per ogni tessera: da dove parte, dove va e quando è partito lo spostamento.
     corsa: HashMap<u64, (Rett, Rett, Instant)>,
     /// Cmd+W premuto su questa sessione: si aspetta la conferma.
@@ -232,6 +239,185 @@ impl Finestra {
         d
     }
 
+    fn apri_ricerca(&mut self, cx: &mut Context<Self>) {
+        if self.pannello.is_none() {
+            self.ricerca = Some((ricerca::Campo::default(), 0));
+            self.fermo.libera();
+            self.cerca(cx);
+        }
+    }
+
+    fn cerca(&mut self, cx: &mut Context<Self>) {
+        if let Some((campo, _)) = &self.ricerca {
+            self.coll.manda(Richiesta::Cerca { testo: campo.testo.clone() });
+        }
+        cx.notify();
+    }
+
+    fn voci_ricerca(&self) -> Vec<ricerca::Voce> {
+        let Some((campo, _)) = &self.ricerca else { return Vec::new() };
+        let aperte: Vec<ricerca::Aperta> =
+            self.tessere.iter().map(|t| (t.info.id, t.info.nome.as_str(), self.pila.contains(&t.info.id))).collect();
+        ricerca::unisci(&campo.testo, &aperte, &self.trovati)
+    }
+
+    /// Porta in primo piano una sessione (riprendendola dalla pila) o apre un progetto.
+    fn scegli(&mut self, voce: ricerca::Voce, cx: &mut Context<Self>) {
+        match voce {
+            ricerca::Voce::Sessione { id, .. } => self.attiva(id),
+            ricerca::Voce::Pila { id, .. } => {
+                self.coll.manda(Richiesta::Riprendi { id });
+                self.pila.retain(|x| *x != id);
+                self.attiva(id);
+            }
+            ricerca::Voce::Progetto { cartella, .. } => self.coll.manda(Richiesta::Apri { cartella }),
+        }
+        self.ricerca = None;
+        cx.notify();
+    }
+
+    /// Un tasto mentre la ricerca ha il fuoco. `true` se l'ha usato; il testo arriva dal
+    /// gestore dell'immissione (accenti e composizione compresi).
+    fn tasto_ricerca(&mut self, tasto: &str, cmd: bool, cx: &mut Context<Self>) -> bool {
+        let n = self.voci_ricerca().len();
+        let Some((campo, scelta)) = self.ricerca.as_mut() else { return false };
+        match (tasto, cmd) {
+            ("v", true) => {
+                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    campo.inserisci(&t.replace(['\n', '\r'], " "));
+                    *scelta = 0;
+                    self.cerca(cx);
+                }
+            }
+            (_, true) => return false,
+            ("backspace", _) => {
+                campo.cancella_indietro();
+                *scelta = 0;
+                self.cerca(cx);
+            }
+            ("left", _) => campo.sinistra(),
+            ("right", _) => campo.destra(),
+            ("up", _) => *scelta = scelta.saturating_sub(1),
+            ("down", _) => *scelta = (*scelta + 1).min(n.saturating_sub(1)),
+            ("enter", _) => {
+                let i = *scelta;
+                if let Some(v) = self.voci_ricerca().into_iter().nth(i) {
+                    self.scegli(v, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// La barra in alto: ricerca e pila; con la ricerca aperta, i risultati sotto.
+    fn barra(&self, vw: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let aperta = self.ricerca.is_some();
+        let (testo, cursore, scelta) = match &self.ricerca {
+            Some((c, s)) => (c.testo.clone(), c.cursore, *s),
+            None => (String::new(), 0, 0),
+        };
+        let campo = if aperta {
+            let (prima, dopo) = testo.split_at(cursore);
+            div().flex().child(div().child(prima.to_string())).child(div().w(px(1.5)).h(px(16.)).bg(rgb(0x5ee0d0))).child(div().child(dopo.to_string()))
+        } else {
+            div().text_color(rgb(0x7f8ea8)).child("Cerca progetti e sessioni   ⌘K")
+        };
+        let n_pila = self.pila.len();
+        let larga = (vw - 2. * MARGINE).max(0.);
+        let barra = div()
+            .absolute()
+            .left(px(MARGINE))
+            .top(px(MARGINE))
+            .w(px(larga))
+            .h(px(BARRA_H))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .rounded_md()
+            .bg(rgb(0x10213b))
+            .border_1()
+            .border_color(rgb(if aperta { 0x5ee0d0 } else { 0x294366 }))
+            .font_family(".SystemUIFont")
+            .text_size(px(13.))
+            .child(div().flex_1().overflow_hidden().child(campo).cursor_text().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.apri_ricerca(cx);
+                    cx.stop_propagation();
+                }),
+            ))
+            .children((n_pila > 0).then(|| {
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(0xc8d3e6))
+                    .cursor_pointer()
+                    .child(format!("Pila ({n_pila})"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.apri_ricerca(cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+            }));
+        let voci = self.voci_ricerca();
+        let elenco = aperta.then(|| {
+            div()
+                .absolute()
+                .left(px(MARGINE))
+                .top(px(MARGINE + BARRA_H + 4.))
+                .w(px(larga.min(720.)))
+                .rounded_md()
+                .bg(rgb(0x0f1c33))
+                .border_1()
+                .border_color(rgb(0x294366))
+                .font_family(".SystemUIFont")
+                .text_size(px(13.))
+                .py_1()
+                .children(if voci.is_empty() {
+                    vec![div().px_3().py_1().text_color(rgb(0x7f8ea8)).child("Nessun risultato").into_any_element()]
+                } else {
+                    voci.into_iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let (segno, nome, nota) = match &v {
+                                ricerca::Voce::Sessione { nome, .. } => ("●", nome.clone(), "sessione aperta".to_string()),
+                                ricerca::Voce::Pila { nome, .. } => ("◐", nome.clone(), "nella pila: Invio per riprenderla".to_string()),
+                                ricerca::Voce::Progetto { nome, descrizione, .. } => ("○", nome.clone(), descrizione.clone()),
+                            };
+                            div()
+                                .px_3()
+                                .py_1()
+                                .flex()
+                                .gap_2()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .bg(rgb(if i == scelta { 0x1d3a63 } else { 0x0f1c33 }))
+                                .cursor_pointer()
+                                .child(div().flex_none().w(px(14.)).flex().justify_center().text_color(rgb(0x5ee0d0)).child(segno))
+                                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(nome))
+                                .child(div().overflow_hidden().text_color(rgb(0x8b97ab)).child(nota))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.scegli(v.clone(), cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+        });
+        div().child(barra).children(elenco)
+    }
+
     /// Dice al custode quale sessione è tenuta ferma, solo quando cambia.
     fn sincronizza_ferma(&mut self) {
         if !self.collegato {
@@ -255,12 +441,25 @@ impl Finestra {
     }
 
     fn arrivo(&mut self, a: Arrivo) {
+        if std::env::var_os("REGIA_TRACCIA").is_some() {
+            eprintln!("arrivo: {}", match &a { Arrivo::Evento(e) => format!("{:.80}", format!("{e:?}")), Arrivo::Collegato => "collegato".into(), Arrivo::Scollegato => "scollegato".into() });
+        }
         match a {
             Arrivo::Collegato => {
                 self.collegato = true;
+                #[cfg(feature = "foto")]
+                if let Some(t) = std::env::var("REGIA_PROVA_RICERCA").ok().filter(|_| self.ricerca.is_none()) {
+                    let mut campo = ricerca::Campo::default();
+                    campo.inserisci(&t);
+                    self.ricerca = Some((campo, 0));
+                    self.coll.manda(Richiesta::Cerca { testo: t });
+                }
                 // Il custode non sa niente di questa finestra: impostazioni e fermo da capo.
                 self.ferma_inviata = None;
+                self.attiva_inviata = None;
                 self.coll.manda(Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
+                self.coll.manda(Richiesta::Cartelle { radici: self.imp.radici() });
+                self.coll.manda(Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
                 self.coll.manda(Richiesta::Iscriviti);
             }
             Arrivo::Scollegato => {
@@ -487,6 +686,12 @@ impl Finestra {
             cx.stop_propagation();
             return;
         }
+        if ricerca::destinazione(self.ricerca.is_some()) == ricerca::Destinazione::Ricerca {
+            if self.tasto_ricerca(&k.key, m.platform, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if m.platform {
             match k.key.as_str() {
                 "v" => self.incolla(cx),
@@ -525,6 +730,12 @@ impl EntityInputHandler for Finestra {
         self.marcato = None;
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((campo, scelta)) = self.ricerca.as_mut() {
+            campo.inserisci(testo);
+            *scelta = 0;
+            self.cerca(cx);
+            return;
+        }
         // Il testo composto va alla sessione in cui è cominciato; se non è più quella attiva si scarta.
         let dove = self.marcato.take().map(|(id, _)| id).or(self.attivo);
         if let Some(id) = dove
@@ -550,6 +761,26 @@ impl EntityInputHandler for Finestra {
     }
 }
 
+/// Riquadro che compare passando sopra una domanda: il motivo dato dall'agente.
+struct Suggerimento(String);
+
+impl Render for Suggerimento {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(420.))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(0x14294a))
+            .border_1()
+            .border_color(rgb(0x58769c))
+            .text_color(rgb(0xe8f0ff))
+            .font_family(".SystemUIFont")
+            .text_size(px(12.))
+            .child(if self.0.is_empty() { "Nessun motivo indicato".to_string() } else { self.0.clone() })
+    }
+}
+
 impl Render for Finestra {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t0 = Instant::now();
@@ -565,9 +796,15 @@ impl Render for Finestra {
             .filter(|r| r.is_finite() && (0.3..=1.2).contains(r))
             .unwrap_or(0.6);
         let n = self.tessere.len();
-        let stati: Vec<(u64, protocollo::Sintesi)> = self.tessere.iter().map(|t| (t.info.id, t.info.sintesi)).collect();
+        let stati: Vec<(u64, protocollo::Sintesi)> = self
+            .tessere
+            .iter()
+            .filter(|t| !self.pila.contains(&t.info.id))
+            .map(|t| (t.info.id, t.info.sintesi))
+            .collect();
         let pesi = mosaico_vista::pesi(&stati, self.attivo);
-        let area = Rett { x: MARGINE, y: MARGINE, w: (vw - 2. * MARGINE).max(0.), h: (vh - 2. * MARGINE).max(0.) };
+        let sopra = MARGINE + BARRA_H + 6.;
+        let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE).max(0.) };
         // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.
         if self.disposizione.as_ref().is_some_and(|d| d.0 != area) {
             self.fermo.libera();
@@ -597,6 +834,10 @@ impl Render for Finestra {
             })
         });
         self.sincronizza_ferma();
+        if self.collegato && self.attiva_inviata != Some(self.attivo) {
+            self.coll.manda(Richiesta::Attiva { id: self.attivo });
+            self.attiva_inviata = Some(self.attivo);
+        }
         let movimento_ridotto = self.movimento_ridotto(cx);
         let adesso = Instant::now();
         let mut in_corsa = false;
@@ -682,6 +923,40 @@ impl Render for Finestra {
             } else {
                 (sintesi.etichetta(), mosaico_vista::colore(sintesi))
             };
+            // Una sessione ha chiesto di aprire un progetto e il coordinatore ha un dubbio.
+            let domanda = self.domande.iter().find(|q| q.1 == id).map(|(n, _, progetto, motivo)| {
+                let n = *n;
+                let bottone = |testo: &'static str, si: bool| {
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(rgb(if si { 0x1f5f57 } else { 0x3a2a3a }))
+                        .cursor_pointer()
+                        .child(testo)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.coll.manda(Richiesta::Rispondi { domanda: n, si });
+                                this.domande.retain(|q| q.0 != n);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                };
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_1()
+                    .text_color(rgb(mosaico_vista::CALDO))
+                    .child(format!("Aprire «{progetto}»?"))
+                    .id(("domanda", n))
+                    .tooltip({
+                        let motivo = motivo.clone();
+                        move |_, cx| cx.new(|_| Suggerimento(motivo.clone())).into()
+                    })
+                    .child(bottone("Sì", true))
+                    .child(bottone("No", false))
+            });
             let tessera = div()
                 .absolute()
                 .left(px(d.x + 2.))
@@ -749,6 +1024,7 @@ impl Render for Finestra {
                         .text_color(rgb(0xe8f0ff))
                         .whitespace_nowrap()
                         .child(div().flex_1().overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                        .children(domanda)
                         .child(Self::strumenti(t, intera && d.w > 300.))
                         .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta)),
                 )
@@ -834,8 +1110,11 @@ impl Render for Finestra {
                     cx.notify();
                 }),
             )
+            .on_action(cx.listener(|this, _: &Cerca, _, cx| this.apri_ricerca(cx)))
             .on_action(cx.listener(|this, _: &Chiudi, _, cx| {
-                if this.pannello.is_some() {
+                if this.ricerca.take().is_some() {
+                    cx.notify();
+                } else if this.pannello.is_some() {
                     this.chiudi_impostazioni(cx);
                 } else if this.da_chiudere.take().is_some() {
                     this.fermo.libera();
@@ -918,6 +1197,7 @@ impl Render for Finestra {
                             .child(m),
                     )
             }))
+            .child(self.barra(vw, cx))
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
     }
 }
@@ -932,10 +1212,12 @@ fn main() {
             KeyBinding::new("escape", Chiudi, None),
             KeyBinding::new("cmd-n", Nuova, None),
             KeyBinding::new("cmd-w", ChiudiSessione, None),
+            KeyBinding::new("cmd-k", Cerca, None),
         ]);
         cx.set_menus([Menu::new("Regia").items([
             MenuItem::action("Impostazioni…", ApriImpostazioni),
             MenuItem::separator(),
+            MenuItem::action("Cerca progetti e sessioni…", Cerca),
             MenuItem::action("Nuova sessione…", Nuova),
             MenuItem::action("Chiudi sessione", ChiudiSessione),
             MenuItem::separator(),
@@ -978,7 +1260,11 @@ fn main() {
                     if let Some(percorso) = std::env::var_os("REGIA_FOTO") {
                         cx.spawn_in(window, async move |_, cx| loop {
                             cx.background_executor().timer(Duration::from_secs(1)).await;
-                            match cx.update(|window, _| window.render_to_image().and_then(|i| Ok(i.save(&percorso)?))) {
+                            // Coperta, la finestra non disegna: per la foto il fotogramma si fa qui.
+                            match cx.update(|window, cx| {
+                                window.draw(cx).clear(cx);
+                                window.render_to_image().and_then(|i| Ok(i.save(&percorso)?))
+                            }) {
                                 Ok(Ok(())) => {}
                                 Ok(Err(e)) => eprintln!("foto: {e:#}"),
                                 Err(_) => break,
@@ -1015,6 +1301,8 @@ fn main() {
                         trovati: Vec::new(),
                         domande: Vec::new(),
                         pila: Vec::new(),
+                        ricerca: None,
+                        attiva_inviata: None,
                         corsa: HashMap::new(),
                         visto: HashMap::new(),
                         disposizione: None,

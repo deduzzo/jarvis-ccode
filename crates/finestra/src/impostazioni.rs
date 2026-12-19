@@ -38,6 +38,10 @@ pub struct Impostazioni {
     pub carattere: Option<String>,
     /// Il coordinatore chiede alle sessioni di chiudere processi e sottoagenti appesi.
     pub chiedi_appesi: bool,
+    /// Cartelle che contengono i progetti (`~` = la cartella di casa).
+    pub cartelle: Vec<String>,
+    /// Minuti senza attività prima che una sessione ferma vada nella pila.
+    pub minuti_pila: u32,
 }
 
 impl Default for Impostazioni {
@@ -50,6 +54,8 @@ impl Default for Impostazioni {
             riduci_movimento: false,
             carattere: None,
             chiedi_appesi: true,
+            cartelle: vec!["~/dev".into()],
+            minuti_pila: 30,
         }
     }
 }
@@ -59,6 +65,20 @@ fn entro(v: f32, (min, max): (f32, f32), altrimenti: f32) -> f32 {
 }
 
 impl Impostazioni {
+    /// Le cartelle dei progetti come percorsi assoluti.
+    pub fn radici(&self) -> Vec<PathBuf> {
+        let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        self.cartelle
+            .iter()
+            .map(|c| match c.strip_prefix("~/") {
+                Some(resto) => casa.join(resto),
+                None if c == "~" => casa.clone(),
+                None => PathBuf::from(c),
+            })
+            .filter(|p| p.is_absolute())
+            .collect()
+    }
+
     /// Riporta i valori nei loro limiti (un file modificato a mano può contenere di tutto).
     pub fn sistemata(mut self) -> Self {
         let d = Self::default();
@@ -66,6 +86,7 @@ impl Impostazioni {
         self.minima = entro(self.minima, MINIMA, d.minima).round();
         self.fissa = entro(self.fissa, FISSA, d.fissa).round();
         self.carattere = self.carattere.filter(|c| !c.trim().is_empty());
+        self.minuti_pila = self.minuti_pila.clamp(5, 240);
         self
     }
 

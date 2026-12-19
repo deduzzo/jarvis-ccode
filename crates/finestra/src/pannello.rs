@@ -20,14 +20,15 @@ pub enum Voce {
     Movimento,
     Carattere,
     Appesi,
+    Pila,
 }
 
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi]
+        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi, Pila]
     } else {
-        &[Automatica, Fissa, Movimento, Carattere, Appesi]
+        &[Automatica, Fissa, Movimento, Carattere, Appesi, Pila]
     }
 }
 
@@ -83,6 +84,7 @@ impl Finestra {
             Voce::Fissa => self.imp.fissa += v,
             Voce::Movimento => self.imp.riduci_movimento = !self.imp.riduci_movimento,
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
+            Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
                     let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
@@ -98,6 +100,9 @@ impl Finestra {
         }
         if let Some(p) = self.pannello.as_mut() {
             p.riga = voci(&self.imp).iter().position(|x| *x == voce).unwrap_or(p.riga.min(voci(&self.imp).len() - 1));
+        }
+        if self.imp.minuti_pila != prima.minuti_pila {
+            self.coll.manda(protocollo::Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
         }
         if self.imp.chiedi_appesi != prima.chiedi_appesi {
             self.coll.manda(protocollo::Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
@@ -120,6 +125,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Movimento => "Riduci il movimento",
         Voce::Carattere => "Carattere dei terminali",
         Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
+        Voce::Pila => "Minuti prima della pila",
     }
 }
 
@@ -270,6 +276,11 @@ impl Finestra {
                     etichetta(voce),
                     "Il primo piano e il pannello compaiono senza animazione".into(),
                     self.interruttore(voce, imp.riduci_movimento, cx),
+                ),
+                Voce::Pila => (
+                    etichetta(voce),
+                    "Una sessione ferma e senza compiti esce dal mosaico dopo questo tempo; resta viva".into(),
+                    self.passi(voce, format!("{} min", imp.minuti_pila), "−", "+", cx),
                 ),
                 Voce::Appesi => (
                     etichetta(voce),
