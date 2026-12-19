@@ -1,0 +1,320 @@
+//! Il pannello del mockup: sopra il mosaico, con le varianti, le misure, la pagina e la
+//! risposta. Esc o un clic fuori lo chiudono senza rispondere: il mockup resta «da vedere».
+
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
+    rgba,
+};
+use protocollo::Richiesta;
+use std::time::{Duration, Instant};
+
+use crate::mockup::{Misura, Scelta};
+use crate::{Chiudi, Finestra, mosaico_vista::CALDO, richieste::accorciato, vista_web};
+
+const TEAL: u32 = 0x5ee0d0;
+
+impl Finestra {
+    /// Mostra il mockup `n` nel pannello. La vista web nasce qui e muore alla chiusura.
+    pub(crate) fn apri_mockup(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.mockup.apri(n, Instant::now()) {
+            return;
+        }
+        self.ricerca = None;
+        self.da_fare_aperto = false;
+        self.rifiutato = None;
+        let web = self.web.get_or_insert_with(|| vista_web::VistaWeb::nuova(window, cx));
+        // Esc resta di Regia anche quando la tastiera è nella pagina.
+        web.vista.reserve_action::<Chiudi>();
+        self.mostra_variante();
+        self.fuoco.focus(window, cx);
+        cx.notify();
+    }
+
+    fn mostra_variante(&mut self) {
+        let Some((m, url)) = self.mockup.pagina() else { return };
+        let cartella = self.tessera(m.id).map(|t| t.info.cartella.clone()).unwrap_or_default();
+        if let Some(w) = &self.web {
+            w.mostra(url, cartella);
+        }
+    }
+
+    pub(crate) fn chiudi_mockup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mockup.chiudi();
+        self.web = None;
+        self.fuoco.focus(window, cx);
+        cx.notify();
+    }
+
+    fn rispondi_mockup(&mut self, scelta: Scelta, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((mockup, esito)) = self.mockup.rispondi(scelta, Instant::now()) {
+            self.coll.manda(Richiesta::RispondiMockup { mockup, esito });
+            self.web = None;
+            self.fuoco.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Tasti con il pannello aperto: vanno al commento se lo si sta scrivendo, altrimenti a
+    /// nessuno (mai al terminale che sta sotto).
+    pub(crate) fn tasto_mockup(&mut self, tasto: &str, cmd: bool, cx: &mut Context<Self>) {
+        let Some(v) = self.mockup.in_vista.as_mut() else { return };
+        if !v.scrivendo {
+            return;
+        }
+        match (tasto, cmd) {
+            ("v", true) => {
+                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    v.commento.inserisci(&t);
+                }
+            }
+            (_, true) => {}
+            ("backspace", _) => v.commento.cancella_indietro(),
+            ("left", _) => v.commento.sinistra(),
+            ("right", _) => v.commento.destra(),
+            ("enter", _) => v.commento.inserisci("\n"),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Il segno nella tessera di una sessione con un mockup che aspetta.
+    pub(crate) fn segno_mockup(mockup: &crate::mockup::MockupVista, id: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let n = mockup.della(id)?.mockup;
+        let in_vista = mockup.in_vista.as_ref().is_some_and(|v| v.mockup == n);
+        Some(
+            div()
+                .flex_none()
+                .px_1()
+                .rounded_sm()
+                .bg(rgb(0x3a2c18))
+                .text_color(rgb(CALDO))
+                .cursor_pointer()
+                .child(if in_vista { "◆ mockup in vista" } else { "◆ mockup da vedere" })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.apri_mockup(n, window, cx);
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Il pannello, se c'è un mockup in vista.
+    pub(crate) fn vista_mockup(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(r) = vista_web::rifiutato() {
+            self.rifiutato = Some(r);
+        }
+        let v = self.mockup.in_vista.as_ref()?;
+        let (info, _) = self.mockup.pagina()?;
+        let (n, variante, misura, scrivendo) = (v.mockup, v.variante, v.misura, v.scrivendo);
+        let commento = v.commento.clone();
+        let nome = self.tessera(info.id).map_or_else(|| format!("s{:02}", info.id), |t| t.info.nome.clone());
+        let domanda = info.domanda.clone();
+        let varianti: Vec<String> = info.varianti.iter().map(|x| x.nome.clone()).collect();
+        let url = info.varianti.get(variante).map(|x| x.url.clone()).unwrap_or_default();
+
+        let (x0, y0) = ((vw * 0.04).max(12.), (vh * 0.05).max(12.));
+        let (w, h) = (vw - 2. * x0, vh - 2. * y0);
+        let interno = w - 32.;
+        let larga = misura.larghezza(interno);
+
+        let pillola = |attiva: bool| {
+            div()
+                .px_2()
+                .py(px(3.))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if attiva { TEAL } else { 0x294366 }))
+                .bg(rgb(if attiva { 0x1d3a63 } else { 0x13223a }))
+                .text_color(rgb(if attiva { 0xe8f0ff } else { 0x9fb0c8 }))
+                .cursor_pointer()
+        };
+        let schede = varianti.iter().enumerate().map(|(i, nome)| {
+            pillola(i == variante).child(nome.clone()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(v) = this.mockup.in_vista.as_mut() {
+                        v.variante = i;
+                    }
+                    this.rifiutato = None;
+                    this.mostra_variante();
+                    cx.notify();
+                }),
+            )
+        });
+        let misure = Misura::TUTTE.into_iter().map(|m| {
+            pillola(m == misura).child(m.nome()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(v) = this.mockup.in_vista.as_mut() {
+                        v.misura = m;
+                    }
+                    cx.notify();
+                }),
+            )
+        });
+        let pagina = self.web.as_ref().map(|w| w.vista.clone().into_any_element()).unwrap_or_else(|| div().into_any_element());
+
+        let campo_testo = if commento.testo.is_empty() && !scrivendo {
+            div().text_color(rgb(0x6f7f99)).child("Che cosa cambiare? Scrivilo qui per chiedere una modifica.")
+        } else if scrivendo {
+            let (prima, dopo) = commento.testo.split_at(commento.cursore);
+            div().child(format!("{prima}▏{dopo}"))
+        } else {
+            div().child(commento.testo.clone())
+        };
+        let campo = div()
+            .flex_1()
+            .min_w(px(0.))
+            .max_h(px(96.))
+            .overflow_hidden()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(0x0a1426))
+            .border_1()
+            .border_color(rgb(if scrivendo { TEAL } else { 0x294366 }))
+            .cursor_text()
+            .child(campo_testo)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(v) = this.mockup.in_vista.as_mut() {
+                        v.scrivendo = true;
+                    }
+                    this.fuoco.focus(window, cx);
+                    cx.notify();
+                }),
+            );
+        let ha_commento = !commento.testo.trim().is_empty();
+        let bottone = |testo: String, sfondo: u32, attivo: bool, scelta: Scelta| {
+            div()
+                .flex_none()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(sfondo))
+                .text_color(rgb(0xe8f0ff))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(!attivo, |d| d.opacity(0.4))
+                .cursor_pointer()
+                .child(testo)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.rispondi_mockup(scelta, window, cx);
+                    }),
+                )
+        };
+        let nome_variante = varianti.get(variante).cloned().unwrap_or_default();
+
+        let pannello = div()
+            .absolute()
+            .left(px(x0))
+            .top(px(y0))
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .rounded_lg()
+            .bg(rgb(0x0f1c33))
+            .border_1()
+            .border_color(rgb(0x5a4220))
+            .font_family(".SystemUIFont")
+            .text_size(px(13.))
+            .text_color(rgb(0xe8f0ff))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            // Testa: di chi è, che cosa chiede, come si chiude.
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(div().flex_none().text_color(rgb(CALDO)).text_size(px(16.)).child("◆"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(format!("Mockup di {nome}")))
+                            .child(div().text_color(rgb(0xc8d3e6)).child(domanda)),
+                    )
+                    .child(div().flex_none().text_color(rgb(0x6f7f99)).child("Esc chiude senza rispondere"))
+                    .child(div().flex_none().px_2().rounded_sm().cursor_pointer().text_color(rgb(0x9fb0c8)).child("✕").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.chiudi_mockup(window, cx);
+                        }),
+                    )),
+            )
+            // Varianti a sinistra, misure a destra.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .children(schede)
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_color(rgb(0x6f7f99)).child(accorciato(&url, 80)))
+                    .children(misure),
+            )
+            // La pagina, alla misura scelta.
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .justify_center()
+                    .rounded_md()
+                    .bg(rgb(0x0a1426))
+                    .child(div().w(px(larga)).h_full().rounded_md().overflow_hidden().child(pagina)),
+            )
+            .children(self.rifiutato.as_ref().map(|r| {
+                div().text_color(rgb(0xff8f8f)).child(format!("Bloccato: {} (solo pagine locali)", accorciato(r, 90)))
+            }))
+            // La risposta.
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .child(campo)
+                    .child(bottone("Chiedi modifica".into(), 0x5a4220, ha_commento, Scelta::Modifica))
+                    .child(bottone("Rimanda".into(), 0x2a3346, true, Scelta::Rimanda))
+                    .child(bottone(format!("Approva «{}»", accorciato(&nome_variante, 24)), 0x1f5f57, true, Scelta::Approva)),
+            )
+            .with_animation(("mockup", n), Animation::new(Duration::from_millis(160)), |d, t| d.opacity(0.4 + 0.6 * t));
+
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(rgba(0x050b16c0))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                        // Un clic fuori dal pannello lo chiude; dentro (anche sulla pagina) no.
+                        if x < x0 || x > x0 + w || y < y0 || y > y0 + h {
+                            this.chiudi_mockup(window, cx);
+                        }
+                    }),
+                )
+                .child(pannello)
+                .into_any_element(),
+        )
+    }
+}

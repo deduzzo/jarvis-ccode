@@ -1,0 +1,250 @@
+//! I mockup come li vede la finestra: quelli aperti dalle sessioni, quello in vista nel
+//! pannello (variante, misura, commento) e le risposte costruite dal pannello.
+
+use crate::ricerca::Campo;
+use protocollo::{EsitoMockup, Evento, InfoMockup};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Un clic sui pulsanti vale solo dopo che il pannello è in vista da tanto così.
+pub const RITARDO_CLIC: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Misura {
+    Telefono,
+    Tablet,
+    Desktop,
+}
+
+impl Misura {
+    pub const TUTTE: [Misura; 3] = [Misura::Telefono, Misura::Tablet, Misura::Desktop];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Misura::Telefono => "Telefono",
+            Misura::Tablet => "Tablet",
+            Misura::Desktop => "Desktop",
+        }
+    }
+
+    /// Larghezza della pagina nel pannello, mai oltre lo spazio che c'è.
+    pub fn larghezza(self, disponibile: f32) -> f32 {
+        match self {
+            Misura::Telefono => 390f32.min(disponibile),
+            Misura::Tablet => 820f32.min(disponibile),
+            Misura::Desktop => disponibile,
+        }
+    }
+}
+
+/// Il mockup nel pannello.
+pub struct InVista {
+    pub mockup: u64,
+    pub variante: usize,
+    pub misura: Misura,
+    pub commento: Campo,
+    /// I tasti vanno al commento.
+    pub scrivendo: bool,
+    pub da: Instant,
+}
+
+/// Che cosa risponde il pannello.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scelta {
+    Approva,
+    Modifica,
+    Rimanda,
+}
+
+#[derive(Default)]
+pub struct MockupVista {
+    aperti: BTreeMap<u64, InfoMockup>,
+    pub in_vista: Option<InVista>,
+}
+
+impl MockupVista {
+    /// Un evento del custode; `true` se il mockup in vista si è chiuso (il pannello va tolto).
+    pub fn evento(&mut self, e: &Evento) -> bool {
+        match e {
+            Evento::MockupAperto { info } => {
+                self.aperti.entry(info.mockup).or_insert_with(|| info.clone());
+                false
+            }
+            Evento::MockupChiuso { mockup, .. } => {
+                self.aperti.remove(mockup);
+                self.togli_se(|v| v.mockup == *mockup)
+            }
+            _ => false,
+        }
+    }
+
+    /// Toglie il pannello se mostra un mockup che non c'è più o che `via` indica.
+    fn togli_se(&mut self, via: impl Fn(&InVista) -> bool) -> bool {
+        let togli = self.in_vista.as_ref().is_some_and(|v| via(v) || !self.aperti.contains_key(&v.mockup));
+        if togli {
+            self.in_vista = None;
+        }
+        togli
+    }
+
+    pub fn scollegato(&mut self) {
+        self.aperti.clear();
+        self.in_vista = None;
+    }
+
+    /// La sessione è uscita; `true` se il suo mockup era in vista.
+    pub fn uscita(&mut self, id: u64) -> bool {
+        self.aperti.retain(|_, m| m.id != id);
+        self.togli_se(|_| false)
+    }
+
+    /// Mostra il mockup nel pannello (dalla prima variante, a tutta larghezza).
+    pub fn apri(&mut self, mockup: u64, ora: Instant) -> bool {
+        if !self.aperti.contains_key(&mockup) {
+            return false;
+        }
+        self.in_vista = Some(InVista { mockup, variante: 0, misura: Misura::Desktop, commento: Campo::default(), scrivendo: false, da: ora });
+        true
+    }
+
+    /// Chiude il pannello senza rispondere: il mockup resta «da vedere».
+    pub fn chiudi(&mut self) {
+        self.in_vista = None;
+    }
+
+    pub fn della(&self, id: u64) -> Option<&InfoMockup> {
+        self.aperti.values().find(|m| m.id == id)
+    }
+
+    /// I mockup aperti, dal più vecchio.
+    pub fn elenco(&self) -> Vec<&InfoMockup> {
+        self.aperti.values().collect()
+    }
+
+    pub fn quanti(&self) -> usize {
+        self.aperti.len()
+    }
+
+    /// Il mockup in vista e l'indirizzo della variante scelta.
+    pub fn pagina(&self) -> Option<(&InfoMockup, &str)> {
+        let v = self.in_vista.as_ref()?;
+        let m = self.aperti.get(&v.mockup)?;
+        Some((m, m.varianti.get(v.variante)?.url.as_str()))
+    }
+
+    /// La risposta del pannello, se vale: non prima di `RITARDO_CLIC`, e «Modifica» solo con un
+    /// commento. Data la risposta il mockup sparisce subito, senza aspettare il custode.
+    pub fn rispondi(&mut self, scelta: Scelta, ora: Instant) -> Option<(u64, EsitoMockup)> {
+        let v = self.in_vista.as_ref()?;
+        if ora.saturating_duration_since(v.da) < RITARDO_CLIC {
+            return None;
+        }
+        let variante = self.pagina()?.0.varianti.get(v.variante)?.nome.clone();
+        let commento = v.commento.testo.trim().to_string();
+        let esito = match scelta {
+            Scelta::Approva => EsitoMockup::Approvato { variante },
+            Scelta::Modifica if commento.is_empty() => return None,
+            Scelta::Modifica => EsitoMockup::Modifica { variante, commento },
+            Scelta::Rimanda => EsitoMockup::Rimandato,
+        };
+        let n = v.mockup;
+        self.aperti.remove(&n);
+        self.in_vista = None;
+        Some((n, esito))
+    }
+}
+
+/// La vista web può aprire questo indirizzo? Le pagine vuote e quelle locali dei mockup.
+pub fn navigazione_ammessa(url: &str, cartella: &Path) -> bool {
+    url == "about:blank" || protocollo::indirizzo_locale(url, cartella).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocollo::Variante;
+
+    fn info(mockup: u64, id: u64, varianti: &[&str]) -> InfoMockup {
+        InfoMockup {
+            mockup,
+            id,
+            domanda: "Quale?".into(),
+            varianti: varianti.iter().map(|n| Variante { nome: (*n).into(), url: format!("http://localhost:5173/{n}") }).collect(),
+        }
+    }
+
+    #[test]
+    fn mockup_della_finestra() {
+        let mut m = MockupVista::default();
+        assert!(!m.evento(&Evento::MockupAperto { info: info(1, 3, &["A", "B"]) }));
+        m.evento(&Evento::MockupAperto { info: info(2, 4, &["C"]) });
+        assert_eq!((m.quanti(), m.della(3).map(|i| i.mockup)), (2, Some(1)));
+        // Non si apre da solo: resta «da vedere» finché l'utente lo apre.
+        assert!(m.in_vista.is_none());
+        let ora = Instant::now();
+        assert!(m.apri(1, ora));
+        assert!(!m.apri(9, ora));
+        assert_eq!(m.pagina().map(|p| p.1), Some("http://localhost:5173/A"));
+        m.in_vista.as_mut().unwrap().variante = 1;
+        assert_eq!(m.pagina().map(|p| p.1), Some("http://localhost:5173/B"));
+        m.chiudi();
+        assert_eq!(m.quanti(), 2, "chiuso senza rispondere: resta");
+        m.apri(1, ora);
+        assert!(m.evento(&Evento::MockupChiuso { mockup: 1, risposto: false }), "chiuso dal custode mentre era in vista");
+        assert!(m.in_vista.is_none());
+        m.apri(2, ora);
+        assert!(m.uscita(4));
+        assert_eq!(m.quanti(), 0);
+        m.evento(&Evento::MockupAperto { info: info(5, 6, &["A"]) });
+        m.scollegato();
+        assert_eq!(m.quanti(), 0);
+    }
+
+    #[test]
+    fn misure_delle_viste() {
+        assert_eq!(Misura::Telefono.larghezza(1200.), 390.);
+        assert_eq!(Misura::Tablet.larghezza(1200.), 820.);
+        assert_eq!(Misura::Desktop.larghezza(1200.), 1200.);
+        assert_eq!(Misura::Tablet.larghezza(600.), 600.);
+    }
+
+    #[test]
+    fn risposte_dal_pannello() {
+        let mut m = MockupVista::default();
+        m.evento(&Evento::MockupAperto { info: info(1, 3, &["A", "B"]) });
+        let ora = Instant::now();
+        m.apri(1, ora);
+        assert_eq!(m.rispondi(Scelta::Approva, ora + Duration::from_millis(100)), None, "clic troppo presto");
+        let dopo = ora + RITARDO_CLIC;
+        assert_eq!(m.rispondi(Scelta::Modifica, dopo), None, "modifica senza commento");
+        let v = m.in_vista.as_mut().unwrap();
+        v.variante = 1;
+        v.commento.inserisci("  più aria  ");
+        assert_eq!(
+            m.rispondi(Scelta::Modifica, dopo),
+            Some((1, EsitoMockup::Modifica { variante: "B".into(), commento: "più aria".into() }))
+        );
+        assert!(m.in_vista.is_none() && m.quanti() == 0);
+        m.evento(&Evento::MockupAperto { info: info(2, 3, &["A"]) });
+        m.apri(2, ora);
+        assert_eq!(m.rispondi(Scelta::Approva, dopo), Some((2, EsitoMockup::Approvato { variante: "A".into() })));
+        m.evento(&Evento::MockupAperto { info: info(3, 3, &["A"]) });
+        m.apri(3, ora);
+        assert_eq!(m.rispondi(Scelta::Rimanda, dopo), Some((3, EsitoMockup::Rimandato)));
+        assert_eq!(m.rispondi(Scelta::Rimanda, dopo), None, "niente in vista");
+    }
+
+    #[test]
+    fn vista_web_solo_locali() {
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().canonicalize().unwrap();
+        std::fs::write(c.join("a.html"), "x").unwrap();
+        for ok in ["about:blank", "http://localhost:5173/x", "http://127.0.0.1/", &format!("file://{}/a.html", c.display())] {
+            assert!(navigazione_ammessa(ok, &c), "{ok}");
+        }
+        for no in ["https://example.com/", "http://localhost.example.com/", "file:///etc/hosts", "about:srcdoc", "data:text/html,x", "blob:http://localhost/x"] {
+            assert!(!navigazione_ammessa(no, &c), "{no}");
+        }
+    }
+}

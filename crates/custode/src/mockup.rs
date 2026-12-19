@@ -10,47 +10,9 @@ const NOME_MAX: usize = 60;
 const DOMANDA_MAX: usize = 300;
 const COMMENTO_MAX: usize = 4000;
 
-/// L'indirizzo è locale? `http(s)://localhost|127.0.0.1|[::1]` con qualsiasi porta, o un file
-/// dentro `cartella` (collegamenti e `..` risolti).
+/// L'indirizzo è locale? Vedi [`protocollo::indirizzo_locale`].
 pub fn ammesso(url: &str, cartella: &Path) -> Result<(), String> {
-    let no = || Err(format!("indirizzo non locale: {}", pulito(url, 200, false)));
-    if let Some(resto) = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")) {
-        let autorita = resto.split(['/', '?', '#']).next().unwrap_or_default();
-        let host = match autorita.strip_prefix("[::1]") {
-            Some(porta) => ("[::1]", porta),
-            None => match autorita.rsplit_once(':') {
-                Some((h, p)) => (h, &autorita[h.len()..][..p.len() + 1]),
-                None => (autorita, ""),
-            },
-        };
-        let porta_ok = host.1.is_empty() || (host.1.len() > 1 && host.1[1..].bytes().all(|b| b.is_ascii_digit()));
-        return if matches!(host.0, "localhost" | "127.0.0.1" | "[::1]") && porta_ok { Ok(()) } else { no() };
-    }
-    let Some(percorso) = url.strip_prefix("file://") else { return no() };
-    let percorso = percorso.split(['?', '#']).next().unwrap_or_default();
-    let Some(decodificato) = decodifica(percorso) else { return no() };
-    let (Ok(vero), Ok(radice)) = (Path::new(&decodificato).canonicalize(), cartella.canonicalize()) else {
-        return Err(format!("file del mockup non trovato: {}", pulito(&decodificato, 200, false)));
-    };
-    if vero.starts_with(&radice) { Ok(()) } else { Err(format!("file fuori dalla cartella della sessione: {}", pulito(&decodificato, 200, false))) }
-}
-
-/// `%XX` in byte; `None` se malformato o non UTF-8.
-fn decodifica(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut v = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            v.push(u8::from_str_radix(h, 16).ok()?);
-            i += 3;
-        } else {
-            v.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(v).ok()
+    protocollo::indirizzo_locale(url, cartella)
 }
 
 /// Testo dalla sessione o dall'utente: senza caratteri di controllo (a capo ammessi se `righe`).

@@ -4,11 +4,14 @@
 mod collegamento;
 mod griglia;
 mod impostazioni;
+mod mockup;
 mod mosaico_vista;
 mod pannello;
+mod pannello_mockup;
 mod ricerca;
 mod richieste;
 mod tasti;
+mod vista_web;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -106,6 +109,14 @@ pub struct Finestra {
     risorse: Option<Risorse>,
     /// L'elenco «Da fare» è aperto.
     da_fare_aperto: bool,
+    /// Mockup delle sessioni e quello in vista.
+    mockup: mockup::MockupVista,
+    /// La vista web del pannello del mockup, solo mentre è aperto.
+    web: Option<vista_web::VistaWeb>,
+    /// Ultimo indirizzo che la vista web ha rifiutato.
+    rifiutato: Option<String>,
+    /// La tastiera torna al mosaico al prossimo disegno (la vista web è stata tolta).
+    rifocalizza: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -342,7 +353,7 @@ impl Finestra {
             div().text_color(rgb(0x7f8ea8)).child("Cerca progetti e sessioni   ⌘K")
         };
         let n_pila = self.pila.quante() + self.standby.quante();
-        let n_da_fare = self.richieste.quante() + self.domande.len();
+        let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti();
         let larga = (vw - 2. * MARGINE).max(0.);
         let barra = div()
             .absolute()
@@ -501,7 +512,8 @@ impl Finestra {
     fn elenco_da_fare(&self, larga: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let adesso = Instant::now();
         let aperture: Vec<(u64, u64, String)> = self.domande.iter().map(|(n, id, p, _)| (*n, *id, p.clone())).collect();
-        let voci = self.richieste.da_fare(&aperture);
+        let mut voci = self.richieste.da_fare(&aperture);
+        voci.extend(self.mockup.elenco().into_iter().map(|m| richieste::DaFare::Mockup { mockup: m.mockup, id: m.id, domanda: m.domanda.clone() }));
         let w = larga.min(640.);
         div()
             .absolute()
@@ -525,6 +537,11 @@ impl Finestra {
                         (segno, richieste::accorciato(&richieste::titolo(&i.tipo), 70), eta)
                     }
                     richieste::DaFare::Apertura { progetto, .. } => ("↗", format!("Aprire «{progetto}»?"), String::new()),
+                    richieste::DaFare::Mockup { domanda, .. } => ("◆", richieste::accorciato(&format!("Mockup: {domanda}"), 70), String::new()),
+                };
+                let mockup = match &v {
+                    richieste::DaFare::Mockup { mockup, .. } => Some(*mockup),
+                    _ => None,
                 };
                 div()
                     .px_3()
@@ -541,9 +558,12 @@ impl Finestra {
                     .child(div().flex_none().text_color(rgb(0x7f8ea8)).child(eta))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.porta_avanti(id);
                             this.da_fare_aperto = false;
+                            if let Some(n) = mockup {
+                                this.apri_mockup(n, window, cx);
+                            }
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -617,6 +637,8 @@ impl Finestra {
                 self.pila.scollegato();
                 self.standby.scollegato();
                 self.richieste.scollegato();
+                self.mockup.scollegato();
+                self.togli_web();
                 self.risorse = None;
                 self.da_fare_aperto = false;
             }
@@ -677,6 +699,9 @@ impl Finestra {
                 self.tessere.retain(|t| t.info.id != id);
                 self.pila.uscita(id);
                 self.richieste.uscita(id);
+                if self.mockup.uscita(id) {
+                    self.togli_web();
+                }
                 if self.attivo == Some(id) {
                     self.attivo = None;
                     self.fermo.libera();
@@ -716,8 +741,11 @@ impl Finestra {
             }
             // Solo per `regia attendi` e `regia mcp`.
             Evento::Decisione { .. } | Evento::RispostaMockup { .. } => {}
-            // Gestiti nel task 3 della tappa 3a.
-            Evento::MockupAperto { .. } | Evento::MockupChiuso { .. } => {}
+            e @ (Evento::MockupAperto { .. } | Evento::MockupChiuso { .. }) => {
+                if self.mockup.evento(&e) {
+                    self.togli_web();
+                }
+            }
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
@@ -725,6 +753,13 @@ impl Finestra {
     }
 
     /// Porta in primo piano la tessera `id`: libera la ferma e fa ripartire il sollevamento.
+    /// Toglie la vista web del mockup; la tastiera torna al mosaico.
+    fn togli_web(&mut self) {
+        if self.web.take().is_some() {
+            self.rifocalizza = true;
+        }
+    }
+
     fn attiva(&mut self, id: u64) {
         if self.attivo != Some(id) {
             self.attivo = Some(id);
@@ -835,6 +870,11 @@ impl Finestra {
             cx.stop_propagation();
             return;
         }
+        if self.mockup.in_vista.is_some() {
+            self.tasto_mockup(&k.key, m.platform, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.pannello.is_some() {
             let tasto = if k.key == "tab" && m.shift { "up" } else { k.key.as_str() };
             if !m.platform {
@@ -887,6 +927,14 @@ impl EntityInputHandler for Finestra {
         self.marcato = None;
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+        // Con il mockup aperto il testo va al commento, se lo si scrive, e mai a un terminale.
+        if let Some(v) = self.mockup.in_vista.as_mut() {
+            if v.scrivendo {
+                v.commento.inserisci(testo);
+                cx.notify();
+            }
+            return;
+        }
         if let Some((campo, scelta)) = self.ricerca.as_mut() {
             campo.inserisci(testo);
             *scelta = 0;
@@ -903,9 +951,9 @@ impl EntityInputHandler for Finestra {
         }
     }
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
-        // Con la ricerca aperta la composizione non è di nessun terminale: il testo finale
-        // arriva al campo.
-        if self.ricerca.is_some() {
+        // Con la ricerca o il mockup aperti la composizione non è di nessun terminale: il testo
+        // finale arriva al campo.
+        if self.ricerca.is_some() || self.mockup.in_vista.is_some() {
             self.marcato = None;
             return;
         }
@@ -1133,6 +1181,7 @@ impl Render for Finestra {
                     .child(bottone("Sì", true))
                     .child(bottone("No", false))
             });
+            let segno_mockup = Self::segno_mockup(&self.mockup, id, cx);
             // Permesso o domanda di Claude: si risponde da qui o dal terminale.
             let richiesta = self.richieste.della(id).cloned().map(|info| {
                 let n = info.richiesta;
@@ -1271,6 +1320,7 @@ impl Render for Finestra {
                         .text_color(rgb(0xe8f0ff))
                         .whitespace_nowrap()
                         .child(div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                        .children(segno_mockup)
                         .children(richiesta)
                         .children(domanda)
                         .child(Self::strumenti(t, intera && d.w > 300.))
@@ -1337,6 +1387,29 @@ impl Render for Finestra {
             }
             (self.fotogrammi, self.speso, self.da) = (0, Duration::ZERO, Instant::now());
         }
+        if std::mem::take(&mut self.rifocalizza) {
+            self.fuoco.focus(window, cx);
+        }
+        // Solo per le foto: apre da sé il primo mockup, una volta.
+        #[cfg(feature = "foto")]
+        if let Ok(modo) = std::env::var("REGIA_PROVA_MOCKUP") {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if let Some(n) = self.mockup.elenco().first().map(|m| m.mockup)
+                && !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.apri_mockup(n, window, cx);
+                if let Some(v) = self.mockup.in_vista.as_mut() {
+                    if modo.contains("telefono") {
+                        v.misura = mockup::Misura::Telefono;
+                    }
+                    if modo.contains("commento") {
+                        v.commento.inserisci("Più aria tra le card, e il prezzo in evidenza");
+                        v.scrivendo = true;
+                    }
+                }
+            }
+        }
+        let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         let pannello_aperto = self.pannello.is_some();
         div()
@@ -1363,8 +1436,10 @@ impl Render for Finestra {
                 }),
             )
             .on_action(cx.listener(|this, _: &Cerca, _, cx| this.apri_ricerca(cx)))
-            .on_action(cx.listener(|this, _: &Chiudi, _, cx| {
-                if this.ricerca.take().is_some() {
+            .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
+                if this.mockup.in_vista.is_some() {
+                    this.chiudi_mockup(window, cx);
+                } else if this.ricerca.take().is_some() {
                     cx.notify();
                 } else if this.pannello.is_some() {
                     this.chiudi_impostazioni(cx);
@@ -1451,6 +1526,7 @@ impl Render for Finestra {
             }))
             .child(self.barra(vw, cx))
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
+            .children(pannello_mockup)
     }
 }
 
@@ -1557,6 +1633,10 @@ fn main() {
                         richieste: Default::default(),
                         risorse: None,
                         da_fare_aperto: false,
+                        mockup: Default::default(),
+                        web: None,
+                        rifiutato: None,
+                        rifocalizza: false,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,
