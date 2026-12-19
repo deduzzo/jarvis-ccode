@@ -1,0 +1,126 @@
+//! Logica del mosaico nella finestra, senza interfaccia: pesi dagli stati, tessera ferma,
+//! colori degli stati e animazione degli spostamenti.
+
+use mosaico::{Ferma, Rett, Tessera};
+use protocollo::{Sintesi, peso};
+
+/// Pesi delle tessere: dallo stato di ogni sessione; quella in cui si scrive pesa almeno 7.
+pub fn pesi(sessioni: &[(u64, Sintesi)], attivo: Option<u64>) -> Vec<Tessera> {
+    sessioni.iter().map(|&(id, s)| Tessera { id, peso: peso(s, attivo == Some(id)) }).collect()
+}
+
+/// La tessera in cui si scrive resta dov'è finché non si invia.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fermo {
+    pub ferma: Option<Ferma>,
+    /// Il primo tasto è arrivato prima che la tessera fosse disposta: si ferma al prossimo disegno.
+    pub in_attesa: Option<u64>,
+}
+
+impl Fermo {
+    /// Un tasto (o un clic nel corpo) nella tessera `id`, che ora sta in `rett`.
+    pub fn tasto(&mut self, id: u64, rett: Option<Rett>, invio: bool) {
+        if invio {
+            return self.libera();
+        }
+        if self.ferma.is_some_and(|f| f.id == id) {
+            return;
+        }
+        self.ferma = rett.map(|rett| Ferma { id, rett });
+        self.in_attesa = if rett.is_none() { Some(id) } else { None };
+    }
+
+    pub fn libera(&mut self) {
+        *self = Fermo::default();
+    }
+
+    /// Dopo una disposizione: completa una ferma rimasta in attesa.
+    pub fn disposta(&mut self, rett_di: impl Fn(u64) -> Option<Rett>) {
+        if let Some(id) = self.in_attesa.take() {
+            self.ferma = rett_di(id).map(|rett| Ferma { id, rett });
+        }
+    }
+}
+
+/// Colore dell'etichetta dello stato.
+pub fn colore(s: Sintesi) -> u32 {
+    match s {
+        Sintesi::AspettaTe => 0xffb454,
+        Sintesi::AspettaPrompt => 0x5ee0d0,
+        Sintesi::InProduzione => 0xc8d3e6,
+        Sintesi::Sconosciuto => 0x6b7a93,
+    }
+}
+
+/// Rettangolo a metà strada fra `da` e `a`, con `t` da 0 a 1 e un'uscita morbida.
+pub fn tra(da: Rett, a: Rett, t: f32) -> Rett {
+    let t = t.clamp(0., 1.);
+    let e = 1. - (1. - t).powi(3);
+    let m = |x: f32, y: f32| if t >= 1. { y } else { x + (y - x) * e };
+    Rett { x: m(da.x, a.x), y: m(da.y, a.y), w: m(da.w, a.w), h: m(da.h, a.h) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mosaico::{Posto, disponi};
+
+    const AREA: Rett = Rett { x: 0., y: 0., w: 1600., h: 1000. };
+
+    fn rett(p: &[(u64, Posto)], id: u64) -> Rett {
+        p.iter()
+            .find_map(|(i, p)| match p {
+                Posto::Intera(r) if *i == id => Some(*r),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn pesi_da_stati() {
+        let s = [(1, Sintesi::AspettaTe), (2, Sintesi::InProduzione), (3, Sintesi::Sconosciuto), (4, Sintesi::AspettaPrompt)];
+        let p = pesi(&s, Some(2));
+        let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
+        assert_eq!((di(1), di(2), di(3), di(4)), (8., 7., 2., 8.));
+        // Una sessione che aspetta resta a 8 anche quando ci si scrive.
+        assert_eq!(pesi(&s, Some(1)).iter().find(|t| t.id == 1).unwrap().peso, 8.);
+    }
+
+    #[test]
+    fn ferma_resta_ferma() {
+        let mut s = vec![(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::AspettaPrompt)];
+        let prima = disponi(AREA, &pesi(&s, Some(2)), None);
+        let mut f = Fermo::default();
+        f.tasto(2, Some(rett(&prima, 2)), false);
+        s[0].1 = Sintesi::AspettaTe;
+        s[2].1 = Sintesi::InProduzione;
+        let dopo = disponi(AREA, &pesi(&s, Some(2)), f.ferma);
+        assert_eq!(rett(&dopo, 2), rett(&prima, 2));
+    }
+
+    #[test]
+    fn invio_libera() {
+        let mut f = Fermo::default();
+        let r = Rett { x: 1., y: 2., w: 300., h: 200. };
+        f.tasto(5, Some(r), false);
+        assert_eq!(f.ferma, Some(Ferma { id: 5, rett: r }));
+        // Altri tasti non spostano la ferma.
+        f.tasto(5, Some(Rett { x: 9., ..r }), false);
+        assert_eq!(f.ferma.unwrap().rett, r);
+        f.tasto(5, Some(r), true);
+        assert_eq!(f.ferma, None);
+        // Senza rettangolo la ferma aspetta la disposizione.
+        f.tasto(6, None, false);
+        assert_eq!(f.ferma, None);
+        f.disposta(|id| (id == 6).then_some(r));
+        assert_eq!(f.ferma, Some(Ferma { id: 6, rett: r }));
+    }
+
+    #[test]
+    fn animazione_agli_estremi() {
+        let (a, b) = (Rett { x: 0., y: 0., w: 10., h: 10. }, Rett { x: 100., y: 50., w: 20., h: 30. });
+        assert_eq!(tra(a, b, 0.), a);
+        assert_eq!(tra(a, b, 1.), b);
+        assert_eq!(tra(a, b, 7.), b);
+    }
+}
