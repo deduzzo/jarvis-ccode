@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="420" viewBox="0 0 660 420">
+  <defs>
+    <!-- Chiaro: i nomi sotto le icone il Finder li scrive scuri. -->
+    <linearGradient id="f" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f7fd"/><stop offset="1" stop-color="#dce4f3"/>
+    </linearGradient>
+    <linearGradient id="n" gradientUnits="userSpaceOnUse" x1="262" y1="0" x2="398" y2="0">
+      <stop offset="0" stop-color="#18b4d6"/><stop offset="1" stop-color="#8a4dff"/>
+    </linearGradient>
+  </defs>
+  <rect width="660" height="420" fill="url(#f)"/>
+  <text x="330" y="70" text-anchor="middle" font-family="Helvetica Neue, Helvetica, sans-serif" font-size="26" font-weight="bold" fill="#16244a">Jarvis CCode</text>
+  <!-- La freccia tra l'app (x 170) e Applicazioni (x 490), all'altezza delle icone (y 205) -->
+  <path d="M 262 205 L 392 205" stroke="url(#n)" stroke-width="6" stroke-linecap="round"/>
+  <path d="M 378 190 L 398 205 L 378 220" fill="none" stroke="#8a4dff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="330" y="345" text-anchor="middle" font-family="Helvetica Neue, Helvetica, sans-serif" font-size="17" fill="#2b3f6e">Trascina Jarvis CCode in Applicazioni</text>
+  <text x="330" y="372" text-anchor="middle" font-family="Helvetica Neue, Helvetica, sans-serif" font-size="14" fill="#5b6d92">Drag Jarvis CCode to Applications</text>
+</svg>

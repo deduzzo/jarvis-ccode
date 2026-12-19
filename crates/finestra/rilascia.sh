@@ -28,12 +28,14 @@ Z="target/rilasci/jarvis-ccode-$V.zip"
 rm -f "$Z"
 ditto -c -k --keepParent "target/Jarvis CCode.app" "$Z"
 ( cd target/rilasci && shasum -a 256 "jarvis-ccode-$V.zip" > "jarvis-ccode-$V.zip.sha256" )
+# L'immagine disco da scaricare per la prima installazione (trascina in Applicazioni).
+G=$(./crates/finestra/crea-dmg.sh 2>/dev/null | tail -1)
 git add Cargo.toml Cargo.lock "$C"
 git commit -q -m "rilascio $V"
 trap - ERR
 git tag -a "v$V" -m "Jarvis CCode $V"
 git push -q origin main "v$V"
-gh release create "v$V" "$Z" "$Z.sha256" --title "Jarvis CCode $V" --notes "$NOTE" || {
+gh release create "v$V" "$G" "$Z" "$Z.sha256" --title "Jarvis CCode $V" --notes "$NOTE" || {
   echo "tag v$V pubblicato ma release non creata; per finire:"
   echo "  gh release create v$V $Z $Z.sha256 --title 'Jarvis CCode $V' --notes '...'"
   exit 1

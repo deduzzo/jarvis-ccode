@@ -11,6 +11,16 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Icona nuova di Jarvis CCode: il mosaico con la sessione in primo piano.
+- Per la prima installazione c'è l'immagine disco (`jarvis-ccode-X.dmg`): si apre e si trascina Jarvis CCode in Applicazioni.
+- README in italiano, inglese, spagnolo, francese e tedesco.
+
+### Miglioramenti
+
+- L'app chiede il permesso del microfono con una spiegazione (serve alla dettatura) ed è pronta per la firma Developer ID e la notarizzazione.
+
 ## [v0.3.2] - 2026-12-19 22:09
 
 ### Novità
