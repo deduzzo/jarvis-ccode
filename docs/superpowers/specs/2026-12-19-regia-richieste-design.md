@@ -23,7 +23,7 @@ ferma libera davvero memoria e 30 sessioni stanno nei 32 GB. Il terzo punto è g
    la sessione in primo piano.
 4. **Striscia delle risorse.** Memoria delle sessioni di Regia, memoria libera del Mac, sessioni nel
    mosaico, nella pila e in standby, memoria liberata dallo standby (misurata, non stimata), e le
-   sessioni `claude` aperte fuori da Regia con la loro memoria.
+   sessioni `claude` aperte fuori da Regia con la loro memoria, e quanta memoria va ai server MCP.
 5. **Standby e ripresa.** Una sessione nella pila da 2 ore (decisione dell'utente; modificabile)
    viene chiusa davvero e resta nella pila come «in standby». Si riprende con
    `claude --resume <uuid>`, stesso id, quando l'utente la sceglie o quando una sessione chiede quel
@@ -31,8 +31,11 @@ ferma libera davvero memoria e 30 sessioni stanno nei 32 GB. Il terzo punto è g
 
 ## Non obiettivi
 
-- Server MCP condivisi (seconda leva di memoria): dipendono da server per server; rinviati
-  (proposta mia). Lo standby da solo libera ≈ 360 MB a sessione (misura).
+- Server MCP condivisi (seconda leva di memoria): esclusi dall'utente dopo la verifica. I suoi
+  server pesanti tengono uno stato per sessione (Firebase lavora sul progetto della cartella,
+  Playwright pilota un browser); l'unico condivisibile (DaVinci Resolve) pesa 35 MB. La striscia
+  delle risorse mostra però quanto pesano i server MCP. Lo standby libera ≈ 360 MB a sessione
+  (misura).
 - Regole automatiche sui permessi («consenti sempre X»): mai in questa tappa.
 - Il coordinatore che risponde a qualcosa: non può, per costruzione.
 
