@@ -116,7 +116,7 @@ pub fn prepara(r: &Release, cache: &Path) -> Result<PathBuf, String> {
         let o = Command::new("/usr/bin/plutil").args(["-extract", k, "raw", "-o", "-"]).arg(app.join("Contents/Info.plist")).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
-    if campo("CFBundleIdentifier").as_deref() != Some(IDENTIFICATIVO) {
+    if campo("CFBundleIdentifier") != Some(identificativo_atteso()) {
         return Err("l'archivio non contiene Regia".into());
     }
     if campo("CFBundleShortVersionString").as_deref() != Some(r.versione.as_str()) {
@@ -130,6 +130,16 @@ pub fn prepara(r: &Release, cache: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(app)
+}
+
+/// L'identificativo che la nuova deve avere: quello dell'app in uso (Regia, o l'app di prova).
+fn identificativo_atteso() -> String {
+    app_in_uso()
+        .and_then(|a| {
+            let o = Command::new("/usr/bin/plutil").args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(a.join("Contents/Info.plist")).output().ok()?;
+            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        })
+        .unwrap_or_else(|| IDENTIFICATIVO.into())
 }
 
 /// La `Regia.app` di questo processo, se gira da un'app (non da `cargo run`).
@@ -313,5 +323,33 @@ mod tests {
         let app = prepara(&r, d.path()).unwrap();
         assert!(app.join("Contents/MacOS/regia-finestra").is_file());
         eprintln!("release {} pronta in {}", r.versione, app.display());
+    }
+
+    /// Percorso intero su un'app vera: `AGG_URL`, `AGG_APP` (l'app da sostituire), `AGG_PID` (la
+    /// sua finestra), `AGG_ID` (identificativo). Prepara, poi lancia lo script come farebbe il clic.
+    #[test]
+    #[ignore]
+    fn scambio_vero() {
+        let v = |k: &str| std::env::var(k).unwrap();
+        let r = controlla(&v("AGG_URL"), "0.1.1").unwrap().expect("nessuna release");
+        let cache = tempfile::tempdir().unwrap().keep();
+        // Fuori da un'app l'identificativo atteso è quello di Regia: qui si controlla a mano.
+        let app = {
+            let _ = std::fs::remove_dir_all(&cache);
+            std::fs::create_dir_all(&cache).unwrap();
+            let zip = cache.join("Regia.zip");
+            curl(&r.zip, Some(&zip)).unwrap();
+            assert_eq!(curl(&r.sha, None).unwrap().split_whitespace().next().unwrap(), sha256(&zip).unwrap());
+            assert!(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&zip).arg(cache.join("nuova")).status().unwrap().success());
+            cache.join("nuova/Regia.app")
+        };
+        let _ = v("AGG_ID");
+        let s = cache.join("installa.sh");
+        std::fs::write(&s, script(&app, Path::new(&v("AGG_APP")), v("AGG_PID").parse().unwrap())).unwrap();
+        let mut c = Command::new("/bin/sh");
+        c.arg(&s).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c.spawn().unwrap();
+        eprintln!("script lanciato: {}", s.display());
     }
 }

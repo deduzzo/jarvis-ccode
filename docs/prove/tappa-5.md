@@ -137,3 +137,8 @@ prova con il custode reale, coordinatore simulato via `segnali.sock`.
   versioni accettate fuori formato, il blocco del gestore dei panici, la rotazione fallita, il lavoro
   inutile sui messaggi frequenti, il rilascio fallito a metà. `installa.sh` non chiude più Regia da
   sé (la chiusura da AppleScript salterebbe la domanda sulle modifiche non salvate).
+- Prova del percorso intero su un'app vera (bundle di prova con dati propri via `LSEnvironment`,
+  release finta in `file://`): la 0.1.1 vede la 0.1.2, lo script aspetta l'uscita della finestra,
+  ferma il custode, scambia, riapre con `open` e toglie la vecchia. Con una 0.1.3 la cui finestra
+  non parte, dopo 15 s torna la 0.1.2 e si riapre. Test `scambio_vero` (ignorato, con `AGG_*`).
+  L'identificativo atteso è quello dell'app in uso, così l'app di prova si aggiorna solo con sé stessa.
