@@ -890,6 +890,9 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
             None => Err("revisore non installato".to_string()),
             Some(p) => {
                 let (prog, args, da_se) = crate::revisioni::comando(info.revisore, p, &info.cartella, &testo, &rapporto);
+                // Il revisore non legge le credenziali della casa (chiavi ssh, cloud, portachiavi).
+                let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+                let (prog, args) = crate::revisioni::in_sandbox(&casa, &prog, &args);
                 crate::revisioni::esegui(&prog, &args, da_se, &info.cartella, &rapporto, scadenza, &st.fine, &st.revisori_vivi)
             }
         };

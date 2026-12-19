@@ -312,34 +312,58 @@ pub fn riassunto_strumenti(conversazione: Option<&Path>, rtk: bool, skill: &[(St
     t
 }
 
-/// Toglie da un comando ciò che sembra un segreto: valori di variabili come `TOKEN=`, l'argomento
-/// di `--password`, `Bearer` e simili, e le stringhe lunghe senza spazi che sembrano chiavi.
+/// Di un comando esce solo l'inizio: il programma e i sottocomandi (`rtk git log …`), quanto
+/// basta per giudicare l'uso degli strumenti. Argomenti, percorsi, opzioni e variabili restano
+/// sul Mac: è lì che stanno i segreti.
 pub fn oscura(cmd: &str) -> String {
-    const NOMI: [&str; 7] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PWD", "AUTH"];
-    const DOPO: [&str; 8] = ["--password", "--token", "--api-key", "--secret", "Bearer", "--pass", "-p", "--auth"];
-    let mut nascondi = false;
-    cmd.split(' ')
-        .map(|t| {
-            if std::mem::take(&mut nascondi) && !t.is_empty() {
-                return "…".to_string();
-            }
-            if DOPO.contains(&t) {
-                nascondi = true;
-                return t.to_string();
-            }
-            if let Some((k, _)) = t.split_once('=')
-                && NOMI.iter().any(|n| k.to_uppercase().contains(n))
-            {
-                return format!("{k}=…");
-            }
-            let nudo = t.trim_matches(|c| matches!(c, '\'' | '"'));
-            if nudo.len() >= 24 && nudo.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '=')) {
-                return "…".to_string();
-            }
-            t.to_string()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut parole = cmd.split_whitespace().skip_while(|t| t.contains('=')).peekable();
+    let mut fuori: Vec<String> = Vec::new();
+    if let Some(p) = parole.next_if(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))) {
+        fuori.push(p.rsplit('/').next().unwrap_or(p).to_string());
+        while fuori.len() < 4
+            && let Some(t) = parole.next_if(|t| t.len() <= 20 && t.starts_with(|c: char| c.is_ascii_lowercase()) && t.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+        {
+            fuori.push(t.to_string());
+        }
+    }
+    if fuori.is_empty() {
+        return "…".into();
+    }
+    if parole.peek().is_some() {
+        fuori.push("…".into());
+    }
+    fuori.join(" ")
+}
+
+/// Cartelle della casa dove stanno credenziali: il revisore non le legge.
+const RISERVATE: [&str; 14] = [
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".netrc",
+    ".config/gh",
+    ".docker",
+    ".kube",
+    ".password-store",
+    ".azure",
+    ".config/gcloud",
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Firefox",
+];
+
+/// Il comando dentro una sandbox di macOS che nega la lettura delle cartelle riservate.
+pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
+    let mut profilo = String::from("(version 1)\n(allow default)\n");
+    for r in RISERVATE {
+        let p = casa.join(r);
+        let s = p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        profilo.push_str(&format!("(deny file-read* (subpath \"{s}\"))\n"));
+    }
+    let mut a = vec!["-p".to_string(), profilo, programma.display().to_string()];
+    a.extend(args.iter().cloned());
+    (PathBuf::from("/usr/bin/sandbox-exec"), a)
 }
 
 /// Le skill installate: nome e descrizione dal frontmatter dei SKILL.md (utente e plugin).
@@ -537,19 +561,37 @@ mod tests {
         assert!(r.contains("- caveman: comprime"));
         assert!(riassunto_strumenti(None, false, &[]).contains("Comandi Bash: 0"));
         // Tante chiamate lunghe: restano le più recenti e le skill.
-        let molte: Vec<String> = (0..300).map(|i| format!(r#"{{"message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"echo {i} {}"}}}}]}}}}"#, "parola ".repeat(18))).collect();
+        let molte: Vec<String> = (0..300).map(|i| format!(r#"{{"message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"c{i}_{} x"}}}}]}}}}"#, "a".repeat(110))).collect();
         std::fs::write(&p, molte.join("\n")).unwrap();
         let r = riassunto_strumenti(Some(&p), true, &[("caveman".into(), "comprime".into())]);
-        assert!(r.contains("echo 299 ") && !r.contains("echo 0 ") && r.contains("- caveman"), "{}", &r[r.len() - 300..]);
+        assert!(r.contains("c299_") && !r.contains("c0_") && r.contains("- caveman"), "{r}");
     }
 
+    /// Dei comandi esce solo l'inizio (programma e sottocomandi): gli argomenti mai.
     #[test]
     fn i_segreti_nei_comandi_non_escono() {
-        let o = oscura("API_KEY=sk-abcdef0123456789 curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789' --password hunter2 x");
-        assert!(!o.contains("sk-abcdef") && !o.contains("abcdefghijklmnop") && !o.contains("hunter2"), "{o}");
-        assert!(o.starts_with("API_KEY=… curl"), "{o}");
-        assert_eq!(oscura("git log --oneline -5"), "git log --oneline -5");
-        assert_eq!(oscura("git show 1ba3ae00558a9e96ae2bc1ac1126fb47c46610c0"), "git show …");
+        assert_eq!(oscura("API_KEY=sk-abc curl -H 'Authorization: Bearer x' https://u:p@h"), "curl …");
+        assert_eq!(oscura("rtk git log --oneline -5"), "rtk git log …");
+        assert_eq!(oscura("git status"), "git status");
+        assert_eq!(oscura("mysql -uroot -phunter2 db"), "mysql …");
+        assert_eq!(oscura("cd /a && cat .env"), "cd …");
+        assert_eq!(oscura("  cargo   test -p custode"), "cargo test …");
+    }
+
+    /// Il revisore gira in una sandbox che non lascia leggere le credenziali della casa.
+    #[test]
+    fn il_revisore_non_legge_le_credenziali() {
+        let casa = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(casa.path().join(".ssh")).unwrap();
+        std::fs::write(casa.path().join(".ssh/id_prova"), "chiave").unwrap();
+        std::fs::write(casa.path().join("progetto.txt"), "codice").unwrap();
+        let casa = casa.path().canonicalize().unwrap();
+        let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join(".ssh/id_prova").display().to_string()]);
+        let o = Command::new(&p).args(&a).output().unwrap();
+        assert!(!o.status.success() && o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
+        let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join("progetto.txt").display().to_string()]);
+        let o = Command::new(&p).args(&a).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "codice");
     }
 
     #[test]

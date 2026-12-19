@@ -454,15 +454,18 @@ impl Finestra {
                         }
                         cx.notify();
                     }))
+                    // Il testo va a capo e lascia il posto al comando, che resta sempre intero.
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_0p5()
                             .child(div().text_size(px(13.)).text_color(rgb(P_TESTO)).child(titolo))
                             .child(div().text_size(px(12.)).text_color(rgb(P_SPIEGA)).child(spiega)),
                     )
-                    .child(controllo)
+                    .child(div().flex_none().child(controllo))
                     .into_any_element(),
             );
         }

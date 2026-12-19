@@ -90,9 +90,17 @@ prova con il custode reale, coordinatore simulato via `segnali.sock`.
 - **GLM** (lancio isolato di glm-review con la richiesta di Regia): in 50 s ha trovato l'iniezione SQL
   come critica, più `SELECT *` e la divisione per zero. Il consenso era stato dato prima di un
   riavvio del custode: la revisione è partita senza chiedere di nuovo.
-- Tipo «strumenti»: la tessera chiede a parte «Mandare a GLM (Z.ai) i comandi recenti e l'elenco
-  delle skill?»; provato «No» (stato rifiutata, niente su disco). Non provato «Sì» dal vivo perché
-  manderebbe fuori l'elenco vero delle skill installate: coperto dai test.
+- Tipo «strumenti»: la tessera chiede a parte «Mandare a … i comandi recenti e l'elenco delle
+  skill?»; provato «No» (stato rifiutata, niente su disco) e «Sì» con un custode avviato su una casa
+  finta con due skill finte (così non è uscito niente di vero): Codex ha letto il riassunto e
+  consigliato le skill pertinenti con il perché.
+- Revisione di sicurezza automatica dopo il commit: dei comandi ora esce solo l'inizio
+  («rtk git log …»), mai gli argomenti; il revisore gira dentro `sandbox-exec` che nega la lettura di
+  `.ssh`, `.aws`, `.gnupg`, portachiavi, cookie, `.netrc`, gh, docker, kube. Provato: Codex dentro la
+  sandbox esegue `git log` e riceve «Operation not permitted» su `~/.ssh`; GLM rivede normalmente.
+- Pannello delle impostazioni: le descrizioni lunghe spingevano i comandi fuori dal bordo (Tema,
+  Effetto retrò, Coordinatore); ora il testo va a capo e i comandi restano interi. «−» su
+  «Revisioni di sicurezza» porta 24 h a 12 h e lo salva.
 - Revisione avversariale di Codex sulle modifiche (un passaggio): corretti, ognuno con test rosso →
   verde, lo stato «non riuscita» illeggibile (campo `motivo` doppio), i numeri che ripartivano da 1
   sovrascrivendo i rapporti, i revisori che sopravvivevano al custode, le conferme in sospeso che
