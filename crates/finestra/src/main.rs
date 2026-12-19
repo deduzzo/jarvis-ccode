@@ -923,6 +923,9 @@ impl EntityInputHandler for Finestra {
 }
 
 /// Riquadro che compare passando sopra una domanda: il motivo dato dall'agente.
+/// Caratteri al più del titolo di una richiesta nella tessera.
+const TITOLO_RICHIESTA: usize = 48;
+
 /// Le ultime risorse mandate dal custode.
 struct Risorse {
     memoria_gb: u32,
@@ -1150,14 +1153,18 @@ impl Render for Finestra {
                         )
                 };
                 let titolo = richieste::titolo(&info.tipo);
+                // «Consenti» solo accanto a un dettaglio mostrato intero: né accorciato qui, né
+                // ristretto dall'impaginazione (la scritta allora non si restringe).
+                let intero = richieste::accorciato(&titolo, TITOLO_RICHIESTA) == titolo;
+                let consenti_qui = matches!(info.tipo, TipoRichiesta::Permesso { completo: true, .. }) && intero;
                 let (pulsanti, nota): (Vec<_>, &str) = match &info.tipo {
-                    TipoRichiesta::Permesso { completo, .. } => {
+                    TipoRichiesta::Permesso { .. } => {
                         let mut v = Vec::new();
-                        if *completo {
+                        if consenti_qui {
                             v.push(bottone("Consenti".into(), 0x1f5f57, Richiesta::RispondiPermesso { richiesta: n, consenti: true }));
                         }
                         v.push(bottone("Nega".into(), 0x5a2a33, Richiesta::RispondiPermesso { richiesta: n, consenti: false }));
-                        (v, if *completo { "Oppure rispondi nel terminale." } else { "Qui non si vede tutto: per consentire usa il terminale." })
+                        (v, if consenti_qui { "Oppure rispondi nel terminale." } else { "Qui non si vede tutto: per consentire usa il terminale." })
                     }
                     TipoRichiesta::Domanda { domande } => {
                         let mut v: Vec<_> = domande
@@ -1179,7 +1186,11 @@ impl Render for Finestra {
                     .flex()
                     .gap_1()
                     .text_color(rgb(mosaico_vista::CALDO))
-                    .child(div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, 48)))
+                    .child(if consenti_qui {
+                        div().flex_none().child(titolo.clone())
+                    } else {
+                        div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, TITOLO_RICHIESTA))
+                    })
                     .id(("richiesta", n))
                     .tooltip(move |_, cx| cx.new(|_| Suggerimento(suggerimento.clone())).into())
                     .children(pulsanti.into_iter().map(|b| b.flex_none()))
