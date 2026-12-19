@@ -52,10 +52,44 @@ impl StatoFile {
         }
     }
 
-    /// Scrittura atomica: file temporaneo e poi `rename`.
+    /// Scrittura atomica: file temporaneo e poi `rename`. Ogni chiamata ha il suo temporaneo.
     pub fn salva(&self, p: &Path) -> io::Result<()> {
-        let tmp = p.with_extension(format!("json.{}.nuovo", std::process::id()));
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = p.with_extension(format!("json.{}.{n}.nuovo", std::process::id()));
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, p)
+    }
+}
+
+#[cfg(test)]
+mod tests_concorrenza {
+    use super::*;
+
+    /// Più fili salvano insieme: il file resta sempre leggibile.
+    #[test]
+    fn salvataggi_concorrenti() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("stato.json");
+        let fili: Vec<_> = (0..8)
+            .map(|i| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    let s = StatoFile {
+                        prossimo_id: i,
+                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36) }).collect(),
+                        ..Default::default()
+                    };
+                    for _ in 0..30 {
+                        s.salva(&p).unwrap();
+                        let t = std::fs::read_to_string(&p).unwrap();
+                        assert!(serde_json::from_str::<StatoFile>(&t).is_ok(), "file rovinato");
+                    }
+                })
+            })
+            .collect();
+        for f in fili {
+            f.join().unwrap();
+        }
     }
 }

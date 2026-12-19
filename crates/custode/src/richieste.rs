@@ -10,6 +10,13 @@ pub const SCADENZA: Duration = Duration::from_secs(60);
 pub const PER_SESSIONE: usize = 4;
 /// Opzioni al più in una domanda di Claude che si risponde da Regia.
 pub const OPZIONI_MAX: usize = 6;
+/// Caratteri di un'opzione sul suo pulsante nella finestra (oltre, accorciata con «…»).
+pub const OPZIONE_MOSTRATA: usize = 16;
+
+/// Come si legge l'opzione sul pulsante: due opzioni non devono sembrare uguali.
+fn sul_pulsante(o: &str) -> String {
+    if o.chars().count() <= OPZIONE_MOSTRATA { o.to_lowercase() } else { o.chars().take(OPZIONE_MOSTRATA - 1).collect::<String>().to_lowercase() }
+}
 const TESTO_MAX: usize = 300;
 
 struct Aperta {
@@ -189,6 +196,8 @@ pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
             let completo = CAMPO_UNICO.iter().any(|(s, k, innocui)| {
                 *s == strumento && input[*k].as_str() == Some(dettaglio.as_str()) && solo_innocui(k, innocui)
             }) && fedele(&dettaglio)
+                // Un indirizzo con lettere non latine può imitarne un altro: solo ASCII.
+                && (strumento != "WebFetch" || dettaglio.is_ascii())
                 && dettaglio.chars().count() <= TESTO_MAX;
             Some(TipoRichiesta::Permesso { strumento: pulito(strumento), dettaglio: mostrato(&dettaglio), completo })
         }
@@ -209,7 +218,9 @@ pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
                 .collect::<Vec<_>>();
             // Da Regia solo una domanda a scelta singola con poche opzioni: il resto (più domande,
             // scelte multiple, risposte scritte) si fa nel terminale, che così non aspetta.
-            let semplice = matches!(domande.as_slice(), [d] if !d.multipla && (1..=OPZIONI_MAX).contains(&d.opzioni.len()));
+            let distinte = |o: &[String]| o.iter().map(|x| sul_pulsante(x)).collect::<std::collections::HashSet<_>>().len() == o.len();
+            let semplice =
+                matches!(domande.as_slice(), [d] if !d.multipla && (1..=OPZIONI_MAX).contains(&d.opzioni.len()) && distinte(&d.opzioni));
             semplice.then_some(TipoRichiesta::Domanda { domande })
         }
         _ => None,
@@ -304,6 +315,22 @@ mod tests {
             assert!(r.rispondi(n, Esito::Consenti, t).is_err());
             assert_eq!(r.rispondi(n, Esito::Nega, t), Ok(1));
         }
+    }
+
+    #[test]
+    fn opzioni_che_si_confondono_al_terminale() {
+        let d = da_evento(&json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+            {"question": "Quale?", "header": "Ramo", "options": [{"label": "Elimina il ramo locale"}, {"label": "Elimina il ramo remoto"}]}
+        ]}}));
+        assert_eq!(d, None);
+    }
+
+    #[test]
+    fn url_solo_ascii() {
+        let u = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "WebFetch", "tool_input": {"url": "https://g\u{043E}\u{043E}gle.com/x"}}));
+        assert!(matches!(u, Some(TipoRichiesta::Permesso { completo: false, .. })), "{u:?}");
+        let a = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Read", "tool_input": {"file_path": "/a/città.txt"}}));
+        assert!(matches!(a, Some(TipoRichiesta::Permesso { completo: true, .. })), "{a:?}");
     }
 
     #[test]

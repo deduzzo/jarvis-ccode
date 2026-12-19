@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 pub struct RichiesteVista {
     /// Per numero di richiesta: la richiesta e da quando è aperta (nell'orologio della finestra).
     aperte: BTreeMap<u64, (InfoRichiesta, Instant)>,
+    /// Quando è comparsa nella finestra.
+    comparse: BTreeMap<u64, Instant>,
 }
+
+pub const RITARDO_CLIC: Duration = Duration::from_millis(500);
 
 /// Una voce di «Da fare».
 #[derive(Clone, Debug, PartialEq)]
@@ -35,9 +39,11 @@ impl RichiesteVista {
                 // L'età mandata dal custode conta: una finestra arrivata dopo vede l'attesa vera.
                 let da = ora.checked_sub(Duration::from_secs(info.aperta_da_s.into())).unwrap_or(ora);
                 self.aperte.entry(info.richiesta).or_insert((info.clone(), da));
+                self.comparse.entry(info.richiesta).or_insert(ora);
             }
             Evento::RichiestaChiusa { richiesta } => {
                 self.aperte.remove(richiesta);
+                self.comparse.remove(richiesta);
             }
             _ => {}
         }
@@ -45,11 +51,13 @@ impl RichiesteVista {
 
     pub fn scollegato(&mut self) {
         self.aperte.clear();
+        self.comparse.clear();
     }
 
     /// La sessione è uscita: le sue richieste non valgono più.
     pub fn uscita(&mut self, id: u64) {
         self.aperte.retain(|_, (i, _)| i.id != id);
+        self.comparse.retain(|n, _| self.aperte.contains_key(n));
     }
 
     /// La richiesta più vecchia della sessione, da mostrare nella sua tessera.
@@ -60,6 +68,7 @@ impl RichiesteVista {
     /// Risposta data: sparisce subito, senza aspettare il custode.
     pub fn risposta(&mut self, richiesta: u64) {
         self.aperte.remove(&richiesta);
+        self.comparse.remove(&richiesta);
     }
 
     /// Tutto ciò che aspetta l'utente, dalla più vecchia. Le aperture non hanno un'età: vanno
@@ -71,6 +80,12 @@ impl RichiesteVista {
             .map(|(i, _)| DaFare::Richiesta(i.clone()))
             .chain(aperture.iter().map(|(domanda, id, progetto)| DaFare::Apertura { domanda: *domanda, id: *id, progetto: progetto.clone() }))
             .collect()
+    }
+
+    /// Un clic sui suoi pulsanti vale? Non se è comparsa da meno di `RITARDO_CLIC`: un clic
+    /// partito prima che comparisse non deve rispondere a una richiesta mai vista.
+    pub fn cliccabile(&self, richiesta: u64, ora: Instant) -> bool {
+        self.comparse.get(&richiesta).is_some_and(|c| ora.saturating_duration_since(*c) >= RITARDO_CLIC)
     }
 
     /// Da quanti secondi è aperta.
@@ -138,6 +153,17 @@ mod tests {
         let aperture = [(5, 3, "magazzino".to_string())];
         let d = v.da_fare(&aperture);
         assert_eq!(d.iter().map(DaFare::sessione).collect::<Vec<_>>(), vec![2, 1, 3]);
+    }
+
+    #[test]
+    fn clic_troppo_presto_ignorato() {
+        let t = Instant::now();
+        let mut v = RichiesteVista::default();
+        // Aperta da tempo nel custode, ma appena comparsa qui: conta quando è comparsa.
+        v.evento(&Evento::RichiestaAperta { info: info(1, 1, 30) }, t);
+        assert!(!v.cliccabile(1, t + Duration::from_millis(200)));
+        assert!(v.cliccabile(1, t + Duration::from_millis(600)));
+        assert!(!v.cliccabile(9, t + Duration::from_secs(5)));
     }
 
     #[test]

@@ -416,6 +416,7 @@ impl Custode {
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),
             standby_s: AtomicU64::new(tempi_standby),
+            salvataggio: Mutex::new(()),
             standby: Default::default(),
             radici: Mutex::new(cfg_radici),
         });

@@ -212,6 +212,8 @@ pub struct Condiviso {
     pub attesa_pila_s: AtomicU64,
     /// Secondi nella pila prima dello standby.
     pub standby_s: AtomicU64,
+    /// Un salvataggio di `stato.json` alla volta (regista, misure e clienti salvano).
+    pub salvataggio: Mutex<()>,
     /// Sessioni chiuse per liberare memoria, per id.
     pub standby: Mutex<std::collections::BTreeMap<u64, crate::stato_file::InStandby>>,
     pub radici: Mutex<Vec<std::path::PathBuf>>,
@@ -261,6 +263,8 @@ impl Condiviso {
 
     /// Salva quali sessioni riprendere. La chiama il regista dopo ogni apertura e uscita.
     pub fn salva(&self) {
+        // Fotografia e scrittura insieme: chi salva dopo non viene sovrascritto da una vecchia.
+        let _uno_alla_volta = self.salvataggio.lock().unwrap();
         let stato = crate::stato_file::StatoFile {
             versione: 1,
             prossimo_id: self.prossimo.load(Ordering::Acquire),

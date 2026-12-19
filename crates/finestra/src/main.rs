@@ -1145,6 +1145,10 @@ impl Render for Finestra {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !this.richieste.cliccabile(n, Instant::now()) {
+                                    return;
+                                }
                                 this.coll.manda(r.clone());
                                 this.richieste.risposta(n);
                                 cx.stop_propagation();
