@@ -5,3 +5,6 @@ target/
 spike/hookprova/richieste.jsonl
 spike/hookprova/prova-hook.txt
 spike/hookprova/risposte/
+spike/hookprova/prova-*.txt
+spike/hookprova/attese/
+spike/hookprova/scadute/

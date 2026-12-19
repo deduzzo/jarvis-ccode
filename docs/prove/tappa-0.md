@@ -89,13 +89,32 @@ Esito possibile: confermato, smentito, non provato.
 
 - **Esito:** confermato.
 - **Conseguenza per il progetto:** la separazione regge e costa meno memoria del processo unico, perché la finestra non tiene le griglie. La latenza di 12,7 ms viene quasi tutta dall'attesa del fotogramma di 16 ms nel custode e dalla richiesta dello schermo dopo l'avviso. Il processo unico aspetta anche lui un fotogramma fisso di 16 ms dopo l'eco prima di disegnare; il confronto viene dal codice, non da una misura a parte. Per il prodotto: il primo cambiamento dopo un periodo di quiete si manda subito (poi al più uno ogni 16 ms) e insieme all'avviso viaggiano le righe cambiate, invece dell'avviso seguito dalla richiesta dello schermo intero. Lo stato intero resta per l'aggancio iniziale; durante il lavoro conviene mandare le differenze per riga: una tessera grande (140×75) pesa 15–20 KB a fotogramma.
+- **Revisione di Codex del custode (un passaggio), requisiti per il prodotto:** una coda di scrittura limitata per ogni finestra, con disconnessione di chi resta indietro; nessuna scrittura bloccante sul thread dell'interfaccia; una sola richiesta di schermo pendente per sessione; sessioni uscite archiviate e liberate; `aperto` e uscita mandati a tutte le finestre e riconciliati per id; mutex globale mai tenuto mentre si legge un terminale; un limite ai byte in coda verso un PTY che non legge; supervisione del thread di ogni sessione. Due punti vengono da `alacritty_terminal` 0.26: un errore di `TIOCSWINSZ` chiude l'intero processo (`die!`) e un `chdir` fallito viene ignorato. Nel prodotto vanno coperti prima di metterci 30 sessioni. Già corretti nella prova: un cliente lento non blocca più gli altri (timeout di scrittura impostato prima della registrazione), l'output finale viene letto prima di dichiarare l'uscita, la misura dell'eco non va in panico senza campioni.
 
 ## 6. Permessi nei due modi
 
-- **Domanda:** 
-- **Come è stata provata:** 
-- **Esito:** non provato
-- **Conseguenza per il progetto:** 
+- **Domanda:** una richiesta di permesso si può risolvere sia dal pulsante rapido (hook) sia dal dialogo normale nel terminale, senza che una risposta finisca alla richiesta sbagliata?
+- **Come è stata provata:** `spike/hookprova/hook.sh` (hook `PermissionRequest`) registra ogni richiesta con un proprio id e aspetta al più 8 s il file `risposte/<id>` scritto da `rispondi.sh`; il consenso vale solo per `touch prova-N.txt`. Sessioni Claude Code 2.1.353 vere (modello Haiku), aperte e guidate attraverso il custode della sezione 5: testo e Invio separati da 400 ms, sempre alla sessione indicata per id.
+
+| Prova | Esito |
+|---|---|
+| 1. `allow` rapido | ok: file creato, «Allowed by PermissionRequest hook», nessun dialogo da chiudere |
+| 2. `deny` rapido | ok: file non creato, Claude riceve il messaggio e non riprova |
+| 3. Nessuna risposta | ok: il dialogo nel terminale risponde a «1» + Invio scritti a mano, file creato |
+| 4. Risposta dopo la scadenza | ok: `rispondi.sh` la rifiuta («scaduta»), nessun effetto, nessun file |
+| 5. Due sessioni insieme | ok: `allow` alla sessione 1 e `deny` alla sessione 2, ognuna ha avuto la sua |
+| 6. Sessione uccisa (`kill -9`) durante l'attesa | ok: nessun `hook.sh` dopo 15 s, nessuna attesa rimasta; anche i server MCP della sessione sono spariti |
+| 7. Sessione in modalità automatica | l'hook non viene chiamato: il classificatore ha consentito da solo il comando innocuo |
+| `AskUserQuestion` con hook `PreToolUse` e `updatedInput.answers` | ok: la risposta «Blu» data dal pulsante è arrivata alla sessione («hai scelto Blu») |
+
+Scoperte:
+- **Il dialogo compare subito**, già dopo 1 s, mentre l'hook sta ancora aspettando: le due strade sono attive insieme fin dall'inizio, non una dopo l'altra. Se l'utente risponde nel terminale, l'hook resta in attesa fino alla scadenza e la sua risposta non serve più: Regia deve chiudere la scheda «Da fare» appena vede che la sessione è andata avanti.
+- **La regola di sicurezza ha tenuto:** al primo tentativo Haiku ha aggiunto `&& rtk ls -l prova-1.txt` al comando; non corrispondeva al comando innocuo esatto, l'hook non ha consentito ed è comparso il dialogo, chiuso con Esc senza approvare.
+- In modalità automatica il pulsante rapido serve solo quando il classificatore chiede davvero.
+- Un errore nella prova a secco dell'hook: in zsh `EPOCHSECONDS` richiede `zmodload zsh/datetime`; senza, l'attesa non scadeva mai e una risposta tardiva sarebbe stata applicata. Corretto prima delle prove vere.
+
+- **Esito:** confermato.
+- **Conseguenza per il progetto:** le due strade convivono. Il pulsante rapido risponde finché l'hook aspetta (8 s sono pochi per una persona: nel prodotto l'attesa va allungata, il dialogo nel terminale resta comunque disponibile da subito). Ogni richiesta ha il suo id e una risposta tardiva o doppia non può essere applicata a un'altra. Anche le domande (`AskUserQuestion`) si possono rispondere dalla scheda.
 
 ## 7. Sessioni Claude vere, finestra in primo piano
 

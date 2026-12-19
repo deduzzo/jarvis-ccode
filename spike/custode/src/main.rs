@@ -173,12 +173,13 @@ impl Sessione {
         let opts = tty::Options {
             shell: cmd.map(|c| tty::Shell::new("/bin/zsh".into(), vec!["-ilc".into(), c.into()])),
             working_directory: Some(PathBuf::from(cwd)),
-            drain_on_exit: false,
+            // Legge tutto l'output rimasto prima di dichiarare la sessione uscita.
+            drain_on_exit: true,
             env,
         };
         let pty = tty::new(&opts, ws, id as u64)?;
         let pid = pty.child().id();
-        let el = EventLoop::new(term.clone(), proxy.clone(), pty, false, false)?;
+        let el = EventLoop::new(term.clone(), proxy.clone(), pty, true, false)?;
         let tx = el.channel();
         let _ = proxy.tx.set(tx.clone());
         el.spawn();
@@ -325,6 +326,8 @@ fn rispondi(stato: &Condiviso, r: Richiesta) -> Value {
 
 fn servi_cliente(stato: Condiviso, flusso: UnixStream) {
     let Ok(lettura) = flusso.try_clone() else { return };
+    // Prima di registrarlo: una finestra che non legge non può bloccare gli avvisi alle altre.
+    let _ = flusso.set_write_timeout(Some(Duration::from_millis(200)));
     let cliente = Arc::new(Mutex::new(flusso));
     stato.lock().unwrap().clienti.push(cliente.clone());
     for riga in BufReader::new(lettura).lines() {
@@ -366,8 +369,6 @@ fn avvisi(stato: Condiviso) {
         }
         let mut morti = Vec::new();
         for c in &clienti {
-            // Scrittura senza attesa infinita: una finestra bloccata non ferma il custode.
-            let _ = c.lock().unwrap().set_write_timeout(Some(Duration::from_millis(200)));
             if !eventi.iter().all(|e| manda(c, e)) {
                 morti.push(c.clone());
             }
@@ -449,6 +450,10 @@ fn eco() -> std::io::Result<()> {
         thread::sleep(Duration::from_millis(20));
     }
     tempi.sort();
+    if tempi.is_empty() {
+        eprintln!("eco: nessun campione raccolto");
+        std::process::exit(1);
+    }
     let us = |d: Duration| d.as_micros();
     println!(
         "eco interna su {} tasti: mediana {} µs, 90° percentile {} µs",
@@ -461,6 +466,12 @@ fn eco() -> std::io::Result<()> {
 }
 
 fn main() -> std::io::Result<()> {
+    // Avviato da dentro Claude Code, il custode non deve passare alle sessioni i segni della
+    // sessione madre: le farebbe sentire annidate.
+    for k in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"] {
+        // SAFETY: all'avvio, prima di creare thread.
+        unsafe { std::env::remove_var(k) };
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("servi") => servi(),
