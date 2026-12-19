@@ -1,6 +1,7 @@
 //! Regia: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
+mod bersaglio;
 mod collegamento;
 mod griglia;
 mod impostazioni;

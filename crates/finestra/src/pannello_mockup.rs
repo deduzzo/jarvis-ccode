@@ -279,13 +279,18 @@ impl Finestra {
                     .child(div().w(px(larga)).h_full().rounded_md().overflow_hidden().child(pagina)),
             )
             .children(self.rifiutato.clone().map(|r| {
-                let apribile = crate::mockup::apribile_nel_browser(&r);
+                // L'host si mostra sempre intero: è quello che il browser aprirà.
+                let host = crate::mockup::host_esterno(&r);
+                let testo = match &host {
+                    Some(h) => format!("Bloccato un link a {h} (qui solo pagine locali)"),
+                    None => format!("Bloccato: {} (qui solo pagine locali)", accorciato(&r, 90)),
+                };
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_color(rgb(0xff8f8f)).child(format!("Bloccato: {} (qui solo pagine locali)", accorciato(&r, 90))))
-                    .children(apribile.then(|| {
+                    .child(div().text_color(rgb(0xff8f8f)).child(testo))
+                    .children(host.map(|h| {
                         div()
                             .flex_none()
                             .px_2()
@@ -293,7 +298,7 @@ impl Finestra {
                             .border_1()
                             .border_color(rgb(0x294366))
                             .cursor_pointer()
-                            .child("Apri nel browser")
+                            .child(format!("Apri {h} nel browser"))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {

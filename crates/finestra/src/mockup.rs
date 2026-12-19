@@ -173,9 +173,19 @@ pub fn navigazione_ammessa(url: &str, cartella: &Path) -> bool {
 /// Un indirizzo bloccato si può proporre di aprire nel browser? Solo http(s), senza spazi né
 /// caratteri di controllo.
 pub fn apribile_nel_browser(url: &str) -> bool {
-    // Solo ASCII visibile: quello che si legge è quello che si apre.
-    let resto = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-    resto.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && url.bytes().all(|b| b.is_ascii_graphic())
+    host_esterno(url).is_some()
+}
+
+/// L'host (con la porta) di un indirizzo http(s) da aprire nel browser: è quello mostrato per
+/// intero all'utente. `None` se l'indirizzo non è apribile: non ASCII visibile, senza host, con
+/// `@` o `\` prima del percorso (l'host letto non sarebbe quello aperto).
+pub fn host_esterno(url: &str) -> Option<String> {
+    if !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains('\\') {
+        return None;
+    }
+    let resto = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let host = resto.split(['/', '?', '#']).next().unwrap_or_default();
+    (!host.is_empty() && !host.contains('@')).then(|| host.to_string())
 }
 
 #[cfg(test)]
@@ -246,6 +256,11 @@ mod tests {
     fn link_esterni_nel_browser() {
         for ok in ["https://example.com/", "http://example.com/a?b=1#c"] {
             assert!(apribile_nel_browser(ok), "{ok}");
+        }
+        assert_eq!(host_esterno("https://example.com:8443/a/b?c"), Some("example.com:8443".into()));
+        assert_eq!(host_esterno("https://example.com"), Some("example.com".into()));
+        for no in ["https://google.com@evil.com/", "https://a\\b.com/", "https://evil.com\\@google.com/"] {
+            assert!(!apribile_nel_browser(no) && host_esterno(no).is_none(), "{no:?}");
         }
         for no in ["", "file:///etc/hosts", "javascript:alert(1)", "data:text/html,x", "https://a b.com/", "https://x.com/\u{202E}", "https://x.com/\n", "HTTPS://", "https://"] {
             assert!(!apribile_nel_browser(no), "{no:?}");

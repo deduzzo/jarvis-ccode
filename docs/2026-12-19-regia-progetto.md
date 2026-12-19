@@ -314,3 +314,10 @@ Nessuna di queste blocca le tappe 1 e 2.
 Il documento è stato letto da un revisore interno e, in un solo passaggio, da Codex (modello riportato: «GPT-6 (Codex)»; il «6.3» richiesto non è stato confermato). Le osservazioni accolte sono nel testo: regole sui permessi, stati separati, mockup durevoli, limiti della vista web, conteggio della memoria, pulizia Docker prudente, tappa 0.
 
 Le otto scelte rimaste all'utente sono state prese il 19 dicembre 2026 e sono nel testo, segnate «deciso».
+
+### Nota per la tappa 4 (richiesta dell'utente, 2026-12-19)
+
+Il coordinatore può essere Claude (Claude Code, abbonamento) o ChatGPT (Codex CLI con accesso
+ChatGPT), senza consumo di API. Voce come opzione: la modalità vocale delle app desktop non è
+usabile da altri programmi; proposta: dettatura di macOS in ingresso e sintesi vocale del sistema
+in uscita, locali e gratuite, uguali per entrambi. Da decidere nel design della tappa 4.
