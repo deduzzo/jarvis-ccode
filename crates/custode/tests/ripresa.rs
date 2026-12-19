@@ -28,6 +28,19 @@ fn chiedi(dati: &Path, r: &Richiesta, f: impl Fn(&Evento) -> bool) -> Option<Eve
     None
 }
 
+/// Aspetta (fino a 5 s) che `ok` sia vero: le attese fisse non bastano con la macchina carica.
+fn aspetta(ok: impl Fn() -> bool) {
+    let fine = Instant::now() + Duration::from_secs(5);
+    while !ok() && Instant::now() < fine {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Le righe che il finto Claude ha scritto nella cartella della sessione (una per avvio).
+fn avvii(cartella: &Path) -> Vec<String> {
+    std::fs::read_to_string(cartella.join("argomenti.txt")).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
 /// Programma finto al posto di `claude`: scrive i suoi argomenti in `argomenti.txt` della cartella e resta vivo.
 fn finto(dir: &Path) -> PathBuf {
     let p = dir.join("claude-finto.sh");
@@ -91,16 +104,15 @@ fn ripresa_dopo_riavvio() {
     let cu = avvia(&dati, &prog);
     apri(&dati, &a);
     apri(&dati, &b);
-    std::thread::sleep(Duration::from_millis(300));
+    aspetta(|| avvii(&a).len() == 1 && avvii(&b).len() == 1);
     let prima = sessioni(&dati);
     assert_eq!(prima.len(), 2);
     for i in &prima {
         salvata(&dati, &i.uuid);
     }
     cu.ferma();
-    std::thread::sleep(Duration::from_millis(300));
     let cu = avvia(&dati, &prog);
-    std::thread::sleep(Duration::from_millis(500));
+    aspetta(|| avvii(&a).len() == 2 && avvii(&b).len() == 2 && sessioni(&dati).len() == 2);
     let dopo = sessioni(&dati);
     let chiave = |v: &[protocollo::Info]| {
         let mut k: Vec<_> = v.iter().map(|i| (i.id, i.cartella.clone(), i.uuid.clone())).collect();
@@ -129,14 +141,13 @@ fn sessione_mai_usata_riparte_con_lo_stesso_id() {
     let cu = avvia(&dati, &prog);
     apri(&dati, &a);
     apri(&dati, &b);
-    std::thread::sleep(Duration::from_millis(300));
+    aspetta(|| avvii(&a).len() == 1 && avvii(&b).len() == 1);
     let prima = sessioni(&dati);
     let usata = prima.iter().find(|i| i.cartella.ends_with("a")).unwrap();
     salvata(&dati, &usata.uuid);
     cu.ferma();
-    std::thread::sleep(Duration::from_millis(300));
     let cu = avvia(&dati, &prog);
-    std::thread::sleep(Duration::from_millis(500));
+    aspetta(|| avvii(&a).len() == 2 && avvii(&b).len() == 2 && sessioni(&dati).len() == 2);
     for i in &sessioni(&dati) {
         let args = std::fs::read_to_string(i.cartella.join("argomenti.txt")).unwrap();
         let ultima = args.lines().last().unwrap();
@@ -160,7 +171,7 @@ fn cartella_sparita() {
     cu.ferma();
     std::fs::remove_dir_all(&a).unwrap();
     let cu = avvia(&dati, &prog);
-    std::thread::sleep(Duration::from_millis(300));
+    aspetta(|| sessioni(&dati).len() == 1);
     let dopo = sessioni(&dati);
     assert_eq!(dopo.iter().map(|i| i.id).collect::<Vec<_>>(), vec![id_b]);
     let stato = std::fs::read_to_string(dati.join("stato.json")).unwrap();
