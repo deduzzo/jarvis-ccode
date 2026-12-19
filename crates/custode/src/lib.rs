@@ -6,6 +6,7 @@ pub mod server;
 pub mod aperture;
 pub mod appesi;
 pub mod coordinatore;
+pub mod mcp;
 pub mod misure;
 pub mod mockup;
 pub mod pila;

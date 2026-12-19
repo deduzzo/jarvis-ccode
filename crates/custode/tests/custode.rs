@@ -1510,3 +1510,85 @@ fn claude_con_il_server_mcp() {
     assert_eq!(v["mcpServers"]["regia"]["command"], "/a b/regia");
     assert_eq!(v["mcpServers"]["regia"]["args"][0], "mcp");
 }
+
+/// `regia mcp` come lo avvia Claude Code: inizializza, elenca, chiama; la finestra approva.
+#[test]
+fn regia_mcp_dal_vero() {
+    use std::io::{BufRead, Write};
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .arg("mcp")
+        .env("REGIA_SESSIONE", id.to_string())
+        .env("REGIA_SEGRETO", &segreto)
+        .env("REGIA_SEGNALI", d.path().join("segnali.sock"))
+        .env("REGIA_AVANZAMENTO_S", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut dentro = p.stdin.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    let fuori = p.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for l in std::io::BufReader::new(fuori).lines().map_while(Result::ok) {
+            let _ = tx.send(serde_json::from_str(&l).unwrap());
+        }
+    });
+    let mut manda = |v: serde_json::Value| writeln!(dentro, "{v}").unwrap();
+    manda(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"prova","version":"1"}}}));
+    assert_eq!(rx.recv_timeout(S).unwrap()["result"]["serverInfo"]["name"], "regia");
+    manda(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    manda(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert_eq!(rx.recv_timeout(S).unwrap()["result"]["tools"][0]["name"], "mostra_mockup");
+    manda(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mostra_mockup","_meta":{"progressToken":"t"},
+        "arguments":{"varianti":[{"nome":"A","url":"http://localhost:5173/"}],"domanda":"Va bene?"}}}));
+    let info = mockup_aperto(&mut c);
+    // Mentre aspetta, risponde ancora ai ping e manda l'avanzamento.
+    manda(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"ping"}));
+    let mut visti = Vec::new();
+    while visti.len() < 2 {
+        visti.push(rx.recv_timeout(Duration::from_secs(4)).unwrap());
+    }
+    assert!(visti.iter().any(|v| v["id"] == 4));
+    assert!(visti.iter().any(|v| v["method"] == "notifications/progress" && v["params"]["progressToken"] == "t"));
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    let r = loop {
+        let v = rx.recv_timeout(S).unwrap();
+        if v["id"] == 3 {
+            break v;
+        }
+    };
+    assert_eq!(r["result"]["structuredContent"]["esito"], "approvato");
+    drop(manda);
+    // Claude chiude lo stdin: `regia mcp` finisce.
+    drop(dentro);
+    assert!(p.wait().unwrap().success());
+    cu.ferma();
+}
+
+/// Claude annulla la chiamata: il mockup si chiude senza consegna.
+#[test]
+fn regia_mcp_annullato() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .arg("mcp")
+        .env("REGIA_SESSIONE", id.to_string())
+        .env("REGIA_SEGRETO", &segreto)
+        .env("REGIA_SEGNALI", d.path().join("segnali.sock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut dentro = p.stdin.take().unwrap();
+    writeln!(dentro, "{}", serde_json::json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"mostra_mockup",
+        "arguments":{"varianti":[{"nome":"A","url":"http://localhost/"}],"domanda":"?"}}})).unwrap();
+    let info = mockup_aperto(&mut c);
+    writeln!(dentro, "{}", serde_json::json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}})).unwrap();
+    assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::MockupChiuso { mockup, risposto: false } if *mockup == info.mockup)).is_some());
+    drop(dentro);
+    assert!(p.wait().unwrap().success());
+    cu.ferma();
+}

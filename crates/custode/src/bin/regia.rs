@@ -110,6 +110,89 @@ fn decisione(evento: &serde_json::Value, esito: &protocollo::Esito) -> Option<se
     }
 }
 
+/// Server MCP di Regia su stdio: risponde ai messaggi e inoltra `mostra_mockup` al custode.
+/// Ogni chiamata aspetta in un suo filo; intanto si leggono ancora ping e annullamenti.
+fn mcp() {
+    use custode::mcp::{self, Azione};
+    use std::collections::HashMap;
+    use std::io::BufRead;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let fuori = Arc::new(Mutex::new(std::io::stdout()));
+    let scrivi = {
+        let fuori = fuori.clone();
+        move |v: &serde_json::Value| {
+            let mut o = fuori.lock().unwrap();
+            let _ = writeln!(o, "{v}");
+            let _ = o.flush();
+        }
+    };
+    let passo = std::env::var("REGIA_AVANZAMENTO_S").ok().and_then(|s| s.parse().ok()).unwrap_or(mcp::AVANZAMENTO_S).max(1);
+    let in_corso: Arc<Mutex<HashMap<String, UnixStream>>> = Default::default();
+    for riga in std::io::stdin().lock().lines() {
+        let Ok(riga) = riga else { break };
+        match mcp::azione(&riga) {
+            Azione::Rispondi(v) => scrivi(&v),
+            Azione::Niente => {}
+            Azione::Annulla(id) => {
+                if let Some(s) = in_corso.lock().unwrap().remove(&id.to_string()) {
+                    let _ = s.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            Azione::Chiama { id, varianti, domanda, avanzamento } => {
+                let (fuori, in_corso, scrivi) = (fuori.clone(), in_corso.clone(), scrivi.clone());
+                std::thread::spawn(move || {
+                    let chiave = id.to_string();
+                    let finito = Arc::new(AtomicBool::new(false));
+                    if let Some(token) = avanzamento {
+                        let (fuori, finito) = (fuori.clone(), finito.clone());
+                        std::thread::spawn(move || {
+                            for n in 1.. {
+                                std::thread::sleep(Duration::from_secs(passo));
+                                let mut o = fuori.lock().unwrap();
+                                if finito.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                let _ = writeln!(o, "{}", mcp::avanzamento(&token, n));
+                                let _ = o.flush();
+                            }
+                        });
+                    }
+                    let r = (|| -> Result<protocollo::EsitoMockup, String> {
+                        let (sid, segreto, socket) = sessione().ok_or("non si è dentro una sessione di Regia")?;
+                        let mut s = UnixStream::connect(&socket).map_err(|e| format!("Regia non raggiungibile: {e}"))?;
+                        in_corso.lock().unwrap().insert(chiave.clone(), s.try_clone().map_err(|e| e.to_string())?);
+                        let mut j = serde_json::to_string(&Richiesta::Mockup { id: sid, segreto, varianti, domanda }).map_err(|e| e.to_string())?;
+                        j.push('\n');
+                        s.write_all(j.as_bytes()).map_err(|e| e.to_string())?;
+                        let mut l = BufReader::new(s);
+                        loop {
+                            let riga = leggi_riga(&mut l).ok().flatten().ok_or("chiamata interrotta")?;
+                            match serde_json::from_str::<Evento>(&riga) {
+                                Ok(Evento::RispostaMockup { esito }) => return esito,
+                                Ok(Evento::Errore { messaggio }) => return Err(messaggio),
+                                _ => {}
+                            }
+                        }
+                    })();
+                    // Annullata da Claude: nessuna risposta.
+                    let annullata = in_corso.lock().unwrap().remove(&chiave).is_none() && r.is_err();
+                    let _o = fuori.lock().unwrap();
+                    finito.store(true, Ordering::Release);
+                    drop(_o);
+                    if !annullata {
+                        scrivi(&mcp::esito(id, r));
+                    }
+                });
+            }
+        }
+    }
+    // Claude ha chiuso: le chiamate in corso si interrompono.
+    for (_, s) in in_corso.lock().unwrap().drain() {
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 /// Id, segreto e socket dei segnali, se si è dentro una sessione di Regia.
 fn sessione() -> Option<(u64, String, PathBuf)> {
     let id = std::env::var("REGIA_SESSIONE").ok()?.parse().ok()?;
@@ -185,6 +268,10 @@ fn main() {
         _ => {}
     }
     let richiesta = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["mcp"] => {
+            mcp();
+            std::process::exit(0);
+        }
         ["attendi"] => {
             attendi();
             std::process::exit(0);
