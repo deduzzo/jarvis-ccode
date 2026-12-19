@@ -60,10 +60,60 @@ pub fn tra(da: Rett, a: Rett, t: f32) -> Rett {
     Rett { x: m(da.x, a.x), y: m(da.y, a.y), w: m(da.w, a.w), h: m(da.h, a.h) }
 }
 
+/// Titolo della tessera: il nome e, se ce ne sono, i sottoagenti attivi.
+pub fn titolo(nome: &str, agenti: u32) -> String {
+    if agenti == 0 { nome.to_string() } else { format!("{nome} (+{agenti})") }
+}
+
+/// Memoria leggibile: MB sotto il gigabyte, GB con un decimale (virgola) sopra.
+pub fn formato_memoria(mb: u32) -> String {
+    if mb < 1024 {
+        format!("{mb} MB")
+    } else {
+        format!("{:.1} GB", mb as f32 / 1024.).replace('.', ",")
+    }
+}
+
+/// Colore caldo oltre le soglie, altrimenti quello tenue della barra.
+pub const CALDO: u32 = 0xffb454;
+pub const TENUE: u32 = 0x8b97ab;
+pub const CPU_ALTA: f32 = 80.;
+pub const MEMORIA_ALTA_MB: u32 = 2048;
+
+pub fn colore_cpu(cpu: f32) -> u32 {
+    if cpu > CPU_ALTA { CALDO } else { TENUE }
+}
+
+pub fn colore_memoria(mb: u32) -> u32 {
+    if mb > MEMORIA_ALTA_MB { CALDO } else { TENUE }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mosaico::{Posto, disponi};
+
+    #[test]
+    fn titolo_con_agenti() {
+        assert_eq!(titolo("s01", 3), "s01 (+3)");
+        assert_eq!(titolo("s01", 0), "s01");
+    }
+
+    #[test]
+    fn formato_memoria() {
+        assert_eq!(super::formato_memoria(850), "850 MB");
+        assert_eq!(super::formato_memoria(1229), "1,2 GB");
+        assert_eq!(super::formato_memoria(1024), "1,0 GB");
+        assert_eq!(super::formato_memoria(0), "0 MB");
+    }
+
+    #[test]
+    fn colori_soglia() {
+        assert_eq!(colore_cpu(79.9), TENUE);
+        assert_eq!(colore_cpu(80.1), CALDO);
+        assert_eq!(colore_memoria(2048), TENUE);
+        assert_eq!(colore_memoria(2049), CALDO);
+    }
 
     const AREA: Rett = Rett { x: 0., y: 0., w: 1600., h: 1000. };
 

@@ -196,6 +196,36 @@ impl Finestra {
         self.tessere.iter().find(|t| t.info.id == id)
     }
 
+    /// Icone della barra del titolo: appesi rimasti, Docker, CPU e memoria. In una tessera
+    /// stretta o ridotta al titolo solo ciò che chiede attenzione.
+    fn strumenti(t: &Tessera, larga: bool) -> gpui::Div {
+        let mut d = div().flex_none().flex().gap_2();
+        let (processi, agenti_appesi, chiesto) = t.appesi;
+        if chiesto {
+            let n = processi + agenti_appesi;
+            d = d.child(div().text_color(rgb(mosaico_vista::CALDO)).child(format!("⚠\u{FE0E} {n}")));
+        }
+        let Some((_, cpu, mb, docker)) = t.misure else { return d };
+        if docker {
+            d = d.child(div().child("🐳"));
+        }
+        let calda_cpu = cpu > mosaico_vista::CPU_ALTA;
+        let calda_mem = mb > mosaico_vista::MEMORIA_ALTA_MB;
+        if larga || calda_cpu {
+            d = d.child(
+                div().text_color(rgb(mosaico_vista::colore_cpu(cpu))).child(format!("⚙\u{FE0E} {:.0}%", cpu.max(0.))),
+            );
+        }
+        if larga || calda_mem {
+            d = d.child(
+                div()
+                    .text_color(rgb(mosaico_vista::colore_memoria(mb)))
+                    .child(format!("▦ {}", mosaico_vista::formato_memoria(mb))),
+            );
+        }
+        d
+    }
+
     /// Dice al custode quale sessione è tenuta ferma, solo quando cambia.
     fn sincronizza_ferma(&mut self) {
         if !self.collegato {
@@ -617,7 +647,8 @@ impl Render for Finestra {
                     })
                     .collect();
             }
-            let nome = t.info.nome.clone();
+            let agenti = t.misure.map_or(0, |m| m.0);
+            let nome = mosaico_vista::titolo(&t.info.nome, agenti);
             let titolo = if intera && t.griglia.scorrimento > 0 {
                 format!("{nome}  ↑{}", t.griglia.scorrimento)
             } else {
@@ -695,7 +726,8 @@ impl Render for Finestra {
                         .bg(rgb(0x14294a))
                         .text_color(rgb(0xe8f0ff))
                         .whitespace_nowrap()
-                        .child(div().overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                        .child(div().flex_1().overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                        .child(Self::strumenti(t, intera && d.w > 300.))
                         .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta)),
                 )
                 // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
