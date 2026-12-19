@@ -964,3 +964,29 @@ fn progetti_stampati_senza_controlli() {
     assert!(!testo.chars().any(|c| c.is_control() && c != '\n'), "{testo:?}");
     cu.ferma();
 }
+
+/// Un programma che alla chiusura scrive molto sul terminale (come Claude che ripristina lo
+/// schermo) esce davvero: il custode continua a leggere finché non è uscito.
+#[test]
+fn chiusura_con_tanto_output_finale() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell(
+            "trap 'head -c 4000000 /dev/zero | tr \"\\000\" x; exit 0' HUP TERM INT; echo pronto; while :; do sleep 0.1; done".into(),
+        ),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        tempi: Default::default(),
+        radici: vec![],
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    std::thread::sleep(Duration::from_millis(500));
+    c.manda(&Richiesta::Chiudi { id });
+    assert!(c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    cu.ferma();
+}

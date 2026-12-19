@@ -307,14 +307,28 @@ impl Sessione {
     }
 
     /// Chiede la chiusura; se il programma ignora SIGHUP, dopo 3 s lo termina.
+    /// Chiude come un terminale che si chiude: SIGHUP al gruppo della sessione, continuando a
+    /// leggere l'output (Claude, uscendo, ripristina lo schermo: senza lettore resterebbe bloccato
+    /// a scrivere). Poi SIGKILL; fermare il ciclo è solo l'ultima risorsa.
     pub fn chiudi(&self) {
-        let _ = self.tx.send(Msg::Shutdown);
-        let (pid, uscito) = (self.pid, self.proxy.uscito.clone());
+        let (pid, uscito, tx) = (self.pid as i32, self.proxy.uscito.clone(), self.tx.clone());
+        if pid <= 1 {
+            return;
+        }
+        // SAFETY: segnali al gruppo di processi di questa sessione, di cui `pid` è il capo.
+        unsafe { libc::kill(-pid, libc::SIGHUP) };
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            if !uscito.load(Ordering::Acquire) {
-                // SAFETY: segnale a un processo figlio di questa sessione.
-                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            for (attesa, ultimo) in [(3, false), (3, true)] {
+                std::thread::sleep(std::time::Duration::from_secs(attesa));
+                if uscito.load(Ordering::Acquire) {
+                    return;
+                }
+                if ultimo {
+                    let _ = tx.send(Msg::Shutdown);
+                } else {
+                    // SAFETY: come sopra.
+                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+                }
             }
         });
     }
