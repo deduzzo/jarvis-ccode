@@ -61,7 +61,8 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
         let flusso = match UnixStream::connect(&socket) {
             Ok(f) => f,
             Err(_) => {
-                if tentativi == 0 {
+                // Si prova ad avviarlo subito e poi ogni 10 tentativi: se è caduto, riparte.
+                if tentativi % 10 == 0 {
                     let _ = std::fs::create_dir_all(&dati);
                     avvia_custode(&dati);
                 }
@@ -73,6 +74,9 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
             }
         };
         tentativi = 1;
+        // Ciò che l'interfaccia ha chiesto prima di sapere del nuovo collegamento era per il
+        // vecchio: non si manda (potrebbe toccare sessioni che non sono più quelle).
+        while rx.try_recv().is_ok() {}
         let Ok(lettura) = flusso.try_clone() else { continue };
         if arrivi.unbounded_send(Arrivo::Collegato).is_err() {
             return;
@@ -116,6 +120,44 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
         if arrivi.unbounded_send(Arrivo::Scollegato).is_err() {
             return;
         }
+        tentativi = 0;
         thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::os::unix::net::UnixListener;
+
+    fn prossimo(rx: &mut UnboundedReceiver<Arrivo>) -> Arrivo {
+        let fine = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(a) = rx.try_recv() {
+                return a;
+            }
+            assert!(std::time::Instant::now() < fine, "nessun arrivo");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn richieste_da_scollegati_non_ripartono() {
+        let d = tempfile::tempdir().unwrap();
+        let l = UnixListener::bind(d.path().join("custode.sock")).unwrap();
+        let (c, mut rx) = Collegamento::avvia(d.path().into());
+        let (primo, _) = l.accept().unwrap();
+        assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));
+        drop(primo);
+        assert!(matches!(prossimo(&mut rx), Arrivo::Scollegato));
+        // Scritto mentre si è scollegati: non deve arrivare al nuovo collegamento.
+        c.manda(Richiesta::Chiudi { id: 1 });
+        let (secondo, _) = l.accept().unwrap();
+        assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));
+        c.manda(Richiesta::Elenco);
+        let mut riga = String::new();
+        BufReader::new(secondo).read_line(&mut riga).unwrap();
+        assert!(riga.contains("elenco"), "{riga}");
     }
 }

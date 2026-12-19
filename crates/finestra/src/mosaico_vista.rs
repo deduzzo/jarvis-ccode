@@ -48,7 +48,7 @@ pub fn colore(s: Sintesi) -> u32 {
         Sintesi::AspettaTe => 0xffb454,
         Sintesi::AspettaPrompt => 0x5ee0d0,
         Sintesi::InProduzione => 0xc8d3e6,
-        Sintesi::Sconosciuto => 0x6b7a93,
+        Sintesi::Sconosciuto => 0x9fb3d1,
     }
 }
 

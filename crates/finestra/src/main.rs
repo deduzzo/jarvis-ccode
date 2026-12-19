@@ -64,6 +64,16 @@ pub struct Tessera {
     inviate: (u16, u16),
     /// Scorrimento del trackpad non ancora arrivato a una riga intera.
     resto: f32,
+    /// Righe già pronte per GPUI, ricostruite solo quando il custode le cambia.
+    cache: Vec<Option<RigaPronta>>,
+}
+
+type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
+
+impl Tessera {
+    fn nuova(info: Info) -> Self {
+        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new() }
+    }
 }
 
 pub struct Finestra {
@@ -80,6 +90,16 @@ pub struct Finestra {
     /// Cresce a ogni cambio di tessera attiva: fa ripartire l'animazione del sollevamento.
     generazione: usize,
     rett: HashMap<u64, Rett>,
+    /// Dove ogni tessera è disegnata ora (durante uno spostamento non coincide con `rett`).
+    visto: HashMap<u64, Rett>,
+    /// Ultima disposizione: si ricalcola solo se cambiano area, pesi o ferma.
+    disposizione: Option<(Rett, Vec<mosaico::Tessera>, Option<mosaico::Ferma>, Vec<(u64, Posto)>)>,
+    /// Testo composto in corso (tasti morti, metodi di immissione) e la sessione in cui è iniziato.
+    marcato: Option<(u64, String)>,
+    /// Sessione in cui è stato premuto l'ultimo tasto non ripetuto.
+    premuto: Option<u64>,
+    /// Testo selezionato com'era sullo schermo quando lo si è selezionato.
+    sel_testo: String,
     celle: HashMap<u64, (f32, f32)>,
     rett_generazione: usize,
     attivo_visibile: bool,
@@ -180,7 +200,14 @@ impl Finestra {
                 self.collegato = true;
                 self.coll.manda(Richiesta::Iscriviti);
             }
-            Arrivo::Scollegato => self.collegato = false,
+            Arrivo::Scollegato => {
+                // Ciò che era a metà (conferme, selezioni, testo composto) non vale più.
+                self.collegato = false;
+                self.da_chiudere = None;
+                self.selezione = None;
+                self.marcato = None;
+                self.fermo.libera();
+            }
             Arrivo::Evento(e) => self.evento(e),
         }
     }
@@ -188,9 +215,14 @@ impl Finestra {
     fn evento(&mut self, e: Evento) {
         match e {
             Evento::Sessioni { sessioni } => {
+                let prima = self.attivo.and_then(|a| self.tessera(a)).map(|t| (t.info.id, t.info.uuid.clone()));
+                let resta = prima.is_some_and(|(id, uuid)| sessioni.iter().any(|i| i.id == id && i.uuid == uuid));
+                if !resta {
+                    self.attivo = None;
+                }
                 self.tessere = sessioni
                     .into_iter()
-                    .map(|info| Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0. })
+                    .map(Tessera::nuova)
                     .collect();
                 self.tessere.sort_by_key(|t| t.info.id);
                 for t in &self.tessere {
@@ -204,7 +236,7 @@ impl Finestra {
             Evento::Aperta { info } => {
                 let id = info.id;
                 if self.tessera(id).is_none() {
-                    self.tessere.push(Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0. });
+                    self.tessere.push(Tessera::nuova(info));
                     self.tessere.sort_by_key(|t| t.info.id);
                     self.coll.manda(Richiesta::Schermo { id });
                 }
@@ -214,9 +246,19 @@ impl Finestra {
                     t.info.sintesi = sintesi;
                 }
             }
-            Evento::Righe { id, .. } => {
-                if let Some(t) = self.tessera_mut(id) {
+            Evento::Righe { id, cols, righe, completo, ref linee, .. } => {
+                if let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) {
+                    let rifare = completo || (t.griglia.cols, t.griglia.righe) != (cols, righe);
                     t.griglia.applica(&e);
+                    if rifare {
+                        t.cache.clear();
+                    }
+                    t.cache.resize(t.griglia.linee.len(), None);
+                    for (i, _) in linee {
+                        if let Some(c) = t.cache.get_mut(*i as usize) {
+                            *c = None;
+                        }
+                    }
                 }
             }
             Evento::Uscita { id } => {
@@ -243,6 +285,7 @@ impl Finestra {
             self.attivo = Some(id);
             self.fermo.libera();
             self.da_chiudere = None;
+            self.marcato = None;
             self.generazione += 1;
             self.ancora = None;
             self.selezione = None;
@@ -251,7 +294,16 @@ impl Finestra {
 
     /// Scrive nella tessera attiva. Il primo tasto la ferma; l'Invio la rilascia.
     fn invia(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let Some(a) = self.attivo else { return };
+        if let Some(a) = self.attivo {
+            self.invia_a(a, bytes, cx);
+        }
+    }
+
+    /// Scrive nella sessione `a`, solo se è ancora quella attiva: un tasto partito altrove si scarta.
+    fn invia_a(&mut self, a: u64, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if self.attivo != Some(a) || !self.collegato {
+            return;
+        }
         // Con la finestra troppo piccola la tessera attiva è solo un titolo: chi scrive non
         // vedrebbe che cosa manda. Meglio non mandare nulla.
         if !self.attivo_visibile && self.rett_generazione == self.generazione {
@@ -292,6 +344,9 @@ impl Finestra {
     /// Cmd+W: la prima volta chiede conferma nella tessera, la seconda chiude la sessione.
     fn chiudi_sessione(&mut self, cx: &mut Context<Self>) {
         let Some(a) = self.attivo else { return };
+        if self.pannello.is_some() {
+            return;
+        }
         if self.da_chiudere == Some(a) {
             self.coll.manda(Richiesta::Chiudi { id: a });
             self.da_chiudere = None;
@@ -304,7 +359,7 @@ impl Finestra {
     fn incolla(&mut self, cx: &mut Context<Self>) {
         let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
         let Some(a) = self.attivo else { return };
-        if !self.attivo_visibile {
+        if !self.attivo_visibile || !self.collegato {
             return;
         }
         // Un incolla non è un invio: la tessera resta ferma.
@@ -314,17 +369,13 @@ impl Finestra {
     }
 
     fn copia(&mut self, cx: &mut Context<Self>) {
-        let Some((id, a, b)) = self.selezione else { return };
-        if let Some(t) = self.tessera(id) {
-            let s = t.griglia.testo(a, b);
-            if !s.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(s));
-            }
+        if self.selezione.is_some() && !self.sel_testo.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.sel_testo.clone()));
         }
     }
 
     fn punto_sotto(&self, id: u64, p: gpui::Point<Pixels>) -> Option<Punto> {
-        let (r, (cw, ch), t) = (self.rett.get(&id)?, self.celle.get(&id)?, self.tessera(id)?);
+        let (r, (cw, ch), t) = (self.visto.get(&id)?, self.celle.get(&id)?, self.tessera(id)?);
         let car = ((f32::from(p.x) - r.x - 7.) / cw).floor().clamp(0., t.griglia.cols.max(1) as f32 - 1.);
         let riga = ((f32::from(p.y) - r.y - 3. - self.titolo_h) / ch).floor().clamp(0., t.griglia.righe.max(1) as f32 - 1.);
         Some(Punto { riga: riga as u16, car: car as u16 })
@@ -356,6 +407,12 @@ impl Finestra {
             cx.stop_propagation();
             return;
         }
+        // Un tasto tenuto premuto non passa a un'altra sessione: le ripetizioni restano dove è partito.
+        if !ev.is_held {
+            self.premuto = self.attivo;
+        } else if self.premuto != self.attivo {
+            return;
+        }
         let app = self.attivo.and_then(|a| self.tessera(a)).is_some_and(|t| t.griglia.app_cursore);
         let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) else { return };
         self.invia(bytes, cx);
@@ -372,16 +429,29 @@ impl EntityInputHandler for Finestra {
         Some(UTF16Selection { range: 0..0, reversed: false })
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        None
+        // Dirlo al sistema serve: un clic altrove chiude la composizione invece di lasciarla aperta.
+        self.marcato.as_ref().map(|(_, t)| 0..t.encode_utf16().count())
     }
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marcato = None;
+    }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
-        if !testo.is_empty() && self.pannello.is_none() {
-            self.invia(testo.as_bytes().to_vec(), cx);
+        // Il testo composto va alla sessione in cui è cominciato; se non è più quella attiva si scarta.
+        let dove = self.marcato.take().map(|(id, _)| id).or(self.attivo);
+        if let Some(id) = dove
+            && !testo.is_empty()
+            && self.pannello.is_none()
+        {
+            self.invia_a(id, testo.as_bytes().to_vec(), cx);
         }
     }
-    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, _: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
         // Composizione in corso (per esempio ` in attesa della vocale): si aspetta il testo finale.
+        self.marcato = match (testo.is_empty(), self.marcato.take(), self.attivo) {
+            (true, _, _) => None,
+            (false, Some((id, _)), _) | (false, None, Some(id)) => Some((id, testo.to_string())),
+            (false, None, None) => None,
+        };
     }
     fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         None
@@ -408,9 +478,20 @@ impl Render for Finestra {
         let n = self.tessere.len();
         let stati: Vec<(u64, protocollo::Sintesi)> = self.tessere.iter().map(|t| (t.info.id, t.info.sintesi)).collect();
         let pesi = mosaico_vista::pesi(&stati, self.attivo);
-        let ferma = self.fermo.ferma;
         let area = Rett { x: MARGINE, y: MARGINE, w: (vw - 2. * MARGINE).max(0.), h: (vh - 2. * MARGINE).max(0.) };
-        let posti = disponi(area, &pesi, ferma);
+        // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.
+        if self.disposizione.as_ref().is_some_and(|d| d.0 != area) {
+            self.fermo.libera();
+        }
+        let ferma = self.fermo.ferma;
+        let posti = match &self.disposizione {
+            Some((a, p, f, posti)) if *a == area && *p == pesi && *f == ferma => posti.clone(),
+            _ => {
+                let posti = disponi(area, &pesi, ferma);
+                self.disposizione = Some((area, pesi, ferma, posti.clone()));
+                posti
+            }
+        };
         let largo_primo = self.attivo.and_then(|a| {
             posti.iter().find_map(|(id, p)| match p {
                 Posto::Intera(r) if *id == a => Some(r.w),
@@ -430,7 +511,7 @@ impl Render for Finestra {
         let adesso = Instant::now();
         let mut in_corsa = false;
         self.corsa.retain(|id, _| stati.iter().any(|(i, _)| i == id));
-        let titolo_font = dim.mosaico.clamp(9., 16.);
+        let titolo_font = dim.mosaico.clamp(11., 16.);
         let titolo_h = (titolo_font * 1.6).round();
         self.titolo_h = titolo_h;
         let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(n);
@@ -455,6 +536,7 @@ impl Render for Finestra {
                 in_corsa |= d != r;
                 d
             };
+            self.visto.insert(id, d);
             let attivo = self.attivo == Some(id);
             let f = if attivo { dim.primo } else { dim.mosaico };
             let (cw, ch) = (rapporto * f, (f * 1.3).round());
@@ -470,7 +552,9 @@ impl Render for Finestra {
                     dimensioni_nuove.push(Richiesta::Dimensione { id, cols, righe });
                 }
                 let g = &t.griglia;
+                t.cache.resize(g.linee.len(), None);
                 let (sa, sb) = selezione.map(|(_, a, b)| if a <= b { (a, b) } else { (b, a) }).unzip();
+                let cache = &mut t.cache;
                 corpo = g
                     .linee
                     .iter()
@@ -485,7 +569,12 @@ impl Render for Finestra {
                             })
                         });
                         let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i).map(|c| c.1 as usize);
-                        let (testo, hl) = riga_stilizzata(l, sel, cur);
+                        // Righe senza cursore né selezione: dalla cache, rifatte solo quando cambiano.
+                        let (testo, hl) = if sel.is_none() && cur.is_none() {
+                            cache[i as usize].get_or_insert_with(|| riga_stilizzata(l, None, None)).clone()
+                        } else {
+                            riga_stilizzata(l, sel, cur)
+                        };
                         div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
                     })
                     .collect();
@@ -521,7 +610,7 @@ impl Render for Finestra {
                         if this.attivo != Some(id) {
                             this.attiva(id);
                         } else {
-                            let nel_corpo = this.rett.get(&id).is_some_and(|r| f32::from(ev.position.y) > r.y + 3. + this.titolo_h);
+                            let nel_corpo = this.visto.get(&id).is_some_and(|r| f32::from(ev.position.y) > r.y + 3. + this.titolo_h);
                             this.ancora = if nel_corpo { this.punto_sotto(id, ev.position).map(|p| (id, p)) } else { None };
                             this.selezione = None;
                             // Un clic nel corpo ferma la tessera, come un tasto: ci si sta lavorando.
@@ -563,10 +652,11 @@ impl Render for Finestra {
                         .bg(rgb(0x14294a))
                         .text_color(rgb(0xe8f0ff))
                         .whitespace_nowrap()
-                        .child(div().overflow_hidden().child(titolo))
+                        .child(div().overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
                         .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta)),
                 )
-                .child(div().px_1().children(corpo));
+                // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
+                .child(div().px_1().when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8)).children(corpo));
             if attivo {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
                 sopra = Some(if movimento_ridotto {
@@ -581,7 +671,7 @@ impl Render for Finestra {
                         .into_any_element()
                 });
             } else {
-                elementi.push(tessera.opacity(if self.attivo.is_some() { 0.8 } else { 1. }).into_any_element());
+                elementi.push(tessera.into_any_element());
             }
         }
         for d in dimensioni_nuove {
@@ -632,7 +722,10 @@ impl Render for Finestra {
             .bg(rgb(TAVOLO))
             .font_family(self.carattere.clone())
             .text_color(rgb(FG))
-            .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| this.apri_impostazioni(cx)))
+            .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| {
+                this.da_chiudere = None;
+                this.apri_impostazioni(cx)
+            }))
             .on_action(cx.listener(|this, _: &Nuova, _, cx| this.nuova(cx)))
             .on_action(cx.listener(|this, _: &ChiudiSessione, _, cx| this.chiudi_sessione(cx)))
             .on_mouse_down(
@@ -648,6 +741,7 @@ impl Render for Finestra {
                 if this.pannello.is_some() {
                     this.chiudi_impostazioni(cx);
                 } else if this.da_chiudere.take().is_some() {
+                    this.fermo.libera();
                     cx.notify();
                 } else {
                     // Esc senza nulla da chiudere è del terminale (vim, Claude Code…).
@@ -664,7 +758,12 @@ impl Render for Finestra {
                 }
                 let Some((id, ancora)) = this.ancora else { return };
                 let Some(qui) = this.punto_sotto(id, ev.position) else { return };
-                this.selezione = Some((id, ancora, qui));
+                let nuova = Some((id, ancora, qui));
+                if this.selezione == nuova {
+                    return;
+                }
+                this.selezione = nuova;
+                this.sel_testo = this.tessera(id).map(|t| t.griglia.testo(ancora, qui)).unwrap_or_default();
                 cx.notify();
             }))
             .child(
@@ -816,6 +915,11 @@ fn main() {
                         attivo: None,
                         fermo: Fermo::default(),
                         corsa: HashMap::new(),
+                        visto: HashMap::new(),
+                        disposizione: None,
+                        marcato: None,
+                        premuto: None,
+                        sel_testo: String::new(),
                         da_chiudere: None,
                         generazione: 0,
                         rett: HashMap::new(),
