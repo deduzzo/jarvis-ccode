@@ -4,6 +4,23 @@ Piano: `docs/superpowers/plans/2026-12-19-regia-tappa-0.md`. Progetto: `docs/202
 
 Esito possibile: confermato, smentito, non provato.
 
+## Riassunto
+
+| Prova | Esito | Conseguenza |
+|---|---|---|
+| 2. Funzione del mosaico | confermato | Tessera intera minima 160 × 72 pt, le altre si riducono a titolo; nel prodotto provare più tagli (caso 1600 × 800) |
+| 3. Terminale usabile a mano | confermato, salvo Alt e tasti morti fisici | Alt+ò e tasti morti da provare a mano dall'utente |
+| 4. Terminale, vista web ed editor insieme | confermato | Vista web +46 MB di processi WebKit, editor +56 MB: l'editor si apre solo quando serve |
+| 5. Custode separato | confermato | La finestra si chiude e si riaggancia senza perdere sessioni; custode 3–41 MB; requisiti di robustezza dalla revisione di Codex |
+| 6. Permessi nei due modi | confermato | Dialogo nel terminale e pulsante rapido sono attivi insieme fin dall'inizio; anche le domande si rispondono dalla scheda |
+| 7. Sessioni vere | confermato fino a 10, 30 non provato | Il peso sono i server MCP (≈ 515 MB a sessione contro 87 MB di `claude`); 30 sessioni ≈ 18 GB stimati |
+
+## Modifiche proposte al progetto (da approvare)
+
+1. **Permessi, sezione «Come convivono»:** il testo dice che il dialogo compare quando l'hook lascia fare. Nella prova compare subito, mentre l'hook aspetta. Proposta: «Il dialogo nel terminale e il pulsante rapido sono attivi insieme dall'inizio; vale la prima risposta. L'hook aspetta fino a N secondi (più di 8: una persona ci mette di più); quando l'utente risponde nel terminale, Regia chiude la scheda appena la sessione riparte.»
+2. **30 sessioni (non provato):** proposta: lasciare la tappa 0 chiusa con la stima e rifare la misura con 30 sessioni all'inizio della tappa 2, quando standby e server MCP condivisi esistono e la misura dice qualcosa sul prodotto; oppure farla ora con il via dell'utente.
+3. **Memoria, leva 1:** «Oggi libera circa 775 MB» diventa «circa 600 MB (87 MB `claude`, ≈ 515 MB di server MCP)», e la frase sulle leve che non si sommano parla di ≈ 87 MB invece di 250. Il dato viene dalla misura; la regola resta la stessa.
+
 ## 2. Funzione del mosaico
 
 - **Domanda:** una disposizione pesata può tenere ferma la tessera in cui si scrive e restare leggibile con 30 tessere?

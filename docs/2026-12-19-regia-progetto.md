@@ -58,6 +58,10 @@ La prova è in `spike/regia-spike` ed è usa e getta: il prodotto si scrive da c
 | Costruzione di un fotogramma con 30 terminali | circa 0,3 ms |
 | Una sessione Claude Code | circa 775 MB: 250 MB `claude`, 530 MB i suoi server MCP |
 | Vista web con una pagina | circa 50 MB di processi di sistema in più |
+| Tappa 0, custode separato con 30 terminali | custode 41 MB + finestra 85 MB; tasto → schermo 12,7 ms (mediana) |
+| Tappa 0, 10 sessioni Claude vere | custode 14 MB, finestra 45 MB; per sessione 87 MB `claude` + ≈ 515 MB di server MCP (5 processi); senza server MCP 83 MB |
+| Tappa 0, 5 sessioni su 10 al lavoro | 22–27 fotogrammi al secondo, 0,2 ms per fotogramma, finestra 12% di processore |
+| Tappa 0, editor di codice | circa 56 MB in più |
 
 - Claude Code gira dentro i terminali della prova e riceve un prompt scritto da programma.
 - Testo e Invio vanno mandati separati (400 ms nella prova): insieme vengono trattati come un incolla.
