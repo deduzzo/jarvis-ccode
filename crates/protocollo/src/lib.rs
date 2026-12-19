@@ -72,6 +72,10 @@ pub enum Richiesta {
     Dettatura { id: u64 },
     /// Installa SoX con Homebrew (dopo la conferma della persona).
     InstallaSox,
+    /// L'utente consente (sì) o no la revisione chiesta dal coordinatore.
+    ConfermaRevisione { revisione: u64, si: bool },
+    /// Ogni quante ore ricordare al coordinatore le revisioni di sicurezza (0: mai).
+    OreSicurezza { ore: u32 },
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
     RispondiDomanda { richiesta: u64, risposte: Vec<String> },
     /// Dalla finestra: minuti nella pila prima dello standby (1–1440).
@@ -234,6 +238,48 @@ fn mostrabile(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
+/// Chi fa una revisione: un modello di un altro fornitore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Revisore {
+    Codex,
+    Glm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoRevisione {
+    Avversariale,
+    Sicurezza,
+    /// Uso degli strumenti (rtk e simili) e skill consigliate.
+    Strumenti,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "stato", rename_all = "snake_case")]
+pub enum StatoRevisione {
+    /// Il codice uscirebbe dal Mac per la prima volta verso questo revisore: decide l'utente.
+    DaConfermare,
+    InCorso,
+    Pronta { rapporto: PathBuf, sintesi: String },
+    Fallita { errore: String },
+    Rifiutata,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InfoRevisione {
+    pub revisione: u64,
+    /// La sessione del progetto rivisto.
+    pub id: u64,
+    pub cartella: PathBuf,
+    pub revisore: Revisore,
+    pub tipo: TipoRevisione,
+    pub focus: String,
+    pub motivo: String,
+    #[serde(flatten)]
+    pub stato: StatoRevisione,
+}
+
 /// Un progetto trovato: `sessione` se è già aperto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProgettoInfo {
@@ -378,6 +424,8 @@ pub enum Evento {
     ResiduiDocker { voci: Vec<Residuo>, cache: Option<String>, errore: Option<String> },
     /// Esito di una rimozione: per ogni voce, `None` se rimossa o il motivo.
     DockerRimossi { esiti: Vec<(Residuo, Option<String>)> },
+    /// Una revisione chiesta dal coordinatore, nuova o cambiata di stato.
+    Revisione { info: InfoRevisione },
     /// La dettatura serve SoX, che manca; `brew`: Regia può installarlo.
     MancaSox { brew: bool },
     /// Fine dell'installazione di SoX: `None` riuscita, altrimenti il motivo.
@@ -494,6 +542,34 @@ pub fn leggi_riga(r: &mut impl BufRead) -> io::Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    /// Ogni stato di una revisione arriva alla finestra (un campo doppio lo farebbe scartare).
+    #[test]
+    fn revisioni_in_ogni_stato() {
+        let stati = [
+            StatoRevisione::DaConfermare,
+            StatoRevisione::InCorso,
+            StatoRevisione::Pronta { rapporto: "/d/1.md".into(), sintesi: "ok".into() },
+            StatoRevisione::Fallita { errore: "fermata".into() },
+            StatoRevisione::Rifiutata,
+        ];
+        for stato in stati {
+            let e = Evento::Revisione {
+                info: InfoRevisione {
+                    revisione: 1,
+                    id: 2,
+                    cartella: "/p".into(),
+                    revisore: Revisore::Glm,
+                    tipo: TipoRevisione::Sicurezza,
+                    focus: "f".into(),
+                    motivo: "m".into(),
+                    stato,
+                },
+            };
+            let t = serde_json::to_string(&e).unwrap();
+            assert_eq!(serde_json::from_str::<Evento>(&t).unwrap(), e, "{t}");
+        }
+    }
+
     use super::*;
     use std::io::Cursor;
 

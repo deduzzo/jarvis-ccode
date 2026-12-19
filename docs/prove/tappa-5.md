@@ -76,3 +76,30 @@ Data: 19 dicembre 2026.
   subito, perdendo le modifiche. Ora il ⌘Q globale passa sempre dalla finestra.
 - Trovato e corretto: accendendo il retrò su un terminale, la misura dei fotogrammi contava i due
   secondi senza animazione e segnalava una lentezza falsa. Ora la misura riparte.
+
+## Revisioni con altri modelli (prova vera)
+
+Progetto finto `conti.py` con un'iniezione SQL voluta e una divisione per zero, nella finestra di
+prova con il custode reale, coordinatore simulato via `segnali.sock`.
+
+- `chiedi_revisione` → la tessera chiede «Mandare il codice a Codex (OpenAI) per una revisione di
+  sicurezza? Sì No»; nessun processo parte prima del clic. «Sì» → Codex in sola lettura, rapporto in
+  circa 20 s, la tessera mostra «✓ revisione: …» e un clic apre il rapporto nell'editor.
+- **Codex (`gpt-6.3-astra`) rifiuta le revisioni di sicurezza**, anche con una richiesta difensiva:
+  da qui la regola «sicurezza solo con glm».
+- **GLM** (lancio isolato di glm-review con la richiesta di Regia): in 50 s ha trovato l'iniezione SQL
+  come critica, più `SELECT *` e la divisione per zero. Il consenso era stato dato prima di un
+  riavvio del custode: la revisione è partita senza chiedere di nuovo.
+- Tipo «strumenti»: la tessera chiede a parte «Mandare a GLM (Z.ai) i comandi recenti e l'elenco
+  delle skill?»; provato «No» (stato rifiutata, niente su disco). Non provato «Sì» dal vivo perché
+  manderebbe fuori l'elenco vero delle skill installate: coperto dai test.
+- Revisione avversariale di Codex sulle modifiche (un passaggio): corretti, ognuno con test rosso →
+  verde, lo stato «non riuscita» illeggibile (campo `motivo` doppio), i numeri che ripartivano da 1
+  sovrascrivendo i rapporti, i revisori che sopravvivevano al custode, le conferme in sospeso che
+  bloccavano il progetto dopo l'uscita della sessione, il riassunto che perdeva le chiamate recenti
+  e le skill. Corretti anche: finestra che dimenticava revisioni aperte o ne nascondeva di nuove dopo
+  la riconnessione, HEAD preso all'inizio, rtk cercato senza shell, un solo limite di 30 minuti,
+  «vista» solo se il rapporto si apre. Lasciato: la scrittura di `consensi.json` sotto il lucchetto
+  (file minuscolo, scritto solo al primo consenso).
+
+![Conferma nella tessera](tappa-5-revisioni.png)

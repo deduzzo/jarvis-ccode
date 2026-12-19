@@ -21,6 +21,7 @@ mod richieste;
 mod tasti;
 mod temi;
 mod retro;
+mod revisioni_vista;
 mod vista_web;
 
 use std::collections::HashMap;
@@ -162,6 +163,8 @@ pub struct Finestra {
     sox: Option<sox_vista::Sox>,
     /// La tessera con la scelta di tema ed effetto aperta.
     aspetto_aperto: Option<u64>,
+    /// Revisioni chieste dal coordinatore, per tessera.
+    revisioni: revisioni_vista::Revisioni,
     /// L'effetto retrò era in uso al fotogramma prima (per far ripartire la misura).
     retro_era_in_uso: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
@@ -827,6 +830,7 @@ impl Finestra {
                 self.coll.manda(Richiesta::Cartelle { radici: self.imp.radici() });
                 self.coll.manda(Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
                 self.coll.manda(Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });
+                self.coll.manda(Richiesta::OreSicurezza { ore: self.imp.ore_sicurezza });
                 self.coll.manda(Richiesta::Iscriviti);
             }
             Arrivo::Scollegato => {
@@ -840,6 +844,7 @@ impl Finestra {
                 self.domande.clear();
                 self.discussioni.clear();
                 self.proposte.clear();
+                self.revisioni = Default::default();
                 self.pila.scollegato();
                 self.standby.scollegato();
                 self.richieste.scollegato();
@@ -966,6 +971,7 @@ impl Finestra {
                     self.selezione = None;
                 }
             }
+            Evento::Revisione { info } => self.revisioni.arrivata(info),
             Evento::MancaSox { brew } => {
                 // Un'installazione già in corso non si ripropone.
                 if !matches!(self.sox, Some(sox_vista::Sox::Installo)) {
@@ -1482,6 +1488,7 @@ impl Render for Finestra {
             let extra_h = if riga_coord.is_some() { ch } else { 0. };
             let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
+            let segno_revisione = self.segno_revisione(id, cx);
             let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(chiave_aspetto.clone(), cx));
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
@@ -1763,6 +1770,7 @@ impl Render for Finestra {
                         .children(segno_discussione)
                         .children(richiesta)
                         .children(domanda)
+                        .children(segno_revisione)
                         .child(Self::strumenti(t, intera && d.w > 300.))
                         .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta))
                         .children(pulsante_aspetto),
@@ -2297,6 +2305,7 @@ fn main() {
                         pulizia: None,
                         sox: None,
                         aspetto_aperto: None,
+                        revisioni: Default::default(),
                         retro_era_in_uso: false,
                         uscendo: false,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),

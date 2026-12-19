@@ -22,6 +22,7 @@ pub enum Voce {
     Appesi,
     Pila,
     Standby,
+    Sicurezza,
     Coordinatore,
     VoceAvvio,
     Tema,
@@ -32,9 +33,9 @@ pub enum Voce {
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza]
     } else {
-        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
+        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza]
     }
 }
 
@@ -144,6 +145,12 @@ impl Finestra {
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
+            Voce::Sicurezza => {
+                // Spente, poi passi che crescono: 4 h, 8 h, mezza giornata, un giorno, due, tre, una settimana.
+                const PASSI: [u32; 8] = [0, 4, 8, 12, 24, 48, 72, 168];
+                let ora = PASSI.iter().position(|p| *p >= self.imp.ore_sicurezza).unwrap_or(4) as i32;
+                self.imp.ore_sicurezza = PASSI[(ora + verso).clamp(0, PASSI.len() as i32 - 1) as usize];
+            }
             Voce::Coordinatore | Voce::VoceAvvio | Voce::Tema | Voce::Retro | Voce::ProfiloRetro => {}
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
@@ -163,6 +170,9 @@ impl Finestra {
         }
         if self.imp.ore_standby != prima.ore_standby {
             self.coll.manda(protocollo::Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });
+        }
+        if self.imp.ore_sicurezza != prima.ore_sicurezza {
+            self.coll.manda(protocollo::Richiesta::OreSicurezza { ore: self.imp.ore_sicurezza });
         }
         if self.imp.minuti_pila != prima.minuti_pila {
             self.coll.manda(protocollo::Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
@@ -190,6 +200,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
         Voce::Pila => "Minuti prima della pila",
         Voce::Standby => "Ore nella pila prima dello standby",
+        Voce::Sicurezza => "Revisioni di sicurezza",
         Voce::Coordinatore => "Coordinatore",
         Voce::VoceAvvio => "Voce all'avvio",
         Voce::Tema => "Tema",
@@ -353,6 +364,11 @@ impl Finestra {
                     etichetta(voce),
                     "Una sessione ferma nella pila da tanto si chiude e libera memoria; si riprende scegliendola".into(),
                     self.passi(voce, format!("{} h", imp.ore_standby), "−", "+", cx),
+                ),
+                Voce::Sicurezza => (
+                    etichetta(voce),
+                    "Il coordinatore le chiede a Codex o GLM per i progetti con commit nuovi; la prima per progetto la confermi tu".into(),
+                    self.passi(voce, if imp.ore_sicurezza == 0 { "spente".into() } else { format!("ogni {} h", imp.ore_sicurezza) }, "−", "+", cx),
                 ),
                 Voce::Pila => (
                     etichetta(voce),

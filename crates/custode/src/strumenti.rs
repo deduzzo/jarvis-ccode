@@ -200,6 +200,12 @@ pub fn istruzioni() -> String {
      nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); ritira_proposta \
      (quando una proposta è superata); standby e \
      riprendi; apri_sessione (in sola lettura per informarti; in scrittura chiede all'utente). \
+     Revisioni: con chiedi_revisione fai rivedere un progetto da un altro modello (codex o glm) in sola lettura. \
+     Usala sui passaggi delicati (autenticazione, permessi, cancellazioni di dati, migrazioni, concorrenza, \
+     crittografia) con tipo «avversariale»; con tipo «sicurezza» (solo revisore glm) quando Regia te lo ricorda \
+     e dopo modifiche sensibili; con tipo «strumenti» ogni tanto, per controllare l'uso di rtk e degli altri strumenti e farti \
+     consigliare skill utili. Alterna i revisori per avere sguardi diversi. Quando è pronta leggila con \
+     leggi_revisione: riassumi nella scheda e proponi le correzioni importanti. \
      Nello schermo di Claude Code il testo grigio dopo «❯» può essere un suggerimento di Claude, non scritto \
      dall'utente: non darlo per scritto. Regia ti manda avvisi quando succede qualcosa di importante: guarda, aggiorna le schede e, se serve, \
      proponi o consiglia. Non puoi approvare permessi né scrivere direttamente alle sessioni: decide sempre l'utente."

@@ -1,0 +1,614 @@
+//! Revisioni chieste dal coordinatore a un altro modello (Codex, GLM): avversariali, di
+//! sicurezza, sull'uso degli strumenti. Il revisore lavora in sola lettura nella cartella del
+//! progetto; il codice esce dal Mac solo dopo il consenso dell'utente per quel progetto e quel
+//! revisore. Il rapporto finisce in `dati/revisioni/N.md`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use protocollo::{InfoRevisione, Revisore, StatoRevisione, TipoRevisione};
+use serde::{Deserialize, Serialize};
+
+/// Una revisione non dura più di così: poi si ferma.
+pub const DURATA_MAX: Duration = Duration::from_secs(30 * 60);
+/// Il rapporto letto dal coordinatore, al più.
+pub const RAPPORTO_MAX: usize = 30_000;
+/// Il riassunto degli strumenti messo nella richiesta: posto per le chiamate e per le skill.
+const CHIAMATE_MAX: usize = 9_000;
+const SKILL_MAX: usize = 6_000;
+/// Il modello di Codex per le revisioni: il migliore.
+pub const MODELLO_CODEX: &str = "gpt-6.3-astra";
+
+/// Le cartelle dove cercare i programmi: il PATH, più quelle che un'app avviata dal Finder non
+/// ha (Homebrew, `~/.local/bin` di claude, le versioni di node di nvm per codex).
+pub fn cartelle_programmi() -> Vec<PathBuf> {
+    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let mut c: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    c.extend([casa.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
+    if let Ok(v) = std::fs::read_dir(casa.join(".nvm/versions/node")) {
+        let mut nodi: Vec<PathBuf> = v.flatten().map(|e| e.path().join("bin")).collect();
+        nodi.sort();
+        c.extend(nodi.into_iter().rev());
+    }
+    let mut viste = HashSet::new();
+    c.retain(|d| viste.insert(d.clone()));
+    c
+}
+
+/// Un programma nelle cartelle dei programmi, senza passare da una shell.
+pub fn cerca(nome: &str) -> Option<PathBuf> {
+    cartelle_programmi().into_iter().map(|d| d.join(nome)).find(|p| p.is_file())
+}
+
+/// Dove sono i revisori su questo Mac.
+#[derive(Clone, Debug, Default)]
+pub struct Revisori {
+    pub codex: Option<PathBuf>,
+    /// Lo script del plugin glm-review (`glm-companion.sh`).
+    pub glm: Option<PathBuf>,
+}
+
+impl Revisori {
+    /// Cerca `codex` nel PATH e nelle installazioni di node, e lo script di glm-review fra i plugin.
+    pub fn trova() -> Self {
+        let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let codex = cerca("codex");
+        let glm = std::fs::read_dir(casa.join(".claude/plugins/cache"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|m| std::fs::read_dir(m.path().join("glm-review")).into_iter().flatten().flatten())
+            .map(|v| v.path().join("scripts/glm-companion.sh"))
+            .filter(|p| p.is_file())
+            .max();
+        Revisori { codex, glm }
+    }
+
+    pub fn di(&self, r: Revisore) -> Option<&PathBuf> {
+        match r {
+            Revisore::Codex => self.codex.as_ref(),
+            Revisore::Glm => self.glm.as_ref(),
+        }
+    }
+}
+
+pub fn nome_revisore(r: Revisore) -> &'static str {
+    match r {
+        Revisore::Codex => "Codex (OpenAI)",
+        Revisore::Glm => "GLM (Z.ai)",
+    }
+}
+
+pub fn nome_tipo(t: TipoRevisione) -> &'static str {
+    match t {
+        TipoRevisione::Avversariale => "avversariale",
+        TipoRevisione::Sicurezza => "di sicurezza",
+        TipoRevisione::Strumenti => "sull'uso degli strumenti",
+    }
+}
+
+/// La richiesta al revisore. Il revisore non modifica niente: lo dice anche il testo.
+pub fn richiesta(tipo: TipoRevisione, focus: &str, riassunto: Option<&str>) -> String {
+    let base = "Lavori in sola lettura: non modificare file, non eseguire comandi che cambiano lo stato. \
+                Rispondi in italiano. Elenca i problemi in ordine di gravità (critico, importante, minore), \
+                ognuno con file:riga, il difetto, uno scenario concreto in cui si manifesta e la correzione \
+                proposta. Se non trovi niente di serio dillo chiaramente. Chiudi con un giudizio in una riga.";
+    let compito = match tipo {
+        TipoRevisione::Avversariale => {
+            "Fai una revisione avversariale delle modifiche recenti di questo progetto (git status, git diff, \
+             ultimi commit): cerca di rompere la fiducia nel cambiamento. Bug, casi limite, corse, regressioni, \
+             errori di logica, test che non provano quello che dicono."
+        }
+        TipoRevisione::Sicurezza => {
+            "L'autore di questo progetto ti chiede una revisione difensiva del proprio codice, per correggere i \
+             difetti di sicurezza prima di rilasciarlo. Parti dalle modifiche recenti (git diff, ultimi commit) e \
+             allarga a tutto il progetto se è piccolo. Per ogni punto debole indica dove è, che cosa potrebbe \
+             succedere e come correggerlo; non servono dimostrazioni di attacco. Controlla: segreti nel codice o \
+             nei log, input non validati che finiscono in query SQL, comandi di shell o percorsi di file, \
+             autenticazione e permessi, dati personali, deserializzazione di dati esterni, dipendenze con \
+             vulnerabilità note, file temporanei e permessi dei file, servizi di rete esposti."
+        }
+        TipoRevisione::Strumenti => {
+            "Valuta come la sessione di Claude Code che lavora su questo progetto usa gli strumenti, dal riassunto \
+             qui sotto: comandi che dovrebbero passare da rtk (proxy che riduce l'output) e non ci passano, comandi \
+             ripetuti o inutilmente costosi, letture enormi, strumenti dedicati ignorati. Poi consiglia, \
+             dall'elenco delle skill disponibili, quelle che aiuterebbero i lavori di questo progetto e perché. \
+             Non serve rivedere il codice."
+        }
+    };
+    let mut t = format!("{compito}\n\n{base}");
+    if !focus.trim().is_empty() {
+        t.push_str(&format!("\n\nConcentrati in particolare su: {}", focus.trim()));
+    }
+    if let Some(r) = riassunto {
+        t.push_str("\n\n");
+        t.push_str(r);
+    }
+    t
+}
+
+/// Carica le funzioni di `glm-companion.sh` senza eseguirne `main`, poi lancia il revisore.
+const GLM_LANCIO: &str = r#"s="$1"
+grep -qx 'main "$@"' "$s" && grep -q '^run_reviewer()' "$s" || { echo "versione di glm-companion.sh non riconosciuta" >&2; exit 2; }
+eval "$(grep -vx 'main "$@"' "$s")" && require_model && require_key && require_cli && run_reviewer "$2""#;
+
+/// Il comando che lancia la revisione: programma, argomenti, ed eventuale file dove il
+/// revisore scrive da sé il rapporto (altrimenti è l'uscita standard).
+pub fn comando(r: Revisore, programma: &Path, cartella: &Path, testo: &str, rapporto: &Path) -> (PathBuf, Vec<String>, bool) {
+    match r {
+        Revisore::Codex => (
+            programma.to_path_buf(),
+            vec![
+                "exec".into(),
+                "--sandbox".into(),
+                "read-only".into(),
+                "--ephemeral".into(),
+                "--skip-git-repo-check".into(),
+                "-C".into(),
+                cartella.display().to_string(),
+                "-m".into(),
+                MODELLO_CODEX.into(),
+                "-c".into(),
+                "model_reasoning_effort=\"high\"".into(),
+                "-o".into(),
+                rapporto.display().to_string(),
+                testo.into(),
+            ],
+            true,
+        ),
+        // Lo script di glm-review rivede solo un diff; Regia ne usa il lancio isolato in sola
+        // lettura (`run_reviewer`) con la propria richiesta, che copre anche tutto il progetto.
+        Revisore::Glm => (
+            PathBuf::from("/bin/bash"),
+            vec!["-c".into(), GLM_LANCIO.into(), "regia-glm".into(), programma.display().to_string(), testo.into()],
+            false,
+        ),
+    }
+}
+
+/// Esegue il comando nella cartella, al più `durata`; il rapporto va in `rapporto`.
+/// `Ok(())` se è finito bene e il rapporto c'è; altrimenti il motivo.
+#[allow(clippy::too_many_arguments)]
+pub fn esegui(
+    programma: &Path,
+    args: &[String],
+    scrive_da_se: bool,
+    cartella: &Path,
+    rapporto: &Path,
+    scadenza: Instant,
+    fermo: &AtomicBool,
+    vivi: &Mutex<HashSet<i32>>,
+) -> Result<(), String> {
+    // Un rapporto rimasto da prima non deve passare per quello nuovo.
+    let _ = std::fs::remove_file(rapporto);
+    let uscita = std::fs::File::create(rapporto.with_extension("uscita")).map_err(|e| format!("rapporto: {e}"))?;
+    let errori = std::fs::File::create(rapporto.with_extension("errori")).map_err(|e| format!("rapporto: {e}"))?;
+    // Il PATH di un'app avviata dal Finder è corto: servono node (codex) e claude (glm).
+    let mut path: Vec<PathBuf> = programma.parent().map(Path::to_path_buf).into_iter().collect();
+    path.extend(cartelle_programmi());
+    let mut c = Command::new(programma);
+    c.args(args)
+        .current_dir(cartella)
+        .env("PATH", std::env::join_paths(path).unwrap_or_default())
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .stdin(Stdio::null())
+        .stdout(uscita)
+        .stderr(errori);
+    // Gruppo di processi suo: allo scadere si ferma tutto, figli compresi.
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    // Registrato sotto il lucchetto prima di partire: chi ferma il custode lo trova sempre.
+    let mut figlio = {
+        let mut v = vivi.lock().unwrap();
+        if fermo.load(Ordering::Acquire) {
+            return Err("custode fermato".into());
+        }
+        let f = c.spawn().map_err(|e| format!("non parte: {e}"))?;
+        v.insert(f.id() as i32);
+        f
+    };
+    let gruppo = figlio.id() as i32;
+    let ferma = |figlio: &mut std::process::Child| {
+        // SAFETY: segnale al gruppo di processi creato qui sopra.
+        unsafe { libc::kill(-gruppo, libc::SIGKILL) };
+        let _ = figlio.wait();
+    };
+    let esito = loop {
+        match figlio.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if fermo.load(Ordering::Acquire) => {
+                ferma(&mut figlio);
+                break Err("custode fermato".to_string());
+            }
+            Ok(None) if Instant::now() > scadenza => {
+                ferma(&mut figlio);
+                break Err(format!("fermata dopo {} minuti", DURATA_MAX.as_secs() / 60));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => {
+                ferma(&mut figlio);
+                break Err(format!("attesa: {e}"));
+            }
+        }
+    };
+    vivi.lock().unwrap().remove(&gruppo);
+    let stato = esito?;
+    if !scrive_da_se {
+        let _ = std::fs::copy(rapporto.with_extension("uscita"), rapporto);
+    }
+    let testo = std::fs::read_to_string(rapporto).unwrap_or_default();
+    if stato.success() && !testo.trim().is_empty() {
+        return Ok(());
+    }
+    let err = std::fs::read_to_string(rapporto.with_extension("errori")).unwrap_or_default();
+    let ultima = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("nessun rapporto");
+    Err(crate::schede::riga(ultima, 200))
+}
+
+/// La prima riga utile del rapporto, per la tessera e l'avviso.
+pub fn sintesi(rapporto: &str) -> String {
+    let riga = rapporto.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```")).unwrap_or("");
+    crate::schede::riga(riga.replace("**", "").trim_matches(['#', '*', '-', ' ']), 160)
+}
+
+/// Riassunto dell'uso degli strumenti di una sessione dalla sua conversazione (jsonl di Claude
+/// Code): le ultime chiamate, quante passano da rtk, e le skill disponibili.
+pub fn riassunto_strumenti(conversazione: Option<&Path>, rtk: bool, skill: &[(String, String)]) -> String {
+    let mut chiamate: Vec<String> = Vec::new();
+    let mut conti: HashMap<String, usize> = HashMap::new();
+    let (mut bash, mut con_rtk) = (0usize, 0usize);
+    if let Some(p) = conversazione
+        && let Ok(t) = std::fs::read_to_string(p)
+    {
+        for riga in t.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(riga) else { continue };
+            let Some(parti) = v.pointer("/message/content").and_then(|c| c.as_array()) else { continue };
+            for p in parti.iter().filter(|p| p["type"] == "tool_use") {
+                let nome = p["name"].as_str().unwrap_or("?").to_string();
+                *conti.entry(nome.clone()).or_default() += 1;
+                if nome == "Bash" {
+                    let cmd = p.pointer("/input/command").and_then(|c| c.as_str()).unwrap_or("");
+                    bash += 1;
+                    if cmd.trim_start().starts_with("rtk ") {
+                        con_rtk += 1;
+                    }
+                    chiamate.push(format!("Bash: {}", crate::schede::riga(&oscura(cmd), 140)));
+                } else {
+                    chiamate.push(nome);
+                }
+            }
+        }
+    }
+    // Le chiamate più recenti finché c'è posto; le skill hanno un posto loro.
+    let mut posto = CHIAMATE_MAX;
+    let mut ultime: Vec<&String> = chiamate.iter().rev().take_while(|c| posto.checked_sub(c.len() + 1).map(|p| posto = p).is_some()).collect();
+    ultime.reverse();
+    let mut conti: Vec<(String, usize)> = conti.into_iter().collect();
+    conti.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut t = String::from("## Riassunto preparato da Regia\n");
+    t.push_str(&format!("rtk installato: {}\n", if rtk { "sì" } else { "no" }));
+    t.push_str(&format!("Comandi Bash: {bash}, di cui con rtk: {con_rtk}\n"));
+    t.push_str(&format!(
+        "Chiamate per strumento: {}\n",
+        conti.iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ")
+    ));
+    t.push_str("\n### Ultime chiamate\n");
+    for c in ultime {
+        t.push_str(c);
+        t.push('\n');
+    }
+    t.push_str("\n### Skill disponibili\n");
+    let mut posto = SKILL_MAX;
+    for (n, d) in skill {
+        let r = format!("- {n}: {}\n", crate::schede::riga(d, 160));
+        let Some(p) = posto.checked_sub(r.len()) else { break };
+        posto = p;
+        t.push_str(&r);
+    }
+    t
+}
+
+/// Toglie da un comando ciò che sembra un segreto: valori di variabili come `TOKEN=`, l'argomento
+/// di `--password`, `Bearer` e simili, e le stringhe lunghe senza spazi che sembrano chiavi.
+pub fn oscura(cmd: &str) -> String {
+    const NOMI: [&str; 7] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PWD", "AUTH"];
+    const DOPO: [&str; 8] = ["--password", "--token", "--api-key", "--secret", "Bearer", "--pass", "-p", "--auth"];
+    let mut nascondi = false;
+    cmd.split(' ')
+        .map(|t| {
+            if std::mem::take(&mut nascondi) && !t.is_empty() {
+                return "…".to_string();
+            }
+            if DOPO.contains(&t) {
+                nascondi = true;
+                return t.to_string();
+            }
+            if let Some((k, _)) = t.split_once('=')
+                && NOMI.iter().any(|n| k.to_uppercase().contains(n))
+            {
+                return format!("{k}=…");
+            }
+            let nudo = t.trim_matches(|c| matches!(c, '\'' | '"'));
+            if nudo.len() >= 24 && nudo.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '=')) {
+                return "…".to_string();
+            }
+            t.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Le skill installate: nome e descrizione dal frontmatter dei SKILL.md (utente e plugin).
+pub fn skill_disponibili() -> Vec<(String, String)> {
+    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let mut file: Vec<PathBuf> = Vec::new();
+    let mut cerca = |d: &Path, prof: usize| {
+        fn giu(d: &Path, prof: usize, out: &mut Vec<PathBuf>) {
+            let Ok(v) = std::fs::read_dir(d) else { return };
+            for e in v.flatten() {
+                let p = e.path();
+                if p.file_name().is_some_and(|n| n == "SKILL.md") {
+                    out.push(p);
+                } else if prof > 0 && p.is_dir() {
+                    giu(&p, prof - 1, out);
+                }
+            }
+        }
+        giu(d, prof, &mut file);
+    };
+    cerca(&casa.join(".claude/skills"), 2);
+    cerca(&casa.join(".claude/plugins/cache"), 6);
+    let mut viste = HashSet::new();
+    let mut out = Vec::new();
+    for f in file {
+        let Ok(t) = std::fs::read_to_string(&f) else { continue };
+        let campo = |k: &str| t.lines().take(20).find_map(|l| l.strip_prefix(k)).map(|v| v.trim().trim_matches('"').to_string());
+        if let Some(n) = campo("name:")
+            && viste.insert(n.clone())
+        {
+            out.push((n, campo("description:").unwrap_or_default()));
+        }
+    }
+    out.sort();
+    out.truncate(120);
+    out
+}
+
+/// Il file della conversazione di una sessione Claude Code (`~/.claude/projects/*/UUID.jsonl`).
+pub fn conversazione(radice: &Path, uuid: &str) -> Option<PathBuf> {
+    if uuid.is_empty() {
+        return None;
+    }
+    std::fs::read_dir(radice).ok()?.flatten().map(|d| d.path().join(format!("{uuid}.jsonl"))).find(|p| p.is_file())
+}
+
+/// Consensi dati dall'utente: per cartella e revisore, salvati nei dati. Il codice e i comandi
+/// con le skill (tipo «strumenti») si consentono a parte.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Consensi {
+    voci: Vec<Consenso>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Consenso {
+    cartella: PathBuf,
+    revisore: Revisore,
+    strumenti: bool,
+}
+
+impl Consensi {
+    pub fn carica(p: &Path) -> Self {
+        std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn voce(cartella: &Path, revisore: Revisore, t: TipoRevisione) -> Consenso {
+        Consenso { cartella: cartella.to_path_buf(), revisore, strumenti: t == TipoRevisione::Strumenti }
+    }
+
+    pub fn c_e(&self, cartella: &Path, r: Revisore, t: TipoRevisione) -> bool {
+        self.voci.contains(&Self::voce(cartella, r, t))
+    }
+
+    pub fn aggiungi(&mut self, cartella: &Path, r: Revisore, t: TipoRevisione, p: &Path) {
+        if !self.c_e(cartella, r, t) {
+            self.voci.push(Self::voce(cartella, r, t));
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            if let Ok(t) = serde_json::to_string_pretty(self) {
+                let _ = std::fs::write(p, t);
+            }
+        }
+    }
+}
+
+/// Lo stato delle revisioni nel custode.
+#[derive(Default)]
+pub struct Revisioni {
+    prossima: u64,
+    pub tutte: Vec<InfoRevisione>,
+    /// Ultimo commit (HEAD) rivisto per sicurezza, per cartella: i promemoria periodici
+    /// riguardano solo chi ha commit nuovi.
+    pub rivisto: HashMap<PathBuf, String>,
+    pub ultimo_promemoria: Option<Instant>,
+}
+
+impl Revisioni {
+    /// Riparte dopo i rapporti già nella cartella: un riavvio non sovrascrive i vecchi.
+    pub fn da(cartella: &Path) -> Self {
+        let prossima = std::fs::read_dir(cartella)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.path().file_stem()?.to_str()?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        Revisioni { prossima, ..Default::default() }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn nuova(&mut self, id: u64, cartella: PathBuf, revisore: Revisore, tipo: TipoRevisione, focus: String, motivo: String, stato: StatoRevisione) -> InfoRevisione {
+        self.prossima += 1;
+        let info = InfoRevisione { revisione: self.prossima, id, cartella, revisore, tipo, focus, motivo, stato };
+        self.tutte.push(info.clone());
+        // Le vecchie finite si dimenticano: restano i rapporti su disco.
+        while self.tutte.len() > 50 {
+            if let Some(i) = self.tutte.iter().position(|r| !matches!(r.stato, StatoRevisione::DaConfermare | StatoRevisione::InCorso)) {
+                self.tutte.remove(i);
+            } else {
+                break;
+            }
+        }
+        info
+    }
+
+    pub fn di(&mut self, n: u64) -> Option<&mut InfoRevisione> {
+        self.tutte.iter_mut().find(|r| r.revisione == n)
+    }
+
+    /// C'è già una revisione da confermare o in corso per questa cartella?
+    pub fn occupata(&self, cartella: &Path) -> bool {
+        self.tutte.iter().any(|r| r.cartella == cartella && matches!(r.stato, StatoRevisione::DaConfermare | StatoRevisione::InCorso))
+    }
+}
+
+/// Le cartelle da ricordare per la revisione di sicurezza periodica: quelle con un HEAD diverso
+/// dall'ultimo rivisto (o mai riviste).
+pub fn da_ricordare(cartelle: &[(u64, PathBuf, Option<String>)], rivisto: &HashMap<PathBuf, String>) -> Vec<(u64, PathBuf)> {
+    cartelle
+        .iter()
+        .filter_map(|(id, c, head)| head.as_ref().filter(|h| rivisto.get(c) != Some(h)).map(|_| (*id, c.clone())))
+        .collect()
+}
+
+/// L'HEAD di git di una cartella, se è un repository.
+pub fn head(cartella: &Path) -> Option<String> {
+    let o = Command::new("git").args(["-C"]).arg(cartella).args(["rev-parse", "HEAD"]).stderr(Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|h| !h.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn richieste_in_sola_lettura_e_col_focus() {
+        for t in [TipoRevisione::Avversariale, TipoRevisione::Sicurezza, TipoRevisione::Strumenti] {
+            let r = richiesta(t, "  la cache  ", None);
+            assert!(r.contains("sola lettura") && r.contains("Concentrati in particolare su: la cache"), "{r}");
+        }
+        let s = richiesta(TipoRevisione::Sicurezza, "", None);
+        assert!(s.contains("segreti") && s.contains("query SQL") && s.contains("difensiva"), "{s}");
+        assert!(!richiesta(TipoRevisione::Avversariale, " ", None).contains("Concentrati"));
+    }
+
+    #[test]
+    fn codex_in_sandbox_di_sola_lettura() {
+        let (p, a, da_se) = comando(Revisore::Codex, Path::new("/x/codex"), Path::new("/p"), "rivedi", Path::new("/d/1.md"));
+        assert_eq!(p, PathBuf::from("/x/codex"));
+        assert!(da_se);
+        let s = a.join(" ");
+        assert!(s.starts_with("exec --sandbox read-only --ephemeral") && s.contains("-C /p") && s.contains("-o /d/1.md"), "{s}");
+        assert_eq!(a.last().unwrap(), "rivedi");
+        let (p, a, da_se) = comando(Revisore::Glm, Path::new("/g/glm-companion.sh"), Path::new("/p"), "rivedi", Path::new("/d/1.md"));
+        assert_eq!((p, da_se), (PathBuf::from("/bin/bash"), false));
+        assert_eq!(a[2..], ["regia-glm", "/g/glm-companion.sh", "rivedi"]);
+        assert!(a[1].contains("run_reviewer \"$2\""));
+    }
+
+    #[test]
+    fn riassunto_conta_rtk_ed_elenca_le_skill() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c.jsonl");
+        let righe = [
+            r#"{"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git status"}}]}}"#,
+            r#"{"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"rtk git log"}}]}}"#,
+            r#"{"message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/a"}}]}}"#,
+            "non json",
+        ];
+        std::fs::write(&p, righe.join("\n")).unwrap();
+        let r = riassunto_strumenti(Some(&p), true, &[("caveman".into(), "comprime".into())]);
+        assert!(r.contains("rtk installato: sì") && r.contains("Comandi Bash: 2, di cui con rtk: 1"), "{r}");
+        assert!(r.contains("Bash: git status") && r.contains("Bash 2") && r.contains("Read 1"), "{r}");
+        assert!(r.contains("- caveman: comprime"));
+        assert!(riassunto_strumenti(None, false, &[]).contains("Comandi Bash: 0"));
+        // Tante chiamate lunghe: restano le più recenti e le skill.
+        let molte: Vec<String> = (0..300).map(|i| format!(r#"{{"message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"echo {i} {}"}}}}]}}}}"#, "parola ".repeat(18))).collect();
+        std::fs::write(&p, molte.join("\n")).unwrap();
+        let r = riassunto_strumenti(Some(&p), true, &[("caveman".into(), "comprime".into())]);
+        assert!(r.contains("echo 299 ") && !r.contains("echo 0 ") && r.contains("- caveman"), "{}", &r[r.len() - 300..]);
+    }
+
+    #[test]
+    fn i_segreti_nei_comandi_non_escono() {
+        let o = oscura("API_KEY=sk-abcdef0123456789 curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789' --password hunter2 x");
+        assert!(!o.contains("sk-abcdef") && !o.contains("abcdefghijklmnop") && !o.contains("hunter2"), "{o}");
+        assert!(o.starts_with("API_KEY=… curl"), "{o}");
+        assert_eq!(oscura("git log --oneline -5"), "git log --oneline -5");
+        assert_eq!(oscura("git show 1ba3ae00558a9e96ae2bc1ac1126fb47c46610c0"), "git show …");
+    }
+
+    #[test]
+    fn promemoria_solo_con_commit_nuovi() {
+        let mut rivisto = HashMap::new();
+        rivisto.insert(PathBuf::from("/a"), "h1".to_string());
+        let c = vec![
+            (1, PathBuf::from("/a"), Some("h1".to_string())),
+            (2, PathBuf::from("/b"), Some("h9".to_string())),
+            (3, PathBuf::from("/c"), None),
+        ];
+        assert_eq!(da_ricordare(&c, &rivisto), vec![(2, PathBuf::from("/b"))]);
+    }
+
+    /// Il lancio di GLM carica le funzioni dello script senza eseguirne `main`.
+    #[test]
+    fn glm_usa_il_lancio_dello_script() {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("glm-companion.sh");
+        let finto = "require_model() { :; }\nrequire_key() { :; }\nrequire_cli() { :; }\nrun_reviewer() { echo \"rivisto: $1\"; }\nmain() { echo MAIN; }\nmain \"$@\"\n";
+        std::fs::write(&s, finto).unwrap();
+        let (p, a, _) = comando(Revisore::Glm, &s, d.path(), "tutto il progetto", &d.path().join("r.md"));
+        let o = Command::new(p).args(&a).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "rivisto: tutto il progetto\n");
+        std::fs::write(&s, "main() { :; }\nmain\n").unwrap();
+        let (p, a, _) = comando(Revisore::Glm, &s, d.path(), "x", &d.path().join("r.md"));
+        let o = Command::new(p).args(&a).output().unwrap();
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("non riconosciuta"));
+    }
+
+    #[test]
+    fn sintesi_dall_ultima_riga() {
+        assert_eq!(sintesi("# Rapporto\n- bug\n\n**Giudizio: da correggere**\n```\n"), "Giudizio: da correggere");
+        assert_eq!(sintesi("**Giudizio:** va corretto."), "Giudizio: va corretto.");
+    }
+
+    /// Dopo un riavvio i numeri ripartono dopo i rapporti già su disco: niente sovrascritture.
+    #[test]
+    fn i_numeri_continuano_dopo_i_rapporti_vecchi() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("7.md"), "vecchio").unwrap();
+        std::fs::write(d.path().join("3.md"), "vecchio").unwrap();
+        std::fs::write(d.path().join("consensi.json"), "{}").unwrap();
+        let mut r = Revisioni::da(d.path());
+        let i = r.nuova(1, "/p".into(), Revisore::Glm, TipoRevisione::Sicurezza, String::new(), String::new(), StatoRevisione::InCorso);
+        assert_eq!(i.revisione, 8);
+    }
+
+    #[test]
+    fn consensi_per_cartella_e_revisore() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("consensi.json");
+        let mut c = Consensi::carica(&f);
+        let p = Path::new("/p");
+        assert!(!c.c_e(p, Revisore::Codex, TipoRevisione::Avversariale));
+        c.aggiungi(p, Revisore::Codex, TipoRevisione::Avversariale, &f);
+        let c = Consensi::carica(&f);
+        assert!(c.c_e(p, Revisore::Codex, TipoRevisione::Sicurezza) && !c.c_e(p, Revisore::Glm, TipoRevisione::Avversariale));
+        // Comandi e skill sono un'altra cosa rispetto al codice: consenso a parte.
+        assert!(!c.c_e(p, Revisore::Codex, TipoRevisione::Strumenti));
+    }
+}

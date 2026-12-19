@@ -37,6 +37,27 @@ pub(crate) enum Sopra {
 }
 
 impl Finestra {
+    /// Apre un file nell'editor sopra il mosaico, alla riga data (da 1).
+    /// `false` se non si è potuto aprire (l'avviso lo spiega).
+    pub(crate) fn apri_file(&mut self, id: u64, percorso: std::path::PathBuf, nome: String, riga: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match editor::leggi(&percorso) {
+            Ok(testo) => {
+                let lingua = editor::linguaggio(&percorso);
+                let stato = cx.new(|cx| EditorState::new(window, cx).language(lingua).line_number(true).searchable(true).default_value(testo.clone()));
+                stato.update(cx, |s, cx| {
+                    let linea = riga.map_or(0, |r| r.saturating_sub(1));
+                    s.set_cursor_position(Position { line: linea, character: 0 }, window, cx);
+                });
+                self.sopra = Some(Sopra::Editor { sessione: id, percorso, nome, originale: testo, stato, nota: None, chiudendo: false });
+                true
+            }
+            Err(m) => {
+                self.avviso = Some((format!("{nome}: {m}"), Instant::now()));
+                false
+            }
+        }
+    }
+
     /// ⌘+clic sul punto `p` della tessera `id`.
     pub(crate) fn apri_bersaglio(&mut self, id: u64, p: Punto, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.tessera(id) else { return };
@@ -48,21 +69,10 @@ impl Finestra {
             q.strip_prefix(&c).map(|r| r.display().to_string()).unwrap_or_else(|_| q.display().to_string())
         };
         match bersaglio::bersaglio(&riga, p.car as usize, &cartella) {
-            Some(Bersaglio::File { percorso, riga }) => match editor::leggi(&percorso) {
-                Ok(testo) => {
-                    let lingua = editor::linguaggio(&percorso);
-                    let stato = cx.new(|cx| {
-                        EditorState::new(window, cx).language(lingua).line_number(true).searchable(true).default_value(testo.clone())
-                    });
-                    stato.update(cx, |s, cx| {
-                        let linea = riga.map_or(0, |r| r.saturating_sub(1));
-                        s.set_cursor_position(Position { line: linea, character: 0 }, window, cx);
-                    });
-                    let nome = nome(&percorso);
-                    self.sopra = Some(Sopra::Editor { sessione: id, percorso, nome, originale: testo, stato, nota: None, chiudendo: false });
-                }
-                Err(m) => self.avviso = Some((format!("{}: {m}", nome(&percorso)), Instant::now())),
-            },
+            Some(Bersaglio::File { percorso, riga }) => {
+                let n = nome(&percorso);
+                let _ = self.apri_file(id, percorso, n, riga, window, cx);
+            }
             Some(Bersaglio::Immagine(percorso)) => {
                 let nome = nome(&percorso);
                 self.sopra = Some(Sopra::Immagine { percorso, nome });

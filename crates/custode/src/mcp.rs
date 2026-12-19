@@ -72,6 +72,8 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
         json!({ "name": "standby", "description": "Mette in standby una sessione ferma su un prompt e senza richieste, per liberare memoria.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "riprendi", "description": "Riprende una sessione in standby.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "apri_sessione", "description": "Apre una sessione su un progetto della cartella dei progetti. In sola lettura (predefinito) apre subito, per informarsi; in scrittura chiede all'utente.", "inputSchema": schema(json!({ "progetto": { "type": "string" }, "sola_lettura": { "type": "boolean" }, "motivo": { "type": "string" } }), &["progetto"]) }),
+        json!({ "name": "chiedi_revisione", "description": "Chiede la revisione del progetto di una sessione a un modello di un altro fornitore (codex: OpenAI; glm: Z.ai), in sola lettura. Tipi: «avversariale» (prova a rompere le modifiche recenti: usala sui passaggi delicati), «sicurezza» (segreti, iniezioni, permessi, dati personali: periodica e dopo modifiche sensibili; solo glm, Codex le rifiuta), «strumenti» (uso di rtk e degli altri strumenti, skill consigliate). La prima revisione di un progetto con un revisore la conferma l'utente, perché il codice esce dal Mac. Una alla volta per progetto; quando è pronta ricevi un avviso.", "inputSchema": schema(json!({ "id": id, "revisore": { "type": "string", "enum": ["codex", "glm"] }, "tipo": { "type": "string", "enum": ["avversariale", "sicurezza", "strumenti"] }, "focus": { "type": "string", "description": "Su che cosa concentrarsi (file, funzione, rischio)" }, "motivo": { "type": "string", "description": "Perché ora, in una riga" } }), &["id", "revisore", "tipo", "motivo"]) }),
+        json!({ "name": "leggi_revisione", "description": "Il rapporto di una revisione pronta. Leggilo, aggiorna la scheda della sessione e, se serve, proponi le correzioni con proponi_prompt.", "inputSchema": schema(json!({ "revisione": { "type": "integer" } }), &["revisione"]) }),
     ]
 }
 
@@ -280,7 +282,7 @@ mod tests {
         let v = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
         let Azione::Rispondi(r) = azione_come(&v, Ruolo::Coordinatore) else { panic!() };
         let nomi: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "ritira_proposta", "standby", "riprendi", "apri_sessione"] {
+        for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "ritira_proposta", "standby", "riprendi", "apri_sessione", "chiedi_revisione", "leggi_revisione"] {
             assert!(nomi.contains(&n), "{n} in {nomi:?}");
         }
         assert!(!nomi.contains(&"mostra_mockup"));

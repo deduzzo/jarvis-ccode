@@ -52,6 +52,8 @@ pub struct Impostazioni {
     pub profilo_retro: Option<String>,
     /// Tema ed effetto retrò dei singoli terminali, per chiave di sessione (vedi `aspetto::chiave`).
     pub aspetti: std::collections::BTreeMap<String, crate::aspetto::Aspetto>,
+    /// Ogni quante ore Regia ricorda al coordinatore le revisioni di sicurezza (0: mai).
+    pub ore_sicurezza: u32,
 }
 
 impl Default for Impostazioni {
@@ -71,6 +73,7 @@ impl Default for Impostazioni {
             retro: crate::retro::Modo::Spento,
             profilo_retro: None,
             aspetti: Default::default(),
+            ore_sicurezza: 24,
         }
     }
 }
@@ -104,6 +107,7 @@ impl Impostazioni {
         self.minuti_pila = self.minuti_pila.clamp(5, 240);
         self.ore_standby = self.ore_standby.clamp(1, 24);
         self.aspetti.retain(|_, a| !a.vuoto());
+        self.ore_sicurezza = self.ore_sicurezza.min(168);
         self
     }
 

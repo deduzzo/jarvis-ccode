@@ -46,6 +46,7 @@ fn avvia(dati: &Path, prog: &Path) -> Custode {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),

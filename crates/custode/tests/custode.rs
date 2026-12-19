@@ -55,6 +55,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -245,6 +246,7 @@ fn socket_privato_e_istanza_unica() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -525,6 +527,7 @@ fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: custode::Tempi {
             processo: Duration::from_secs(1),
             agente: Duration::from_secs(1),
@@ -578,6 +581,7 @@ fn coordinatore_chiede_e_verifica() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: custode::Tempi {
             processo: Duration::from_secs(1),
             agente: Duration::from_secs(1),
@@ -673,6 +677,7 @@ fn avvia_con_progetti(dati: &Path, progetti: &[&str]) -> Custode {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![dev],
         libera: Default::default(),
@@ -817,6 +822,7 @@ fn pila_dal_vero() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
@@ -903,6 +909,7 @@ fn con_una_domanda_non_va_nella_pila() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![d.path().join("dev")],
         libera: Default::default(),
@@ -943,6 +950,7 @@ fn indice_pronto_all_avvio() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![d.path().join("dev")],
         libera: Default::default(),
@@ -971,6 +979,7 @@ fn ridimensionare_non_toglie_dalla_pila() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: custode::Tempi { giro: Duration::from_secs(3), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
@@ -1030,6 +1039,7 @@ fn chiusura_con_tanto_output_finale() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -1081,6 +1091,7 @@ fn con_una_sessione(d: &Path) -> (Custode, Cliente, u64, String) {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -1264,6 +1275,7 @@ fn custode_con_standby(d: &Path) -> Custode {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: custode::Tempi {
             giro: Duration::from_millis(200),
             pila: Duration::from_secs(1),
@@ -1722,6 +1734,7 @@ fn custode_con_zsh(d: &Path) -> Custode {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: custode::Libera { shell: "/bin/zsh".into(), zdotdir: Some(zdot) },
@@ -2051,6 +2064,7 @@ fn avvia_svelto(dati: &Path) -> Custode {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: custode::Tempi { giro: Duration::from_millis(200), avvisi: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
@@ -2273,6 +2287,7 @@ fn avvia_con_docker(dati: &Path, docker: Option<std::path::PathBuf>) -> Custode 
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -2369,6 +2384,7 @@ fn avvia_con_rec_e_brew(dati: &Path, rec: Option<std::path::PathBuf>, brew: Opti
         rec,
         brew,
         sox_necessario: true,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -2506,6 +2522,7 @@ fn dettatura_senza_sox_se_non_serve() {
         rec: None,
         brew: None,
         sox_necessario: false,
+        revisori: Default::default(),
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
@@ -2520,4 +2537,160 @@ fn dettatura_senza_sox_se_non_serve() {
     c.manda(&Richiesta::Dettatura { id: s });
     aspetta_testo(&mut c, s, "/voice");
     cu.ferma();
+}
+
+// ---- Revisioni con altri modelli ----
+
+/// Un `codex` finto: scrive il rapporto dove dice `-o` e annota gli argomenti in `argomenti.txt`.
+fn codex_finto(dir: &Path) -> std::path::PathBuf {
+    let p = dir.join("codex");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {0}/argomenti.txt\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then printf '# Rapporto\\nNessun problema serio.\\n**Giudizio: va bene**\\n' > \"$2\"; fi; shift; done\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    p
+}
+
+fn avvia_con_revisori(dati: &Path, codex: Option<std::path::PathBuf>) -> Custode {
+    Custode::avvia(Config {
+        dati: dati.to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: custode::revisioni::Revisori { codex, glm: None },
+        tempi: Default::default(),
+        radici: vec![],
+        libera: Default::default(),
+    })
+    .expect("avvio")
+}
+
+#[test]
+fn revisione_chiesta_confermata_e_letta() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "focus": "i permessi", "motivo": "prova"});
+    assert!(strumento(d.path(), s, &seg_s, "chiedi_revisione", chiedi.clone()).is_err(), "solo il coordinatore");
+    let (k, seg_k) = coordinatore(&mut c);
+    // La prima volta decide l'utente: il codice uscirebbe dal Mac.
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi.clone()).unwrap();
+    assert!(r["stato"].as_str().unwrap().contains("da confermare"), "{r}");
+    let n = r["revisione"].as_u64().unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::DaConfermare)).is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!bin.path().join("argomenti.txt").exists(), "niente parte prima del consenso");
+    assert!(strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi.clone()).is_err(), "una alla volta per progetto");
+    c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: true });
+    let Some(Evento::Revisione { info }) =
+        c.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::Revisione { info } if info.revisione == n && matches!(info.stato, protocollo::StatoRevisione::Pronta { .. })))
+    else {
+        panic!()
+    };
+    let protocollo::StatoRevisione::Pronta { sintesi, .. } = info.stato else { panic!() };
+    assert_eq!(sintesi, "Giudizio: va bene");
+    let argomenti = std::fs::read_to_string(bin.path().join("argomenti.txt")).unwrap();
+    assert!(argomenti.contains("exec --sandbox read-only") && argomenti.contains("i permessi"), "{argomenti}");
+    let letta = strumento(d.path(), k, &seg_k, "leggi_revisione", serde_json::json!({"revisione": n})).unwrap();
+    assert!(letta["rapporto"].as_str().unwrap().contains("Nessun problema serio"));
+    assert!(d.path().join("revisioni/consensi.json").is_file(), "il consenso resta dopo un riavvio");
+    // Consenso ricordato: la seconda parte subito.
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi).unwrap();
+    assert!(r["stato"].as_str().unwrap().contains("in corso"), "{r}");
+    cu.ferma();
+}
+
+#[test]
+fn revisione_rifiutata_non_parte() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let glm = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "glm", "tipo": "avversariale", "motivo": "x"}));
+    assert!(glm.unwrap_err().contains("non è installato"));
+    // Codex rifiuta le revisioni di sicurezza: si dice subito, senza disturbare l'utente.
+    let sic = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "sicurezza", "motivo": "x"}));
+    assert!(sic.unwrap_err().contains("glm"));
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    let n = r["revisione"].as_u64().unwrap();
+    c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: false });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::Rifiutata)).is_some());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!bin.path().join("argomenti.txt").exists());
+    // Senza consenso ricordato: la prossima chiede di nuovo.
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    assert!(r["stato"].as_str().unwrap().contains("da confermare"));
+    cu.ferma();
+}
+
+/// Una conferma rimasta in sospeso cade con la sessione: il progetto non resta occupato.
+#[test]
+fn revisione_in_sospeso_cade_con_la_sessione() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"});
+    let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi).unwrap()["revisione"].as_u64().unwrap();
+    c.manda(&Richiesta::Chiudi { id: s });
+    assert!(
+        c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::Rifiutata)).is_some(),
+        "la conferma in sospeso cade"
+    );
+    let s2 = apri(&mut c, d.path());
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s2, "revisore": "codex", "tipo": "avversariale", "motivo": "x"}));
+    assert!(r.is_ok(), "{r:?}");
+    cu.ferma();
+}
+
+/// Chiudendo il custode il revisore in corso si ferma con lui.
+#[test]
+fn il_revisore_si_ferma_col_custode() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let lento = bin.path().join("codex");
+    std::fs::write(&lento, format!("#!/bin/sh\necho $$ > {}/pid\nexec sleep 60\n", bin.path().display())).unwrap();
+    std::fs::set_permissions(&lento, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let cu = avvia_con_revisori(d.path(), Some(lento));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap()["revisione"]
+        .as_u64()
+        .unwrap();
+    c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: true });
+    let pid_file = bin.path().join("pid");
+    let inizio = std::time::Instant::now();
+    while !pid_file.exists() && inizio.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    cu.ferma();
+    std::thread::sleep(Duration::from_millis(500));
+    // SAFETY: segnale 0, solo per sapere se il processo esiste ancora.
+    let vivo = unsafe { libc::kill(pid, 0) } == 0;
+    if vivo {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert!(!vivo, "il revisore è rimasto vivo");
 }

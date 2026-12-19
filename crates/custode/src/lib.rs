@@ -20,6 +20,7 @@ pub mod schede;
 pub mod sessione;
 pub mod stato_file;
 pub mod strumenti;
+pub mod revisioni;
 
 use std::fs::{File, TryLockError};
 use std::io;
@@ -62,6 +63,8 @@ pub struct Config {
     /// La dettatura ha bisogno di SoX? Su macOS no: Claude Code registra con un modulo nativo
     /// (SoX e arecord sono il ripiego su Linux).
     pub sox_necessario: bool,
+    /// Codex e GLM, per le revisioni chieste dal coordinatore.
+    pub revisori: revisioni::Revisori,
     pub tempi: Tempi,
     /// Cartelle dei progetti finché la finestra non dice altro.
     pub radici: Vec<PathBuf>,
@@ -300,6 +303,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             }
         }
         if giro {
+            server::promemoria_sicurezza(&st, ora);
             avvisa_il_coordinatore(&st, ora, tempi.avvisi);
             server::consegna_domande(&st);
         }
@@ -495,6 +499,7 @@ impl Custode {
         let cfg_radici = cfg.radici.clone();
         let attesa_pila = cfg.tempi.pila.as_secs().max(1);
         let tempi_standby = cfg.tempi.standby.as_secs().max(1);
+        let cfg_dati = cfg.dati.clone();
         let st = Arc::new(Condiviso {
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
@@ -532,6 +537,10 @@ impl Custode {
             coord: Default::default(),
             proposte: Default::default(),
             avvisi: Default::default(),
+            revisioni: Mutex::new(revisioni::Revisioni::da(&cfg_dati.join("revisioni"))),
+            revisori_vivi: Default::default(),
+            consensi: Mutex::new(revisioni::Consensi::carica(&cfg_dati.join("revisioni/consensi.json"))),
+            ore_sicurezza: std::sync::atomic::AtomicU32::new(24),
             consegna_coord: Arc::new(AtomicBool::new(false)),
             discussioni: Default::default(),
             attese_domande: Default::default(),
@@ -588,6 +597,11 @@ impl Custode {
     fn arresta(&mut self) {
         if self.st.fine.swap(true, Ordering::AcqRel) {
             return;
+        }
+        // I revisori in corso si fermano col custode: hanno un gruppo di processi loro.
+        for g in self.st.revisori_vivi.lock().unwrap().drain() {
+            // SAFETY: segnale a un gruppo di processi creato da `revisioni::esegui`.
+            unsafe { libc::kill(-g, libc::SIGKILL) };
         }
         // Le schede cambiate dall'ultimo giro: prima che le sessioni si chiudano.
         if self.st.schede_da_salvare.swap(false, Ordering::AcqRel) {
