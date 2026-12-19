@@ -13,6 +13,7 @@ pub mod pila;
 pub mod progetti;
 pub mod richieste;
 pub mod risorse;
+pub mod schede;
 pub mod sessione;
 pub mod stato_file;
 
@@ -162,6 +163,9 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         let giro = ora.duration_since(ultimo_giro) >= tempi.giro;
         if giro {
             ultimo_giro = ora;
+            if st.schede_da_salvare.swap(false, Ordering::AcqRel) {
+                st.salva();
+            }
         }
         let mut sessioni_byte = 0u64;
         for s in sessioni.iter().filter(|s| !s.uscita()) {
@@ -444,6 +448,8 @@ impl Custode {
             salvataggio: Mutex::new(()),
             standby: Default::default(),
             radici: Mutex::new(cfg_radici),
+            schede: Default::default(),
+            schede_da_salvare: AtomicBool::new(false),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
@@ -451,6 +457,9 @@ impl Custode {
         // Le sessioni in standby restano chiuse: si riprendono quando servono.
         st.standby.lock().unwrap().extend(salvato.standby.iter().map(|v| (v.sessione.id, v.clone())));
         st.prossimo.store(salvato.prossimo_id.max(massimo), Ordering::Release);
+        for (id, k) in &salvato.schede {
+            st.schede.lock().unwrap().metti(*id, k.clone());
+        }
         for s in &salvato.sessioni {
             match st.apri(s.id, &s.cartella, &s.uuid, conversazione_salvata(&st.cfg.conversazioni, &s.uuid)) {
                 Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
@@ -483,6 +492,10 @@ impl Custode {
     fn arresta(&mut self) {
         if self.st.fine.swap(true, Ordering::AcqRel) {
             return;
+        }
+        // Le schede cambiate dall'ultimo giro: prima che le sessioni si chiudano.
+        if self.st.schede_da_salvare.swap(false, Ordering::AcqRel) {
+            self.st.salva();
         }
         for s in &self.socket {
             let _ = UnixStream::connect(s);

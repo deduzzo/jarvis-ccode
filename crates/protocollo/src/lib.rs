@@ -222,6 +222,36 @@ pub struct ProgettoInfo {
     pub sessione: Option<u64>,
 }
 
+/// Che cosa fa una sessione: scritto dal coordinatore, con l'ultimo prompt e strumento dagli hook.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scheda {
+    #[serde(default)]
+    pub compito: String,
+    #[serde(default)]
+    pub attivita: String,
+    #[serde(default)]
+    pub consiglio: String,
+    #[serde(default)]
+    pub tag: Vec<String>,
+    #[serde(default)]
+    pub ultimo_prompt: String,
+    #[serde(default)]
+    pub ultimo_strumento: String,
+}
+
+/// Le parti della scheda che il coordinatore vuole cambiare; `None` lascia com'è.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CambioScheda {
+    #[serde(default)]
+    pub compito: Option<String>,
+    #[serde(default)]
+    pub attivita: Option<String>,
+    #[serde(default)]
+    pub consiglio: Option<String>,
+    #[serde(default)]
+    pub tag: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Info {
     pub id: u64,
@@ -254,6 +284,8 @@ pub struct Linea {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Evento {
+    /// La scheda di una sessione è cambiata (o arriva a chi si iscrive).
+    Scheda { id: u64, scheda: Scheda },
     Sessioni { sessioni: Vec<Info> },
     Aperta { info: Info },
     Stato { id: u64, sintesi: Sintesi },

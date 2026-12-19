@@ -1758,3 +1758,27 @@ fn terminale_libero_senza_segreto() {
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
     cu.ferma();
 }
+
+// ---- Schede ----
+
+#[test]
+fn schede_salvate_e_mandate() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "rifai il menu"}) });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Scheda { id: x, .. } if *x == id));
+    assert!(matches!(&e, Some(Evento::Scheda { scheda, .. }) if scheda.ultimo_prompt == "rifai il menu"), "{e:?}");
+    cu.ferma();
+    // Dopo il riavvio la scheda arriva a chi si iscrive.
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let e = c.aspetta(S, |e| matches!(e, Evento::Scheda { id: x, .. } if *x == id));
+    assert!(matches!(&e, Some(Evento::Scheda { scheda, .. }) if scheda.ultimo_prompt == "rifai il menu"), "{e:?}");
+    cu.ferma();
+}

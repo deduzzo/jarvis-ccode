@@ -30,11 +30,14 @@ pub struct StatoFile {
     pub sessioni: Vec<SessioneSalvata>,
     #[serde(default)]
     pub standby: Vec<InStandby>,
+    /// Schede delle sessioni salvate e in standby, per id.
+    #[serde(default)]
+    pub schede: std::collections::BTreeMap<u64, protocollo::Scheda>,
 }
 
 impl Default for StatoFile {
     fn default() -> Self {
-        StatoFile { versione: 1, prossimo_id: 1, sessioni: Vec::new(), standby: Vec::new() }
+        StatoFile { versione: 1, prossimo_id: 1, sessioni: Vec::new(), standby: Vec::new(), schede: Default::default() }
     }
 }
 

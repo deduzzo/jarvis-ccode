@@ -128,6 +128,8 @@ pub struct Finestra {
     libero_atteso: bool,
     /// Chiuso con ⌘W prima che arrivasse: appena arriva si chiude.
     libero_annullato: bool,
+    /// Compito, attività, consiglio e tag di ogni sessione.
+    schede: HashMap<u64, protocollo::Scheda>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -722,6 +724,9 @@ impl Finestra {
                         }
                     }
                 }
+            }
+            Evento::Scheda { id, scheda } => {
+                self.schede.insert(id, scheda);
             }
             Evento::Uscita { id } if self.libero_uscito(id) => {}
             Evento::Uscita { id } => {
@@ -1772,6 +1777,7 @@ fn main() {
                         libero: None,
                         libero_atteso: false,
                         libero_annullato: false,
+                        schede: HashMap::new(),
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,

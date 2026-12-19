@@ -1,0 +1,119 @@
+//! Le schede delle sessioni: compito, attività, consiglio e tag dal coordinatore; ultimo prompt
+//! e ultimo strumento dagli hook, per quando il coordinatore non c'è.
+
+use protocollo::{CambioScheda, Scheda};
+use std::collections::HashMap;
+
+pub const TESTO_MAX: usize = 300;
+pub const TAG_MAX: usize = 8;
+pub const TAG_LUNGO: usize = 24;
+
+#[derive(Default)]
+pub struct Schede {
+    schede: HashMap<u64, Scheda>,
+}
+
+impl Schede {
+    /// Applica un cambio del coordinatore e restituisce la scheda nuova.
+    pub fn aggiorna(&mut self, id: u64, c: &CambioScheda) -> Scheda {
+        let k = self.schede.entry(id).or_default();
+        for (campo, nuovo) in [(&mut k.compito, &c.compito), (&mut k.attivita, &c.attivita), (&mut k.consiglio, &c.consiglio)] {
+            if let Some(n) = nuovo {
+                *campo = riga(n, TESTO_MAX);
+            }
+        }
+        if let Some(t) = &c.tag {
+            let mut tag: Vec<String> = Vec::new();
+            for x in t {
+                let x = riga(x, TAG_LUNGO).to_lowercase();
+                if !x.is_empty() && !tag.contains(&x) && tag.len() < TAG_MAX {
+                    tag.push(x);
+                }
+            }
+            k.tag = tag;
+        }
+        k.clone()
+    }
+
+    /// Dagli hook: prompt dell'utente e strumento usato. `Some` se la scheda è cambiata.
+    pub fn dagli_hook(&mut self, id: u64, evento: &serde_json::Value) -> Option<Scheda> {
+        let campo = |k: &str| evento.get(k).and_then(serde_json::Value::as_str);
+        let (dove, valore) = match campo("hook_event_name")? {
+            "UserPromptSubmit" => (0, riga(campo("prompt")?, TESTO_MAX)),
+            // Solo il nome dello strumento: i suoi argomenti possono contenere dati dell'utente.
+            "PreToolUse" => (1, riga(campo("tool_name")?, 80)),
+            _ => return None,
+        };
+        let k = self.schede.entry(id).or_default();
+        let c = if dove == 0 { &mut k.ultimo_prompt } else { &mut k.ultimo_strumento };
+        if *c == valore || valore.is_empty() {
+            return None;
+        }
+        *c = valore;
+        Some(k.clone())
+    }
+
+    pub fn di(&self, id: u64) -> Option<&Scheda> {
+        self.schede.get(&id)
+    }
+
+    pub fn metti(&mut self, id: u64, s: Scheda) {
+        self.schede.insert(id, s);
+    }
+
+    pub fn togli(&mut self, id: u64) {
+        self.schede.remove(&id);
+    }
+
+    pub fn tutte(&self) -> impl Iterator<Item = (&u64, &Scheda)> {
+        self.schede.iter()
+    }
+}
+
+/// Una riga sola, senza caratteri di controllo né direzionali, al più `max` caratteri.
+pub fn riga(s: &str, max: usize) -> String {
+    let pulito: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c })
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+        .collect();
+    pulito.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scheda_dal_coordinatore() {
+        let mut s = Schede::default();
+        let c = CambioScheda {
+            compito: Some("  rifare il login\\n\u{1b}[31m ".into()),
+            consiglio: Some("x".repeat(900)),
+            tag: Some(vec!["web".into(), " Web ".into(), "".into(), "api\n".into(), "a".repeat(40)]),
+            ..Default::default()
+        };
+        let k = s.aggiorna(4, &c);
+        assert_eq!(k.compito, "rifare il login\\n[31m");
+        assert_eq!(k.consiglio.chars().count(), TESTO_MAX);
+        assert_eq!(k.tag, vec!["web".to_string(), "api".into(), "a".repeat(TAG_LUNGO)]);
+        // Un cambio parziale lascia il resto.
+        let k = s.aggiorna(4, &CambioScheda { attivita: Some("test".into()), ..Default::default() });
+        assert_eq!((k.compito.as_str(), k.attivita.as_str()), ("rifare il login\\n[31m", "test"));
+        let molti: Vec<String> = (0..20).map(|i| format!("t{i}")).collect();
+        assert_eq!(s.aggiorna(4, &CambioScheda { tag: Some(molti), ..Default::default() }).tag.len(), TAG_MAX);
+    }
+
+    #[test]
+    fn scheda_dagli_hook() {
+        let mut s = Schede::default();
+        let p = s.dagli_hook(2, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "aggiungi i test\nper favore"})).unwrap();
+        assert_eq!(p.ultimo_prompt, "aggiungi i test per favore");
+        let t = s.dagli_hook(2, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "rm -rf x"}})).unwrap();
+        assert_eq!(t.ultimo_strumento, "Bash");
+        assert_eq!(t.ultimo_prompt, "aggiungi i test per favore");
+        assert!(s.dagli_hook(2, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"})).is_none(), "uguale: niente");
+        assert!(s.dagli_hook(2, &json!({"hook_event_name": "Stop"})).is_none());
+    }
+}

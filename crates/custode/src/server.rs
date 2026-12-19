@@ -220,6 +220,10 @@ pub struct Condiviso {
     /// Sessioni chiuse per liberare memoria, per id.
     pub standby: Mutex<std::collections::BTreeMap<u64, crate::stato_file::InStandby>>,
     pub radici: Mutex<Vec<std::path::PathBuf>>,
+    /// Compito, attività, consiglio e tag di ogni sessione.
+    pub schede: Mutex<crate::schede::Schede>,
+    /// Una scheda è cambiata: si salva al prossimo giro (non a ogni hook).
+    pub schede_da_salvare: AtomicBool,
 }
 
 impl Condiviso {
@@ -280,7 +284,14 @@ impl Condiviso {
                     .collect()
             },
             standby: self.standby.lock().unwrap().values().cloned().collect(),
+            schede: Default::default(),
         };
+        let mut stato = stato;
+        {
+            let schede = self.schede.lock().unwrap();
+            let ids = stato.sessioni.iter().map(|s| s.id).chain(stato.standby.iter().map(|v| v.sessione.id));
+            stato.schede = ids.filter_map(|id| schede.di(id).map(|k| (id, k.clone()))).collect();
+        }
         if let Err(e) = stato.salva(&self.cfg.dati.join("stato.json")) {
             eprintln!("stato non salvato: {e}");
         }
@@ -823,6 +834,10 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
                 s.bozza.store(false, Ordering::Release);
             }
+            if let Some(scheda) = st.schede.lock().unwrap().dagli_hook(id, &evento) {
+                st.schede_da_salvare.store(true, Ordering::Release);
+                st.ordina(Ordine::Tutti(Evento::Scheda { id, scheda }));
+            }
             let dopo = stato.sintesi();
             if prima != dopo {
                 // Ordinato tenendo il lock: due hook vicini arrivano al regista nell'ordine giusto.
@@ -1070,6 +1085,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     for (n, d) in st.domande.lock().unwrap().iter() {
                         c.manda(&d.evento(*n));
                     }
+                    for (id, scheda) in st.schede.lock().unwrap().tutte() {
+                        c.manda(&Evento::Scheda { id: *id, scheda: scheda.clone() });
+                    }
                     c.iscritto.store(true, Ordering::Release);
                     iscritti.push(c);
                 }
@@ -1175,6 +1193,14 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     st.attese_mockup.lock().unwrap().remove(&n);
                     // Per la coda degli ordini, come l'apertura: mai una chiusura prima dell'apertura.
                     st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
+                }
+            }
+            // Uscita vera (non standby, non arresto del custode): la scheda non serve più.
+            if !st.fine.load(Ordering::Acquire) {
+                let standby = st.standby.lock().unwrap();
+                let mut schede = st.schede.lock().unwrap();
+                for id in uscite.iter().filter(|id| !standby.contains_key(id)) {
+                    schede.togli(*id);
                 }
             }
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
