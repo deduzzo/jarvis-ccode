@@ -942,7 +942,8 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             Ok(Ordine::Tutti(e)) => a_tutti(&iscritti, &e),
             Ok(Ordine::Pila(id, in_pila)) => {
-                if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
+                // In standby la sessione si sta chiudendo: il suo ultimo output non la toglie dalla pila.
+                if !in_standby(&st, id) && st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
                     let e = Evento::Pila { id, in_pila };
                     a_tutti(&iscritti, &e);
                     ultime.insert((id, 2), e);

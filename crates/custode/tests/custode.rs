@@ -1204,7 +1204,7 @@ fn hook_morto_chiude_la_richiesta() {
 fn programma_con_argomenti(d: &Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = d.join("finto-claude.sh");
-    std::fs::write(&p, "#!/bin/sh\necho ARGOMENTI=\"$1 $2\"\necho SEGRETO=$REGIA_SEGRETO\nexec cat\n").unwrap();
+    std::fs::write(&p, "#!/bin/sh\necho ARGOMENTI=\"$1 $2\"\necho SEGRETO=$REGIA_SEGRETO\ntrap 'echo chiusura in corso; sleep 0.5; exit 0' HUP\nwhile read l; do echo \"$l\"; done\n").unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
 }
@@ -1260,7 +1260,11 @@ fn standby_e_ripresa_stesso_id() {
     std::fs::write(progetto.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
     ferma(d.path(), id, &segreto);
     assert!(c.aspetta(Duration::from_secs(6), |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
-    assert!(c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    // Chiudendosi non esce dalla pila: va dritta in standby.
+    let uscita = c.aspetta(Duration::from_secs(8), |e| {
+        matches!(e, Evento::Uscita { id: x } if *x == id) || matches!(e, Evento::Pila { id: x, in_pila: false } if *x == id)
+    });
+    assert!(matches!(uscita, Some(Evento::Uscita { .. })), "{uscita:?}");
     // Una finestra che arriva dopo la vede in standby.
     let mut tardi = Cliente::nuovo(d.path());
     tardi.manda(&Richiesta::Iscriviti);
