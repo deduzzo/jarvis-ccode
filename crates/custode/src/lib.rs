@@ -16,6 +16,7 @@ pub mod risorse;
 pub mod schede;
 pub mod sessione;
 pub mod stato_file;
+pub mod strumenti;
 
 use std::fs::{File, TryLockError};
 use std::io;
@@ -170,7 +171,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         let mut sessioni_byte = 0u64;
         for s in sessioni.iter().filter(|s| !s.uscita()) {
             // I terminali liberi non vanno in pila né in standby e non hanno compiti.
-            let giro = giro && !s.libera;
+            let giro = giro && !s.libera && !s.coordinatore;
             let albero = misure::albero(s.pid as i32);
             let mut vai_in_standby = false;
             if giro && s.attiva_da_sola()
@@ -450,6 +451,8 @@ impl Custode {
             radici: Mutex::new(cfg_radici),
             schede: Default::default(),
             schede_da_salvare: AtomicBool::new(false),
+            coord: Default::default(),
+            proposte: Default::default(),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
@@ -461,9 +464,19 @@ impl Custode {
             st.schede.lock().unwrap().metti(*id, k.clone());
         }
         for s in &salvato.sessioni {
-            match st.apri(s.id, &s.cartella, &s.uuid, conversazione_salvata(&st.cfg.conversazioni, &s.uuid)) {
+            let ruolo = if s.sola_lettura { sessione::Ruolo::SolaLettura } else { sessione::Ruolo::Normale };
+            match st.apri_con(s.id, &s.cartella, &s.uuid, conversazione_salvata(&st.cfg.conversazioni, &s.uuid), ruolo) {
                 Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
                 Err(e) => eprintln!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
+            }
+        }
+        // Il coordinatore scelto riparte con il custode (Claude riprende la sua conversazione).
+        if let Some(k) = &salvato.coordinatore {
+            *st.coord.lock().unwrap() = server::Coord { modo: k.modo, voce: k.voce, id: None, uuid: String::new() };
+            let id = (k.id > 0).then_some(k.id);
+            match server::avvia_coordinatore(&st, id, (!k.uuid.is_empty()).then_some(k.uuid.as_str())) {
+                Ok(s) => st.sessioni.lock().unwrap().push(s),
+                Err(e) => eprintln!("coordinatore non ripreso: {e}"),
             }
         }
         st.salva();

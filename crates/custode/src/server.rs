@@ -20,7 +20,7 @@ use protocollo::{Evento, Info, Linea, Richiesta, Sintesi, leggi_riga};
 
 use crate::Config;
 use crate::hook;
-use crate::sessione::{Avvio, Schermo, Sessione};
+use crate::sessione::{Avvio, Ruolo, Schermo, Sessione};
 
 pub const FOTOGRAMMA: Duration = Duration::from_millis(16);
 /// Eventi in coda per un cliente prima di considerarlo perso.
@@ -224,6 +224,24 @@ pub struct Condiviso {
     pub schede: Mutex<crate::schede::Schede>,
     /// Una scheda è cambiata: si salva al prossimo giro (non a ogni hook).
     pub schede_da_salvare: AtomicBool,
+    /// Il coordinatore scelto e la sua sessione, se è viva.
+    pub coord: Mutex<Coord>,
+    /// Prompt proposti dal coordinatore, in attesa del clic dell'utente.
+    pub proposte: Mutex<crate::strumenti::Proposte>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Coord {
+    pub modo: protocollo::ModoCoordinatore,
+    pub voce: bool,
+    pub id: Option<u64>,
+    pub uuid: String,
+}
+
+impl Coord {
+    pub fn evento(&self) -> Evento {
+        Evento::StatoCoordinatore { modo: self.modo, voce: self.voce, id: self.id }
+    }
 }
 
 impl Condiviso {
@@ -251,7 +269,7 @@ impl Condiviso {
                 nome: p.nome.clone(),
                 cartella: p.cartella.clone(),
                 descrizione: p.descrizione.clone(),
-                sessione: sessioni.iter().find(|s| !s.libera && stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id),
+                sessione: sessioni.iter().find(|s| !s.libera && !s.coordinatore && stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id),
             })
             .collect()
     }
@@ -279,12 +297,21 @@ impl Condiviso {
                 let standby = self.standby.lock().unwrap();
                 self.sessioni()
                     .iter()
-                    .filter(|s| !standby.contains_key(&s.id) && !s.libera)
-                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone() })
+                    .filter(|s| !standby.contains_key(&s.id) && !s.libera && !s.coordinatore)
+                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura })
                     .collect()
             },
             standby: self.standby.lock().unwrap().values().cloned().collect(),
             schede: Default::default(),
+            coordinatore: {
+                let c = self.coord.lock().unwrap();
+                (c.modo != protocollo::ModoCoordinatore::Nessuno).then(|| crate::stato_file::CoordSalvato {
+                    modo: c.modo,
+                    voce: c.voce,
+                    id: c.id.unwrap_or(0),
+                    uuid: c.uuid.clone(),
+                })
+            },
         };
         let mut stato = stato;
         {
@@ -303,9 +330,20 @@ impl Condiviso {
 
     /// Apre una sessione (non ancora pubblicata: la pubblica il regista con `Ordine::Aperta`).
     pub fn apri(&self, id: u64, cartella: &Path, uuid: &str, riprendi: bool) -> std::io::Result<Arc<Sessione>> {
+        self.apri_con(id, cartella, uuid, riprendi, Ruolo::Normale)
+    }
+
+    pub fn apri_con(&self, id: u64, cartella: &Path, uuid: &str, riprendi: bool, ruolo: Ruolo) -> std::io::Result<Arc<Sessione>> {
         let segreto = uuid::Uuid::new_v4().simple().to_string();
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
-        let impostazioni = hook::scrivi_impostazioni(&dir, &self.cfg.regia)?;
+        let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
+        let consentiti: &[&str] = if coordinatore { &["mcp__regia"] } else { &["mcp__regia__mostra_mockup"] };
+        let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti)?;
+        let (istruzioni, mcp) = if coordinatore {
+            (crate::strumenti::istruzioni(), configurazione_mcp_con(&self.cfg.regia, &["mcp", "--coordinatore"]))
+        } else {
+            (istruzioni(&self.cfg.regia), configurazione_mcp(&self.cfg.regia))
+        };
         let s = Arc::new(Sessione::apri(Avvio {
             id,
             cartella,
@@ -315,9 +353,11 @@ impl Condiviso {
             impostazioni: &impostazioni,
             segnali: &self.cfg.dati.join("segnali.sock"),
             comando: &self.cfg.comando,
-            istruzioni: &istruzioni(&self.cfg.regia),
-            mcp: &configurazione_mcp(&self.cfg.regia),
+            istruzioni: &istruzioni,
+            mcp: &mcp,
             libero: None,
+            ruolo,
+            regia: &self.cfg.regia,
         })?);
         self.figli.lock().unwrap().insert(s.pid);
         Ok(s)
@@ -343,8 +383,137 @@ pub fn istruzioni(regia: &Path) -> String {
 
 /// Il server MCP di Regia (`regia mcp`) per Claude Code. Vuota se il percorso non è UTF-8.
 pub fn configurazione_mcp(regia: &Path) -> String {
+    configurazione_mcp_con(regia, &["mcp"])
+}
+
+pub fn configurazione_mcp_con(regia: &Path, argomenti: &[&str]) -> String {
     let Some(p) = regia.to_str() else { return String::new() };
-    serde_json::json!({ "mcpServers": { "regia": { "type": "stdio", "command": p, "args": ["mcp"] } } }).to_string()
+    serde_json::json!({ "mcpServers": { "regia": { "type": "stdio", "command": p, "args": argomenti } } }).to_string()
+}
+
+/// La cartella di lavoro del coordinatore, nei dati di Regia.
+pub fn cartella_coordinatore(st: &Condiviso) -> std::path::PathBuf {
+    st.cfg.dati.join("coordinatore")
+}
+
+/// Avvia la sessione del coordinatore con il modo scelto (non la pubblica: chi chiama decide).
+pub fn avvia_coordinatore(st: &Condiviso, id: Option<u64>, uuid: Option<&str>) -> Result<Arc<Sessione>, String> {
+    let (modo, _) = {
+        let c = st.coord.lock().unwrap();
+        (c.modo, c.voce)
+    };
+    if modo == protocollo::ModoCoordinatore::Nessuno {
+        return Err("nessun coordinatore scelto".into());
+    }
+    let cartella = cartella_coordinatore(st);
+    std::fs::create_dir_all(&cartella).map_err(|e| format!("cartella del coordinatore: {e}"))?;
+    let id = id.unwrap_or_else(|| st.prossimo.fetch_add(1, Ordering::AcqRel));
+    let uuid = uuid.map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let riprendi = modo == protocollo::ModoCoordinatore::Claude && crate::conversazione_salvata(&st.cfg.conversazioni, &uuid);
+    let s = st.apri_con(id, &cartella, &uuid, riprendi, Ruolo::Coordinatore(modo)).map_err(|e| format!("coordinatore: {e}"))?;
+    {
+        let mut c = st.coord.lock().unwrap();
+        c.id = Some(id);
+        c.uuid = uuid;
+    }
+    if modo == protocollo::ModoCoordinatore::Codex {
+        // Codex non ha gli hook: è pronto appena parte; la fine di ogni turno arriva da `notify`.
+        s.stato.lock().unwrap().applica(&serde_json::json!({ "hook_event_name": "SessionStart" }));
+    }
+    Ok(s)
+}
+
+/// Sceglie il coordinatore: spegne quello di prima se il modo cambia, avvia il nuovo.
+fn scegli_coordinatore(st: &Condiviso, modo: protocollo::ModoCoordinatore, voce: bool) -> Option<Evento> {
+    let vecchio = {
+        let mut c = st.coord.lock().unwrap();
+        let stesso = c.modo == modo && c.id.is_some();
+        c.voce = voce;
+        if stesso {
+            st.ordina(Ordine::Tutti(c.evento()));
+            drop(c);
+            st.salva();
+            return None;
+        }
+        let vecchio = c.id.take();
+        c.modo = modo;
+        c.uuid.clear();
+        vecchio
+    };
+    if let Some(s) = vecchio.and_then(|id| st.trova(id)) {
+        s.chiudi();
+    }
+    if modo != protocollo::ModoCoordinatore::Nessuno {
+        match avvia_coordinatore(st, None, None) {
+            Ok(s) => {
+                st.nascenti.lock().unwrap().push(s.clone());
+                st.ordina(Ordine::Aperta(s, None));
+            }
+            Err(e) => return Some(errore(e)),
+        }
+    }
+    st.ordina(Ordine::Tutti(st.coord.lock().unwrap().evento()));
+    st.salva();
+    None
+}
+
+/// `apri_sessione` del coordinatore: in sola lettura apre, in scrittura chiede all'utente.
+pub fn apri_dal_coordinatore(st: &Condiviso, chi: u64, nome: &str, sola: bool, motivo: &str) -> Result<serde_json::Value, String> {
+    let progetti: Vec<std::path::PathBuf> = st.indice.lock().unwrap().per_nome(nome).into_iter().map(|p| p.cartella.clone()).collect();
+    let p = match progetti.as_slice() {
+        [p] => p.clone(),
+        [] => return Err(format!("nessun progetto «{nome}»")),
+        _ => return Err(format!("più progetti «{nome}»: usa un nome più preciso")),
+    };
+    if sola {
+        let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let s = st.apri_con(id, &p, &uuid, false, Ruolo::SolaLettura).map_err(|e| format!("apertura: {e}"))?;
+        st.nascenti.lock().unwrap().push(s.clone());
+        st.ordina(Ordine::Aperta(s, None));
+        return Ok(serde_json::json!({ "id": id, "sola_lettura": true }));
+    }
+    if let Some(s) = st.tutte().iter().find(|s| !s.sola_lettura && !s.libera && !s.coordinatore && stessa_cartella(&s.cartella, &p)) {
+        return Ok(serde_json::json!({ "id": s.id, "gia_aperta": true }));
+    }
+    let mut domande = st.domande.lock().unwrap();
+    if let Some((n, _)) = domande.iter().find(|(_, d)| d.chi == chi && d.cartella == p) {
+        return Ok(serde_json::json!({ "domanda": n, "nota": "già chiesto all'utente" }));
+    }
+    let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
+    let nome = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let d = Domanda { chi, quando: Instant::now(), nome, cartella: p, motivo: crate::aperture::motivo_pulito(motivo) };
+    st.ordina(Ordine::Tutti(d.evento(n)));
+    domande.insert(n, d);
+    Ok(serde_json::json!({ "domanda": n, "nota": "Chiesto all'utente: apre se dice sì." }))
+}
+
+/// L'utente invia una proposta: solo se la sessione può ricevere un prompt adesso.
+fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
+    let Some(p) = st.proposte.lock().unwrap().di(n).cloned() else { return Some(errore("proposta già chiusa")) };
+    let Some(s) = st.trova(p.id) else { return Some(errore("la sessione non c'è più")) };
+    let sintesi = s.stato.lock().unwrap().sintesi();
+    let motivo = if st.richieste.lock().unwrap().ha_aperte(s.id) || sintesi == protocollo::Sintesi::AspettaTe {
+        Some("la sessione ha una richiesta aperta: rispondi prima a quella")
+    } else if sintesi == protocollo::Sintesi::Sconosciuto {
+        Some("lo stato della sessione non è noto: non scrivo")
+    } else if st.mockup.lock().unwrap().di_sessione(s.id) {
+        Some("la sessione aspetta la risposta a un mockup")
+    } else if s.bozza.load(Ordering::Acquire) {
+        Some("nella sessione c'è del testo non inviato: invialo o cancellalo prima")
+    } else {
+        None
+    };
+    if let Some(m) = motivo {
+        return Some(errore(format!("Proposta non inviata: {m}.")));
+    }
+    st.proposte.lock().unwrap().togli(n);
+    st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: true }));
+    let testo = p.testo.clone();
+    thread::spawn(move || {
+        crate::coordinatore::consegna(&testo, || !s.uscita(), |b| s.tasti(b.to_vec()), Duration::from_millis(400));
+    });
+    None
 }
 
 fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
@@ -361,7 +530,7 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
 /// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
 pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
     let voce = crate::stato_file::InStandby {
-        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone() },
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };
@@ -486,6 +655,8 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             istruzioni: "",
             mcp: "",
             libero: Some(crate::sessione::Libero { shell: &l.shell, zdotdir: zdot.as_deref(), comando: &comando }),
+            ruolo: Ruolo::Normale,
+            regia: &st.cfg.regia,
         })
         .map_err(|e| format!("terminale libero: {e}"))?,
     );
@@ -611,6 +782,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 | Richiesta::ChiediApertura { .. }
                 | Richiesta::Attendi { .. }
                 | Richiesta::Mockup { .. }
+                | Richiesta::Strumento { .. }
         )
     {
         return Some(errore("qui si accettano solo segnali"));
@@ -622,6 +794,18 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
         Richiesta::Apri { cartella } => apri_in(st, &cartella, Some(cliente.clone())).err().map(errore),
+        Richiesta::ScegliCoordinatore { modo, voce } => scegli_coordinatore(st, modo, voce),
+        Richiesta::Strumento { id, segreto, nome, argomenti } => {
+            let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
+            Some(Evento::EsitoStrumento { esito: crate::strumenti::esegui(st, &s, &nome, &argomenti) })
+        }
+        Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
+        Richiesta::ScartaProposta { proposta } => {
+            if st.proposte.lock().unwrap().togli(proposta).is_some() {
+                st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta, inviata: false }));
+            }
+            None
+        }
         Richiesta::ApriLibero { da, comando } => apri_libero(st, da, &comando, cliente.clone()).err().map(errore),
         Richiesta::CercaDa { id, segreto, testo } => match segreto_giusto(st, id, &segreto) {
             Some(_) => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
@@ -1088,6 +1272,10 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     for (id, scheda) in st.schede.lock().unwrap().tutte() {
                         c.manda(&Evento::Scheda { id: *id, scheda: scheda.clone() });
                     }
+                    for info in st.proposte.lock().unwrap().tutte() {
+                        c.manda(&Evento::Proposta { info: info.clone() });
+                    }
+                    c.manda(&st.coord.lock().unwrap().evento());
                     c.iscritto.store(true, Ordering::Release);
                     iscritti.push(c);
                 }
@@ -1193,6 +1381,19 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     st.attese_mockup.lock().unwrap().remove(&n);
                     // Per la coda degli ordini, come l'apertura: mai una chiusura prima dell'apertura.
                     st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
+                }
+            }
+            for id in &uscite {
+                for n in st.proposte.lock().unwrap().della_sessione(*id) {
+                    st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: false }));
+                }
+            }
+            // Il coordinatore uscito da solo resta scelto ma spento: lo riavvia l'utente.
+            if !st.fine.load(Ordering::Acquire) {
+                let mut c = st.coord.lock().unwrap();
+                if c.id.is_some_and(|k| uscite.contains(&k)) {
+                    c.id = None;
+                    st.ordina(Ordine::Tutti(c.evento()));
                 }
             }
             // Uscita vera (non standby, non arresto del custode): la scheda non serve più.

@@ -130,6 +130,10 @@ pub struct Finestra {
     libero_annullato: bool,
     /// Compito, attività, consiglio e tag di ogni sessione.
     schede: HashMap<u64, protocollo::Scheda>,
+    /// Prompt proposti dal coordinatore, per numero.
+    proposte: HashMap<u64, protocollo::InfoProposta>,
+    /// Il coordinatore: modo, voce e id della sua sessione se è viva.
+    coord: (protocollo::ModoCoordinatore, bool, Option<u64>),
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -728,6 +732,14 @@ impl Finestra {
             Evento::Scheda { id, scheda } => {
                 self.schede.insert(id, scheda);
             }
+            Evento::Proposta { info } => {
+                self.proposte.insert(info.proposta, info);
+            }
+            Evento::PropostaChiusa { proposta, .. } => {
+                self.proposte.remove(&proposta);
+            }
+            Evento::StatoCoordinatore { modo, voce, id } => self.coord = (modo, voce, id),
+            Evento::EsitoStrumento { .. } => {}
             Evento::Uscita { id } if self.libero_uscito(id) => {}
             Evento::Uscita { id } => {
                 self.tessere.retain(|t| t.info.id != id);
@@ -1778,6 +1790,8 @@ fn main() {
                         libero_atteso: false,
                         libero_annullato: false,
                         schede: HashMap::new(),
+                        proposte: HashMap::new(),
+                        coord: Default::default(),
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,

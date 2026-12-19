@@ -149,6 +149,9 @@ pub struct Sessione {
     pub bozza: AtomicBool,
     /// Terminale libero (vedi `Libero`).
     pub libera: bool,
+    /// La sessione del coordinatore.
+    pub coordinatore: bool,
+    pub sola_lettura: bool,
 }
 
 /// Come avviare una sessione.
@@ -165,8 +168,39 @@ pub struct Avvio<'a> {
     pub istruzioni: &'a str,
     /// Configurazione MCP (JSON) con il server di Regia; vuota: nessuno.
     pub mcp: &'a str,
+    /// Il comando `regia` (per gli argomenti di Codex).
+    pub regia: &'a Path,
     /// Terminale libero: la shell dell'utente al posto del comando.
     pub libero: Option<Libero<'a>>,
+    pub ruolo: Ruolo,
+}
+
+/// Che cosa fa la sessione in Regia.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ruolo {
+    Normale,
+    /// Claude parte in modalità piano: legge, non modifica.
+    SolaLettura,
+    Coordinatore(protocollo::ModoCoordinatore),
+}
+
+/// Argomenti di `codex` per il coordinatore: server MCP di Regia, notifiche di fine turno e
+/// istruzioni. I valori sono stringhe TOML (JSON è TOML valido per stringhe e array di stringhe).
+pub fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
+    let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
+    let r = regia.display().to_string();
+    let mut v = Vec::new();
+    for c in [
+        format!("mcp_servers.regia.command={}", s(&r)),
+        "mcp_servers.regia.args=[\"mcp\",\"--coordinatore\"]".to_string(),
+        "mcp_servers.regia.env_vars=[\"REGIA_SESSIONE\",\"REGIA_SEGRETO\",\"REGIA_SEGNALI\"]".to_string(),
+        format!("notify=[{},\"notifica-codex\"]", s(&r)),
+        format!("developer_instructions={}", s(istruzioni)),
+    ] {
+        v.push("-c".into());
+        v.push(c);
+    }
+    v
 }
 
 /// Come avviare un terminale libero.
@@ -235,8 +269,17 @@ impl Sessione {
             argomenti.push("--append-system-prompt".into());
             argomenti.push(a.istruzioni.to_string());
         }
+        if a.ruolo == Ruolo::SolaLettura {
+            argomenti.push("--permission-mode".into());
+            argomenti.push("plan".into());
+        }
+        let codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) && !matches!(a.comando, Comando::Shell(_));
         let shell = if let Some(l) = &a.libero {
             tty::Shell::new(l.shell.display().to_string(), vec!["-il".into()])
+        } else if codex {
+            let mut v = vec!["-ilc".to_string(), "exec codex \"$@\"".to_string(), "zsh".to_string()];
+            v.extend(argomenti_codex(a.regia, a.istruzioni));
+            tty::Shell::new("/bin/zsh".into(), v)
         } else { match a.comando {
             Comando::Claude => {
                 // Shell di login interattiva: trova `claude` con il PATH dell'utente.
@@ -279,6 +322,8 @@ impl Sessione {
             ferme: Mutex::new(Default::default()),
             bozza: AtomicBool::new(false),
             libera: a.libero.is_some(),
+            coordinatore: matches!(a.ruolo, Ruolo::Coordinatore(_)),
+            sola_lettura: a.ruolo == Ruolo::SolaLettura,
         })
     }
 
@@ -290,6 +335,8 @@ impl Sessione {
             uuid: self.uuid.clone(),
             sintesi: self.stato.lock().unwrap().sintesi(),
             libera: self.libera,
+            coordinatore: self.coordinatore,
+            sola_lettura: self.sola_lettura,
         }
     }
 

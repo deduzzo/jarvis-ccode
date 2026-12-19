@@ -29,6 +29,11 @@ fn tra_apici(p: &Path) -> String {
 pub const ATTESA_HOOK_S: u64 = 70;
 
 pub fn scrivi_impostazioni(dir: &Path, regia: &Path) -> io::Result<PathBuf> {
+    scrivi_impostazioni_con(dir, regia, &["mcp__regia__mostra_mockup"])
+}
+
+/// Come `scrivi_impostazioni`, con gli strumenti consentiti senza chiedere.
+pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str]) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let comando = format!("{} segnale", tra_apici(regia));
     let attendi = format!("{} attendi", tra_apici(regia));
@@ -44,7 +49,7 @@ pub fn scrivi_impostazioni(dir: &Path, regia: &Path) -> io::Result<PathBuf> {
         }
         hooks.insert(ev.to_string(), serde_json::Value::Array(voci));
     }
-    let v = serde_json::json!({ "hooks": hooks, "permissions": { "allow": ["mcp__regia__mostra_mockup"] } });
+    let v = serde_json::json!({ "hooks": hooks, "permissions": { "allow": consentiti } });
     let f = dir.join("impostazioni.json");
     let tmp = dir.join(format!("impostazioni.json.{}.nuovo", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&v)?)?;

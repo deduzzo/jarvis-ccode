@@ -1782,3 +1782,151 @@ fn schede_salvate_e_mandate() {
     assert!(matches!(&e, Some(Evento::Scheda { scheda, .. }) if scheda.ultimo_prompt == "rifai il menu"), "{e:?}");
     cu.ferma();
 }
+
+// ---- Coordinatore ----
+
+/// Avvia il coordinatore (nei test è la stessa shell delle sessioni) e ne restituisce id e segreto.
+fn coordinatore(c: &mut Cliente) -> (u64, String) {
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
+    let id = match c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) {
+        Some(Evento::Aperta { info }) => info.id,
+        altro => panic!("coordinatore: {altro:?}"),
+    };
+    (id, segreto_di(c, id))
+}
+
+fn strumento(dati: &Path, id: u64, segreto: &str, nome: &str, argomenti: serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut h = segnali(dati);
+    h.manda(&Richiesta::Strumento { id, segreto: segreto.into(), nome: nome.into(), argomenti });
+    match h.aspetta(S, |e| matches!(e, Evento::EsitoStrumento { .. } | Evento::Errore { .. })) {
+        Some(Evento::EsitoStrumento { esito }) => esito,
+        Some(Evento::Errore { messaggio }) => Err(messaggio),
+        altro => panic!("strumento {nome}: {altro:?}"),
+    }
+}
+
+/// Porta la sessione in «aspetta un prompt» con un hook Stop.
+fn ferma_su_prompt(dati: &Path, c: &mut Cliente, id: u64, segreto: &str) {
+    let mut h = segnali(dati);
+    h.manda(&Richiesta::Segnale { id, segreto: segreto.into(), evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Stato { id: x, sintesi: Sintesi::AspettaPrompt } if *x == id)).is_some());
+}
+
+#[test]
+fn coordinatore_avviato_e_fermato() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (id, _) = coordinatore(&mut c);
+    let mut c2 = Cliente::nuovo(d.path());
+    c2.manda(&Richiesta::Iscriviti);
+    assert!(c2.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Claude, id: Some(x), .. } if *x == id)).is_some());
+    cu.ferma();
+    // Dopo il riavvio torna da solo, con lo stesso modo.
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let e = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. }));
+    let Some(Evento::Sessioni { sessioni }) = e else { panic!() };
+    let coord: Vec<_> = sessioni.iter().filter(|i| i.coordinatore).collect();
+    assert_eq!(coord.len(), 1, "{sessioni:?}");
+    let id = coord[0].id;
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Nessuno, voce: false });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Nessuno, .. })).is_some());
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    cu.ferma();
+    let stato = std::fs::read_to_string(d.path().join("stato.json")).unwrap();
+    assert!(!stato.contains("\"claude\""), "spento: non torna {stato}");
+}
+
+#[test]
+fn strumento_solo_dal_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    assert!(strumento(d.path(), s, &seg_s, "elenca_sessioni", serde_json::json!({})).is_err(), "una sessione normale no");
+    let (k, seg_k) = coordinatore(&mut c);
+    assert!(strumento(d.path(), k, "0", "elenca_sessioni", serde_json::json!({})).is_err(), "segreto sbagliato");
+    let elenco = strumento(d.path(), k, &seg_k, "elenca_sessioni", serde_json::json!({})).unwrap();
+    let ids: Vec<u64> = elenco["sessioni"].as_array().unwrap().iter().map(|x| x["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, vec![s], "senza il coordinatore: {elenco}");
+    // Scheda e schermo.
+    strumento(d.path(), k, &seg_k, "aggiorna_scheda", serde_json::json!({"id": s, "compito": "menu", "tag": ["web"]})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Scheda { id, scheda } if *id == s && scheda.compito == "menu")).is_some());
+    let schermo = strumento(d.path(), k, &seg_k, "leggi_schermo", serde_json::json!({"id": s})).unwrap();
+    assert!(schermo["testo"].as_str().unwrap().contains("SEGRETO="), "{schermo}");
+    assert!(strumento(d.path(), k, &seg_k, "leggi_schermo", serde_json::json!({"id": k})).is_err(), "non il proprio");
+    assert!(strumento(d.path(), k, &seg_k, "approva_permesso", serde_json::json!({})).is_err(), "strumento inesistente");
+    cu.ferma();
+}
+
+#[test]
+fn proposta_parte_col_clic() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": s, "testo": "PROPOSTO-UNO", "motivo": "serve"})).unwrap();
+    let n = match c.aspetta(S, |e| matches!(e, Evento::Proposta { .. })) {
+        Some(Evento::Proposta { info }) => {
+            assert_eq!((info.id, info.testo.as_str()), (s, "PROPOSTO-UNO"));
+            info.proposta
+        }
+        altro => panic!("{altro:?}"),
+    };
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, s).contains("PROPOSTO-UNO"), "partito senza clic");
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    c.manda(&Richiesta::InviaProposta { proposta: n });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PropostaChiusa { proposta, inviata: true } if *proposta == n)).is_some());
+    aspetta_testo(&mut c, s, "PROPOSTO-UNO");
+    cu.ferma();
+}
+
+#[test]
+fn proposta_non_scrive_con_richiesta_aperta() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": s, "testo": "PROPOSTO-DUE", "motivo": "x"})).unwrap();
+    let Some(Evento::Proposta { info }) = c.aspetta(S, |e| matches!(e, Evento::Proposta { .. })) else { panic!() };
+    // Un permesso aperto nel frattempo (l'hook aspetta la risposta).
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Attendi { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}) });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaAperta { .. })).is_some());
+    c.manda(&Richiesta::InviaProposta { proposta: info.proposta });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some(), "l'utente lo vede");
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!schermo_ora(&mut c, s).contains("PROPOSTO-DUE"));
+    cu.ferma();
+}
+
+#[test]
+fn apri_in_sola_lettura_o_chiedendo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api", "web"]);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (k, seg_k) = coordinatore(&mut c);
+    // L'indice dei progetti si prepara all'avvio.
+    std::thread::sleep(Duration::from_millis(500));
+    let r = strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "api", "sola_lettura": true})).unwrap();
+    let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if !info.coordinatore));
+    assert!(matches!(&e, Some(Evento::Aperta { info }) if info.sola_lettura && info.cartella.ends_with("api")), "{e:?} {r}");
+    strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "web", "sola_lettura": false})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Domanda { progetto, .. } if progetto == "web")).is_some(), "in scrittura chiede");
+    assert!(strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "non-esiste", "sola_lettura": true})).is_err());
+    cu.ferma();
+}

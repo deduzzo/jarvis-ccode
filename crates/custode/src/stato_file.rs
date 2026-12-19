@@ -9,6 +9,17 @@ pub struct SessioneSalvata {
     pub id: u64,
     pub cartella: PathBuf,
     pub uuid: String,
+    #[serde(default)]
+    pub sola_lettura: bool,
+}
+
+/// Il coordinatore da riavviare con il custode.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CoordSalvato {
+    pub modo: protocollo::ModoCoordinatore,
+    pub voce: bool,
+    pub id: u64,
+    pub uuid: String,
 }
 
 /// Una sessione chiusa per liberare memoria: si riprende con lo stesso id e la stessa conversazione.
@@ -33,11 +44,13 @@ pub struct StatoFile {
     /// Schede delle sessioni salvate e in standby, per id.
     #[serde(default)]
     pub schede: std::collections::BTreeMap<u64, protocollo::Scheda>,
+    #[serde(default)]
+    pub coordinatore: Option<CoordSalvato>,
 }
 
 impl Default for StatoFile {
     fn default() -> Self {
-        StatoFile { versione: 1, prossimo_id: 1, sessioni: Vec::new(), standby: Vec::new(), schede: Default::default() }
+        StatoFile { versione: 1, prossimo_id: 1, sessioni: Vec::new(), standby: Vec::new(), schede: Default::default(), coordinatore: None }
     }
 }
 
@@ -80,7 +93,7 @@ mod tests_concorrenza {
                 std::thread::spawn(move || {
                     let s = StatoFile {
                         prossimo_id: i,
-                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36) }).collect(),
+                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false }).collect(),
                         ..Default::default()
                     };
                     for _ in 0..30 {

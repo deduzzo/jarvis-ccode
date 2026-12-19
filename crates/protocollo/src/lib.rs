@@ -17,6 +17,13 @@ pub enum Richiesta {
     Iscriviti,
     Elenco,
     Apri { cartella: PathBuf },
+    /// Avvia, cambia o spegne il coordinatore (dalla finestra).
+    ScegliCoordinatore { modo: ModoCoordinatore, voce: bool },
+    /// Uno strumento MCP di Regia, dalla porta dei segnali con il segreto di chi lo chiama.
+    Strumento { id: u64, segreto: String, nome: String, argomenti: serde_json::Value },
+    /// L'utente invia o scarta un prompt proposto dal coordinatore.
+    InviaProposta { proposta: u64 },
+    ScartaProposta { proposta: u64 },
     /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
     ApriLibero { da: u64, comando: String },
     Chiudi { id: u64 },
@@ -222,6 +229,25 @@ pub struct ProgettoInfo {
     pub sessione: Option<u64>,
 }
 
+/// Chi fa da coordinatore.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModoCoordinatore {
+    #[default]
+    Nessuno,
+    Claude,
+    Codex,
+}
+
+/// Un prompt che il coordinatore propone per una sessione.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InfoProposta {
+    pub proposta: u64,
+    pub id: u64,
+    pub testo: String,
+    pub motivo: String,
+}
+
 /// Che cosa fa una sessione: scritto dal coordinatore, con l'ultimo prompt e strumento dagli hook.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scheda {
@@ -262,6 +288,12 @@ pub struct Info {
     /// Terminale libero: fuori dal mosaico, dalla pila e dallo stato salvato.
     #[serde(default)]
     pub libera: bool,
+    /// La sessione del coordinatore: sta nella sua fascia, fuori dal mosaico.
+    #[serde(default)]
+    pub coordinatore: bool,
+    /// Aperta in sola lettura: non modifica file.
+    #[serde(default)]
+    pub sola_lettura: bool,
 }
 
 /// Tratto di stile su una riga, in colonne del terminale `[da, a)`.
@@ -284,6 +316,14 @@ pub struct Linea {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Evento {
+    /// Esito di `Richiesta::Strumento`.
+    EsitoStrumento { esito: Result<serde_json::Value, String> },
+    /// Un prompt proposto dal coordinatore, in attesa del clic dell'utente.
+    Proposta { info: InfoProposta },
+    /// Proposta inviata o scartata (o sostituita, o sessione uscita).
+    PropostaChiusa { proposta: u64, inviata: bool },
+    /// Il coordinatore attuale (modo `Nessuno`: spento).
+    StatoCoordinatore { modo: ModoCoordinatore, voce: bool, id: Option<u64> },
     /// La scheda di una sessione è cambiata (o arriva a chi si iscrive).
     Scheda { id: u64, scheda: Scheda },
     Sessioni { sessioni: Vec<Info> },
@@ -414,7 +454,7 @@ mod tests {
 
     #[test]
     fn andata_e_ritorno() {
-        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false };
+        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false };
         let richieste = vec![
             Richiesta::Iscriviti,
             Richiesta::Elenco,

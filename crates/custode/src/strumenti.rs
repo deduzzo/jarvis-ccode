@@ -1,0 +1,194 @@
+//! Gli strumenti MCP del coordinatore, eseguiti nel custode. Nessuno approva un permesso,
+//! scrive a una sessione o conferma una discussione: per quello serve un clic dell'utente.
+
+use protocollo::{CambioScheda, Evento, InfoProposta};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use crate::schede::riga;
+use crate::server::{Condiviso, Ordine};
+use crate::sessione::Sessione;
+
+pub const SCHERMO_MAX: usize = 200;
+pub const PROPOSTA_MAX: usize = 4000;
+
+/// I prompt proposti, al più uno per sessione.
+#[derive(Default)]
+pub struct Proposte {
+    prossima: u64,
+    aperte: HashMap<u64, InfoProposta>,
+}
+
+impl Proposte {
+    /// Una proposta nuova; quella vecchia della stessa sessione, se c'era, è restituita da chiudere.
+    pub fn apri(&mut self, id: u64, testo: String, motivo: String) -> (InfoProposta, Option<u64>) {
+        let vecchia = self.aperte.values().find(|p| p.id == id).map(|p| p.proposta);
+        if let Some(v) = vecchia {
+            self.aperte.remove(&v);
+        }
+        self.prossima += 1;
+        let info = InfoProposta { proposta: self.prossima, id, testo, motivo };
+        self.aperte.insert(info.proposta, info.clone());
+        (info, vecchia)
+    }
+
+    pub fn togli(&mut self, n: u64) -> Option<InfoProposta> {
+        self.aperte.remove(&n)
+    }
+
+    pub fn di(&self, n: u64) -> Option<&InfoProposta> {
+        self.aperte.get(&n)
+    }
+
+    pub fn della_sessione(&mut self, id: u64) -> Vec<u64> {
+        let v: Vec<u64> = self.aperte.values().filter(|p| p.id == id).map(|p| p.proposta).collect();
+        for n in &v {
+            self.aperte.remove(n);
+        }
+        v
+    }
+
+    pub fn tutte(&self) -> impl Iterator<Item = &InfoProposta> {
+        self.aperte.values()
+    }
+}
+
+fn numero(a: &Value, k: &str) -> Result<u64, String> {
+    a.get(k).and_then(Value::as_u64).ok_or_else(|| format!("manca «{k}» (numero)"))
+}
+
+fn testo<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+    a.get(k).and_then(Value::as_str)
+}
+
+/// Una sessione di lavoro (non il coordinatore, non un terminale libero).
+fn di_lavoro(st: &Condiviso, id: u64) -> Result<Arc<Sessione>, String> {
+    st.sessioni()
+        .into_iter()
+        .find(|s| s.id == id && !s.libera && !s.coordinatore)
+        .ok_or_else(|| format!("nessuna sessione di lavoro con id {id}"))
+}
+
+/// Esegue lo strumento `nome` per conto della sessione `chi`, che deve essere il coordinatore.
+pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<Value, String> {
+    if !chi.coordinatore {
+        return Err("strumento riservato al coordinatore".into());
+    }
+    match nome {
+        "elenca_sessioni" => Ok(elenca(st)),
+        "leggi_schermo" => {
+            let s = di_lavoro(st, numero(a, "id")?)?;
+            let n = a.get("righe").and_then(Value::as_u64).unwrap_or(60).clamp(1, SCHERMO_MAX as u64) as usize;
+            let schermo = s.istantanea();
+            let righe: Vec<&str> = schermo.linee.iter().map(|l| l.t.trim_end()).collect();
+            let fine = righe.iter().rposition(|r| !r.is_empty()).map_or(0, |i| i + 1);
+            let inizio = fine.saturating_sub(n);
+            Ok(json!({ "id": s.id, "testo": righe[inizio..fine].join("\n") }))
+        }
+        "aggiorna_scheda" => {
+            let s = di_lavoro(st, numero(a, "id")?)?;
+            let c: CambioScheda = serde_json::from_value(a.clone()).map_err(|e| format!("argomenti: {e}"))?;
+            let scheda = st.schede.lock().unwrap().aggiorna(s.id, &c);
+            st.schede_da_salvare.store(true, Ordering::Release);
+            st.ordina(Ordine::Tutti(Evento::Scheda { id: s.id, scheda: scheda.clone() }));
+            Ok(json!({ "id": s.id, "scheda": scheda }))
+        }
+        "proponi_prompt" => {
+            let s = di_lavoro(st, numero(a, "id")?)?;
+            // Il testo resta su più righe (è un prompt), ma senza caratteri di controllo.
+            let t: String = testo(a, "testo")
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .take(PROPOSTA_MAX)
+                .collect();
+            let t = t.trim().to_string();
+            if t.is_empty() {
+                return Err("il prompt è vuoto".into());
+            }
+            let motivo = riga(testo(a, "motivo").unwrap_or_default(), 300);
+            let (info, vecchia) = st.proposte.lock().unwrap().apri(s.id, t, motivo);
+            if let Some(v) = vecchia {
+                st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: v, inviata: false }));
+            }
+            st.ordina(Ordine::Tutti(Evento::Proposta { info: info.clone() }));
+            Ok(json!({ "proposta": info.proposta, "nota": "Compare nella tessera: parte solo se l'utente preme «Invia»." }))
+        }
+        "standby" => {
+            let s = di_lavoro(st, numero(a, "id")?)?;
+            let ferma = !s.occupata()
+                && st.attiva.load(Ordering::Acquire) != s.id
+                && !st.richieste.lock().unwrap().ha_aperte(s.id)
+                && !st.mockup.lock().unwrap().di_sessione(s.id)
+                && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt;
+            if !ferma {
+                return Err("la sessione non è ferma su un prompt senza richieste: niente standby".into());
+            }
+            let mb = crate::misure::campione(&crate::misure::albero(s.pid as i32)).1 / (1024 * 1024);
+            crate::server::metti_in_standby(st, &s, mb as u32);
+            Ok(json!({ "id": s.id, "standby": true }))
+        }
+        "riprendi" => {
+            let id = numero(a, "id")?;
+            match crate::server::riprendi_standby(st, id, None) {
+                Some(Ok(id)) => Ok(json!({ "id": id, "ripresa": true })),
+                Some(Err(e)) => Err(e),
+                None => Err(format!("la sessione {id} non è in standby")),
+            }
+        }
+        "apri_sessione" => {
+            let nome = testo(a, "progetto").ok_or("manca «progetto» (nome)")?;
+            let sola = a.get("sola_lettura").and_then(Value::as_bool).unwrap_or(true);
+            crate::server::apri_dal_coordinatore(st, chi.id, nome, sola, testo(a, "motivo").unwrap_or_default())
+        }
+        _ => Err(format!("strumento sconosciuto: {nome}")),
+    }
+}
+
+fn elenca(st: &Condiviso) -> Value {
+    let schede = st.schede.lock().unwrap();
+    let richieste = st.richieste.lock().unwrap();
+    let mockup = st.mockup.lock().unwrap();
+    let mut v: Vec<Value> = st
+        .sessioni()
+        .iter()
+        .filter(|s| !s.libera && !s.coordinatore)
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "nome": s.nome,
+                "cartella": s.cartella,
+                "stato": s.stato.lock().unwrap().sintesi().etichetta(),
+                "sola_lettura": s.sola_lettura,
+                "richieste_aperte": richieste.ha_aperte(s.id),
+                "mockup_da_vedere": mockup.di_sessione(s.id),
+                "scheda": schede.di(s.id),
+            })
+        })
+        .collect();
+    for (id, voce) in st.standby.lock().unwrap().iter() {
+        v.push(json!({
+            "id": id,
+            "nome": voce.sessione.cartella.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "cartella": voce.sessione.cartella,
+            "stato": "standby",
+            "scheda": schede.di(*id),
+        }));
+    }
+    json!({ "sessioni": v })
+}
+
+/// Istruzioni di sistema del coordinatore.
+pub fn istruzioni() -> String {
+    "Sei il coordinatore di Regia, l'app che tiene aperte molte sessioni di Claude Code in un mosaico. \
+     Aiuti l'utente a non perdere il filo: chi ha finito, chi aspetta, che cosa fa ciascuna sessione. \
+     Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni; leggi_schermo (ultime righe \
+     di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
+     nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); standby e \
+     riprendi; apri_sessione (in sola lettura per informarti; in scrittura chiede all'utente). \
+     Regia ti manda avvisi quando succede qualcosa di importante: guarda, aggiorna le schede e, se serve, \
+     proponi o consiglia. Non puoi approvare permessi né scrivere direttamente alle sessioni: decide sempre l'utente."
+        .into()
+}
