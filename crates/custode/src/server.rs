@@ -232,6 +232,12 @@ pub struct Condiviso {
     pub avvisi: Mutex<crate::avvisi::Avvisi>,
     /// Una consegna al coordinatore è in corso.
     pub consegna_coord: Arc<AtomicBool>,
+    /// Le discussioni fra sessioni.
+    pub discussioni: Mutex<crate::discussioni::Discussioni>,
+    /// Chi aspetta la risposta alla domanda n.
+    pub attese_domande: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<String, String>>>>,
+    /// Sessioni a cui si sta scrivendo una domanda.
+    pub consegne_domande: Mutex<std::collections::HashSet<u64>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -493,6 +499,173 @@ pub fn apri_dal_coordinatore(st: &Condiviso, chi: u64, nome: &str, sola: bool, m
     st.ordina(Ordine::Tutti(d.evento(n)));
     domande.insert(n, d);
     Ok(serde_json::json!({ "domanda": n, "nota": "Chiesto all'utente: apre se dice sì." }))
+}
+
+/// Libera per ricevere un prompt: ferma sul prompt, senza richieste, bozze o scritture in corso.
+pub fn libera_per_prompt(st: &Condiviso, s: &Sessione) -> bool {
+    !s.occupata()
+        && !s.uscita()
+        && !s.bozza.load(Ordering::Acquire)
+        && !st.richieste.lock().unwrap().ha_aperte(s.id)
+        && !st.mockup.lock().unwrap().di_sessione(s.id)
+        && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
+}
+
+/// Le chiamate in attesa delle domande ricevono l'errore.
+fn sblocca(st: &Condiviso, domande: Vec<crate::discussioni::Domanda>, messaggio: &str) {
+    let mut attese = st.attese_domande.lock().unwrap();
+    for q in domande {
+        if let Some(tx) = attese.remove(&q.n) {
+            let _ = tx.send(Err(messaggio.to_string()));
+        }
+    }
+}
+
+fn annuncia_discussione(st: &Condiviso, d: u64) {
+    if let Some(info) = st.discussioni.lock().unwrap().info(d) {
+        st.ordina(Ordine::Tutti(Evento::Discussione { info }));
+    }
+}
+
+/// La sessione interpellata: per id o per nome di progetto. `None`: progetto senza sessione.
+fn interpellata(st: &Condiviso, a: &serde_json::Value) -> Result<(Option<Arc<Sessione>>, String), String> {
+    let lavoro = |s: &Arc<Sessione>| !s.libera && !s.coordinatore && !s.uscita();
+    let v = a.get("sessione").or_else(|| a.get("progetto")).ok_or("serve «sessione» (id o nome del progetto)")?;
+    if let Some(id) = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().trim_start_matches('s').parse().ok())) {
+        let s = st.trova(id).filter(lavoro).ok_or(format!("nessuna sessione {id}"))?;
+        return Ok((Some(s.clone()), s.nome.clone()));
+    }
+    let nome = v.as_str().unwrap_or_default().trim();
+    let aperte: Vec<Arc<Sessione>> = st.sessioni().into_iter().filter(|s| lavoro(s) && s.nome == nome).collect();
+    // Prima quella in lettura e scrittura, che conosce il lavoro in corso.
+    if let Some(s) = aperte.iter().find(|s| !s.sola_lettura).or(aperte.first()) {
+        return Ok((Some(s.clone()), s.nome.clone()));
+    }
+    match st.indice.lock().unwrap().per_nome(nome).as_slice() {
+        [_] => Ok((None, nome.to_string())),
+        [] => Err(format!("nessuna sessione e nessun progetto «{nome}»")),
+        _ => Err(format!("più progetti «{nome}»: usa un nome più preciso")),
+    }
+}
+
+/// `chiedi_a_sessione`: la domanda aspetta la conferma (la prima volta), poi la consegna e la
+/// risposta. Finisce con la risposta, la chiusura della discussione o la chiamata interrotta.
+fn attendi_domanda(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    if s.coordinatore || s.libera {
+        return Err("strumento riservato alle sessioni di lavoro".into());
+    }
+    let testo = a.get("domanda").and_then(|v| v.as_str()).ok_or("serve «domanda»")?;
+    let (bersaglio, progetto) = interpellata(st, a)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let q = {
+        let mut reg = st.discussioni.lock().unwrap();
+        if s.uscita_annunciata.load(Ordering::Acquire) {
+            return Err("la sessione è uscita".into());
+        }
+        let q = reg.chiedi(s.id, bersaglio.as_ref().map_or(0, |b| b.id), &progetto, testo)?;
+        st.attese_domande.lock().unwrap().insert(q.n, tx);
+        q
+    };
+    annuncia_discussione(st, q.discussione);
+    let cosa = if q.stato == crate::discussioni::StatoDomanda::DaConfermare { "vuole chiedere" } else { "chiede" };
+    fatto(st, s.id, &format!("{cosa} a «{progetto}»: {}", crate::schede::riga(testo, 120)));
+    let esito = loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(r) => break r,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("discussione chiusa".into()),
+            Err(_) if chiusa_dall_altra_parte(&cliente.flusso) || st.fine.load(Ordering::Acquire) => {
+                break Err("chiamata interrotta".into());
+            }
+            Err(_) => {}
+        }
+    };
+    if st.attese_domande.lock().unwrap().remove(&q.n).is_some() {
+        // Interrotta da chi chiedeva: la domanda non serve più.
+        st.discussioni.lock().unwrap().annulla(q.n);
+        annuncia_discussione(st, q.discussione);
+    }
+    let nome = st.discussioni.lock().unwrap().info(q.discussione).map_or(progetto, |i| i.progetto);
+    esito.map(|r| serde_json::json!({ "testo_per_te": format!("Risposta dalla sessione «{nome}»:\n{r}"), "risposta": r }))
+}
+
+/// `rispondi_a_sessione`: la risposta torna a chi aspetta.
+fn rispondi_domanda(st: &Condiviso, s: &Sessione, a: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let n = a.get("domanda").and_then(|v| v.as_u64()).ok_or("serve «domanda» (il numero)")?;
+    let r: String = a
+        .get("risposta")
+        .and_then(|v| v.as_str())
+        .ok_or("serve «risposta»")?
+        .chars()
+        .filter(|c| *c == '\n' || (!c.is_control() && !crate::schede::invisibile(*c)))
+        .take(crate::discussioni::DOMANDA_MAX * 4)
+        .collect();
+    let q = st.discussioni.lock().unwrap().rispondi(s.id, n)?;
+    if let Some(tx) = st.attese_domande.lock().unwrap().remove(&n) {
+        let _ = tx.send(Ok(r));
+    }
+    annuncia_discussione(st, q.discussione);
+    Ok(serde_json::json!({ "testo_per_te": "Risposta consegnata.", "consegnata": true }))
+}
+
+/// L'utente conferma (e, se serve, si apre in sola lettura il progetto interpellato) o rifiuta.
+fn conferma_discussione(st: &Condiviso, d: u64, si: bool) -> Option<Evento> {
+    let info = st.discussioni.lock().unwrap().info(d)?;
+    if si && info.a == 0 && !info.confermata {
+        let p = match st.indice.lock().unwrap().per_nome(&info.progetto).as_slice() {
+            [p] => p.cartella.clone(),
+            _ => return Some(errore(format!("progetto «{}» non trovato", info.progetto))),
+        };
+        let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+        let uuid = uuid::Uuid::new_v4().to_string();
+        match st.apri_con(id, &p, &uuid, false, Ruolo::SolaLettura) {
+            Ok(s) => {
+                st.nascenti.lock().unwrap().push(s.clone());
+                st.ordina(Ordine::Aperta(s, None));
+                st.discussioni.lock().unwrap().assegna(d, id);
+            }
+            Err(e) => return Some(errore(format!("apertura: {e}"))),
+        }
+    }
+    match st.discussioni.lock().unwrap().conferma(d, si) {
+        Ok(v) if !si => {
+            sblocca(st, v, "l'utente non ha consentito la discussione");
+            st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione: d }));
+        }
+        Ok(_) => {}
+        Err(m) => return Some(errore(m)),
+    }
+    annuncia_discussione(st, d);
+    Some(Evento::Fatto)
+}
+
+/// Scrive le domande confermate nelle sessioni interpellate libere, una alla volta per sessione.
+pub fn consegna_domande(st: &Arc<Condiviso>) {
+    let da_fare = st.discussioni.lock().unwrap().da_consegnare();
+    for q in da_fare {
+        let Some(s) = st.trova(q.a) else { continue };
+        if !libera_per_prompt(st, &s) || !st.consegne_domande.lock().unwrap().insert(s.id) {
+            continue;
+        }
+        let chi = st.trova(q.chi).map(|c| c.nome.clone()).unwrap_or_default();
+        let testo = format!(
+            "[Regia] Domanda {} dalla sessione {} («{chi}»): {} — Rispondi con lo strumento rispondi_a_sessione (domanda {}), senza fare altro.",
+            q.n, q.chi, q.testo, q.n
+        );
+        let (st, s) = (st.clone(), s.clone());
+        thread::spawn(move || {
+            let scritto = crate::coordinatore::consegna(
+                &testo,
+                || libera_per_prompt(&st, &s),
+                |b| s.tasti(b.to_vec()),
+                Duration::from_millis(400),
+            );
+            if scritto {
+                st.discussioni.lock().unwrap().consegnata(q.n);
+                annuncia_discussione(&st, q.discussione);
+            }
+            st.consegne_domande.lock().unwrap().remove(&s.id);
+        });
+    }
 }
 
 /// Un fatto importante di una sessione, per il coordinatore (se c'è e non è lui).
@@ -816,7 +989,19 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
         Richiesta::ScegliCoordinatore { modo, voce } => scegli_coordinatore(st, modo, voce),
         Richiesta::Strumento { id, segreto, nome, argomenti } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
-            Some(Evento::EsitoStrumento { esito: crate::strumenti::esegui(st, &s, &nome, &argomenti) })
+            let esito = match nome.as_str() {
+                "chiedi_a_sessione" => attendi_domanda(st, cliente, &s, &argomenti),
+                "rispondi_a_sessione" => rispondi_domanda(st, &s, &argomenti),
+                _ => crate::strumenti::esegui(st, &s, &nome, &argomenti),
+            };
+            Some(Evento::EsitoStrumento { esito })
+        }
+        Richiesta::ConfermaDiscussione { discussione, si } => conferma_discussione(st, discussione, si),
+        Richiesta::ChiudiDiscussione { discussione } => {
+            let aperte = st.discussioni.lock().unwrap().chiudi(discussione);
+            sblocca(st, aperte, "discussione chiusa dall'utente");
+            st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione }));
+            Some(Evento::Fatto)
         }
         Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
         Richiesta::FileSalvato { id, percorso } => {
@@ -1318,6 +1503,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     for info in st.proposte.lock().unwrap().tutte() {
                         c.manda(&Evento::Proposta { info: info.clone() });
                     }
+                    for info in st.discussioni.lock().unwrap().tutte() {
+                        c.manda(&Evento::Discussione { info });
+                    }
                     c.manda(&st.coord.lock().unwrap().evento());
                     c.iscritto.store(true, Ordering::Release);
                     iscritti.push(c);
@@ -1427,6 +1615,11 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 }
             }
             for id in &uscite {
+                let (ds, aperte) = st.discussioni.lock().unwrap().chiudi_sessione(*id);
+                sblocca(&st, aperte, &format!("la sessione {id} è uscita: discussione chiusa"));
+                for d in ds {
+                    st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione: d }));
+                }
                 for n in st.proposte.lock().unwrap().della_sessione(*id) {
                     st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: false }));
                 }

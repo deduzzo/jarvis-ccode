@@ -29,7 +29,7 @@ fn tra_apici(p: &Path) -> String {
 pub const ATTESA_HOOK_S: u64 = 70;
 
 pub fn scrivi_impostazioni(dir: &Path, regia: &Path) -> io::Result<PathBuf> {
-    scrivi_impostazioni_con(dir, regia, &["mcp__regia__mostra_mockup"])
+    scrivi_impostazioni_con(dir, regia, &["mcp__regia__mostra_mockup", "mcp__regia__chiedi_a_sessione", "mcp__regia__rispondi_a_sessione"])
 }
 
 /// Come `scrivi_impostazioni`, con gli strumenti consentiti senza chiedere.
@@ -92,7 +92,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let f = scrivi_impostazioni(d.path(), Path::new("/x/regia")).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
-        assert_eq!(v["permissions"]["allow"], serde_json::json!(["mcp__regia__mostra_mockup"]));
+        assert_eq!(v["permissions"]["allow"], serde_json::json!(["mcp__regia__mostra_mockup", "mcp__regia__chiedi_a_sessione", "mcp__regia__rispondi_a_sessione"]));
     }
 
     #[test]

@@ -76,7 +76,11 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
 
 /// Gli strumenti di una sessione di lavoro.
 pub fn strumenti_sessione() -> Vec<Value> {
-    vec![strumento()]
+    vec![
+        strumento(),
+        json!({ "name": "chiedi_a_sessione", "description": "Fa una domanda a un'altra sessione di Regia (un altro progetto aperto, o da aprire in sola lettura) e aspetta la sua risposta. La prima domanda fra due sessioni la conferma l'utente. Usalo quando ti serve un'informazione che sta in un altro progetto (un'interfaccia, un formato, un nome).", "inputSchema": schema(json!({ "sessione": { "type": ["string", "integer"], "description": "Nome del progetto o id della sessione" }, "domanda": { "type": "string" } }), &["sessione", "domanda"]) }),
+        json!({ "name": "rispondi_a_sessione", "description": "Risponde a una domanda arrivata da un'altra sessione («[Regia] Domanda N dalla sessione …»).", "inputSchema": schema(json!({ "domanda": { "type": "integer", "description": "Il numero della domanda" }, "risposta": { "type": "string" } }), &["domanda", "risposta"]) }),
+    ]
 }
 
 /// Da una riga ricevuta all'azione, per una sessione.
@@ -295,5 +299,17 @@ mod tests {
         assert_eq!(v["result"]["isError"], false);
         assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("sessioni"));
         assert_eq!(esito_strumento(json!(5), Err("no".into()))["result"]["isError"], true);
+    }
+
+    #[test]
+    fn strumenti_delle_sessioni() {
+        let v = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
+        let Azione::Rispondi(r) = azione(&v) else { panic!() };
+        let nomi: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(nomi, ["mostra_mockup", "chiedi_a_sessione", "rispondi_a_sessione"]);
+        let c = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"chiedi_a_sessione","arguments":{"sessione":"api","domanda":"?"}}}).to_string();
+        assert!(matches!(azione(&c), Azione::Strumento { .. }));
+        let c = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"leggi_schermo","arguments":{"id":1}}}).to_string();
+        assert!(matches!(azione(&c), Azione::Rispondi(_)), "strumenti del coordinatore: no");
     }
 }

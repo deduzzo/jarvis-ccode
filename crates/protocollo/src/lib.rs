@@ -23,6 +23,10 @@ pub enum Richiesta {
     Strumento { id: u64, segreto: String, nome: String, argomenti: serde_json::Value },
     /// L'utente invia o scarta un prompt proposto dal coordinatore.
     InviaProposta { proposta: u64 },
+    /// L'utente apre (sì) o rifiuta (no) una discussione fra sessioni.
+    ConfermaDiscussione { discussione: u64, si: bool },
+    /// L'utente chiude una discussione: chi aspetta riceve «discussione chiusa dall'utente».
+    ChiudiDiscussione { discussione: u64 },
     /// La finestra ha salvato un file della sessione dall'editor: lo si dice al coordinatore.
     FileSalvato { id: u64, percorso: PathBuf },
     ScartaProposta { proposta: u64 },
@@ -250,6 +254,23 @@ pub struct InfoProposta {
     pub motivo: String,
 }
 
+/// Due sessioni che si parlano, con la conferma dell'utente data una volta all'inizio.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InfoDiscussione {
+    pub discussione: u64,
+    /// Chi ha chiesto per primo.
+    pub da: u64,
+    /// Chi è stato interpellato (0: progetto senza sessione, si apre alla conferma).
+    pub a: u64,
+    /// Il nome del progetto interpellato.
+    pub progetto: String,
+    /// La prima domanda.
+    pub argomento: String,
+    pub confermata: bool,
+    /// Chi aspetta la risposta di chi, adesso.
+    pub attesa: Option<(u64, u64)>,
+}
+
 /// Che cosa fa una sessione: scritto dal coordinatore, con l'ultimo prompt e strumento dagli hook.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scheda {
@@ -318,6 +339,9 @@ pub struct Linea {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Evento {
+    /// Una discussione nuova o cambiata (anche a chi si iscrive).
+    Discussione { info: InfoDiscussione },
+    DiscussioneChiusa { discussione: u64 },
     /// Esito di `Richiesta::Strumento`.
     EsitoStrumento { esito: Result<serde_json::Value, String> },
     /// Un prompt proposto dal coordinatore, in attesa del clic dell'utente.

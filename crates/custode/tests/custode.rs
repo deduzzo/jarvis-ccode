@@ -2054,3 +2054,68 @@ fn voce_all_avvio_del_coordinatore() {
     aspetta_testo(&mut c, info.id, "/voice call");
     cu.ferma();
 }
+
+// ---- Discussioni fra sessioni ----
+
+/// Il numero della domanda scritta nel terminale di `id`.
+fn domanda_arrivata(c: &mut Cliente, id: u64) -> u64 {
+    let t: String = aspetta_testo(c, id, "rispondi_a_sessione").lines().map(str::trim_end).collect();
+    let i = t.find("[Regia] Domanda ").expect("domanda") + "[Regia] Domanda ".len();
+    t[i..].split_whitespace().next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn discussione_a_tre() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri(&mut c, d.path());
+    let b = apri(&mut c, d.path());
+    let k = apri(&mut c, d.path());
+    let (sa, sb, sk) = (segreto_di(&mut c, a), segreto_di(&mut c, b), segreto_di(&mut c, k));
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    ferma_su_prompt(d.path(), &mut c, k, &sk);
+    // A chiede a B e a C insieme; nessuna domanda parte prima della conferma.
+    let chiedi = |a_chi: u64, domanda: &str| {
+        let (dati, sa, domanda) = (d.path().to_path_buf(), sa.clone(), domanda.to_string());
+        std::thread::spawn(move || {
+            let mut h = segnali(&dati);
+            h.manda(&Richiesta::Strumento { id: a, segreto: sa, nome: "chiedi_a_sessione".into(), argomenti: serde_json::json!({"sessione": a_chi, "domanda": domanda}) });
+            match h.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::EsitoStrumento { .. })) {
+                Some(Evento::EsitoStrumento { esito }) => esito,
+                altro => panic!("{altro:?}"),
+            }
+        })
+    };
+    let verso_b = chiedi(b, "Come si chiama l'endpoint degli ordini?");
+    let Some(Evento::Discussione { info: db }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { info } if info.a == b)) else { panic!() };
+    assert!(!db.confermata && db.da == a && db.attesa == Some((a, b)));
+    let verso_k = chiedi(k, "Che formato hanno le date?");
+    let Some(Evento::Discussione { info: dk }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { info } if info.a == k)) else { panic!() };
+    // Un giro è rifiutato: B non può chiedere ad A mentre A aspetta B.
+    let e = strumento(d.path(), b, &sb, "chiedi_a_sessione", serde_json::json!({"sessione": a, "domanda": "e tu?"}));
+    assert!(e.unwrap_err().contains("giri"));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, b).contains("[Regia] Domanda"), "senza conferma non parte");
+    // La porta dei segnali non conferma.
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::ConfermaDiscussione { discussione: db.discussione, si: true });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    c.manda(&Richiesta::ConfermaDiscussione { discussione: db.discussione, si: true });
+    c.manda(&Richiesta::ConfermaDiscussione { discussione: dk.discussione, si: true });
+    let n = domanda_arrivata(&mut c, b);
+    domanda_arrivata(&mut c, k);
+    // Il testo si vede prima dell'Invio, che arriva 400 ms dopo.
+    std::thread::sleep(Duration::from_millis(800));
+    // Solo l'interpellata risponde.
+    assert!(strumento(d.path(), k, &sk, "rispondi_a_sessione", serde_json::json!({"domanda": n, "risposta": "no"})).is_err());
+    strumento(d.path(), b, &sb, "rispondi_a_sessione", serde_json::json!({"domanda": n, "risposta": "POST /ordini"})).unwrap();
+    let r = verso_b.join().unwrap().unwrap();
+    assert_eq!(r["risposta"], "POST /ordini");
+    // L'utente chiude l'altra: chi aspetta è sbloccato.
+    c.manda(&Richiesta::ChiudiDiscussione { discussione: dk.discussione });
+    assert_eq!(verso_k.join().unwrap().unwrap_err(), "discussione chiusa dall'utente");
+    assert!(c.aspetta(S, |e| matches!(e, Evento::DiscussioneChiusa { discussione } if *discussione == dk.discussione)).is_some());
+    cu.ferma();
+}

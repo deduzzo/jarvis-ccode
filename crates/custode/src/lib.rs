@@ -7,6 +7,7 @@ pub mod aperture;
 pub mod appesi;
 pub mod avvisi;
 pub mod coordinatore;
+pub mod discussioni;
 pub mod mcp;
 pub mod misure;
 pub mod mockup;
@@ -141,14 +142,7 @@ fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, 
         (c.modo, c.voce && !c.voce_avviata, c.id)
     };
     let Some(s) = id.and_then(|id| st.sessioni().into_iter().find(|s| s.id == id)) else { return };
-    let libero = |s: &sessione::Sessione| {
-        !s.occupata()
-            && !s.uscita()
-            && !s.bozza.load(Ordering::Acquire)
-            && !st.richieste.lock().unwrap().ha_aperte(s.id)
-            && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
-    };
-    if st.consegna_coord.load(Ordering::Acquire) || !libero(&s) {
+    if st.consegna_coord.load(Ordering::Acquire) || !server::libera_per_prompt(st, &s) {
         return;
     }
     let testo = if voce {
@@ -281,6 +275,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         if giro {
             avvisa_il_coordinatore(&st, ora, tempi.avvisi);
+            server::consegna_domande(&st);
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
             ultime_risorse = ora;
@@ -510,6 +505,9 @@ impl Custode {
             proposte: Default::default(),
             avvisi: Default::default(),
             consegna_coord: Arc::new(AtomicBool::new(false)),
+            discussioni: Default::default(),
+            attese_domande: Default::default(),
+            consegne_domande: Default::default(),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
