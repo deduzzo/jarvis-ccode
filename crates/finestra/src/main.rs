@@ -126,6 +126,8 @@ pub struct Finestra {
     libero: Option<Tessera>,
     /// Questa finestra ha chiesto un terminale libero e lo aspetta.
     libero_atteso: bool,
+    /// Chiuso con ⌘W prima che arrivasse: appena arriva si chiude.
+    libero_annullato: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -667,6 +669,17 @@ impl Finestra {
                 if !resta {
                     self.attivo = None;
                 }
+                // Il terminale libero sopravvive a una riconnessione solo se il custode lo ha ancora.
+                if let Some(l) = &self.libero {
+                    if sessioni.iter().any(|i| i.id == l.info.id) {
+                        self.coll.manda(Richiesta::Schermo { id: l.info.id });
+                    } else {
+                        self.libero = None;
+                        if matches!(self.sopra, Some(sovrapposta::Sopra::Libero)) {
+                            self.sopra = None;
+                        }
+                    }
+                }
                 self.tessere = sessioni
                     .into_iter()
                     .filter(|i| !i.libera)
@@ -889,6 +902,10 @@ impl Finestra {
     fn tasto(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        if self.sopra.is_some() {
+            // Un tasto tenuto premuto qui non continua in un terminale del mosaico dopo la chiusura.
+            self.premuto = None;
+        }
         match &self.sopra {
             // L'editor ha i suoi tasti: qui arrivano solo quelli che non ha usato.
             Some(sovrapposta::Sopra::Editor { .. }) => return,
@@ -905,9 +922,9 @@ impl Finestra {
                     }
                 } else {
                     let app = self.libero.as_ref().is_some_and(|t| t.griglia.app_cursore);
-                    if let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) {
-                        self.al_libero(bytes);
-                    }
+                    // Le lettere arrivano come testo (replace_text_in_range): qui solo i tasti speciali.
+                    let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) else { return };
+                    self.al_libero(bytes);
                 }
                 cx.stop_propagation();
                 return;
@@ -1754,6 +1771,7 @@ fn main() {
                         sopra: None,
                         libero: None,
                         libero_atteso: false,
+                        libero_annullato: false,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,

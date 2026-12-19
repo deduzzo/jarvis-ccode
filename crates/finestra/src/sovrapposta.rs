@@ -72,6 +72,7 @@ impl Finestra {
                     self.coll.manda(Richiesta::Chiudi { id: v.info.id });
                 }
                 self.libero_atteso = true;
+                self.libero_annullato = false;
                 self.coll.manda(Richiesta::ApriLibero { da: id, comando });
                 self.sopra = Some(Sopra::Libero);
                 self.fuoco.focus(window, cx);
@@ -114,7 +115,11 @@ impl Finestra {
                 *chiudendo = false;
                 ("Salvato. La sessione non lo sa ancora: diglielo tu se serve.".into(), false)
             }
-            Err(m) => (m, true),
+            Err(m) => {
+                // L'errore si deve vedere: la domanda di chiusura lascia il posto al messaggio.
+                *chiudendo = false;
+                (m, true)
+            }
         });
         cx.notify();
     }
@@ -122,10 +127,11 @@ impl Finestra {
     /// ⌘W con una finestra sopra: chiude l'editor o l'immagine; il terminale libero muore.
     pub(crate) fn chiudi_w_sopra(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.sopra, Some(Sopra::Libero)) {
-            if let Some(v) = self.libero.take() {
-                self.coll.manda(Richiesta::Chiudi { id: v.info.id });
+            match self.libero.take() {
+                Some(v) => self.coll.manda(Richiesta::Chiudi { id: v.info.id }),
+                // Ancora in arrivo: lo si chiude appena il custode lo annuncia.
+                None => self.libero_annullato = self.libero_atteso,
             }
-            self.libero_atteso = false;
             self.chiudi_sopra(true, window, cx);
         } else {
             self.chiudi_sopra(false, window, cx);
@@ -139,6 +145,10 @@ impl Finestra {
         }
         self.libero_atteso = false;
         let id = info.id;
+        if std::mem::take(&mut self.libero_annullato) {
+            self.coll.manda(Richiesta::Chiudi { id });
+            return;
+        }
         self.libero = Some(Tessera::nuova(info));
         self.coll.manda(Richiesta::Schermo { id });
     }
