@@ -44,7 +44,7 @@ pub struct Profilo {
     pub rumore: f32,
     pub tinta: f32,
     pub saturazione: f32,
-    /// Curvatura dello schermo: GPUI non deforma, resta solo come dato.
+    /// Curvatura dello schermo: GPUI non deforma il testo, ma il bordo curvo dello schermo sì.
     pub curvatura: f32,
     pub riga: f32,
     pub persistenza: f32,
@@ -320,6 +320,51 @@ pub fn vetro_rgba(lato: u32, luce: f32) -> Vec<u8> {
         .collect()
 }
 
+/// Il bordo dello schermo curvo: nero dove la distorsione dell'originale esce dallo schermo,
+/// trasparente dentro, con mezzo pixel di sfumatura. `curvatura` è quella del profilo (× 0,6).
+/// Il punto (u, v) dello schermo, distorto come nell'originale.
+fn distorci(u: f32, v: f32, k: f32) -> (f32, f32) {
+    let (cx, cy) = (u - 0.5, v - 0.5);
+    let d = (cx * cx + cy * cy) * k;
+    (u + cx * (1. + d) * d, v + cy * (1. + d) * d)
+}
+
+/// Quanto rientrare il testo (orizzontale, verticale, in pixel) perché stia tutto dentro lo
+/// schermo curvo: il testo non si deforma, quindi si restringe nel rettangolo che ci entra.
+pub fn rientro(curvatura: f32, w: f32, h: f32) -> (f32, f32) {
+    let k = curvatura * 0.6;
+    if k <= 0. {
+        return (0., 0.);
+    }
+    let dentro = |t: f32| {
+        let (u, v) = distorci(t, t, k);
+        u >= 0. && v >= 0.
+    };
+    let (mut a, mut b) = (0f32, 0.5f32);
+    for _ in 0..24 {
+        let m = (a + b) / 2.;
+        if dentro(m) { b = m } else { a = m }
+    }
+    (b * w + 3., b * h + 3.)
+}
+
+pub fn curvatura_rgba(w: u32, h: u32, curvatura: f32) -> Vec<u8> {
+    let k = curvatura * 0.6;
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            let (du, dv) = distorci(u, v, k);
+            // Distanza dal bordo in pixel, dentro positiva.
+            let dentro = du.min(1. - du) * w as f32;
+            let dentro = dentro.min(dv.min(1. - dv) * h as f32);
+            let a = (0.5 - dentro).clamp(0., 1.);
+            out.extend_from_slice(&[0, 0, 0, (a * 255.) as u8]);
+        }
+    }
+    out
+}
+
 /// Un BMP a 32 bit con alfa (intestazione V4), dall'alto in basso.
 pub fn bmp(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let dati = (w * h * 4) as usize;
@@ -362,6 +407,8 @@ pub struct Immagini {
     raster: Option<(Arc<Image>, f32, f32)>,
     vetro: Option<Arc<Image>>,
     rumore: Vec<Arc<Image>>,
+    /// Maschere del bordo curvo, per dimensione della tessera (si rifanno quando cambia).
+    curve: std::cell::RefCell<Vec<((u32, u32), Arc<Image>)>>,
 }
 
 pub fn immagini(p: &Profilo, luce: u32) -> Immagini {
@@ -374,6 +421,7 @@ pub fn immagini(p: &Profilo, luce: u32) -> Immagini {
         raster: raster_rgba(p.raster, rw, rh).map(|px| (fai(rw, rh, px), rw as f32, rh as f32)),
         vetro: (p.luce > 0.).then(|| fai(64, 64, vetro_rgba(64, p.luce))),
         // Rumore e riga si sommano dopo il bagliore e l'originale poi riscala: pesano 1/(1 + bagliore).
+        curve: Default::default(),
         rumore: if p.rumore > 0. {
             (1..=4).map(|s| fai(256, 256, rumore_rgba(256, p.rumore * attenuazione(p), luce, s))).collect()
         } else {
@@ -417,6 +465,24 @@ pub fn strato(imm: &Immagini, p: &Profilo, r: Resa, w: f32, h: f32, ms: u128, lu
     if let Some(v) = &imm.vetro {
         d = d.child(img(v.clone()).absolute().top_0().left_0().w(px(w)).h(px(h)).object_fit(ObjectFit::Fill));
     }
+    if p.curvatura > 0. && w >= 8. && h >= 8. {
+        // Generata a metà risoluzione e allargata: il bordo resta morbido e costa un quarto.
+        let chiave = ((w / 2.).round() as u32, (h / 2.).round() as u32);
+        let mut curve = imm.curve.borrow_mut();
+        let maschera = match curve.iter().find(|c| c.0 == chiave) {
+            Some(c) => c.1.clone(),
+            None => {
+                let m = Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp(chiave.0, chiave.1, &curvatura_rgba(chiave.0, chiave.1, p.curvatura))));
+                // Poche dimensioni alla volta: le tessere cambiano misura quando il mosaico si muove.
+                if curve.len() >= 24 {
+                    curve.remove(0);
+                }
+                curve.push((chiave, m.clone()));
+                m
+            }
+        };
+        d = d.child(img(maschera).absolute().top_0().left_0().w(px(w)).h(px(h)).object_fit(ObjectFit::Fill));
+    }
     let f = sfarfallio(p, r, ms);
     if f < 1. {
         d = d.child(div().absolute().top_0().left_0().size_full().bg(rgb(0)).opacity(1. - f));
@@ -448,6 +514,20 @@ mod tests {
         assert_eq!(b.len(), 14 + 108 + px.len());
         // Altezza negativa: righe dall'alto in basso.
         assert_eq!(i32::from_le_bytes(b[22..26].try_into().unwrap()), -9);
+        let c = curvatura_rgba(40, 30, 0.5);
+        let a = |x: u32, y: u32| c[((y * 40 + x) * 4 + 3) as usize];
+        assert_eq!(a(20, 15), 0, "centro libero");
+        assert_eq!(a(0, 0), 255, "angolo nero");
+        assert!(a(0, 15) <= a(0, 0) && a(20, 0) <= a(0, 0), "i lati meno degli angoli");
+        assert!(curvatura_rgba(40, 30, 0.).iter().skip(3).step_by(4).all(|&x| x == 0), "piatto: niente bordo");
+        assert_eq!(rientro(0., 100., 100.), (0., 0.));
+        let (mx, my) = rientro(0.7, 400., 300.);
+        assert!(mx > 3. && mx < 100. && my > 3. && my < 75., "{mx} {my}");
+        // L'angolo del testo rientrato cade dentro lo schermo curvo.
+        let c = curvatura_rgba(400, 300, 0.7);
+        let a = |x: u32, y: u32| c[((y * 400 + x) * 4 + 3) as usize];
+        assert_eq!(a(mx as u32, my as u32), 0);
+        assert_eq!(a(399 - mx as u32, 299 - my as u32), 0);
         let v = vetro_rgba(32, 1.0);
         assert!(v[0] < v[(16 * 32 + 16) * 4], "vetro più chiaro al centro");
         assert_ne!(rumore_rgba(16, 1.0, 0xffffff, 1), rumore_rgba(16, 1.0, 0xffffff, 2));

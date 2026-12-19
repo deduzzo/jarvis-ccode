@@ -1416,7 +1416,13 @@ impl Render for Finestra {
                 _ => tema.clone(),
             };
             let tema = &tema_tessera;
-            let strato = resa.zip(self.retro_imm.as_ref()).map(|(r, imm)| retro::strato(imm, &profilo, r, d.w - 4., d.h - 4., ms_retro, luce_retro));
+            // Lo schermo è il corpo, sotto il titolo: lì vanno effetto e bordo curvo.
+            let schermo_h = (d.h - 4. - titolo_h).max(1.);
+            let strato = resa.zip(self.retro_imm.as_ref()).map(|(r, imm)| {
+                div().absolute().left_0().top(px(titolo_h)).child(retro::strato(imm, &profilo, r, d.w - 4., schermo_h, ms_retro, luce_retro))
+            });
+            // Il testo non si curva: rientra quanto basta per stare tutto dentro lo schermo.
+            let (rientro_x, rientro_y) = if resa.is_some() { retro::rientro(profilo.curvatura, d.w - 4., schermo_h) } else { (0., 0.) };
             let sincronismo = resa.and_then(|r| retro::sincronismo(&profilo, r, ms_retro));
             let (tremolio_x, tremolio_y) = resa.map_or((0., 0.), |r| retro::tremolio(&profilo, r, ms_retro, d.w, d.h));
             let mut copie: Vec<gpui::AnyElement> = Vec::new();
@@ -1428,8 +1434,8 @@ impl Render for Finestra {
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             if intera {
-                let cols = (((r.w - 14.) / cw) as u16).max(2);
-                let righe = (((r.h - titolo_h - 10. - extra_h) / ch) as u16).max(1);
+                let cols = (((r.w - 14. - 2. * rientro_x) / cw) as u16).max(2);
+                let righe = (((r.h - titolo_h - 10. - extra_h - 2. * rientro_y) / ch) as u16).max(1);
                 if t.inviate != (cols, righe) {
                     t.inviate = (cols, righe);
                     dimensioni_nuove.push(Richiesta::Dimensione { id, cols, righe });
@@ -1713,8 +1719,8 @@ impl Render for Finestra {
                     div()
                         .relative()
                         .px_1()
-                        .left(px(tremolio_x))
-                        .top(px(tremolio_y))
+                        .left(px(tremolio_x + rientro_x))
+                        .top(px(tremolio_y + rientro_y))
                         .when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8))
                         .children(copie)
                         .children(corpo),
