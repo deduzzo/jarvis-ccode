@@ -3,6 +3,8 @@
 
 mod bersaglio;
 mod collegamento;
+mod coordinatore_vista;
+mod fascia;
 mod editor;
 mod griglia;
 mod impostazioni;
@@ -134,6 +136,10 @@ pub struct Finestra {
     proposte: HashMap<u64, protocollo::InfoProposta>,
     /// Il coordinatore: modo, voce e id della sua sessione se è viva.
     coord: (protocollo::ModoCoordinatore, bool, Option<u64>),
+    /// Discussioni fra sessioni, per numero.
+    discussioni: std::collections::BTreeMap<u64, protocollo::InfoDiscussione>,
+    /// Il tag che filtra il mosaico (un clic nella fascia del coordinatore).
+    filtro_tag: Option<String>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -370,7 +376,9 @@ impl Finestra {
             div().text_color(rgb(0x7f8ea8)).child("Cerca progetti e sessioni   ⌘K")
         };
         let n_pila = self.pila.quante() + self.standby.quante();
-        let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti();
+        let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti() + self.discussioni.values().filter(|d| !d.confermata).count();
+        let (in_corso, in_standby) = self.lavori();
+        let lavori = in_corso.len() + in_standby.len();
         let larga = (vw - 2. * MARGINE).max(0.);
         let barra = div()
             .absolute()
@@ -413,7 +421,7 @@ impl Finestra {
                         }),
                     )
             }))
-            .children((n_da_fare > 0).then(|| {
+            .children((n_da_fare + lavori > 0).then(|| {
                 div()
                     .flex_none()
                     .px_2()
@@ -421,7 +429,7 @@ impl Finestra {
                     .bg(rgb(if self.da_fare_aperto { 0x5a4220 } else { 0x3a2c18 }))
                     .text_color(rgb(mosaico_vista::CALDO))
                     .cursor_pointer()
-                    .child(format!("Da fare ({n_da_fare})"))
+                    .child(if n_da_fare > 0 { format!("Da fare ({n_da_fare})") } else { "In corso".to_string() })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -483,7 +491,7 @@ impl Finestra {
                         .collect()
                 })
         });
-        let da_fare = (self.da_fare_aperto && n_da_fare > 0).then(|| self.elenco_da_fare(larga, cx));
+        let da_fare = (self.da_fare_aperto && n_da_fare + lavori > 0).then(|| self.elenco_da_fare(larga, cx));
         div().child(barra).children(elenco).children(da_fare)
     }
 
@@ -531,6 +539,60 @@ impl Finestra {
         let aperture: Vec<(u64, u64, String)> = self.domande.iter().map(|(n, id, p, _)| (*n, *id, p.clone())).collect();
         let mut voci = self.richieste.da_fare(&aperture);
         voci.extend(self.mockup.elenco().into_iter().map(|m| richieste::DaFare::Mockup { mockup: m.mockup, id: m.id, domanda: m.domanda.clone() }));
+        voci.extend(self.discussioni.values().filter(|d| !d.confermata).map(|d| richieste::DaFare::Discussione {
+            discussione: d.discussione,
+            id: d.da,
+            progetto: d.progetto.clone(),
+            argomento: d.argomento.clone(),
+        }));
+        let (in_corso, in_standby) = self.lavori();
+        let sezione = |titolo: &str| {
+            div().px_3().pt_2().pb(px(2.)).text_size(px(11.)).text_color(rgb(0x7f8ea8)).font_weight(FontWeight::SEMIBOLD).child(titolo.to_string())
+        };
+        let riga_lavoro = |l: coordinatore_vista::Lavoro, segno: &'static str| {
+            let id = l.id;
+            let testo = match (l.compito.is_empty(), l.attivita.is_empty()) {
+                (true, true) => "—".to_string(),
+                (false, true) => l.compito.clone(),
+                (true, false) => l.attivita.clone(),
+                (false, false) => format!("{}: {}", l.compito, l.attivita),
+            };
+            div()
+                .px_3()
+                .py_1()
+                .flex()
+                .gap_2()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(0x1d3a63)))
+                .child(div().flex_none().w(px(14.)).flex().justify_center().text_color(rgb(0x5ee0d0)).child(segno))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(l.nome))
+                .child(div().flex_1().overflow_hidden().text_color(rgb(0xc8d3e6)).child(richieste::accorciato(&testo, 90)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if this.standby.contiene(id) {
+                            this.coll.manda(Richiesta::Riprendi { id });
+                        } else {
+                            this.porta_avanti(id);
+                        }
+                        this.da_fare_aperto = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        };
+        let mut lavori: Vec<gpui::AnyElement> = Vec::new();
+        if !in_corso.is_empty() {
+            lavori.push(sezione("In corso").into_any_element());
+            lavori.extend(in_corso.into_iter().map(|l| riga_lavoro(l, "●").into_any_element()));
+        }
+        if !in_standby.is_empty() {
+            lavori.push(sezione("In standby").into_any_element());
+            lavori.extend(in_standby.into_iter().map(|l| riga_lavoro(l, "◌").into_any_element()));
+        }
+        let ha_voci = !voci.is_empty();
         let w = larga.min(640.);
         div()
             .absolute()
@@ -555,6 +617,13 @@ impl Finestra {
                     }
                     richieste::DaFare::Apertura { progetto, .. } => ("↗", format!("Aprire «{progetto}»?"), String::new()),
                     richieste::DaFare::Mockup { domanda, .. } => ("◆", richieste::accorciato(&format!("Mockup: {domanda}"), 70), String::new()),
+                    richieste::DaFare::Discussione { progetto, argomento, .. } => {
+                        ("⇄", richieste::accorciato(&format!("Chiedere a «{progetto}»: {argomento}"), 70), String::new())
+                    }
+                };
+                let conferma = match &v {
+                    richieste::DaFare::Discussione { discussione, .. } => Some(*discussione),
+                    _ => None,
                 };
                 let mockup = match &v {
                     richieste::DaFare::Mockup { mockup, .. } => Some(*mockup),
@@ -573,6 +642,18 @@ impl Finestra {
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(nome))
                     .child(div().flex_1().overflow_hidden().text_color(rgb(0xc8d3e6)).child(testo))
                     .child(div().flex_none().text_color(rgb(0x7f8ea8)).child(eta))
+                    .children(conferma.map(|n| {
+                        let b = |testo: &'static str, colore: u32, si: bool| {
+                            div().flex_none().px_1().rounded_sm().bg(rgb(colore)).text_color(rgb(0xe8f0ff)).child(testo).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.coll.manda(Richiesta::ConfermaDiscussione { discussione: n, si });
+                                    cx.stop_propagation();
+                                }),
+                            )
+                        };
+                        div().flex_none().flex().gap_1().child(b("Consenti", 0x1f5f57, true)).child(b("Nega", 0x5a2a33, false))
+                    }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -586,6 +667,15 @@ impl Finestra {
                         }),
                     )
             }))
+            .when(ha_voci && !lavori.is_empty(), |d| d.child(div().mt_1().h(px(1.)).bg(rgb(0x294366))))
+            .children(lavori)
+    }
+
+    /// «In corso» e «In standby», con compito e attività (dal coordinatore o dagli hook).
+    fn lavori(&self) -> (Vec<coordinatore_vista::Lavoro>, Vec<coordinatore_vista::Lavoro>) {
+        let sessioni: Vec<(u64, String, protocollo::Sintesi)> =
+            self.tessere.iter().filter(|t| !t.info.coordinatore).map(|t| (t.info.id, t.info.nome.clone(), t.info.sintesi)).collect();
+        coordinatore_vista::da_fare(&sessioni, &self.standby.tutte(), &self.schede)
     }
 
     /// In primo piano, anche se era nella pila.
@@ -655,6 +745,8 @@ impl Finestra {
                 self.fermo.libera();
                 // Il custode le rimanda all'iscrizione.
                 self.domande.clear();
+                self.discussioni.clear();
+                self.proposte.clear();
                 self.pila.scollegato();
                 self.standby.scollegato();
                 self.richieste.scollegato();
@@ -738,7 +830,18 @@ impl Finestra {
             Evento::PropostaChiusa { proposta, .. } => {
                 self.proposte.remove(&proposta);
             }
-            Evento::StatoCoordinatore { modo, voce, id } => self.coord = (modo, voce, id),
+            Evento::StatoCoordinatore { modo, voce, id } => {
+                if self.coord.2.is_some() && id != self.coord.2 && self.attivo == self.coord.2 {
+                    self.attivo = None;
+                }
+                self.coord = (modo, voce, id);
+            }
+            Evento::Discussione { info } => {
+                self.discussioni.insert(info.discussione, info);
+            }
+            Evento::DiscussioneChiusa { discussione } => {
+                self.discussioni.remove(&discussione);
+            }
             Evento::EsitoStrumento { .. } => {}
             Evento::Uscita { id } if self.libero_uscito(id) => {}
             Evento::Uscita { id } => {
@@ -846,7 +949,10 @@ impl Finestra {
         // Invio ed Esc chiudono ciò che si stava scrivendo: la tessera torna libera.
         let libera = bytes.contains(&b'\r') || bytes == b"\x1b";
         self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(&bytes) });
-        self.ferma(a, libera);
+        // Il coordinatore sta nella sua fascia: nessuna tessera del mosaico da fermare.
+        if self.coord.2 != Some(a) {
+            self.ferma(a, libera);
+        }
         self.selezione = None;
         cx.notify();
     }
@@ -1116,15 +1222,28 @@ impl Render for Finestra {
             .ok()
             .filter(|r| r.is_finite() && (0.3..=1.2).contains(r))
             .unwrap_or(0.6);
-        let stati: Vec<(u64, protocollo::Sintesi)> = self
+        // Il coordinatore sta nella sua fascia, fuori dal mosaico; il filtro per tag e le
+        // discussioni decidono quali tessere e in che ordine.
+        let nel_mosaico: Vec<u64> = self
             .tessere
             .iter()
-            .filter(|t| !self.pila.contiene(t.info.id))
-            .map(|t| (t.info.id, t.info.sintesi))
+            .filter(|t| !self.pila.contiene(t.info.id) && !t.info.coordinatore)
+            .map(|t| t.info.id)
             .collect();
+        if self.filtro_tag.as_ref().is_some_and(|f| !coordinatore_vista::tag_di(&nel_mosaico, &self.schede).contains(f)) {
+            self.filtro_tag = None;
+        }
+        let visibili = coordinatore_vista::filtra_per_tag(&nel_mosaico, &self.schede, self.filtro_tag.as_deref());
+        let discussioni: Vec<protocollo::InfoDiscussione> = self.discussioni.values().cloned().collect();
+        let stati: Vec<(u64, protocollo::Sintesi)> = coordinatore_vista::ordine_discussioni(&visibili, &discussioni)
+            .into_iter()
+            .filter_map(|id| self.tessera(id).map(|t| (id, t.info.sintesi)))
+            .collect();
+        let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
+        let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { 0. };
         let pesi = mosaico_vista::pesi(&stati, self.attivo);
         let sopra = MARGINE + BARRA_H + 6.;
-        let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE).max(0.) };
+        let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE - fascia_h).max(0.) };
         // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.
         if self.disposizione.as_ref().is_some_and(|d| d.0 != area) {
             self.fermo.libera();
@@ -1146,7 +1265,7 @@ impl Render for Finestra {
         });
         // Il carattere si adatta alle sessioni nel mosaico, non a quelle nella pila.
         let dim = dimensioni(&self.imp, (area.w, area.h), stati.len().max(1), largo_primo, rapporto);
-        self.attivo_visibile = largo_primo.is_some();
+        self.attivo_visibile = largo_primo.is_some() || (self.attivo.is_some() && self.attivo == coord_id);
         self.rett_generazione = self.generazione;
         self.fermo.disposta(|a| {
             posti.iter().find_map(|(id, p)| match p {
@@ -1194,11 +1313,15 @@ impl Render for Finestra {
             let (cw, ch) = (rapporto * f, (f * 1.3).round());
             self.celle.insert(id, (cw, ch));
             let selezione = self.selezione.filter(|s| s.0 == id);
+            // Dal coordinatore: proposta o consiglio sotto il terminale, discussione nel titolo.
+            let riga_coord = if intera { self.riga_coordinatore(id, ch, cx) } else { None };
+            let extra_h = if riga_coord.is_some() { ch } else { 0. };
+            let segno_discussione = self.segno_discussione(id, movimento_ridotto, cx);
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             if intera {
                 let cols = (((r.w - 14.) / cw) as u16).max(2);
-                let righe = (((r.h - titolo_h - 10.) / ch) as u16).max(1);
+                let righe = (((r.h - titolo_h - 10. - extra_h) / ch) as u16).max(1);
                 if t.inviate != (cols, righe) {
                     t.inviate = (cols, righe);
                     dimensioni_nuove.push(Richiesta::Dimensione { id, cols, righe });
@@ -1233,6 +1356,7 @@ impl Render for Finestra {
             }
             let agenti = t.misure.map_or(0, |m| m.0);
             let nome = mosaico_vista::titolo(&t.info.nome, agenti);
+            let nome = if t.info.sola_lettura { format!("{nome} (sola lettura)") } else { nome };
             let titolo = if intera && t.griglia.scorrimento > 0 {
                 format!("{nome}  ↑{}", t.griglia.scorrimento)
             } else {
@@ -1428,13 +1552,15 @@ impl Render for Finestra {
                         .whitespace_nowrap()
                         .child(div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
                         .children(segno_mockup)
+                        .children(segno_discussione)
                         .children(richiesta)
                         .children(domanda)
                         .child(Self::strumenti(t, intera && d.w > 300.))
                         .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta)),
                 )
                 // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
-                .child(div().px_1().when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8)).children(corpo));
+                .child(div().px_1().when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8)).children(corpo))
+                .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)));
             if attivo {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
                 sopra = Some(if movimento_ridotto {
@@ -1455,6 +1581,8 @@ impl Render for Finestra {
         for d in dimensioni_nuove {
             self.coll.manda(d);
         }
+        let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
+        let fascia = coord_id.and_then(|k| self.fascia(k, vw, vh, fascia_h, dim.mosaico.clamp(11., 15.), rapporto, tag, window, cx));
         if in_corsa {
             window.request_animation_frame();
         }
@@ -1626,6 +1754,7 @@ impl Render for Finestra {
                 .size_full(),
             )
             .children(elementi)
+            .children(fascia)
             .children(scollegato.then(|| {
                 div()
                     .absolute()
@@ -1792,6 +1921,8 @@ fn main() {
                         schede: HashMap::new(),
                         proposte: HashMap::new(),
                         coord: Default::default(),
+                        discussioni: Default::default(),
+                        filtro_tag: None,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,

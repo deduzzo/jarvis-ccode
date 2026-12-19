@@ -1,0 +1,278 @@
+//! La fascia del coordinatore in basso, e ciò che il coordinatore aggiunge alle tessere:
+//! consiglio, prompt proposto, discussioni.
+
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, StyledText, Window, div, prelude::*, px,
+    rgb,
+};
+use protocollo::{ModoCoordinatore, Richiesta};
+
+use crate::{Finestra, MARGINE, Suggerimento, mosaico_vista, richieste};
+
+const VIOLA: u32 = 0xb59cff;
+const FONDO_FASCIA: u32 = 0x0b1222;
+
+fn bottone(testo: &str, colore: u32) -> gpui::Div {
+    div().flex_none().px_1().rounded_sm().bg(rgb(colore)).text_color(rgb(0xe8f0ff)).cursor_pointer().child(testo.to_string())
+}
+
+impl Finestra {
+    fn nome_di(&self, id: u64, riserva: &str) -> String {
+        self.tessera(id).map_or_else(|| riserva.to_string(), |t| t.info.nome.clone())
+    }
+
+    /// La fascia del coordinatore: il suo terminale, il suo stato e i tag del mosaico.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fascia(
+        &mut self,
+        id: u64,
+        vw: f32,
+        vh: f32,
+        h: f32,
+        f: f32,
+        rapporto: f32,
+        tag: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let attivo = self.attivo == Some(id);
+        let (cw, ch) = (rapporto * f, (f * 1.3).round());
+        let testa_h = 24.;
+        let w = vw - 2. * MARGINE;
+        let cols = (((w - 16.) / cw) as u16).max(10);
+        let righe = (((h - testa_h - 12.) / ch) as u16).max(2);
+        self.celle.insert(id, (cw, ch));
+        let t = self.tessere.iter_mut().find(|t| t.info.id == id)?;
+        if t.inviate != (cols, righe) {
+            t.inviate = (cols, righe);
+            self.coll.manda(Richiesta::Dimensione { id, cols, righe });
+        }
+        let g = &t.griglia;
+        let linee: Vec<AnyElement> = g
+            .linee
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
+                let (testo, hl) = crate::riga_stilizzata(l, None, cur);
+                div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl)).into_any_element()
+            })
+            .collect();
+        let sintesi = t.info.sintesi;
+        let chi = match self.coord.0 {
+            ModoCoordinatore::Codex => "ChatGPT (Codex)",
+            _ => "Claude",
+        };
+        let filtro = self.filtro_tag.clone();
+        let tags = tag.into_iter().map(|tg| {
+            let scelto = filtro.as_deref() == Some(tg.as_str());
+            let t2 = tg.clone();
+            div()
+                .flex_none()
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if scelto { VIOLA } else { 0x3b3466 }))
+                .bg(rgb(if scelto { 0x3b2f73 } else { 0x16142c }))
+                .text_color(rgb(if scelto { 0xf1ecff } else { 0xc9bdf5 }))
+                .cursor_pointer()
+                .child(format!("#{tg}"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.filtro_tag = if this.filtro_tag.as_deref() == Some(t2.as_str()) { None } else { Some(t2.clone()) };
+                        this.disposizione = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        });
+        let _ = window;
+        Some(
+            div()
+                .absolute()
+                .left(px(MARGINE))
+                .top(px(vh - MARGINE - h + 4.))
+                .w(px(w))
+                .h(px(h - 4.))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if attivo { VIOLA } else { 0x3b3466 }))
+                .bg(rgb(if attivo { 0x0f1530 } else { FONDO_FASCIA }))
+                .overflow_hidden()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        // Un clic dà la tastiera al coordinatore.
+                        this.ricerca = None;
+                        this.da_fare_aperto = false;
+                        this.attiva(id);
+                        this.fuoco.focus(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .h(px(testa_h))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .font_family(".SystemUIFont")
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .bg(rgb(0x17133a))
+                        .child(div().flex_none().text_color(rgb(VIOLA)).font_weight(FontWeight::SEMIBOLD).child(format!("◆ Coordinatore · {chi}")))
+                        .children(self.coord.1.then(|| div().flex_none().text_color(rgb(0x9fb3d1)).child("voce")))
+                        .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
+                        .child(div().flex_1())
+                        .children(tags),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .pt_1()
+                        .text_size(px(f))
+                        .line_height(px(ch))
+                        .when(!attivo, |d| d.opacity(0.85))
+                        .children(linee),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Sotto il terminale di una tessera: il prompt proposto (con Invia e Scarta) o il consiglio.
+    pub(crate) fn riga_coordinatore(&self, id: u64, h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(p) = self.proposte.values().find(|p| p.id == id) {
+            let n = p.proposta;
+            let sugg = format!("Prompt proposto dal coordinatore:\n{}\n\nPerché: {}", p.testo, p.motivo);
+            return Some(
+                div()
+                    .h(px(h))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .bg(rgb(0x1b1640))
+                    .text_color(rgb(0xd9ccff))
+                    .child(div().flex_none().text_color(rgb(VIOLA)).child("✎ proposta:"))
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(richieste::accorciato(&p.testo.replace('\n', " ⏎ "), 140)))
+                    .id(("proposta", n))
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(sugg.clone())).into())
+                    .child(bottone("Invia", 0x1f5f57).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.coll.manda(Richiesta::InviaProposta { proposta: n });
+                            cx.stop_propagation();
+                        }),
+                    ))
+                    .child(bottone("Scarta", 0x3a2a3a).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.coll.manda(Richiesta::ScartaProposta { proposta: n });
+                            this.proposte.remove(&n);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        let consiglio = self.schede.get(&id).map(|s| s.consiglio.clone()).filter(|c| !c.is_empty())?;
+        Some(
+            div()
+                .h(px(h))
+                .px_1()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .bg(rgb(0x120f2a))
+                .text_color(rgb(0xc9bdf5))
+                .child(format!("◆ coordinatore: {consiglio}"))
+                .into_any_element(),
+        )
+    }
+
+    /// Nel titolo: la discussione da confermare (Consenti/Nega) o quella in corso, con il segno di
+    /// chi aspetta e la chiusura.
+    pub(crate) fn segno_discussione(&self, id: u64, movimento_ridotto: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let d = self.discussioni.values().find(|d| d.da == id && !d.confermata).or_else(|| self.discussioni.values().find(|d| d.confermata && (d.da == id || d.a == id)))?;
+        let n = d.discussione;
+        if !d.confermata {
+            let sugg = format!("La sessione vuole chiedere a «{}»:\n{}", d.progetto, d.argomento);
+            return Some(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_1()
+                    .text_color(rgb(mosaico_vista::CALDO))
+                    .child(format!("Chiedere a «{}»?", d.progetto))
+                    .id(("discussione", n))
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(sugg.clone())).into())
+                    .child(bottone("Consenti", 0x1f5f57).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.coll.manda(Richiesta::ConfermaDiscussione { discussione: n, si: true });
+                            cx.stop_propagation();
+                        }),
+                    ))
+                    .child(bottone("Nega", 0x5a2a33).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.coll.manda(Richiesta::ConfermaDiscussione { discussione: n, si: false });
+                            cx.stop_propagation();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        let altro = if d.da == id { self.nome_di(d.a, &d.progetto) } else { self.nome_di(d.da, "?") };
+        let (testo, aspetta) = match d.attesa {
+            Some((chi, _)) if chi == id => (format!("⇄ aspetta «{altro}»"), true),
+            Some((_, a)) if a == id => (format!("⇄ risponde a «{altro}»"), true),
+            _ => (format!("⇄ con «{altro}»"), false),
+        };
+        let segno = div().flex_none().text_color(rgb(VIOLA)).child("●");
+        let segno = if aspetta && !movimento_ridotto {
+            segno
+                .with_animation(("attesa", n), Animation::new(Duration::from_millis(1100)).repeat().with_easing(gpui::pulsating_between(0.25, 1.)), |el, e| {
+                    el.opacity(e)
+                })
+                .into_any_element()
+        } else {
+            segno.into_any_element()
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .gap_1()
+                .text_color(rgb(0xd9ccff))
+                .child(segno)
+                .child(testo)
+                .child(
+                    div()
+                        .flex_none()
+                        .px_1()
+                        .cursor_pointer()
+                        .text_color(rgb(0x9fb0c8))
+                        .child("✕")
+                        .id(("chiudi-discussione", n))
+                        .tooltip(|_, cx| cx.new(|_| Suggerimento("Chiudi discussione".into())).into())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.coll.manda(Richiesta::ChiudiDiscussione { discussione: n });
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}

@@ -18,6 +18,8 @@ const TEAL: u32 = 0x5ee0d0;
 
 pub(crate) enum Sopra {
     Editor {
+        /// La sessione dal cui terminale si è aperto il file.
+        sessione: u64,
         percorso: PathBuf,
         /// Il nome relativo alla cartella della sessione.
         nome: String,
@@ -57,7 +59,7 @@ impl Finestra {
                         s.set_cursor_position(Position { line: linea, character: 0 }, window, cx);
                     });
                     let nome = nome(&percorso);
-                    self.sopra = Some(Sopra::Editor { percorso, nome, originale: testo, stato, nota: None, chiudendo: false });
+                    self.sopra = Some(Sopra::Editor { sessione: id, percorso, nome, originale: testo, stato, nota: None, chiudendo: false });
                 }
                 Err(m) => self.avviso = Some((format!("{}: {m}", nome(&percorso)), Instant::now())),
             },
@@ -107,13 +109,15 @@ impl Finestra {
 
     /// ⌘S nell'editor.
     pub(crate) fn salva_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(Sopra::Editor { percorso, originale, stato, nota, chiudendo, .. }) = self.sopra.as_mut() else { return };
+        let Some(Sopra::Editor { sessione, percorso, originale, stato, nota, chiudendo, .. }) = self.sopra.as_mut() else { return };
         let nuovo = stato.read(cx).value().to_string();
+        let mut salvato = None;
         *nota = Some(match editor::salva(percorso, originale, &nuovo) {
             Ok(()) => {
                 *originale = nuovo;
                 *chiudendo = false;
-                ("Salvato. La sessione non lo sa ancora: diglielo tu se serve.".into(), false)
+                salvato = Some((*sessione, percorso.clone()));
+                ("Salvato. La sessione non lo sa ancora: diglielo tu se serve (il coordinatore è avvisato).".into(), false)
             }
             Err(m) => {
                 // L'errore si deve vedere: la domanda di chiusura lascia il posto al messaggio.
@@ -121,6 +125,10 @@ impl Finestra {
                 (m, true)
             }
         });
+        // Il coordinatore lo saprà con il prossimo avviso.
+        if let Some((id, percorso)) = salvato {
+            self.coll.manda(Richiesta::FileSalvato { id, percorso });
+        }
         cx.notify();
     }
 

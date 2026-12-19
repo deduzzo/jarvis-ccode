@@ -205,6 +205,11 @@ impl StandbyVista {
     pub fn ha_cartella(&self, c: &std::path::Path) -> bool {
         self.0.values().any(|s| s.cartella == c)
     }
+    /// Id e nome delle sessioni in standby.
+    pub fn tutte(&self) -> Vec<(u64, String)> {
+        self.0.iter().map(|(id, s)| (*id, s.nome.clone())).collect()
+    }
+
     pub fn quante(&self) -> usize {
         self.0.len()
     }

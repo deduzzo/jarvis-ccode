@@ -22,14 +22,16 @@ pub enum Voce {
     Appesi,
     Pila,
     Standby,
+    Coordinatore,
+    VoceAvvio,
 }
 
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi, Pila, Standby]
+        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
     } else {
-        &[Automatica, Fissa, Movimento, Carattere, Appesi, Pila, Standby]
+        &[Automatica, Fissa, Movimento, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
     }
 }
 
@@ -78,6 +80,23 @@ impl Finestra {
     pub fn cambia(&mut self, voce: Voce, verso: i32, cx: &mut Context<Self>) {
         let v = verso as f32;
         let (prima, carattere_prima) = (self.imp.clone(), self.carattere.clone());
+        // Il coordinatore lo tiene il custode, che lo salva e lo annuncia a tutte le finestre.
+        if matches!(voce, Voce::Coordinatore | Voce::VoceAvvio) {
+            use protocollo::ModoCoordinatore::*;
+            let (modo, voce_avvio, _) = self.coord;
+            let (modo, voce_avvio) = if voce == Voce::Coordinatore {
+                let giro = [Nessuno, Claude, Codex];
+                let i = giro.iter().position(|m| *m == modo).unwrap_or(0) as i32;
+                (giro[(i + verso).rem_euclid(3) as usize], voce_avvio)
+            } else {
+                (modo, !voce_avvio)
+            };
+            self.coord.0 = modo;
+            self.coord.1 = voce_avvio;
+            self.coll.manda(protocollo::Richiesta::ScegliCoordinatore { modo, voce: voce_avvio });
+            cx.notify();
+            return;
+        }
         match voce {
             Voce::Automatica => self.imp.automatica = !self.imp.automatica,
             Voce::Fattore => self.imp.fattore += 0.1 * v,
@@ -87,6 +106,7 @@ impl Finestra {
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
+            Voce::Coordinatore | Voce::VoceAvvio => {}
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
                     let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
@@ -132,6 +152,8 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
         Voce::Pila => "Minuti prima della pila",
         Voce::Standby => "Ore nella pila prima dello standby",
+        Voce::Coordinatore => "Coordinatore",
+        Voce::VoceAvvio => "Voce all'avvio",
     }
 }
 
@@ -257,6 +279,9 @@ impl Finestra {
             if voce == Voce::Carattere {
                 righe.push(sezione("Generali"));
             }
+            if voce == Voce::Coordinatore {
+                righe.push(sezione("Coordinatore"));
+            }
             let (titolo, spiega, controllo): (&str, String, gpui::AnyElement) = match voce {
                 Voce::Automatica => (
                     etichetta(voce),
@@ -302,6 +327,27 @@ impl Finestra {
                     etichetta(voce),
                     "Meglio uno con le icone (Nerd Font)".into(),
                     self.passi(voce, self.carattere.to_string(), "‹", "›", cx),
+                ),
+                Voce::Coordinatore => (
+                    etichetta(voce),
+                    "Segue le sessioni, consiglia e propone; non decide mai al posto tuo. Usa il tuo abbonamento, niente API".into(),
+                    self.passi(
+                        voce,
+                        match self.coord.0 {
+                            protocollo::ModoCoordinatore::Nessuno => "Nessuno",
+                            protocollo::ModoCoordinatore::Claude => "Claude",
+                            protocollo::ModoCoordinatore::Codex => "ChatGPT (Codex)",
+                        }
+                        .to_string(),
+                        "‹",
+                        "›",
+                        cx,
+                    ),
+                ),
+                Voce::VoceAvvio => (
+                    etichetta(voce),
+                    "Quando il coordinatore parte attiva la sua voce: /voice call con Claude, /realtime con Codex".into(),
+                    self.interruttore(voce, self.coord.1, cx),
                 ),
             };
             let scelto = i == scelta;

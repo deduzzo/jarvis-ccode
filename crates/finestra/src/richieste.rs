@@ -23,13 +23,15 @@ pub enum DaFare {
     Apertura { domanda: u64, id: u64, progetto: String },
     /// Un mockup che aspetta di essere visto.
     Mockup { mockup: u64, id: u64, domanda: String },
+    /// Una sessione vuole chiedere a un'altra: discussione da confermare.
+    Discussione { discussione: u64, id: u64, progetto: String, argomento: String },
 }
 
 impl DaFare {
     pub fn sessione(&self) -> u64 {
         match self {
             DaFare::Richiesta(i) => i.id,
-            DaFare::Apertura { id, .. } | DaFare::Mockup { id, .. } => *id,
+            DaFare::Apertura { id, .. } | DaFare::Mockup { id, .. } | DaFare::Discussione { id, .. } => *id,
         }
     }
 }
