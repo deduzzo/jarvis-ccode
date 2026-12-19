@@ -65,3 +65,14 @@ Data: 19 dicembre 2026.
 - Foto: un terminale con Commodore PET, gli altri senza effetto (`tappa-5-aspetto-per-terminale.png`).
 - I 14 profili di cool-retro-term portano i loro colori, come nell'originale: il tema scelto conta
   senza retrò o con i tre profili di Regia.
+
+## Prove con tasti e clic veri (istanza di prova con identificativo suo)
+
+- ◐ apre «Questo terminale»; ‹ › cambiano tema e retrò del solo terminale; Esc chiude.
+- ⌃⌥D arriva al custode: su una sessione finta risponde «lo stato della sessione non è noto: non scrivo».
+- ⌘Q con il file modificato chiede «Salva ed esci / Esci senza salvare / Annulla»; «Salva ed esci»
+  salva il file ed esce.
+- Trovato e corretto: dopo «Annulla» il fuoco non è più nella finestra e il secondo ⌘Q usciva
+  subito, perdendo le modifiche. Ora il ⌘Q globale passa sempre dalla finestra.
+- Trovato e corretto: accendendo il retrò su un terminale, la misura dei fotogrammi contava i due
+  secondi senza animazione e segnalava una lentezza falsa. Ora la misura riparte.

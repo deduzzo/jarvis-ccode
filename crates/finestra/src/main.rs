@@ -162,6 +162,8 @@ pub struct Finestra {
     sox: Option<sox_vista::Sox>,
     /// La tessera con la scelta di tema ed effetto aperta.
     aspetto_aperto: Option<u64>,
+    /// L'effetto retrò era in uso al fotogramma prima (per far ripartire la misura).
+    retro_era_in_uso: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -1842,6 +1844,13 @@ impl Render for Finestra {
         }
         let avviso = self.avviso.as_ref().filter(|(_, quando)| quando.elapsed() < Duration::from_secs(6)).map(|(m, _)| m.clone());
         let scollegato = !self.collegato && !self.tessere.is_empty();
+        // Quando l'effetto si accende o si spegne la misura riparte: i due secondi di prima, senza
+        // animazione, darebbero un ritmo falso.
+        let in_uso = self.retro_in_uso();
+        if in_uso != self.retro_era_in_uso {
+            self.retro_era_in_uso = in_uso;
+            (self.fotogrammi, self.speso, self.da) = (0, Duration::ZERO, Instant::now());
+        }
         self.fotogrammi += 1;
         self.speso += t0.elapsed();
         if self.da.elapsed() >= Duration::from_secs(2) {
@@ -2129,7 +2138,26 @@ impl Render for Finestra {
 fn main() {
     let dati = dati();
     application().run(move |cx: &mut App| {
-        cx.on_action(|_: &Esci, cx| cx.quit());
+        // ⌘Q senza fuoco dentro la finestra (dopo un clic su un bottone, per esempio) arriva qui:
+        // passa comunque dalla finestra, che con modifiche non salvate chiede prima di uscire.
+        cx.on_action(|_: &Esci, cx| {
+            let finestra = cx.windows().into_iter().find_map(|w| w.downcast::<Finestra>());
+            match finestra {
+                Some(w) => {
+                    // La finestra può non avere il fuoco: si ridisegna comunque, per mostrare la domanda.
+                    if w
+                        .update(cx, |f, window, cx| {
+                            f.esci(window, cx);
+                            window.refresh();
+                        })
+                        .is_err()
+                    {
+                        cx.quit();
+                    }
+                }
+                None => cx.quit(),
+            }
+        });
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         cx.bind_keys([
@@ -2269,6 +2297,7 @@ fn main() {
                         pulizia: None,
                         sox: None,
                         aspetto_aperto: None,
+                        retro_era_in_uso: false,
                         uscendo: false,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
                         temi,

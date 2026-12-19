@@ -125,6 +125,8 @@ impl Finestra {
         f(&mut a);
         self.imp.aspetti.insert(chiave.to_string(), a);
         self.imp = std::mem::take(&mut self.imp).sistemata();
+        // Nuova scelta, nuova misura del costo.
+        self.retro_pesante = false;
         for t in self.tessere.iter_mut() {
             t.cache.clear();
         }
