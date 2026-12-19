@@ -625,6 +625,11 @@ impl Render for Finestra {
                 )
                 .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                     cx.stop_propagation();
+                    // Solo la tessera attiva: in uno schermo alternativo la rotella diventa frecce,
+                    // e le frecce non devono arrivare a una sessione che non si sta guardando.
+                    if this.attivo != Some(id) {
+                        return;
+                    }
                     let ch = this.celle.get(&id).map_or(13., |c| c.1);
                     let righe = match ev.delta {
                         ScrollDelta::Lines(p) => p.y,

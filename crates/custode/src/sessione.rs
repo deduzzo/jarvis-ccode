@@ -252,11 +252,18 @@ impl Sessione {
 
     /// Storico indietro (`righe` > 0) o avanti. Sullo schermo alternativo (vim, less) manda frecce.
     pub fn scorri(&self, righe: i32) {
-        let (alternativo, app) = {
+        let (alternativo, frecce, app) = {
             let t = self.term.lock();
-            (t.mode().contains(TermMode::ALT_SCREEN), t.mode().contains(TermMode::APP_CURSOR))
+            let m = t.mode();
+            (
+                m.contains(TermMode::ALT_SCREEN),
+                m.contains(TermMode::ALTERNATE_SCROLL) && !m.intersects(TermMode::MOUSE_MODE),
+                m.contains(TermMode::APP_CURSOR),
+            )
         };
-        if alternativo {
+        if alternativo && !frecce {
+            // Il programma non vuole frecce dalla rotella: niente, e niente storico da scorrere.
+        } else if alternativo {
             let freccia: &[u8] = match (righe > 0, app) {
                 (true, true) => b"\x1bOA",
                 (true, false) => b"\x1b[A",

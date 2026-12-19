@@ -391,3 +391,36 @@ fn chiusura_di_un_processo_che_ignora_sighup() {
     assert!(c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
     cu.ferma();
 }
+
+/// La rotella su un programma a schermo alternativo manda frecce solo con la modalità 1007
+/// (attiva di norma, come in alacritty) e mai se il programma ha chiesto il mouse: in quel caso
+/// le frecce sposterebbero una scelta che il programma si aspetta dal mouse.
+#[test]
+fn rotella_senza_scorrimento_alternativo() {
+    for (modo, atteso) in [
+        ("", true),
+        ("printf '\\033[?1007l'; ", false),
+        ("printf '\\033[?1000h'; ", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let cmd = format!("printf '\\033[?1049h'; {modo}read -r x; printf 'LETTO:%s' \"$x\" | od -c | tr -s ' ' | head -2; sleep 5");
+        let cu = avvia(d.path(), &cmd);
+        let mut c = Cliente::nuovo(d.path());
+        c.manda(&Richiesta::Iscriviti);
+        let id = apri(&mut c, d.path());
+        c.manda(&Richiesta::Schermo { id });
+        assert!(c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })).is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        c.manda(&Richiesta::Scorri { id, righe: 3 });
+        std::thread::sleep(Duration::from_millis(200));
+        tasti(&mut c, id, "fine\r");
+        let visto = std::cell::RefCell::new(String::new());
+        c.aspetta(S, |e| {
+            visto.borrow_mut().push_str(&testo(e));
+            visto.borrow().contains(" e")
+        });
+        let visto = visto.into_inner();
+        assert_eq!(visto.contains("033"), atteso, "modo «{modo}»: {visto}");
+        cu.ferma();
+    }
+}

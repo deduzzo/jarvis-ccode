@@ -54,7 +54,17 @@ impl StatoSessione {
             "PostToolUse" | "PostToolUseFailure" => {
                 self.vivo = true;
                 self.lavora = true;
-                self.togli(chiave_input());
+                let esatta = chiave_input();
+                if self.richieste.contains_key(&esatta) {
+                    self.togli(esatta);
+                } else {
+                    // L'input è cambiato dopo la richiesta (hook con `updatedInput`, campi aggiunti):
+                    // si chiude una richiesta aperta dello stesso strumento.
+                    let prefisso = format!("{strumento} ");
+                    if let Some(k) = self.richieste.keys().find(|k| k.starts_with(&prefisso)).cloned() {
+                        self.togli(k);
+                    }
+                }
                 if let Some(k) = chiave_id() {
                     self.togli(k);
                 }
@@ -122,6 +132,26 @@ mod tests {
             json!({"hook_event_name": "Stop"}),
         ]);
         assert_eq!(s.sintesi(), Sintesi::AspettaPrompt);
+    }
+
+    /// L'input può cambiare fra la richiesta di permesso e PostToolUse (un hook dell'utente con
+    /// `updatedInput`, un campo aggiunto): la richiesta dello stesso strumento si chiude lo stesso.
+    #[test]
+    fn permesso_con_input_cambiato() {
+        let s = con(&[
+            json!({"hook_event_name": "UserPromptSubmit"}),
+            json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "toolu_9", "tool_input": {"command": "ls", "timeout": 5}}),
+            json!({"hook_event_name": "Stop"}),
+        ]);
+        assert_eq!(s.sintesi(), Sintesi::AspettaPrompt);
+        // Un altro strumento non chiude la richiesta di Bash.
+        let s = con(&[
+            json!({"hook_event_name": "UserPromptSubmit"}),
+            json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "toolu_8", "tool_input": {"file_path": "a"}}),
+        ]);
+        assert_eq!(s.sintesi(), Sintesi::AspettaTe);
     }
 
     fn con(eventi: &[Value]) -> StatoSessione {

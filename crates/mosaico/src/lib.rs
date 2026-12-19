@@ -45,6 +45,29 @@ pub fn disponi(area: Rett, tessere: &[Tessera], ferma: Option<Ferma>) -> Vec<(u6
     let mut libere: Vec<Tessera> =
         ord.iter().filter(|t| ferma.is_none_or(|f| f.id != t.id)).copied().collect();
     let mut titoli: Vec<Tessera> = Vec::new();
+    if ferma.is_none() {
+        // Quante tessere intere: le più che stanno in una griglia uniforme dell'area che resta
+        // accanto alle barre. Dipende solo dalle dimensioni ed è monotono: una finestra più
+        // grande non ne ha mai meno.
+        while !libere.is_empty() {
+            let (resto, _) = colonna_titoli(area, &titoli, None);
+            if in_griglia(resto) >= libere.len() {
+                break;
+            }
+            titoli.push(libere.pop().expect("libere non vuota"));
+        }
+        let (resto, barre) = colonna_titoli(area, &titoli, None);
+        let mut posti = taglia(resto, &libere);
+        if !posti.iter().all(|(_, r)| r.w >= MIN_W - 0.01 && r.h >= MIN_H - 0.01) {
+            // Il taglio pesato non ci riesce: griglia uniforme, che per costruzione ci sta.
+            posti = griglia(resto, &libere);
+        }
+        let mut out: Vec<(u64, Posto)> = Vec::with_capacity(tessere.len());
+        out.extend(posti.into_iter().map(|(id, r)| (id, Posto::Intera(r))));
+        out.extend(barre.into_iter().map(|(id, r)| (id, Posto::SoloTitolo(r))));
+        out.sort_by_key(|(id, _)| *id);
+        return out;
+    }
     loop {
         let (resto, barre) = colonna_titoli(area, &titoli, ferma);
         let posti = match ferma {
@@ -63,6 +86,29 @@ pub fn disponi(area: Rett, tessere: &[Tessera], ferma: Option<Ferma>) -> Vec<(u6
         // Lo spazio non basta: la tessera di peso minore resta con il solo titolo.
         titoli.push(libere.pop().expect("libere non vuota"));
     }
+}
+
+/// Quante tessere leggibili stanno in `r` in una griglia uniforme.
+fn in_griglia(r: Rett) -> usize {
+    ((r.w + 0.01) / MIN_W).floor().max(0.) as usize * ((r.h + 0.01) / MIN_H).floor().max(0.) as usize
+}
+
+/// Griglia uniforme per `ts` in `r`: righe quante servono, colonne il più larghe possibile.
+fn griglia(r: Rett, ts: &[Tessera]) -> Vec<(u64, Rett)> {
+    if ts.is_empty() {
+        return Vec::new();
+    }
+    let max_col = (((r.w + 0.01) / MIN_W).floor() as usize).max(1);
+    let righe = ts.len().div_ceil(max_col);
+    let colonne = ts.len().div_ceil(righe);
+    let (cw, ch) = (r.w / colonne as f32, r.h / righe as f32);
+    ts.iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let (c, g) = (i % colonne, i / colonne);
+            (t.id, Rett { x: r.x + c as f32 * cw, y: r.y + g as f32 * ch, w: cw, h: ch })
+        })
+        .collect()
 }
 
 /// Tiene fermo l'angolo in alto a sinistra e taglia ciò che esce dall'area.
@@ -209,6 +255,48 @@ mod tests {
 
     const AREA: Rett = Rett { x: 0., y: 0., w: 1600., h: 800. };
 
+    fn intere_con(a: Rett, t: &[Tessera]) -> usize {
+        disponi(a, t, None).iter().filter(|(_, p)| matches!(p, Posto::Intera(_))).count()
+    }
+
+    /// Caso trovato dalla revisione finale: 795×361 → 12 intere, 805×361 → 9.
+    #[test]
+    fn piu_larga_di_poco() {
+        let t = misti(12);
+        let a = intere_con(Rett { x: 0., y: 0., w: 795., h: 361. }, &t);
+        let b = intere_con(Rett { x: 0., y: 0., w: 805., h: 361. }, &t);
+        assert!(b >= a, "795×361: {a} intere, 805×361: {b}");
+    }
+
+    /// Proprietà: con gli stessi pesi, una finestra più grande in entrambe le dimensioni
+    /// non ha mai meno tessere intere. Pesi reali della tappa 1, fino a 30 tessere.
+    #[test]
+    fn piu_grande_mai_meno_intere() {
+        let pesi = [8., 8., 7., 2., 2., 0.55];
+        let mut seme: u64 = 12345;
+        let mut caso = move || {
+            seme ^= seme << 13;
+            seme ^= seme >> 7;
+            seme ^= seme << 17;
+            seme
+        };
+        let mut errori = Vec::new();
+        for _ in 0..200 {
+            let n = caso() % 29 + 2;
+            let t: Vec<Tessera> = (0..n).map(|id| Tessera { id, peso: pesi[(caso() % 6) as usize] }).collect();
+            for _ in 0..100 {
+                let (w, h) = ((caso() % 2200 + 300) as f32, (caso() % 1200 + 200) as f32);
+                let (dw, dh) = ((caso() % 200) as f32, (caso() % 200) as f32);
+                let a = intere_con(Rett { x: 8., y: 8., w, h }, &t);
+                let b = intere_con(Rett { x: 8., y: 8., w: w + dw, h: h + dh }, &t);
+                if b < a {
+                    errori.push(format!("n={n} {w}×{h}: {a} → {}×{}: {b}", w + dw, h + dh));
+                }
+            }
+        }
+        assert!(errori.is_empty(), "{} casi, per esempio {}", errori.len(), errori[0]);
+    }
+
     fn rett(p: &Posto) -> Rett {
         match p {
             Posto::Intera(r) | Posto::SoloTitolo(r) => *r,
@@ -291,7 +379,8 @@ mod tests {
 
     #[test]
     fn senza_spazio_restano_i_titoli() {
-        let area = Rett { x: 0., y: 0., w: 800., h: 500. };
+        // 700×500: 4 colonne × 6 righe da 160×72 = 24 posti, meno di trenta.
+        let area = Rett { x: 0., y: 0., w: 700., h: 500. };
         let t = trenta();
         let v = disponi(area, &t, None);
         assert_eq!(v.len(), 30);
@@ -311,7 +400,7 @@ mod tests {
                 }
             }
         }
-        assert!(titoli > 0, "in 800x500 trenta tessere intere non ci stanno");
+        assert!(titoli > 0, "in 700x500 trenta tessere intere non ci stanno");
         assert!(max_titoli <= min_intere);
     }
 
