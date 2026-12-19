@@ -303,4 +303,15 @@ mod tests {
         assert!(!s.contains("pgrep -f"), "{s}");
         assert!(s.contains("/Applications/Regia.app/Contents/MacOS/regia-custode"));
     }
+
+    /// Contro GitHub vero: `cargo test -p finestra -- --ignored release_vera`.
+    #[test]
+    #[ignore]
+    fn release_vera() {
+        let r = controlla(URL_PREDEFINITO, "0.0.1").unwrap().expect("nessuna release");
+        let d = tempfile::tempdir().unwrap();
+        let app = prepara(&r, d.path()).unwrap();
+        assert!(app.join("Contents/MacOS/regia-finestra").is_file());
+        eprintln!("release {} pronta in {}", r.versione, app.display());
+    }
 }

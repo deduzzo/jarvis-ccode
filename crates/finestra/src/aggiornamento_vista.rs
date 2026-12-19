@@ -18,6 +18,7 @@ impl Finestra {
                     .background_executor()
                     .spawn(async move { aggiornamenti::controlla(&aggiornamenti::url(), env!("CARGO_PKG_VERSION")) })
                     .await;
+                let riprova = esito.is_err();
                 let vivo = this.update(cx, |this, cx| {
                     match esito {
                         Ok(Some(r)) => {
@@ -36,7 +37,9 @@ impl Finestra {
                 if vivo.is_err() {
                     break;
                 }
-                cx.background_executor().timer(aggiornamenti::OGNI).await;
+                // Senza rete o con GitHub che risponde male si riprova presto.
+                let attesa = if riprova { Duration::from_secs(15 * 60) } else { aggiornamenti::OGNI };
+                cx.background_executor().timer(attesa).await;
             }
         })
         .detach();
