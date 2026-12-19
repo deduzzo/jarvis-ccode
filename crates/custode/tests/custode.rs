@@ -1741,3 +1741,20 @@ fn schermo_ora(c: &mut Cliente, id: u64) -> String {
     c.manda(&Richiesta::Schermo { id });
     c.aspetta(S, |e| matches!(e, Evento::Righe { id: x, completo: true, .. } if *x == id)).map(|e| testo(&e)).unwrap_or_default()
 }
+
+/// Il terminale libero non ha un segreto valido: con il segreto vuoto la porta dei segnali rifiuta.
+#[test]
+fn terminale_libero_senza_segreto() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_zsh(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let info = apri_libero(&mut c, id, "ls");
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::CercaDa { id: info.id, segreto: String::new(), testo: "".into() });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    h.manda(&Richiesta::Segnale { id: info.id, segreto: String::new(), evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    cu.ferma();
+}

@@ -338,6 +338,10 @@ pub fn configurazione_mcp(regia: &Path) -> String {
 
 fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
     let s = st.trova(id)?;
+    // Un terminale libero non è una sessione di Regia: non parla con la porta dei segnali.
+    if s.libera || s.segreto.is_empty() {
+        return None;
+    }
     let uguale = s.segreto.len() == segreto.len()
         && s.segreto.bytes().zip(segreto.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
     uguale.then_some(s)
@@ -462,7 +466,8 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             id,
             cartella: &cartella,
             uuid: "",
-            segreto: "",
+            // Casuale e mai dato alla shell: nessuno può parlare a nome suo.
+            segreto: &uuid::Uuid::new_v4().simple().to_string(),
             riprendi: false,
             impostazioni: Path::new(""),
             segnali: Path::new(""),
@@ -800,12 +805,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             None => Some(errore(format!("sessione {id} inesistente"))),
         },
         Richiesta::Segnale { id, segreto, evento } => {
-            let Some(s) = st.trova(id) else { return Some(errore("segnale rifiutato")) };
-            let uguale = s.segreto.len() == segreto.len()
-                && s.segreto.bytes().zip(segreto.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
-            if !uguale {
-                return Some(errore("segnale rifiutato"));
-            }
+            let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("segnale rifiutato")) };
             let mut stato = s.stato.lock().unwrap();
             if std::env::var_os("REGIA_REGISTRO_HOOK").is_some() {
                 // Solo nome dell'evento e dello strumento: mai l'input, che può contenere dati dell'utente.
