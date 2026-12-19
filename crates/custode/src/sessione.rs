@@ -75,6 +75,8 @@ fn colore(c: Color) -> Option<u32> {
 #[derive(Clone)]
 pub struct Proxy {
     pub cambiato: Arc<AtomicBool>,
+    /// Il programma ha scritto qualcosa: attività, per la pila.
+    pub toccato: Arc<AtomicBool>,
     pub uscito: Arc<AtomicBool>,
     tx: Arc<OnceLock<EventLoopSender>>,
     dim: Arc<Mutex<WindowSize>>,
@@ -91,7 +93,10 @@ impl Proxy {
 impl EventListener for Proxy {
     fn send_event(&self, e: Event) {
         match e {
-            Event::Wakeup => self.cambiato.store(true, Ordering::Release),
+            Event::Wakeup => {
+                self.cambiato.store(true, Ordering::Release);
+                self.toccato.store(true, Ordering::Release);
+            }
             // L'uscita vera la segna la sorveglianza, dopo che l'ultimo output è stato letto.
             Event::ChildExit(_) | Event::Exit => self.cambiato.store(true, Ordering::Release),
             Event::PtyWrite(s) => self.scrivi(s),
@@ -163,6 +168,7 @@ impl Sessione {
         let (cols, righe) = (80, 24);
         let ws = WindowSize { num_lines: righe as u16, num_cols: cols as u16, cell_width: 7, cell_height: 15 };
         let proxy = Proxy {
+            toccato: Arc::new(AtomicBool::new(false)),
             cambiato: Arc::new(AtomicBool::new(true)),
             uscito: Arc::new(AtomicBool::new(false)),
             tx: Arc::new(OnceLock::new()),

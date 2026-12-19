@@ -7,6 +7,7 @@ pub mod aperture;
 pub mod appesi;
 pub mod coordinatore;
 pub mod misure;
+pub mod pila;
 pub mod progetti;
 pub mod sessione;
 pub mod stato_file;
@@ -79,6 +80,8 @@ pub struct Tempi {
     pub verifica: std::time::Duration,
     /// Ogni quanto si cercano gli appesi.
     pub giro: std::time::Duration,
+    /// Inattività prima che una sessione ferma vada nella pila.
+    pub pila: std::time::Duration,
 }
 
 impl Default for Tempi {
@@ -88,6 +91,7 @@ impl Default for Tempi {
             agente: appesi::ATTESA_AGENTE,
             verifica: coordinatore::VERIFICA,
             giro: std::time::Duration::from_secs(5),
+            pila: pila::ATTESA,
         }
     }
 }
@@ -127,8 +131,24 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         for s in sessioni.iter().filter(|s| !s.uscita()) {
             let albero = misure::albero(s.pid as i32);
+            if giro && s.proxy.toccato.swap(false, Ordering::AcqRel)
+                && let Some(c) = st.pila.lock().unwrap().attivita(s.id, ora)
+            {
+                st.ordina(server::Ordine::Pila(s.id, c));
+            }
             if giro && !in_consegna.contains(&s.id) {
-                let consegna = cerca_appesi(&st, s, &albero, ora, &mut cercatori, &mut coord);
+                let (consegna, senza_appesi) = cerca_appesi(&st, s, &albero, ora, &mut cercatori, &mut coord);
+                let ferma_senza_compiti = senza_appesi
+                    && !s.occupata()
+                    && st.attiva.load(Ordering::Acquire) != s.id
+                    && {
+                        let stato = s.stato.lock().unwrap();
+                        stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
+                    };
+                let attesa = std::time::Duration::from_secs(st.attesa_pila_s.load(Ordering::Acquire));
+                if let Some(c) = st.pila.lock().unwrap().passo(s.id, ora, ferma_senza_compiti, attesa) {
+                    st.ordina(server::Ordine::Pila(s.id, c));
+                }
                 if let Some(testo) = consegna {
                     in_consegna.insert(s.id);
                     let (st, s, tx) = (st.clone(), s.clone(), fatte_tx.clone());
@@ -165,6 +185,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         cronometro.dimentica(&vivi);
         inviate.retain(|id, _| vivi.contains(id));
         cercatori.retain(|id, _| vivi.contains(id));
+        st.pila.lock().unwrap().dimentica(&vivi);
         coord.dimentica(&vivi);
         dormi(&st, tempi.giro.min(std::time::Duration::from_secs(1)));
     }
@@ -178,7 +199,7 @@ fn cerca_appesi(
     ora: std::time::Instant,
     cercatori: &mut std::collections::HashMap<u64, appesi::Cercatore>,
     coord: &mut coordinatore::Coordinatore,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let aspetta = |s: &sessione::Sessione| s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt;
     let agenti: Vec<String> = s.stato.lock().unwrap().sottoagenti.iter().cloned().collect();
     let aspetta_prompt = aspetta(s);
@@ -202,7 +223,7 @@ fn cerca_appesi(
             coordinatore::Azione::Chiedi(testo) => da_scrivere = Some(testo),
         }
     }
-    da_scrivere
+    (da_scrivere, trovati.vuoto())
 }
 
 /// Ogni 5 secondi chiede a Docker quali progetti Compose hanno container attivi.
@@ -292,6 +313,7 @@ impl Custode {
         }
         let (tx, rx) = channel();
         let cfg_radici = cfg.radici.clone();
+        let attesa_pila = cfg.tempi.pila.as_secs().max(1);
         let st = Arc::new(Condiviso {
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
@@ -305,6 +327,9 @@ impl Custode {
             aperture: Mutex::new(Default::default()),
             domande: Mutex::new(Default::default()),
             prossima_domanda: AtomicU64::new(0),
+            pila: Mutex::new(Default::default()),
+            attiva: AtomicU64::new(0),
+            attesa_pila_s: AtomicU64::new(attesa_pila),
             radici: Mutex::new(cfg_radici),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.

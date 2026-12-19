@@ -518,6 +518,7 @@ fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
             agente: Duration::from_secs(1),
             verifica: Duration::from_secs(2),
             giro: Duration::from_millis(200),
+            ..Default::default()
         },
         radici: vec![],
     })
@@ -566,6 +567,7 @@ fn coordinatore_chiede_e_verifica() {
             agente: Duration::from_secs(1),
             verifica: Duration::from_secs(2),
             giro: Duration::from_millis(200),
+            ..Default::default()
         },
         radici: vec![],
     })
@@ -766,5 +768,48 @@ fn comandi_regia_dalla_sessione() {
     assert!(regia(&["progetti"]).contains(&format!("web [aperto nella sessione {id}]")));
     assert!(regia(&["apri-progetto", "api", "--motivo", "serve", "l'API"]).starts_with("aperto «api» nella sessione"));
     assert!(regia(&["apri-progetto", "nessuno", "--motivo", "x"]).starts_with("non aperto"));
+    cu.ferma();
+}
+
+/// Ferma e senza compiti: va nella pila; esce alla prima attività o se la si riprende.
+#[test]
+fn pila_dal_vero() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
+        radici: vec![],
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+    let in_pila = |c: &mut Cliente, v: bool| c.aspetta(S, |e| matches!(e, Evento::Pila { id: x, in_pila } if *x == id && *in_pila == v)).is_some();
+    assert!(in_pila(&mut c, true));
+    // Output nella sessione: torna nel mosaico.
+    tasti(&mut c, id, "ciao\r");
+    assert!(in_pila(&mut c, false));
+    // Quello che si è scritto è una bozza finché il prompt non parte: poi torna nella pila.
+    assert!(c.aspetta(Duration::from_secs(2), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+    assert!(in_pila(&mut c, true));
+    c.manda(&Richiesta::Riprendi { id });
+    assert!(in_pila(&mut c, false));
+    // La sessione attiva nella finestra non va nella pila.
+    c.manda(&Richiesta::Attiva { id: Some(id) });
+    assert!(c.aspetta(Duration::from_secs(2), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
     cu.ferma();
 }

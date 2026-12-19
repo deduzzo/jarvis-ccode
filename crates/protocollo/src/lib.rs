@@ -39,6 +39,12 @@ pub enum Richiesta {
     CercaDa { id: u64, segreto: String, testo: String },
     /// Da una sessione: chiede di aprire un progetto, per nome. Risponde `Apertura`.
     ChiediApertura { id: u64, segreto: String, progetto: String, motivo: String },
+    /// Dalla finestra: riporta nel mosaico una sessione della pila.
+    Riprendi { id: u64 },
+    /// Dalla finestra: la sessione in primo piano (non va nella pila).
+    Attiva { id: Option<u64> },
+    /// Minuti di inattività prima che una sessione ferma vada nella pila.
+    MinutiPila { minuti: u32 },
     /// Dalla finestra: la risposta dell'utente a una `Domanda`.
     Rispondi { domanda: u64, si: bool },
 }
@@ -140,6 +146,8 @@ pub enum Evento {
     /// Una sessione chiede di aprire un progetto e il coordinatore ha un dubbio: decide l'utente.
     Domanda { domanda: u64, id: u64, progetto: String, cartella: PathBuf, motivo: String },
     DomandaChiusa { domanda: u64 },
+    /// La sessione entra nella pila delle ferme o ne esce.
+    Pila { id: u64, in_pila: bool },
     Errore { messaggio: String },
     Fatto,
 }

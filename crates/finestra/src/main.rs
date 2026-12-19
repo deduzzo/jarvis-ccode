@@ -93,6 +93,8 @@ pub struct Finestra {
     trovati: Vec<protocollo::ProgettoInfo>,
     /// Domande del coordinatore in attesa: numero, sessione che chiede, progetto, motivo.
     domande: Vec<(u64, u64, String, String)>,
+    /// Sessioni nella pila delle ferme, dall'ultima entrata.
+    pila: Vec<u64>,
     /// Per ogni tessera: da dove parte, dove va e quando è partito lo spostamento.
     corsa: HashMap<u64, (Rett, Rett, Instant)>,
     /// Cmd+W premuto su questa sessione: si aspetta la conferma.
@@ -356,6 +358,12 @@ impl Finestra {
             }
             Evento::DomandaChiusa { domanda } => self.domande.retain(|d| d.0 != domanda),
             Evento::Apertura { .. } => {}
+            Evento::Pila { id, in_pila } => {
+                self.pila.retain(|x| *x != id);
+                if in_pila {
+                    self.pila.insert(0, id);
+                }
+            }
             Evento::Fatto => {}
         }
     }
@@ -1006,6 +1014,7 @@ fn main() {
                         ferma_inviata: None,
                         trovati: Vec::new(),
                         domande: Vec::new(),
+                        pila: Vec::new(),
                         corsa: HashMap::new(),
                         visto: HashMap::new(),
                         disposizione: None,

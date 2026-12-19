@@ -82,6 +82,7 @@ pub enum Ordine {
     Aperta(Arc<Sessione>, Option<Arc<Cliente>>),
     /// Un evento per tutti gli iscritti.
     Tutti(Evento),
+    Pila(u64, bool),
     Stato(u64, Sintesi),
     Misure(u64, crate::misure::Valori),
     Appesi(u64, Evento),
@@ -170,6 +171,10 @@ pub struct Condiviso {
     /// Domande all'utente in attesa, per numero.
     pub domande: Mutex<HashMap<u64, Domanda>>,
     pub prossima_domanda: AtomicU64,
+    pub pila: Mutex<crate::pila::Pila>,
+    /// La sessione in primo piano nella finestra (0: nessuna).
+    pub attiva: AtomicU64,
+    pub attesa_pila_s: AtomicU64,
     pub radici: Mutex<Vec<std::path::PathBuf>>,
 }
 
@@ -397,6 +402,25 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             }
             Some(Evento::Apertura { esito: chiedi_apertura(st, id, &progetto, &motivo) })
         }
+        Richiesta::Riprendi { id } => {
+            if let Some(c) = st.pila.lock().unwrap().riprendi(id, Instant::now()) {
+                st.ordina(Ordine::Pila(id, c));
+            }
+            None
+        }
+        Richiesta::Attiva { id } => {
+            st.attiva.store(id.unwrap_or(0), Ordering::Release);
+            if let Some(id) = id
+                && let Some(c) = st.pila.lock().unwrap().riprendi(id, Instant::now())
+            {
+                st.ordina(Ordine::Pila(id, c));
+            }
+            None
+        }
+        Richiesta::MinutiPila { minuti } => {
+            st.attesa_pila_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
+            None
+        }
         Richiesta::Rispondi { domanda, si } => {
             let Some(d) = st.domande.lock().unwrap().remove(&domanda) else {
                 return Some(errore("domanda già chiusa"));
@@ -505,6 +529,9 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             }
             let prima = stato.sintesi();
             stato.applica(&evento);
+            if let Some(c) = st.pila.lock().unwrap().attivita(id, Instant::now()) {
+                st.ordina(Ordine::Pila(id, c));
+            }
             // Il prompt è partito: la riga è vuota.
             if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
                 s.bozza.store(false, Ordering::Release);
@@ -644,6 +671,13 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 }
             }
             Ok(Ordine::Tutti(e)) => a_tutti(&iscritti, &e),
+            Ok(Ordine::Pila(id, in_pila)) => {
+                if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
+                    let e = Evento::Pila { id, in_pila };
+                    a_tutti(&iscritti, &e);
+                    ultime.insert((id, 2), e);
+                }
+            }
             Ok(Ordine::Stato(id, sintesi)) => {
                 a_tutti(&iscritti, &Evento::Stato { id, sintesi });
             }
