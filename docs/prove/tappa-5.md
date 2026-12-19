@@ -111,3 +111,5 @@ prova con il custode reale, coordinatore simulato via `segnali.sock`.
   (file minuscolo, scritto solo al primo consenso).
 
 ![Conferma nella tessera](tappa-5-revisioni.png)
+
+![Revisioni di sicurezza nel pannello](tappa-5-pannello.png)

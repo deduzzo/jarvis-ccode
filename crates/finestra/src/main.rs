@@ -1923,6 +1923,17 @@ impl Render for Finestra {
             self.imp.aspetti.insert(k, a);
             self.aspetto_aperto = Some(id);
         }
+        // Solo per le foto: apre le impostazioni sull'ultima voce (le revisioni di sicurezza).
+        #[cfg(feature = "foto")]
+        if std::env::var("REGIA_PROVA_PANNELLO").is_ok() {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.apri_impostazioni(cx);
+                if let Some(p) = self.pannello.as_mut() {
+                    p.riga = pannello::voci(&self.imp).len() - 1;
+                }
+            }
+        }
         // Solo per le foto: mostra la proposta di SoX.
         #[cfg(feature = "foto")]
         if std::env::var("REGIA_PROVA_SOX").is_ok() && self.sox.is_none() {

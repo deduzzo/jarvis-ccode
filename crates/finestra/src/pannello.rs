@@ -367,7 +367,7 @@ impl Finestra {
                 ),
                 Voce::Sicurezza => (
                     etichetta(voce),
-                    "Il coordinatore le chiede a Codex o GLM per i progetti con commit nuovi; la prima per progetto la confermi tu".into(),
+                    "Il coordinatore le chiede a GLM per i progetti con commit nuovi; la prima per progetto la confermi tu".into(),
                     self.passi(voce, if imp.ore_sicurezza == 0 { "spente".into() } else { format!("ogni {} h", imp.ore_sicurezza) }, "−", "+", cx),
                 ),
                 Voce::Pila => (
