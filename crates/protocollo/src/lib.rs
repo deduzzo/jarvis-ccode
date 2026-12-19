@@ -1,0 +1,192 @@
+//! Messaggi fra custode, finestra e comando `regia`: una riga JSON per messaggio.
+
+pub mod stato;
+
+use serde::{Deserialize, Serialize};
+use std::io::{self, BufRead, Read};
+use std::path::PathBuf;
+
+pub use stato::StatoSessione;
+
+/// Riga più lunga accettata sul socket.
+pub const RIGA_MAX: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Richiesta {
+    Iscriviti,
+    Elenco,
+    Apri { cartella: PathBuf },
+    Chiudi { id: u64 },
+    Tasti { id: u64, b64: String },
+    Dimensione { id: u64, cols: u16, righe: u16 },
+    Schermo { id: u64 },
+    Segnale { id: u64, segreto: String, evento: serde_json::Value },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sintesi {
+    AspettaTe,
+    AspettaPrompt,
+    InProduzione,
+    Sconosciuto,
+}
+
+impl Sintesi {
+    pub fn etichetta(&self) -> &'static str {
+        match self {
+            Sintesi::AspettaTe => "aspetta te",
+            Sintesi::AspettaPrompt => "aspetta un prompt",
+            Sintesi::InProduzione => "in produzione",
+            Sintesi::Sconosciuto => "sconosciuto",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Info {
+    pub id: u64,
+    pub cartella: PathBuf,
+    pub nome: String,
+    pub uuid: String,
+    pub sintesi: Sintesi,
+}
+
+/// Tratto di stile su una riga, in colonne del terminale `[da, a)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tratto {
+    pub da: u16,
+    pub a: u16,
+    pub fg: u32,
+    pub bg: Option<u32>,
+    pub grassetto: bool,
+}
+
+/// Una riga: una cella per colonna (le celle di continuazione dei caratteri larghi sono vuote).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Linea {
+    pub t: String,
+    pub s: Vec<Tratto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "ev", rename_all = "snake_case")]
+pub enum Evento {
+    Sessioni { sessioni: Vec<Info> },
+    Aperta { info: Info },
+    Stato { id: u64, sintesi: Sintesi },
+    Righe {
+        id: u64,
+        cols: u16,
+        righe: u16,
+        cursore: Option<(u16, u16)>,
+        completo: bool,
+        linee: Vec<(u16, Linea)>,
+    },
+    Uscita { id: u64 },
+    Errore { messaggio: String },
+    Fatto,
+}
+
+/// Peso di una tessera nel mosaico.
+pub fn peso(s: Sintesi, scrive: bool) -> f32 {
+    match s {
+        Sintesi::AspettaTe | Sintesi::AspettaPrompt => 8.,
+        _ if scrive => 7.,
+        Sintesi::InProduzione | Sintesi::Sconosciuto => 2.,
+    }
+}
+
+/// Peso di una sessione in standby (tappa 2).
+pub const PESO_STANDBY: f32 = 0.55;
+
+/// Legge una riga senza il ritorno a capo; `None` a fine flusso. Righe oltre `RIGA_MAX`: errore.
+pub fn leggi_riga(r: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let letti = r.by_ref().take(RIGA_MAX as u64 + 1).read_until(b'\n', &mut buf)?;
+    if letti == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    } else if buf.len() > RIGA_MAX {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "riga troppo lunga"));
+    }
+    String::from_utf8(buf).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn pesi() {
+        assert_eq!(peso(Sintesi::AspettaTe, false), 8.);
+        assert_eq!(peso(Sintesi::AspettaPrompt, false), 8.);
+        assert_eq!(peso(Sintesi::InProduzione, true), 7.);
+        assert_eq!(peso(Sintesi::AspettaTe, true), 8.);
+        assert_eq!(peso(Sintesi::InProduzione, false), 2.);
+        assert_eq!(peso(Sintesi::Sconosciuto, false), 2.);
+    }
+
+    #[test]
+    fn etichette() {
+        assert_eq!(Sintesi::AspettaTe.etichetta(), "aspetta te");
+        assert_eq!(Sintesi::AspettaPrompt.etichetta(), "aspetta un prompt");
+        assert_eq!(Sintesi::InProduzione.etichetta(), "in produzione");
+        assert_eq!(Sintesi::Sconosciuto.etichetta(), "sconosciuto");
+    }
+
+    #[test]
+    fn andata_e_ritorno() {
+        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe };
+        let richieste = vec![
+            Richiesta::Iscriviti,
+            Richiesta::Elenco,
+            Richiesta::Apri { cartella: "/tmp/àè".into() },
+            Richiesta::Chiudi { id: 1 },
+            Richiesta::Tasti { id: 1, b64: "YQ==".into() },
+            Richiesta::Dimensione { id: 1, cols: 80, righe: 24 },
+            Richiesta::Schermo { id: 1 },
+            Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },
+        ];
+        for r in richieste {
+            let j = serde_json::to_string(&r).unwrap();
+            assert!(!j.contains('\n'));
+            assert_eq!(serde_json::from_str::<Richiesta>(&j).unwrap(), r);
+        }
+        let eventi = vec![
+            Evento::Sessioni { sessioni: vec![info.clone()] },
+            Evento::Aperta { info },
+            Evento::Stato { id: 1, sintesi: Sintesi::InProduzione },
+            Evento::Righe {
+                id: 1, cols: 80, righe: 24, cursore: Some((3, 4)), completo: false,
+                linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true }] })],
+            },
+            Evento::Uscita { id: 1 },
+            Evento::Errore { messaggio: "no".into() },
+            Evento::Fatto,
+        ];
+        for e in eventi {
+            let j = serde_json::to_string(&e).unwrap();
+            assert_eq!(serde_json::from_str::<Evento>(&j).unwrap(), e);
+        }
+    }
+
+    #[test]
+    fn leggi_riga_e_limite() {
+        let mut c = Cursor::new(b"uno\ndue\r\ntre".to_vec());
+        assert_eq!(leggi_riga(&mut c).unwrap().as_deref(), Some("uno"));
+        assert_eq!(leggi_riga(&mut c).unwrap().as_deref(), Some("due"));
+        assert_eq!(leggi_riga(&mut c).unwrap().as_deref(), Some("tre"));
+        assert_eq!(leggi_riga(&mut c).unwrap(), None);
+        let mut grande = vec![b'x'; 5 * 1024 * 1024];
+        grande.push(b'\n');
+        assert!(leggi_riga(&mut Cursor::new(grande)).is_err());
+    }
+}

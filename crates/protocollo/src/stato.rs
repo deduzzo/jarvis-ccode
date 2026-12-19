@@ -1,0 +1,169 @@
+//! Stato di una sessione ricavato dagli hook di Claude Code.
+
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+use crate::Sintesi;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatoSessione {
+    pub vivo: bool,
+    pub lavora: bool,
+    /// Richieste aperte (permessi e domande). Chiave: nome dello strumento più input per i
+    /// permessi (`PermissionRequest` non porta `tool_use_id`), `tool_use_id` per le domande.
+    pub richieste: BTreeSet<String>,
+    /// Almeno un evento è arrivato.
+    pub noto: bool,
+}
+
+impl StatoSessione {
+    pub fn applica(&mut self, evento: &Value) {
+        let Some(nome) = evento.get("hook_event_name").and_then(Value::as_str) else { return };
+        let strumento = evento.get("tool_name").and_then(Value::as_str).unwrap_or("?");
+        let chiave_input = || format!("{strumento} {}", evento.get("tool_input").unwrap_or(&Value::Null));
+        let chiave_id = || evento.get("tool_use_id").and_then(Value::as_str).map(|id| format!("id {id}"));
+        match nome {
+            "SessionStart" => {
+                self.vivo = true;
+                self.lavora = false;
+                self.richieste.clear();
+            }
+            "UserPromptSubmit" => {
+                // Un nuovo prompt vuol dire che le richieste di prima sono state risposte o lasciate.
+                self.vivo = true;
+                self.lavora = true;
+                self.richieste.clear();
+            }
+            "PreToolUse" => {
+                self.vivo = true;
+                self.lavora = true;
+                if strumento == "AskUserQuestion" {
+                    self.richieste.extend(chiave_id());
+                }
+            }
+            "PermissionRequest" => {
+                self.vivo = true;
+                self.richieste.insert(chiave_input());
+            }
+            "PostToolUse" | "PostToolUseFailure" => {
+                self.vivo = true;
+                self.lavora = true;
+                self.richieste.remove(&chiave_input());
+                if let Some(k) = chiave_id() {
+                    self.richieste.remove(&k);
+                }
+                // Le domande tornano con le risposte nell'input: si chiudono per id.
+            }
+            "Stop" | "StopFailure" => {
+                self.vivo = true;
+                self.lavora = false;
+            }
+            "SessionEnd" => {
+                self.vivo = false;
+                self.lavora = false;
+                self.richieste.clear();
+            }
+            _ => return,
+        }
+        self.noto = true;
+    }
+
+    pub fn sintesi(&self) -> Sintesi {
+        if !self.noto || !self.vivo {
+            Sintesi::Sconosciuto
+        } else if !self.richieste.is_empty() {
+            Sintesi::AspettaTe
+        } else if self.lavora {
+            Sintesi::InProduzione
+        } else {
+            Sintesi::AspettaPrompt
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn con(eventi: &[Value]) -> StatoSessione {
+        let mut s = StatoSessione::default();
+        for e in eventi {
+            s.applica(e);
+        }
+        s
+    }
+    fn ev(nome: &str) -> Value {
+        json!({ "hook_event_name": nome })
+    }
+    /// Come arrivano davvero: `PermissionRequest` senza `tool_use_id`, gli altri con.
+    fn ev_id(nome: &str, comando: &str) -> Value {
+        let mut v = json!({ "hook_event_name": nome, "tool_name": "Bash", "tool_input": { "command": comando } });
+        if nome != "PermissionRequest" {
+            v["tool_use_id"] = json!(format!("toolu_{comando}"));
+        }
+        v
+    }
+
+    #[test]
+    fn permesso_aperto_e_chiuso() {
+        let mut s = StatoSessione::default();
+        s.applica(&ev("SessionStart"));
+        assert_eq!(s.sintesi(), Sintesi::AspettaPrompt);
+        s.applica(&ev("UserPromptSubmit"));
+        assert_eq!(s.sintesi(), Sintesi::InProduzione);
+        s.applica(&ev_id("PermissionRequest", "a"));
+        assert_eq!(s.sintesi(), Sintesi::AspettaTe);
+        s.applica(&ev_id("PostToolUse", "a"));
+        assert_eq!(s.sintesi(), Sintesi::InProduzione);
+        s.applica(&ev("Stop"));
+        assert_eq!(s.sintesi(), Sintesi::AspettaPrompt);
+    }
+
+    #[test]
+    fn domanda_con_ask_user_question() {
+        let mut s = con(&[ev("SessionStart"), ev("UserPromptSubmit")]);
+        s.applica(&json!({"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_use_id":"q","tool_input":{"questions":[]}}));
+        assert_eq!(s.sintesi(), Sintesi::AspettaTe);
+        s.applica(&json!({"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_use_id":"q","tool_input":{"questions":[],"answers":{}}}));
+        assert_eq!(s.sintesi(), Sintesi::InProduzione);
+    }
+
+    #[test]
+    fn stop_non_cancella_una_richiesta_aperta() {
+        let s = con(&[ev("SessionStart"), ev("UserPromptSubmit"), ev_id("PermissionRequest", "a"), ev("Stop")]);
+        assert_eq!(s.sintesi(), Sintesi::AspettaTe);
+    }
+
+    #[test]
+    fn prompt_chiude_le_richieste() {
+        let s = con(&[ev("SessionStart"), ev_id("PermissionRequest", "a"), ev("UserPromptSubmit")]);
+        assert_eq!(s.sintesi(), Sintesi::InProduzione);
+        assert!(s.richieste.is_empty());
+    }
+
+    #[test]
+    fn evento_sconosciuto_non_cambia() {
+        assert_eq!(StatoSessione::default().sintesi(), Sintesi::Sconosciuto);
+        let prima = con(&[ev("SessionStart"), ev("UserPromptSubmit")]);
+        let mut dopo = prima.clone();
+        dopo.applica(&ev("Boh"));
+        dopo.applica(&json!({"niente": 1}));
+        assert_eq!(prima, dopo);
+    }
+
+    #[test]
+    fn fallimento_post_tool_use_chiude_la_richiesta() {
+        let s = con(&[ev("SessionStart"), ev("UserPromptSubmit"), ev_id("PermissionRequest", "a"), ev_id("PostToolUseFailure", "a")]);
+        assert_eq!(s.sintesi(), Sintesi::InProduzione);
+    }
+
+    #[test]
+    fn stop_failure_e_session_end() {
+        let s = con(&[ev("SessionStart"), ev("UserPromptSubmit"), ev("StopFailure")]);
+        assert_eq!(s.sintesi(), Sintesi::AspettaPrompt);
+        let s = con(&[ev("SessionStart"), ev("SessionEnd")]);
+        assert!(!s.vivo);
+        assert_eq!(s.sintesi(), Sintesi::Sconosciuto);
+    }
+}
