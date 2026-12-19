@@ -39,6 +39,12 @@ pub enum Richiesta {
     CercaDa { id: u64, segreto: String, testo: String },
     /// Da una sessione: chiede di aprire un progetto, per nome. Risponde `Apertura`.
     ChiediApertura { id: u64, segreto: String, progetto: String, motivo: String },
+    /// Da un hook (porta dei segnali): apre una richiesta e aspetta la risposta dell'utente.
+    Attendi { id: u64, segreto: String, evento: serde_json::Value },
+    /// Dalla finestra (solo porta comandi): risposta a un permesso.
+    RispondiPermesso { richiesta: u64, consenti: bool },
+    /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
+    RispondiDomanda { richiesta: u64, risposte: Vec<String> },
     /// Dalla finestra: riporta nel mosaico una sessione della pila.
     Riprendi { id: u64 },
     /// Dalla finestra: la sessione in primo piano (non va nella pila).
@@ -78,6 +84,45 @@ pub enum EsitoApertura {
     /// Chiesto all'utente.
     Chiesta { domanda: u64 },
     Rifiutata { motivo: String },
+}
+
+/// Una domanda di Claude (`AskUserQuestion`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DomandaClaude {
+    pub testo: String,
+    pub intestazione: String,
+    pub opzioni: Vec<String>,
+    pub multipla: bool,
+}
+
+/// Che cosa aspetta la sessione.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum TipoRichiesta {
+    /// Permesso per uno strumento; `dettaglio` è il comando o il file, già ripulito.
+    Permesso { strumento: String, dettaglio: String },
+    Domanda { domande: Vec<DomandaClaude> },
+}
+
+/// Una richiesta aperta di una sessione, con l'id del custode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InfoRichiesta {
+    pub richiesta: u64,
+    pub id: u64,
+    /// Da quanti secondi è aperta, quando la si manda.
+    pub aperta_da_s: u32,
+    #[serde(flatten)]
+    pub tipo: TipoRichiesta,
+}
+
+/// La risposta dell'utente a una richiesta.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "esito", rename_all = "snake_case")]
+pub enum Esito {
+    Consenti,
+    Nega,
+    /// Una risposta per domanda, nell'ordine delle domande.
+    Risposte { risposte: Vec<String> },
 }
 
 /// Un progetto trovato: `sessione` se è già aperto.
@@ -146,6 +191,12 @@ pub enum Evento {
     /// Una sessione chiede di aprire un progetto e il coordinatore ha un dubbio: decide l'utente.
     Domanda { domanda: u64, id: u64, progetto: String, cartella: PathBuf, motivo: String },
     DomandaChiusa { domanda: u64 },
+    /// Una sessione aspetta l'utente (permesso o domanda di Claude).
+    RichiestaAperta { info: InfoRichiesta },
+    /// Risposta data, scaduta o superata (la sessione è ripartita o uscita).
+    RichiestaChiusa { richiesta: u64 },
+    /// A chi ha mandato `Attendi`: la risposta dell'utente, o nessuna.
+    Decisione { esito: Option<Esito> },
     /// La sessione entra nella pila delle ferme o ne esce.
     Pila { id: u64, in_pila: bool },
     Errore { messaggio: String },

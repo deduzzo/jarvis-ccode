@@ -9,6 +9,7 @@ pub mod coordinatore;
 pub mod misure;
 pub mod pila;
 pub mod progetti;
+pub mod richieste;
 pub mod sessione;
 pub mod stato_file;
 
@@ -149,6 +150,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                     && !s.occupata()
                     && st.attiva.load(Ordering::Acquire) != s.id
                     && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
+                    && !st.richieste.lock().unwrap().ha_aperte(s.id)
                     && {
                         let stato = s.stato.lock().unwrap();
                         stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
@@ -201,6 +203,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             aperture.dimentica(&tutte);
             drop(aperture);
             server::pulisci_domande(&st, &tutte);
+            server::pulisci_richieste(&st);
         }
         coord.dimentica(&vivi);
         dormi(&st, tempi.giro.min(std::time::Duration::from_secs(1)));
@@ -349,6 +352,8 @@ impl Custode {
             domande: Mutex::new(Default::default()),
             prossima_domanda: AtomicU64::new(0),
             nascenti: Default::default(),
+            richieste: Default::default(),
+            attese: Default::default(),
             pila: Mutex::new(Default::default()),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),

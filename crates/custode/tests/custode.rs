@@ -990,3 +990,195 @@ fn chiusura_con_tanto_output_finale() {
     assert!(c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
     cu.ferma();
 }
+
+// ---- Richieste: permessi e domande di Claude ----
+
+/// Lancia `regia attendi` come farebbe l'hook, con l'evento sullo stdin; restituisce il filo che
+/// darà lo stdout.
+fn attendi(dati: &Path, id: u64, segreto: &str, evento: serde_json::Value) -> std::thread::JoinHandle<String> {
+    let (dati, segreto) = (dati.to_path_buf(), segreto.to_string());
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+            .arg("attendi")
+            .env("REGIA_SESSIONE", id.to_string())
+            .env("REGIA_SEGRETO", &segreto)
+            .env("REGIA_SEGNALI", dati.join("segnali.sock"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        p.stdin.take().unwrap().write_all(evento.to_string().as_bytes()).unwrap();
+        String::from_utf8(p.wait_with_output().unwrap().stdout).unwrap()
+    })
+}
+
+fn permesso_bash(comando: &str) -> serde_json::Value {
+    serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": comando}})
+}
+
+/// Custode con una sessione di prova; restituisce custode, finestra iscritta, id e segreto.
+fn con_una_sessione(d: &Path) -> (Custode, Cliente, u64, String) {
+    let cu = Custode::avvia(Config {
+        dati: d.to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.join("conversazioni"),
+        docker: None,
+        tempi: Default::default(),
+        radici: vec![],
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d);
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d);
+    let segreto = segreto_di(&mut c, id);
+    (cu, c, id, segreto)
+}
+
+fn richiesta_aperta(c: &mut Cliente) -> protocollo::InfoRichiesta {
+    match c.aspetta(S, |e| matches!(e, Evento::RichiestaAperta { .. })) {
+        Some(Evento::RichiestaAperta { info }) => info,
+        altro => panic!("{altro:?}"),
+    }
+}
+
+#[test]
+fn permesso_consentito_dalla_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("touch prova.txt"));
+    let info = richiesta_aperta(&mut c);
+    assert_eq!(info.id, id);
+    assert_eq!(info.tipo, protocollo::TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch prova.txt".into() });
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: true });
+    let fuori = filo.join().unwrap();
+    assert!(fuori.contains(r#""behavior":"allow""#), "{fuori}");
+    assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { richiesta } if *richiesta == info.richiesta)).is_some());
+    // Una seconda risposta non vale.
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: false });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    cu.ferma();
+}
+
+#[test]
+fn permesso_negato() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("rm -rf /tmp/x"));
+    let info = richiesta_aperta(&mut c);
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: false });
+    let fuori = filo.join().unwrap();
+    assert!(fuori.contains(r#""behavior":"deny""#), "{fuori}");
+    cu.ferma();
+}
+
+/// La sessione riparte (l'utente ha risposto nel terminale): la richiesta si chiude e l'hook
+/// finisce senza decidere.
+#[test]
+fn nessuna_risposta_nessuna_decisione() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let info = richiesta_aperta(&mut c);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale {
+        id,
+        segreto: segreto.clone(),
+        evento: serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+    });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { richiesta } if *richiesta == info.richiesta)).is_some());
+    assert_eq!(filo.join().unwrap().trim(), "");
+    cu.ferma();
+}
+
+/// Dalla porta dei segnali, anche col segreto giusto, nessuno risponde a una richiesta.
+#[test]
+fn risposta_dalla_porta_segnali_rifiutata() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let info = richiesta_aperta(&mut c);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: true });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    // La richiesta è ancora aperta: la chiude la finestra.
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: false });
+    assert!(filo.join().unwrap().contains("deny"));
+    cu.ferma();
+}
+
+#[test]
+fn domanda_di_claude_con_risposta() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let evento = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+        {"question": "Colore?", "header": "Colore", "multiSelect": false, "options": [{"label": "Blu"}, {"label": "Rosso"}]}
+    ]}});
+    let filo = attendi(d.path(), id, &segreto, evento);
+    let info = richiesta_aperta(&mut c);
+    assert!(matches!(info.tipo, protocollo::TipoRichiesta::Domanda { .. }));
+    // «Consenti» non risponde a una domanda.
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: true });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    c.manda(&Richiesta::RispondiDomanda { richiesta: info.richiesta, risposte: vec!["Blu".into()] });
+    let fuori: serde_json::Value = serde_json::from_str(filo.join().unwrap().trim()).unwrap();
+    let h = &fuori["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "allow");
+    assert_eq!(h["updatedInput"]["answers"]["Colore?"], "Blu");
+    assert_eq!(h["updatedInput"]["questions"][0]["header"], "Colore");
+    cu.ferma();
+}
+
+#[test]
+fn uscita_della_sessione_chiude_la_richiesta() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let info = richiesta_aperta(&mut c);
+    c.manda(&Richiesta::Chiudi { id });
+    assert!(c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::RichiestaChiusa { richiesta } if *richiesta == info.richiesta)).is_some());
+    assert_eq!(filo.join().unwrap().trim(), "");
+    cu.ferma();
+}
+
+/// Una finestra che arriva dopo vede le richieste aperte.
+#[test]
+fn richieste_rimandate_alla_nuova_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let info = richiesta_aperta(&mut c);
+    let mut tardi = Cliente::nuovo(d.path());
+    tardi.manda(&Richiesta::Iscriviti);
+    assert_eq!(richiesta_aperta(&mut tardi).richiesta, info.richiesta);
+    tardi.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: false });
+    assert!(filo.join().unwrap().contains("deny"));
+    cu.ferma();
+}
+
+/// Claude ha avuto la risposta dal terminale e ha chiuso l'hook: la richiesta sparisce subito,
+/// non dopo la scadenza.
+#[test]
+fn hook_morto_chiude_la_richiesta() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .arg("attendi")
+        .env("REGIA_SESSIONE", id.to_string())
+        .env("REGIA_SEGRETO", &segreto)
+        .env("REGIA_SEGNALI", d.path().join("segnali.sock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    p.stdin.take().unwrap().write_all(permesso_bash("ls").to_string().as_bytes()).unwrap();
+    let info = richiesta_aperta(&mut c);
+    p.kill().unwrap();
+    let _ = p.wait();
+    assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::RichiestaChiusa { richiesta } if *richiesta == info.richiesta)).is_some());
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: true });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    cu.ferma();
+}

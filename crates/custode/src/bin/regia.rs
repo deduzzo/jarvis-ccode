@@ -61,6 +61,55 @@ fn segnale() {
     let _ = rx.recv_timeout(Duration::from_millis(500));
 }
 
+/// Hook di permessi e domande: apre la richiesta e aspetta la risposta data dall'utente in Regia.
+/// Stampa una decisione solo se la risposta c'è ed è del tipo giusto per l'evento; altrimenti
+/// niente, e decide il terminale come senza Regia. Esce sempre con 0.
+fn attendi() {
+    let fatto = || -> Option<String> {
+        let (id, segreto, socket) = sessione()?;
+        let mut testo = String::new();
+        std::io::stdin().take(1024 * 1024).read_to_string(&mut testo).ok()?;
+        let evento: serde_json::Value = serde_json::from_str(&testo).ok()?;
+        let r = Richiesta::Attendi { id, segreto, evento: evento.clone() };
+        let Ok(Evento::Decisione { esito: Some(esito) }) = chiedi_a(&socket, &r, Duration::from_secs(65)) else {
+            return None;
+        };
+        decisione(&evento, &esito).map(|v| v.to_string())
+    };
+    if let Some(riga) = fatto() {
+        println!("{riga}");
+    }
+}
+
+/// La decisione nel formato degli hook di Claude Code.
+fn decisione(evento: &serde_json::Value, esito: &protocollo::Esito) -> Option<serde_json::Value> {
+    use protocollo::Esito;
+    use serde_json::json;
+    match (evento["hook_event_name"].as_str()?, esito) {
+        ("PermissionRequest", Esito::Consenti) => {
+            Some(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}))
+        }
+        ("PermissionRequest", Esito::Nega) => Some(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+            "decision": {"behavior": "deny", "message": "Negato dall'utente in Regia."}}})),
+        ("PreToolUse", Esito::Risposte { risposte }) if evento["tool_name"] == "AskUserQuestion" => {
+            let input = evento["tool_input"].as_object()?;
+            let domande = input.get("questions")?.as_array()?;
+            if domande.len() != risposte.len() {
+                return None;
+            }
+            let mut answers = serde_json::Map::new();
+            for (q, r) in domande.iter().zip(risposte) {
+                answers.insert(q["question"].as_str()?.to_string(), r.clone().into());
+            }
+            let mut nuovo = input.clone();
+            nuovo.insert("answers".into(), answers.into());
+            Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "Risposta data dall'utente in Regia", "updatedInput": nuovo}}))
+        }
+        _ => None,
+    }
+}
+
 /// Id, segreto e socket dei segnali, se si è dentro una sessione di Regia.
 fn sessione() -> Option<(u64, String, PathBuf)> {
     let id = std::env::var("REGIA_SESSIONE").ok()?.parse().ok()?;
@@ -136,6 +185,10 @@ fn main() {
         _ => {}
     }
     let richiesta = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["attendi"] => {
+            attendi();
+            std::process::exit(0);
+        }
         ["segnale"] => {
             // Un hook non deve mai bloccare né decidere: nessun output, sempre 0.
             segnale();

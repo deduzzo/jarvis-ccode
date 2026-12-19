@@ -3,7 +3,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Eventi che Regia ascolta. Nessun hook stampa una decisione: gli hook osservano soltanto.
+/// Eventi che Regia ascolta. Gli hook osservano; solo `regia attendi` (permessi e domande) può
+/// stampare una decisione, e soltanto quella data dall'utente in Regia.
 pub const EVENTI: [&str; 11] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -24,15 +25,24 @@ fn tra_apici(p: &Path) -> String {
 }
 
 /// Scrive `dir/impostazioni.json` con gli hook che chiamano `regia segnale`; ne restituisce il percorso.
+/// Oltre la scadenza delle richieste (60 s), perché l'hook finisca da solo e mai ucciso a metà.
+pub const ATTESA_HOOK_S: u64 = 70;
+
 pub fn scrivi_impostazioni(dir: &Path, regia: &Path) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let comando = format!("{} segnale", tra_apici(regia));
+    let attendi = format!("{} attendi", tra_apici(regia));
     let mut hooks = serde_json::Map::new();
     for ev in EVENTI {
-        hooks.insert(
-            ev.to_string(),
-            serde_json::json!([{ "hooks": [{ "type": "command", "command": comando, "timeout": 5 }] }]),
-        );
+        let mut voci = vec![serde_json::json!({ "hooks": [{ "type": "command", "command": comando, "timeout": 5 }] })];
+        // Permessi e domande aspettano anche la risposta da Regia (al più 60 s, poi decide il terminale).
+        let aspetta = serde_json::json!({ "type": "command", "command": attendi, "timeout": ATTESA_HOOK_S });
+        match ev {
+            "PermissionRequest" => voci.push(serde_json::json!({ "hooks": [aspetta] })),
+            "PreToolUse" => voci.push(serde_json::json!({ "matcher": "AskUserQuestion", "hooks": [aspetta] })),
+            _ => {}
+        }
+        hooks.insert(ev.to_string(), serde_json::Value::Array(voci));
     }
     let v = serde_json::json!({ "hooks": hooks });
     let f = dir.join("impostazioni.json");
@@ -54,6 +64,20 @@ mod tests {
         for ev in ["SubagentStart", "SubagentStop"] {
             assert!(v["hooks"][ev].is_array(), "manca {ev}");
         }
+    }
+
+    #[test]
+    fn permessi_e_domande_aspettano_regia() {
+        let d = tempfile::tempdir().unwrap();
+        let f = scrivi_impostazioni(d.path(), Path::new("/x/regia")).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+        let p = &v["hooks"]["PermissionRequest"];
+        assert!(p.to_string().contains("regia' attendi") && p.to_string().contains("regia' segnale"));
+        let q = v["hooks"]["PreToolUse"].as_array().unwrap();
+        let a = q.iter().find(|x| x.to_string().contains("attendi")).unwrap();
+        assert_eq!(a["matcher"], "AskUserQuestion");
+        assert_eq!(a["hooks"][0]["timeout"], 70);
+        assert!(!v["hooks"]["Stop"].to_string().contains("attendi"));
     }
 
     #[test]

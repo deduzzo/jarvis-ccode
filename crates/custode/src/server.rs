@@ -201,6 +201,9 @@ pub struct Condiviso {
     pub prossima_domanda: AtomicU64,
     /// Sessioni aperte che il regista non ha ancora messo tra quelle vive.
     pub nascenti: Mutex<Vec<Arc<Sessione>>>,
+    /// Permessi e domande di Claude aperti, e chi aspetta la loro risposta.
+    pub richieste: Mutex<crate::richieste::Registro>,
+    pub attese: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<protocollo::Esito>>>>,
     pub pila: Mutex<crate::pila::Pila>,
     /// La sessione in primo piano nella finestra (0: nessuna).
     pub attiva: AtomicU64,
@@ -430,7 +433,10 @@ fn forse_bozza(s: &Sessione, b: &[u8]) -> bool {
 
 fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
     if porta == Porta::Segnali
-        && !matches!(r, Richiesta::Segnale { .. } | Richiesta::CercaDa { .. } | Richiesta::ChiediApertura { .. })
+        && !matches!(
+            r,
+            Richiesta::Segnale { .. } | Richiesta::CercaDa { .. } | Richiesta::ChiediApertura { .. } | Richiesta::Attendi { .. }
+        )
     {
         return Some(errore("qui si accettano solo segnali"));
     }
@@ -450,6 +456,20 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 return Some(errore("richiesta rifiutata"));
             }
             Some(Evento::Apertura { esito: chiedi_apertura(st, id, &progetto, &motivo) })
+        }
+        Richiesta::Attendi { id, segreto, evento } => {
+            if segreto_giusto(st, id, &segreto).is_none() {
+                return Some(errore("richiesta rifiutata"));
+            }
+            Some(Evento::Decisione { esito: attendi_risposta(st, cliente, id, &evento) })
+        }
+        Richiesta::RispondiPermesso { richiesta, consenti } => {
+            let esito = if consenti { protocollo::Esito::Consenti } else { protocollo::Esito::Nega };
+            Some(risposta_dell_utente(st, richiesta, esito))
+        }
+        Richiesta::RispondiDomanda { richiesta, risposte } => {
+            let risposte = risposte.iter().map(|r| crate::richieste::pulito(r)).collect();
+            Some(risposta_dell_utente(st, richiesta, protocollo::Esito::Risposte { risposte }))
         }
         Richiesta::Riprendi { id } => {
             if let Some(c) = st.pila.lock().unwrap().riprendi(id, Instant::now()) {
@@ -587,6 +607,8 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             }
             let prima = stato.sintesi();
             stato.applica(&evento);
+            let superate = st.richieste.lock().unwrap().chiudi_per_evento(id, &evento);
+            chiudi_richieste(st, &superate);
             if let Some(c) = st.pila.lock().unwrap().attivita(id, Instant::now()) {
                 st.ordina(Ordine::Pila(id, c));
             }
@@ -602,6 +624,94 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             Some(Evento::Fatto)
         }
     }
+}
+
+/// Apre la richiesta, la annuncia e aspetta la risposta dell'utente fino alla scadenza. Tiene
+/// occupato solo il filo della connessione dell'hook.
+fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_json::Value) -> Option<protocollo::Esito> {
+    let tipo = crate::richieste::da_evento(evento)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ora = Instant::now();
+    let n = {
+        let mut reg = st.richieste.lock().unwrap();
+        let n = reg.apri(id, tipo.clone(), ora)?;
+        st.attese.lock().unwrap().insert(n, tx);
+        st.ordina(Ordine::Tutti(Evento::RichiestaAperta {
+            info: protocollo::InfoRichiesta { richiesta: n, id, aperta_da_s: 0, tipo },
+        }));
+        n
+    };
+    let fine = ora + crate::richieste::SCADENZA + Duration::from_secs(1);
+    let mut esito = None;
+    // A passi brevi: se l'hook muore (Claude ha avuto la risposta dal terminale) si smette subito.
+    while let Some(resta) = fine.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(resta.min(Duration::from_millis(250))) {
+            Ok(e) => {
+                esito = e;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(_) if chiusa_dall_altra_parte(&cliente.flusso) => break,
+            Err(_) => {}
+        }
+    }
+    st.attese.lock().unwrap().remove(&n);
+    // Senza risposta: la si toglie (se non l'ha già fatto altri) e lo si dice.
+    if st.richieste.lock().unwrap().chiudi(n) {
+        chiudi_richieste(st, &[n]);
+    }
+    esito
+}
+
+/// L'altro capo ha chiuso la connessione? Guarda senza leggere e senza aspettare.
+fn chiusa_dall_altra_parte(f: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut b = [0u8; 1];
+    let n = unsafe { libc::recv(f.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+    n == 0 || (n < 0 && !matches!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted))
+}
+
+/// Risposta dalla finestra: vale la prima, entro la scadenza, del tipo giusto, finché qualcuno la
+/// aspetta.
+fn risposta_dell_utente(st: &Condiviso, n: u64, esito: protocollo::Esito) -> Evento {
+    if !st.attese.lock().unwrap().contains_key(&n) {
+        return errore("richiesta già chiusa");
+    }
+    match st.richieste.lock().unwrap().rispondi(n, esito.clone(), Instant::now()) {
+        Ok(_) => {
+            if let Some(tx) = st.attese.lock().unwrap().remove(&n) {
+                let _ = tx.send(Some(esito));
+            }
+            st.ordina(Ordine::Tutti(Evento::RichiestaChiusa { richiesta: n }));
+            Evento::Fatto
+        }
+        Err(m) => errore(m),
+    }
+}
+
+/// Richieste già tolte dal registro: sblocca chi le aspetta, senza decisione, e lo annuncia.
+pub fn chiudi_richieste(st: &Condiviso, ns: &[u64]) {
+    for n in ns {
+        if let Some(tx) = st.attese.lock().unwrap().remove(n) {
+            let _ = tx.send(None);
+        }
+        st.ordina(Ordine::Tutti(Evento::RichiestaChiusa { richiesta: *n }));
+    }
+}
+
+/// Scadute e richieste di sessioni non più vive (guardate adesso, non da una fotografia).
+pub fn pulisci_richieste(st: &Condiviso) {
+    let vive: HashSet<u64> = st.tutte().iter().map(|s| s.id).collect();
+    let via = {
+        let mut reg = st.richieste.lock().unwrap();
+        let mut via = reg.scadute(Instant::now());
+        let morte: Vec<u64> = reg.info(Instant::now()).iter().filter(|i| !vive.contains(&i.id)).map(|i| i.id).collect();
+        for id in morte {
+            via.extend(reg.chiudi_sessione(id));
+        }
+        via
+    };
+    chiudi_richieste(st, &via);
 }
 
 pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
@@ -696,6 +806,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     for e in ultime.values() {
                         c.manda(e);
                     }
+                    for info in st.richieste.lock().unwrap().info(Instant::now()) {
+                        c.manda(&Evento::RichiestaAperta { info });
+                    }
                     for (n, d) in st.domande.lock().unwrap().iter() {
                         c.manda(&d.evento(*n));
                     }
@@ -789,6 +902,11 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
         }
         if !uscite.is_empty() {
+            // Prima le richieste: nessuna risposta deve valere per una sessione uscita.
+            for id in &uscite {
+                let via = st.richieste.lock().unwrap().chiudi_sessione(*id);
+                chiudi_richieste(&st, &via);
+            }
             st.sessioni.lock().unwrap().retain(|s| !uscite.contains(&s.id));
             st.salva();
             for id in uscite {
