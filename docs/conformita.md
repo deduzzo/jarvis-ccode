@@ -40,6 +40,11 @@ contiene la prova.
 | Nome Jarvis CCode, repository `deduzzo/jarvis-ccode` | Fatto, con spostamento automatico dei dati | `tappa-5.md` |
 | Documentazione e guida dentro l'app | Fatte: `guida.md`, `README.md`, menu Aiuto e ⌘? | `tappa-5.md` |
 
+## Provato nell'installazione dell'utente
+
+- Jarvis CCode 0.3.0 in `/Applications`, con s01 e il coordinatore ripresi dopo il passaggio dai dati di Regia.
+- Coordinatore Claude: fiducia nella cartella data su indicazione dell'utente; alla richiesta «fai fare una revisione avversariale di s01 a glm» ha chiesto la revisione, l'utente l'ha confermata, GLM l'ha eseguita (s01 è vuoto: nessun problema inventato) e il coordinatore ne ha riportato l'esito nella scheda.
+
 ## Rimandato dal progetto
 
 - Conferma automatica dei ritocchi minori ai mockup: il progetto la rimanda a dopo la prima versione.
@@ -49,5 +54,4 @@ contiene la prova.
 
 - La giornata d'uso con 10 sessioni (condizione di fine della tappa 1) e le impressioni su cui correggere.
 - La dettatura con un microfono vero.
-- La fiducia nella cartella del coordinatore, che Claude chiede al primo avvio e che solo l'utente può dare. Dopo, la prima revisione GLM chiesta dal coordinatore.
 - Il primo «Aggiorna» nell'installazione vera: Jarvis CCode 0.3.0 è in `/Applications` con le sessioni riprese; la 0.3.1 è pubblicata e comparirà nella barra.
