@@ -6,6 +6,7 @@ pub mod server;
 pub mod appesi;
 pub mod coordinatore;
 pub mod misure;
+pub mod progetti;
 pub mod sessione;
 pub mod stato_file;
 
@@ -44,6 +45,26 @@ pub struct Config {
     /// Il comando `docker`, se c'è: serve a sapere quali sessioni hanno container attivi.
     pub docker: Option<PathBuf>,
     pub tempi: Tempi,
+    /// Cartelle dei progetti finché la finestra non dice altro.
+    pub radici: Vec<PathBuf>,
+}
+
+/// `~/dev`, se c'è.
+pub fn radici_predefinite() -> Vec<PathBuf> {
+    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let dev = casa.join("dev");
+    if dev.is_dir() { vec![dev] } else { vec![] }
+}
+
+/// Ogni 60 secondi rilegge le cartelle dei progetti.
+fn indicizza(st: Arc<Condiviso>) {
+    while !st.fine.load(Ordering::Acquire) {
+        let radici = st.radici.lock().unwrap().clone();
+        let mut nuovo = std::mem::take(&mut *st.indice.lock().unwrap());
+        nuovo.aggiorna(&radici);
+        *st.indice.lock().unwrap() = nuovo;
+        dormi(&st, std::time::Duration::from_secs(60));
+    }
 }
 
 /// Tempi del coordinatore degli appesi.
@@ -269,6 +290,7 @@ impl Custode {
             std::fs::set_permissions(s, std::fs::Permissions::from_mode(0o600))?;
         }
         let (tx, rx) = channel();
+        let cfg_radici = cfg.radici.clone();
         let st = Arc::new(Condiviso {
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
@@ -278,6 +300,8 @@ impl Custode {
             ordini: Mutex::new(tx),
             figli: Mutex::new(Default::default()),
             coordinatore: AtomicBool::new(true),
+            indice: Mutex::new(Default::default()),
+            radici: Mutex::new(cfg_radici),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
@@ -295,6 +319,8 @@ impl Custode {
         let mut a = ascolti.into_iter();
         fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Comandi));
         fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Segnali));
+        let s = st.clone();
+        fili.push(thread::spawn(move || indicizza(s)));
         let progetti = Arc::new(Mutex::new(std::collections::HashSet::new()));
         let (s, p) = (st.clone(), progetti.clone());
         fili.push(thread::spawn(move || misura(s, p)));

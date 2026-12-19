@@ -31,6 +31,10 @@ pub enum Richiesta {
     Ferma { id: u64, ferma: bool },
     /// Impostazione «chiedi di chiudere gli appesi».
     Coordinatore { attivo: bool },
+    /// Cartelle che contengono i progetti.
+    Cartelle { radici: Vec<PathBuf> },
+    /// Cerca fra i progetti: risponde `Trovati`.
+    Cerca { testo: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -51,6 +55,15 @@ impl Sintesi {
             Sintesi::Sconosciuto => "sconosciuto",
         }
     }
+}
+
+/// Un progetto trovato: `sessione` se è già aperto.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProgettoInfo {
+    pub nome: String,
+    pub cartella: PathBuf,
+    pub descrizione: String,
+    pub sessione: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -105,6 +118,7 @@ pub enum Evento {
     Misure { id: u64, agenti: u32, cpu: f32, memoria_mb: u32, docker: bool },
     /// Processi e sottoagenti appesi; `chiesto`: Claude è stato avvisato e sono ancora lì.
     Appesi { id: u64, processi: u32, agenti: u32, chiesto: bool },
+    Trovati { progetti: Vec<ProgettoInfo> },
     Errore { messaggio: String },
     Fatto,
 }

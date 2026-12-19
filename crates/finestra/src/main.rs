@@ -89,6 +89,8 @@ pub struct Finestra {
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
     ferma_inviata: Option<u64>,
+    /// Ultimi progetti trovati dalla ricerca.
+    trovati: Vec<protocollo::ProgettoInfo>,
     /// Per ogni tessera: da dove parte, dove va e quando è partito lo spostamento.
     corsa: HashMap<u64, (Rett, Rett, Instant)>,
     /// Cmd+W premuto su questa sessione: si aspetta la conferma.
@@ -342,6 +344,7 @@ impl Finestra {
                     t.appesi = (processi, agenti, chiesto);
                 }
             }
+            Evento::Trovati { progetti } => self.trovati = progetti,
             Evento::Fatto => {}
         }
     }
@@ -990,6 +993,7 @@ fn main() {
                         attivo: None,
                         fermo: Fermo::default(),
                         ferma_inviata: None,
+                        trovati: Vec::new(),
                         corsa: HashMap::new(),
                         visto: HashMap::new(),
                         disposizione: None,

@@ -53,6 +53,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         conversazioni: dati.join("conversazioni"),
         docker: None,
         tempi: Default::default(),
+        radici: vec![],
     })
     .expect("avvio")
 }
@@ -238,6 +239,7 @@ fn socket_privato_e_istanza_unica() {
         conversazioni: dati.join("conversazioni"),
         docker: None,
         tempi: Default::default(),
+        radici: vec![],
     });
     assert!(secondo.err().unwrap().to_string().contains("già in esecuzione"));
     // Il primo risponde ancora.
@@ -517,6 +519,7 @@ fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
             verifica: Duration::from_secs(2),
             giro: Duration::from_millis(200),
         },
+        radici: vec![],
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -564,6 +567,7 @@ fn coordinatore_chiede_e_verifica() {
             verifica: Duration::from_secs(2),
             giro: Duration::from_millis(200),
         },
+        radici: vec![],
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -601,5 +605,36 @@ fn coordinatore_chiede_e_verifica() {
     let pid: i32 = std::fs::read_to_string(d.path().join("orfano.pid")).unwrap().trim().parse().unwrap();
     // SAFETY: il processo avviato da questo test.
     unsafe { libc::kill(pid, libc::SIGKILL) };
+    cu.ferma();
+}
+
+#[test]
+fn cerca_dalla_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let radice = d.path().join("dev");
+    std::fs::create_dir_all(radice.join("fatture")).unwrap();
+    std::fs::write(radice.join("fatture/REGIA.md"), "# Fatture\nEmette fatture.\n\nparole chiave: yii2\n").unwrap();
+    std::fs::create_dir_all(radice.join("turni")).unwrap();
+    let cu = avvia(d.path(), "cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Cartelle { radici: vec![radice.clone()] });
+    c.manda(&Richiesta::Cerca { testo: "YII2".into() });
+    match c.aspetta(S, |e| matches!(e, Evento::Trovati { .. })) {
+        Some(Evento::Trovati { progetti }) => {
+            assert_eq!(progetti.len(), 1);
+            assert_eq!(progetti[0].nome, "fatture");
+            assert_eq!(progetti[0].descrizione, "Fatture: Emette fatture.");
+            assert_eq!(progetti[0].sessione, None);
+        }
+        altro => panic!("{altro:?}"),
+    }
+    // Aperta una sessione nel progetto, la ricerca la indica.
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &radice.join("turni"));
+    c.manda(&Richiesta::Cerca { testo: "turni".into() });
+    match c.aspetta(S, |e| matches!(e, Evento::Trovati { .. })) {
+        Some(Evento::Trovati { progetti }) => assert_eq!(progetti[0].sessione, Some(id)),
+        altro => panic!("{altro:?}"),
+    }
     cu.ferma();
 }

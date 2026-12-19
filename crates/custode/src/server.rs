@@ -99,9 +99,27 @@ pub struct Condiviso {
     pub figli: Mutex<HashSet<u32>>,
     /// Impostazione «chiedi di chiudere gli appesi» (vera finché la finestra non dice altro).
     pub coordinatore: AtomicBool,
+    pub indice: Mutex<crate::progetti::Indice>,
+    pub radici: Mutex<Vec<std::path::PathBuf>>,
 }
 
 impl Condiviso {
+    /// Progetti che corrispondono a `testo`, con la sessione aperta in ciascuno.
+    pub fn cerca(&self, testo: &str) -> Vec<protocollo::ProgettoInfo> {
+        let sessioni = self.sessioni();
+        let indice = self.indice.lock().unwrap();
+        indice
+            .cerca(testo)
+            .into_iter()
+            .map(|p| protocollo::ProgettoInfo {
+                nome: p.nome.clone(),
+                cartella: p.cartella.clone(),
+                descrizione: p.descrizione.clone(),
+                sessione: sessioni.iter().find(|s| stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id),
+            })
+            .collect()
+    }
+
     pub fn sessioni(&self) -> Vec<Arc<Sessione>> {
         self.sessioni.lock().unwrap().clone()
     }
@@ -196,6 +214,10 @@ fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Vec<Evento> {
 }
 
 /// Il processo `pid` discende da uno dei `figli`? Se il mittente stesso non si legge, sì.
+fn stessa_cartella(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
+}
+
 fn discende_da(pid: i32, figli: &std::collections::HashSet<u32>) -> bool {
     let mut p = pid;
     for _ in 0..64 {
@@ -324,6 +346,13 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 None => None,
             }
         }
+        Richiesta::Cartelle { radici } => {
+            let radici: Vec<std::path::PathBuf> = radici.into_iter().filter(|r| r.is_absolute()).take(16).collect();
+            st.indice.lock().unwrap().aggiorna(&radici);
+            *st.radici.lock().unwrap() = radici;
+            None
+        }
+        Richiesta::Cerca { testo } => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
         Richiesta::Coordinatore { attivo } => {
             st.coordinatore.store(attivo, Ordering::Release);
             None

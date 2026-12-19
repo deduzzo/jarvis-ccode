@@ -122,7 +122,7 @@ impl Cronometro {
 /// Progetti Compose con almeno un container in esecuzione. Docker assente o spento: nessuno.
 /// `None` solo se `docker` non risponde entro `tempo`: chi chiama tiene quello che sapeva.
 pub fn progetti_docker(docker: &Path, tempo: Duration) -> Option<HashSet<String>> {
-    let mut figlio = Command::new(docker)
+    let figlio = Command::new(docker)
         .args(["ps", "--format", "{{.Label \"com.docker.compose.project\"}}"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
