@@ -23,6 +23,8 @@ pub enum Richiesta {
     Strumento { id: u64, segreto: String, nome: String, argomenti: serde_json::Value },
     /// L'utente invia o scarta un prompt proposto dal coordinatore.
     InviaProposta { proposta: u64 },
+    /// La finestra ha salvato un file della sessione dall'editor: lo si dice al coordinatore.
+    FileSalvato { id: u64, percorso: PathBuf },
     ScartaProposta { proposta: u64 },
     /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
     ApriLibero { da: u64, comando: String },

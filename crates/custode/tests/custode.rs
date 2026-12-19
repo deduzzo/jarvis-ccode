@@ -1999,3 +1999,58 @@ fn regia_mcp_strumento_dal_vero() {
     let _ = p.wait();
     cu.ferma();
 }
+
+// ---- Avvisi al coordinatore ----
+
+fn avvia_svelto(dati: &Path) -> Custode {
+    Custode::avvia(Config {
+        dati: dati.to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker: None,
+        tempi: custode::Tempi { giro: Duration::from_millis(200), avvisi: Duration::from_secs(1), ..Default::default() },
+        radici: vec![],
+        libera: Default::default(),
+    })
+    .expect("avvio")
+}
+
+#[test]
+fn avviso_arriva_al_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let mut h = segnali(d.path());
+    // La sessione lavora e finisce; il coordinatore è occupato: l'avviso aspetta.
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "rifai il menu"}) });
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(!schermo_ora(&mut c, k).contains("[Regia]"), "occupato: niente avviso");
+    // Libero: arriva, in una riga, con il compito.
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k, evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    // Lo schermo va a capo a 80 colonne: si confronta il testo di seguito.
+    let t: String = aspetta_testo(&mut c, k, "[Regia]").lines().map(str::trim_end).collect();
+    assert!(t.contains("ha finito il turno") && t.contains("rifai il menu"), "{t}");
+    cu.ferma();
+}
+
+#[test]
+fn voce_all_avvio_del_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: true });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) else { panic!() };
+    let seg = segreto_di(&mut c, info.id);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: info.id, segreto: seg, evento: serde_json::json!({"hook_event_name": "SessionStart"}) });
+    aspetta_testo(&mut c, info.id, "/voice call");
+    cu.ferma();
+}

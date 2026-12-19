@@ -228,6 +228,10 @@ pub struct Condiviso {
     pub coord: Mutex<Coord>,
     /// Prompt proposti dal coordinatore, in attesa del clic dell'utente.
     pub proposte: Mutex<crate::strumenti::Proposte>,
+    /// Fatti importanti da dire al coordinatore.
+    pub avvisi: Mutex<crate::avvisi::Avvisi>,
+    /// Una consegna al coordinatore è in corso.
+    pub consegna_coord: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -236,6 +240,8 @@ pub struct Coord {
     pub voce: bool,
     pub id: Option<u64>,
     pub uuid: String,
+    /// La voce è già stata attivata in questa sessione del coordinatore.
+    pub voce_avviata: bool,
 }
 
 impl Coord {
@@ -415,6 +421,7 @@ pub fn avvia_coordinatore(st: &Condiviso, id: Option<u64>, uuid: Option<&str>) -
         let mut c = st.coord.lock().unwrap();
         c.id = Some(id);
         c.uuid = uuid;
+        c.voce_avviata = false;
     }
     if modo == protocollo::ModoCoordinatore::Codex {
         // Codex non ha gli hook: è pronto appena parte; la fine di ogni turno arriva da `notify`.
@@ -486,6 +493,16 @@ pub fn apri_dal_coordinatore(st: &Condiviso, chi: u64, nome: &str, sola: bool, m
     st.ordina(Ordine::Tutti(d.evento(n)));
     domande.insert(n, d);
     Ok(serde_json::json!({ "domanda": n, "nota": "Chiesto all'utente: apre se dice sì." }))
+}
+
+/// Un fatto importante di una sessione, per il coordinatore (se c'è e non è lui).
+pub fn fatto(st: &Condiviso, id: u64, testo: &str) {
+    let coord = st.coord.lock().unwrap().id;
+    if coord.is_none() || coord == Some(id) {
+        return;
+    }
+    let Some(s) = st.trova(id).filter(|s| !s.libera) else { return };
+    st.avvisi.lock().unwrap().aggiungi(format!("s{id:02} «{}»: {testo}", s.nome));
 }
 
 /// L'utente invia una proposta: solo se la sessione può ricevere un prompt adesso.
@@ -802,6 +819,13 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             Some(Evento::EsitoStrumento { esito: crate::strumenti::esegui(st, &s, &nome, &argomenti) })
         }
         Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
+        Richiesta::FileSalvato { id, percorso } => {
+            if let Some(s) = st.trova(id) {
+                let r = percorso.strip_prefix(&s.cartella).unwrap_or(&percorso).display().to_string();
+                fatto(st, id, &format!("l'utente ha salvato {r} dall'editor di Regia: la sessione non lo sa ancora, proponi di avvisarla se serve"));
+            }
+            None
+        }
         Richiesta::ScartaProposta { proposta } => {
             if st.proposte.lock().unwrap().togli(proposta).is_some() {
                 st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta, inviata: false }));
@@ -1025,6 +1049,17 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
                 st.ordina(Ordine::Tutti(Evento::Scheda { id, scheda }));
             }
             let dopo = stato.sintesi();
+            match evento.get("hook_event_name").and_then(|v| v.as_str()) {
+                Some("Stop") if prima == protocollo::Sintesi::InProduzione => {
+                    let compito = st.schede.lock().unwrap().di(id).map(|k| if k.compito.is_empty() { k.ultimo_prompt.clone() } else { k.compito.clone() });
+                    match compito.filter(|c| !c.is_empty()) {
+                        Some(c) => fatto(st, id, &format!("ha finito il turno («{}»)", crate::schede::riga(&c, 80))),
+                        None => fatto(st, id, "ha finito il turno"),
+                    }
+                }
+                Some("StopFailure") => fatto(st, id, "si è fermata con un errore"),
+                _ => {}
+            }
             if prima != dopo {
                 // Ordinato tenendo il lock: due hook vicini arrivano al regista nell'ordine giusto.
                 st.ordina(Ordine::Stato(id, dopo));
@@ -1038,6 +1073,11 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
 /// occupato solo il filo della connessione dell'hook.
 fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_json::Value) -> Option<protocollo::Esito> {
     let tipo = crate::richieste::da_evento(evento)?;
+    let cosa = match &tipo {
+        protocollo::TipoRichiesta::Permesso { .. } => format!("aspetta te (permesso per {})", evento.get("tool_name").and_then(|v| v.as_str()).unwrap_or("uno strumento")),
+        _ => "aspetta te (ha una domanda)".to_string(),
+    };
+    fatto(st, id, &cosa);
     let (tx, rx) = std::sync::mpsc::channel();
     let ora = Instant::now();
     let n = {
@@ -1103,6 +1143,7 @@ fn attendi_mockup(
         let info = reg.apri(s.id, domanda, varianti);
         st.attese_mockup.lock().unwrap().insert(info.mockup, tx);
         let n = info.mockup;
+        fatto(st, s.id, &format!("ha un mockup da vedere ({})", info.domanda));
         st.ordina(Ordine::Tutti(Evento::MockupAperto { info }));
         n
     };

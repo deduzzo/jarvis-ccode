@@ -5,6 +5,7 @@ pub mod hook;
 pub mod server;
 pub mod aperture;
 pub mod appesi;
+pub mod avvisi;
 pub mod coordinatore;
 pub mod mcp;
 pub mod misure;
@@ -115,6 +116,8 @@ pub struct Tempi {
     pub pila: std::time::Duration,
     /// Tempo nella pila prima dello standby (chiusura vera, ripresa con `--resume`).
     pub standby: std::time::Duration,
+    /// Distanza minima fra due avvisi al coordinatore.
+    pub avvisi: std::time::Duration,
 }
 
 impl Default for Tempi {
@@ -126,8 +129,50 @@ impl Default for Tempi {
             giro: std::time::Duration::from_secs(5),
             pila: pila::ATTESA,
             standby: pila::STANDBY,
+            avvisi: avvisi::INTERVALLO,
         }
     }
+}
+
+/// Consegna al coordinatore, se è libero: prima la voce all'avvio (una volta), poi gli avvisi.
+fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, intervallo: std::time::Duration) {
+    let (modo, voce, id) = {
+        let c = st.coord.lock().unwrap();
+        (c.modo, c.voce && !c.voce_avviata, c.id)
+    };
+    let Some(s) = id.and_then(|id| st.sessioni().into_iter().find(|s| s.id == id)) else { return };
+    let libero = |s: &sessione::Sessione| {
+        !s.occupata()
+            && !s.uscita()
+            && !s.bozza.load(Ordering::Acquire)
+            && !st.richieste.lock().unwrap().ha_aperte(s.id)
+            && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
+    };
+    if st.consegna_coord.load(Ordering::Acquire) || !libero(&s) {
+        return;
+    }
+    let testo = if voce {
+        st.coord.lock().unwrap().voce_avviata = true;
+        match modo {
+            protocollo::ModoCoordinatore::Codex => "/realtime".to_string(),
+            _ => "/voice call".to_string(),
+        }
+    } else {
+        match st.avvisi.lock().unwrap().pronto(ora, true, intervallo) {
+            Some(m) => m,
+            None => return,
+        }
+    };
+    st.consegna_coord.store(true, Ordering::Release);
+    let (st, s) = (st.clone(), s.clone());
+    thread::spawn(move || {
+        let scritto = coordinatore::consegna(&testo, || !s.uscita() && !s.bozza.load(Ordering::Acquire), |b| s.tasti(b.to_vec()), std::time::Duration::from_millis(400));
+        // Codex non ha hook: il turno comincia ora, finisce con `notify`.
+        if scritto && modo == protocollo::ModoCoordinatore::Codex {
+            s.stato.lock().unwrap().applica(&serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));
+        }
+        st.consegna_coord.store(false, Ordering::Release);
+    });
 }
 
 /// Il primo `docker` eseguibile nel PATH o nei posti soliti di Docker Desktop e Homebrew.
@@ -233,6 +278,9 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                 inviate.insert(s.id, valori);
                 st.ordina(server::Ordine::Misure(s.id, valori));
             }
+        }
+        if giro {
+            avvisa_il_coordinatore(&st, ora, tempi.avvisi);
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
             ultime_risorse = ora;
@@ -460,6 +508,8 @@ impl Custode {
             schede_da_salvare: AtomicBool::new(false),
             coord: Default::default(),
             proposte: Default::default(),
+            avvisi: Default::default(),
+            consegna_coord: Arc::new(AtomicBool::new(false)),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
@@ -479,7 +529,7 @@ impl Custode {
         }
         // Il coordinatore scelto riparte con il custode (Claude riprende la sua conversazione).
         if let Some(k) = &salvato.coordinatore {
-            *st.coord.lock().unwrap() = server::Coord { modo: k.modo, voce: k.voce, id: None, uuid: String::new() };
+            *st.coord.lock().unwrap() = server::Coord { modo: k.modo, voce: k.voce, ..Default::default() };
             let id = (k.id > 0).then_some(k.id);
             match server::avvia_coordinatore(&st, id, (!k.uuid.is_empty()).then_some(k.uuid.as_str())) {
                 Ok(s) => st.sessioni.lock().unwrap().push(s),
