@@ -216,6 +216,23 @@ impl VistaWeb {
     }
 }
 
+/// Apre un indirizzo nel browser predefinito (dopo il clic dell'utente, solo http(s)).
+pub fn apri_nel_browser(indirizzo: &str) {
+    if !crate::mockup::apribile_nel_browser(indirizzo) {
+        return;
+    }
+    let Ok(c) = std::ffi::CString::new(indirizzo) else { return };
+    // SAFETY: classi di Foundation e AppKit, sul thread principale.
+    unsafe {
+        let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*ns_string(&c)];
+        if url.is_null() {
+            return;
+        }
+        let spazio: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let _: bool = msg_send![spazio, openURL: url];
+    }
+}
+
 /// Carica un indirizzo passando dal delegato. I file si aprono con accesso in lettura alla sola
 /// cartella della sessione.
 fn carica(vista: &AnyObject, indirizzo: &str) {

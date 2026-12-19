@@ -278,8 +278,32 @@ impl Finestra {
                     .bg(rgb(0x0a1426))
                     .child(div().w(px(larga)).h_full().rounded_md().overflow_hidden().child(pagina)),
             )
-            .children(self.rifiutato.as_ref().map(|r| {
-                div().text_color(rgb(0xff8f8f)).child(format!("Bloccato: {} (solo pagine locali)", accorciato(r, 90)))
+            .children(self.rifiutato.clone().map(|r| {
+                let apribile = crate::mockup::apribile_nel_browser(&r);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(rgb(0xff8f8f)).child(format!("Bloccato: {} (qui solo pagine locali)", accorciato(&r, 90))))
+                    .children(apribile.then(|| {
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0x294366))
+                            .cursor_pointer()
+                            .child("Apri nel browser")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    vista_web::apri_nel_browser(&r);
+                                    this.rifiutato = None;
+                                    cx.notify();
+                                }),
+                            )
+                    }))
             }))
             // La risposta.
             .child(

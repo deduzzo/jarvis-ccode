@@ -170,6 +170,14 @@ pub fn navigazione_ammessa(url: &str, cartella: &Path) -> bool {
     url == "about:blank" || protocollo::indirizzo_locale(url, cartella).is_ok()
 }
 
+/// Un indirizzo bloccato si può proporre di aprire nel browser? Solo http(s), senza spazi né
+/// caratteri di controllo.
+pub fn apribile_nel_browser(url: &str) -> bool {
+    // Solo ASCII visibile: quello che si legge è quello che si apre.
+    let resto = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    resto.is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && url.bytes().all(|b| b.is_ascii_graphic())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +240,16 @@ mod tests {
         m.apri(2, Instant::now());
         assert!(m.uscita(3));
         assert_eq!(m.sospeso.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn link_esterni_nel_browser() {
+        for ok in ["https://example.com/", "http://example.com/a?b=1#c"] {
+            assert!(apribile_nel_browser(ok), "{ok}");
+        }
+        for no in ["", "file:///etc/hosts", "javascript:alert(1)", "data:text/html,x", "https://a b.com/", "https://x.com/\u{202E}", "https://x.com/\n", "HTTPS://", "https://"] {
+            assert!(!apribile_nel_browser(no), "{no:?}");
+        }
     }
 
     #[test]
