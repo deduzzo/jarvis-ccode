@@ -6,10 +6,11 @@ set -e
 cd "$(dirname "$0")/../.."
 cargo build --release -p finestra -p custode
 A="target/Regia.app"
+V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$A"
 mkdir -p "$A/Contents/MacOS"
 cp target/release/regia-finestra target/release/regia-custode target/release/regia "$A/Contents/MacOS/"
-cat > "$A/Contents/Info.plist" <<'P'
+cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -17,7 +18,9 @@ cat > "$A/Contents/Info.plist" <<'P'
 <key>CFBundleName</key><string>Regia</string>
 <key>CFBundleExecutable</key><string>regia-finestra</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>$V</string>
+<key>CFBundleShortVersionString</key><string>$V</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P

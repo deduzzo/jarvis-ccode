@@ -49,8 +49,8 @@ fn avvia_custode(dati: &std::path::Path) {
         c.stderr(f);
     }
     match c.spawn() {
-        Ok(_) => eprintln!("custode avviato"),
-        Err(e) => eprintln!("custode non avviato: {e}"),
+        Ok(_) => protocollo::nota!("custode avviato"),
+        Err(e) => protocollo::guaio!("custode non avviato: {e}"),
     }
 }
 
@@ -92,7 +92,7 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
                             return;
                         }
                     }
-                    Err(e) => eprintln!("evento non valido: {e}"),
+                    Err(e) => protocollo::guaio!("evento non valido: {e}"),
                 }
             }
         });

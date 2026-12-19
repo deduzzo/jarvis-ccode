@@ -62,7 +62,7 @@ impl StatoFile {
             Ok(s) if s.versione == 1 => s,
             _ => {
                 let _ = std::fs::rename(p, p.with_extension("json.rotto"));
-                eprintln!("stato illeggibile, messo da parte: {}", p.display());
+                protocollo::guaio!("stato illeggibile, messo da parte: {}", p.display());
                 StatoFile::default()
             }
         }

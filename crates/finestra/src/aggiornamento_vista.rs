@@ -1,0 +1,176 @@
+//! L'aggiornamento nella barra in alto: «Regia X disponibile», poi «Scarico…», poi «Riavvia per
+//! aggiornare». Il controllo gira in sottofondo all'avvio e ogni sei ore.
+
+use std::time::Duration;
+
+use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, rgb};
+
+use crate::Finestra;
+use crate::aggiornamenti::{self, Stato};
+
+impl Finestra {
+    /// Il primo controllo poco dopo l'avvio, poi ogni `OGNI`.
+    pub(crate) fn controlla_aggiornamenti(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            loop {
+                let esito = cx
+                    .background_executor()
+                    .spawn(async move { aggiornamenti::controlla(&aggiornamenti::url(), env!("CARGO_PKG_VERSION")) })
+                    .await;
+                let vivo = this.update(cx, |this, cx| {
+                    match esito {
+                        Ok(Some(r)) => {
+                            protocollo::nota!("aggiornamento disponibile: {}", r.versione);
+                            // Uno già in corso o pronto non si tocca.
+                            if !matches!(this.aggiornamento, Some(Stato::Scarico(_) | Stato::Pronta(..) | Stato::DaConfermare(..) | Stato::Installazione(_))) {
+                                this.aggiornamento = Some(Stato::Disponibile(r));
+                            }
+                        }
+                        Ok(None) => protocollo::traccia!("nessun aggiornamento (questa è la {})", env!("CARGO_PKG_VERSION")),
+                        // Senza rete o con GitHub giù non si disturba: solo il diario.
+                        Err(e) => protocollo::guaio!("controllo aggiornamenti: {e}"),
+                    }
+                    cx.notify();
+                });
+                if vivo.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(aggiornamenti::OGNI).await;
+            }
+        })
+        .detach();
+    }
+
+    fn scarica_aggiornamento(&mut self, r: aggiornamenti::Release, cx: &mut Context<Self>) {
+        if !matches!(self.aggiornamento, Some(Stato::Disponibile(_))) {
+            return;
+        }
+        self.aggiornamento = Some(Stato::Scarico(r.clone()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r2 = r.clone();
+            let esito = cx.background_executor().spawn(async move { aggiornamenti::prepara(&r2, &aggiornamenti::cache()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.aggiornamento = Some(match esito {
+                    Ok(app) => {
+                        protocollo::nota!("aggiornamento {} pronto in {}", r.versione, app.display());
+                        Stato::Pronta(r, app)
+                    }
+                    Err(e) => {
+                        protocollo::guaio!("aggiornamento {}: {e}", r.versione);
+                        Stato::Errore(e)
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Che cosa si interromperebbe riavviando: revisioni in corso, terminale libero.
+    fn lavori_interrotti(&self) -> Option<String> {
+        let revisioni = self.revisioni.tutte.iter().filter(|r| r.stato == protocollo::StatoRevisione::InCorso).count();
+        let mut v = Vec::new();
+        if revisioni > 0 {
+            v.push(format!("{revisioni} revisioni in corso"));
+        }
+        if self.libero.is_some() {
+            v.push("il terminale libero".to_string());
+        }
+        (!v.is_empty()).then(|| v.join(" e "))
+    }
+
+    fn installa_aggiornamento(&mut self, app_nuova: std::path::PathBuf, confermato: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let r = match self.aggiornamento.clone() {
+            Some(Stato::Pronta(r, _) | Stato::DaConfermare(r, _, _)) => r,
+            _ => return,
+        };
+        if !confermato && let Some(cosa) = self.lavori_interrotti() {
+            self.aggiornamento = Some(Stato::DaConfermare(r, app_nuova, cosa));
+            cx.notify();
+            return;
+        }
+        let Some(app) = aggiornamenti::app_in_uso() else {
+            self.aggiornamento = Some(Stato::Errore("Regia non gira da un'app: si aggiorna solo l'app installata".into()));
+            cx.notify();
+            return;
+        };
+        match aggiornamenti::lancia(&app_nuova, &app, &aggiornamenti::cache()) {
+            Ok(()) => {
+                protocollo::nota!("aggiornamento: esco, lo script sostituisce {}", app.display());
+                self.aggiornamento = Some(Stato::Installazione(r));
+                cx.notify();
+                // Con modifiche non salvate chiede prima; l'aggiornamento parte comunque all'uscita.
+                self.esci(window, cx);
+            }
+            Err(e) => {
+                protocollo::guaio!("aggiornamento: {e}");
+                self.aggiornamento = Some(Stato::Errore(e));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn segno_aggiornamento(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let stato = self.aggiornamento.clone()?;
+        let base = div().flex_none().px_2().rounded_sm().id("aggiornamento");
+        let el = match stato {
+            Stato::Disponibile(r) => base
+                .bg(rgb(0x1f5f57))
+                .text_color(rgb(0xd8fff6))
+                .cursor_pointer()
+                .child(format!("Regia {} disponibile · Aggiorna", r.versione))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.scarica_aggiornamento(r.clone(), cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            Stato::Scarico(r) => base.bg(rgb(0x1a2f52)).text_color(rgb(0x9cc4ff)).child(format!("Scarico Regia {}…", r.versione)),
+            Stato::Pronta(r, app) => base
+                .bg(rgb(0x1f5f57))
+                .text_color(rgb(0xd8fff6))
+                .cursor_pointer()
+                .child(format!("Riavvia per passare a Regia {}", r.versione))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.installa_aggiornamento(app.clone(), false, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            Stato::DaConfermare(_, app, cosa) => base
+                .bg(rgb(0x5a4220))
+                .text_color(rgb(0xffe2b0))
+                .cursor_pointer()
+                .child(format!("Il riavvio chiude {cosa} · Riavvia comunque"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.installa_aggiornamento(app.clone(), true, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            Stato::Installazione(r) => base
+                .bg(rgb(0x1a2f52))
+                .text_color(rgb(0x9cc4ff))
+                .child(format!("Regia {} si installa all'uscita", r.versione)),
+            Stato::Errore(e) => base
+                .bg(rgb(0x3a2a3a))
+                .text_color(rgb(0xff8f8f))
+                .cursor_pointer()
+                .child(format!("Aggiornamento non riuscito: {e}"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.aggiornamento = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
+        };
+        Some(el.into_any_element())
+    }
+}

@@ -20,6 +20,8 @@ impl Avvisi {
     /// Un fatto nuovo (una riga). Uguale all'ultimo in coda: non si ripete.
     pub fn aggiungi(&mut self, fatto: String) {
         let fatto = crate::schede::riga(&fatto, 240);
+        // Gli avvisi possono contenere compiti e domande dell'utente: solo la misura.
+        protocollo::traccia!("avviso per il coordinatore ({} caratteri)", fatto.chars().count());
         if fatto.is_empty() || self.coda.last() == Some(&fatto) {
             return;
         }

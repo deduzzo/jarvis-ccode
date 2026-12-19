@@ -113,3 +113,27 @@ prova con il custode reale, coordinatore simulato via `segnali.sock`.
 ![Conferma nella tessera](tappa-5-revisioni.png)
 
 ![Revisioni di sicurezza nel pannello](tappa-5-pannello.png)
+
+## Diario, app installata, rilasci e aggiornamento automatico
+
+- **Diario** (`protocollo::diario`): `~/Library/Logs/Regia/finestra.log` e `custode.log`, permessi
+  600, rotazione a 10 MB su `.1`. Debug acceso per la fase di prova (`REGIA_DEBUG=0` lo spegne):
+  richieste ed eventi del protocollo con tipo e id, mai contenuto; i messaggi a raffica (fotogrammi,
+  tasti, misure) restano fuori senza nemmeno serializzarli; degli avvisi al coordinatore solo la
+  misura; i panici con posizione.
+- **App vera**: `crates/finestra/installa.sh` la mette in `/Applications/Regia.app` (con Regia chiusa;
+  la copia nuova si prepara accanto e la vecchia si toglie solo a copia riuscita).
+- **Rilasci**: `crates/finestra/rilascia.sh X.Y.Z "note"` aggiorna la versione, prova tutto,
+  impacchetta, fa commit, tag e release su GitHub con `Regia-X.Y.Z.zip` e `.sha256`.
+- **Aggiornamento automatico**: la finestra guarda l'ultima release all'avvio e ogni 6 ore; «Regia X
+  disponibile · Aggiorna» scarica, verifica sha256, identificativo, versione ed eseguibili; «Riavvia
+  per passare a X» lancia uno script che aspetta l'uscita, ferma il custode di quell'app (cercato per
+  eseguibile esatto), prepara la nuova accanto, scambia, riapre, e se la nuova non si apre entro 15 s
+  rimette la vecchia. Se il riavvio chiuderebbe revisioni in corso o il terminale libero, lo dice e
+  chiede un secondo clic.
+- Revisione avversariale di Codex (un passaggio) sulle prime versioni: corretti, con test rosso →
+  verde dove verificabile, la cancellazione dell'app prima della copia, il backup tolto prima del
+  riavvio, il testo degli avvisi nel diario, `pgrep -f` troppo largo, aggiornamenti concorrenti,
+  versioni accettate fuori formato, il blocco del gestore dei panici, la rotazione fallita, il lavoro
+  inutile sui messaggi frequenti, il rilascio fallito a metà. `installa.sh` non chiude più Regia da
+  sé (la chiusura da AppleScript salterebbe la domanda sulle modifiche non salvate).

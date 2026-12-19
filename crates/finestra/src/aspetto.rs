@@ -131,7 +131,7 @@ impl Finestra {
             t.cache.clear();
         }
         if let Err(e) = self.imp.salva(&crate::impostazioni::percorso()) {
-            eprintln!("impostazioni non salvate: {e}");
+            protocollo::guaio!("impostazioni non salvate: {e}");
         }
     }
 

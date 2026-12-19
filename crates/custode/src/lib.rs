@@ -559,7 +559,7 @@ impl Custode {
             let ruolo = if s.sola_lettura { sessione::Ruolo::SolaLettura } else { sessione::Ruolo::Normale };
             match st.apri_con(s.id, &s.cartella, &s.uuid, conversazione_salvata(&st.cfg.conversazioni, &s.uuid), ruolo) {
                 Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
-                Err(e) => eprintln!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
+                Err(e) => protocollo::guaio!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
             }
         }
         // Il coordinatore scelto riparte con il custode (Claude riprende la sua conversazione).
@@ -568,7 +568,7 @@ impl Custode {
             let id = (k.id > 0).then_some(k.id);
             match server::avvia_coordinatore(&st, id, (!k.uuid.is_empty()).then_some(k.uuid.as_str())) {
                 Ok(s) => st.sessioni.lock().unwrap().push(s),
-                Err(e) => eprintln!("coordinatore non ripreso: {e}"),
+                Err(e) => protocollo::guaio!("coordinatore non ripreso: {e}"),
             }
         }
         st.salva();

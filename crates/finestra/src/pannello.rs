@@ -97,7 +97,7 @@ impl Finestra {
             // Si rimisura da capo con la scelta nuova.
             (self.retro_pesante, self.retro_costo) = (false, 0.);
             if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
-                eprintln!("impostazioni non salvate: {e}");
+                protocollo::guaio!("impostazioni non salvate: {e}");
             }
             cx.notify();
             return;
@@ -113,7 +113,7 @@ impl Finestra {
                     t.cache.clear();
                 }
                 if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
-                    eprintln!("impostazioni non salvate: {e}");
+                    protocollo::guaio!("impostazioni non salvate: {e}");
                 }
             }
             cx.notify();
@@ -181,7 +181,7 @@ impl Finestra {
             self.coll.manda(protocollo::Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
         }
         if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
-            eprintln!("impostazioni non salvate: {e}");
+            protocollo::guaio!("impostazioni non salvate: {e}");
         }
         cx.notify();
     }

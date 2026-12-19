@@ -343,7 +343,7 @@ impl Condiviso {
             stato.schede = ids.filter_map(|id| schede.di(id).map(|k| (id, k.clone()))).collect();
         }
         if let Err(e) = stato.salva(&self.cfg.dati.join("stato.json")) {
-            eprintln!("stato non salvato: {e}");
+            protocollo::guaio!("stato non salvato: {e}");
         }
     }
 
@@ -1301,6 +1301,23 @@ fn forse_bozza(s: &Sessione, b: &[u8]) -> bool {
 }
 
 fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
+    if let Some(b) = protocollo::diario::richiesta(&r) {
+        protocollo::traccia!("← {b} ({porta:?})");
+    }
+    let risposta = rispondi_dentro(st, cliente, porta, r);
+    match &risposta {
+        Some(Evento::Errore { messaggio }) => protocollo::guaio!("→ errore: {messaggio}"),
+        Some(e) => {
+            if let Some(b) = protocollo::diario::evento(e) {
+                protocollo::traccia!("→ {b}");
+            }
+        }
+        None => {}
+    }
+    risposta
+}
+
+fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
     if porta == Porta::Segnali
         && !matches!(
             r,
@@ -1591,7 +1608,7 @@ fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richie
             if std::env::var_os("REGIA_REGISTRO_HOOK").is_some() {
                 // Solo nome dell'evento e dello strumento: mai l'input, che può contenere dati dell'utente.
                 let campo = |k: &str| evento.get(k).and_then(serde_json::Value::as_str).unwrap_or("-").to_string();
-                eprintln!("hook {id}: {} {}", campo("hook_event_name"), campo("tool_name"));
+                protocollo::traccia!("hook {id}: {} {}", campo("hook_event_name"), campo("tool_name"));
             }
             let prima = stato.sintesi();
             stato.applica(&evento);
@@ -1845,6 +1862,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
     // Ultime misure di ogni sessione: chi si iscrive dopo le riceve subito.
     let mut ultime: HashMap<(u64, u8), Evento> = HashMap::new();
     let a_tutti = |iscritti: &[Arc<Cliente>], e: &Evento| {
+        if let Some(b) = protocollo::diario::evento(e) {
+            protocollo::traccia!("⇉ {b} ({} iscritti)", iscritti.len());
+        }
         for c in iscritti {
             c.manda(e);
         }
@@ -2048,7 +2068,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 if st.standby.lock().unwrap().get(id).is_some_and(|v| v.riprendi)
                     && let Some(Err(e)) = riprendi_standby(&st, *id, None)
                 {
-                    eprintln!("sessione {id}: {e}");
+                    protocollo::guaio!("sessione {id}: {e}");
                 }
             }
             for id in uscite {

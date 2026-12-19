@@ -1,5 +1,6 @@
 //! Messaggi fra custode, finestra e comando `regia`: una riga JSON per messaggio.
 
+pub mod diario;
 pub mod stato;
 
 use serde::{Deserialize, Serialize};

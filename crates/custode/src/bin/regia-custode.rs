@@ -11,6 +11,7 @@ fn main() {
         // SAFETY: all'avvio, prima di creare thread.
         unsafe { std::env::remove_var(k) };
     }
+    protocollo::diario::avvia("custode");
     let mut dati = dati_predefiniti();
     let mut comando = Comando::Claude;
     let mut args = std::env::args().skip(1);
@@ -44,15 +45,15 @@ fn main() {
     };
     match Custode::avvia(Config { dati: dati.clone(), comando, regia, conversazioni: custode::conversazioni_predefinite(), docker: custode::docker_predefinito(), rec: custode::rec_predefinito(), brew: custode::brew_predefinito(), sox_necessario: custode::SOX_NECESSARIO, revisori: custode::revisioni::Revisori::trova(), tempi: Default::default(), radici: custode::radici_predefinite(), libera: Default::default() }) {
         Ok(c) => {
-            eprintln!("custode in ascolto in {}", dati.display());
+            protocollo::nota!("custode in ascolto in {}", dati.display());
             let mut segnale = 0;
             // SAFETY: attesa di uno dei segnali bloccati sopra.
             unsafe { libc::sigwait(&insieme, &mut segnale) };
-            eprintln!("arresto (segnale {segnale}): chiudo le sessioni");
+            protocollo::nota!("arresto (segnale {segnale}): chiudo le sessioni");
             c.ferma();
         }
         Err(e) => {
-            eprintln!("regia-custode: {e}");
+            protocollo::guaio!("regia-custode: {e}");
             std::process::exit(1);
         }
     }

@@ -20,6 +20,8 @@ mod sox_vista;
 mod richieste;
 mod tasti;
 mod temi;
+mod aggiornamenti;
+mod aggiornamento_vista;
 mod retro;
 mod revisioni_vista;
 mod vista_web;
@@ -165,6 +167,8 @@ pub struct Finestra {
     aspetto_aperto: Option<u64>,
     /// Revisioni chieste dal coordinatore, per tessera.
     revisioni: revisioni_vista::Revisioni,
+    /// Una versione nuova di Regia, da GitHub.
+    aggiornamento: Option<aggiornamenti::Stato>,
     /// L'effetto retrò era in uso al fotogramma prima (per far ripartire la misura).
     retro_era_in_uso: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
@@ -492,6 +496,7 @@ impl Finestra {
                         }),
                     ),
             )
+            .children(self.segno_aggiornamento(cx))
             .children(self.risorse.as_ref().map(|r| self.striscia(r)));
         let voci = self.voci_ricerca();
         let elenco = aperta.then(|| {
@@ -810,8 +815,15 @@ impl Finestra {
     }
 
     fn arrivo(&mut self, a: Arrivo) {
-        if std::env::var_os("REGIA_TRACCIA").is_some() {
-            eprintln!("arrivo: {}", match &a { Arrivo::Evento(e) => format!("{:.80}", format!("{e:?}")), Arrivo::Collegato => "collegato".into(), Arrivo::Scollegato => "scollegato".into() });
+        match &a {
+            // Gli errori li scrive `evento`, una volta sola.
+            Arrivo::Evento(e) => {
+                if let Some(b) = protocollo::diario::evento(e) {
+                    protocollo::traccia!("← {b}");
+                }
+            }
+            Arrivo::Collegato => protocollo::nota!("collegato al custode"),
+            Arrivo::Scollegato => protocollo::nota!("scollegato dal custode"),
         }
         match a {
             Arrivo::Collegato => {
@@ -986,7 +998,7 @@ impl Finestra {
                 Some(m) => self.sox = Some(sox_vista::Sox::Fallita(m)),
             },
             Evento::Errore { messaggio } => {
-                eprintln!("custode: {messaggio}");
+                protocollo::guaio!("custode: {messaggio}");
                 self.avviso = Some((messaggio, Instant::now()));
             }
             Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
@@ -1884,8 +1896,8 @@ impl Render for Finestra {
                     ));
                 }
             }
-            if std::env::var_os("REGIA_FOTOGRAMMI").is_some() {
-                eprintln!(
+            if protocollo::diario::debug_acceso() {
+                protocollo::traccia!(
                     "fotogrammi/s {:.1}  costruzione media {:.2} ms",
                     self.fotogrammi as f32 / self.da.elapsed().as_secs_f32(),
                     self.speso.as_secs_f32() * 1000. / self.fotogrammi.max(1) as f32
@@ -2155,6 +2167,7 @@ impl Render for Finestra {
 }
 
 fn main() {
+    protocollo::diario::avvia("finestra");
     let dati = dati();
     application().run(move |cx: &mut App| {
         // ⌘Q senza fuoco dentro la finestra (dopo un clic su un bottone, per esempio) arriva qui:
@@ -2213,6 +2226,7 @@ fn main() {
             move |window, cx| {
                 cx.new(|cx| {
                     let (coll, mut arrivi) = Collegamento::avvia(dati.clone());
+                    Finestra::controlla_aggiornamenti(cx);
                     cx.spawn(async move |this, cx| {
                         while let Some(primo) = arrivi.next().await {
                             // Tutto ciò che è già arrivato in un solo aggiornamento, poi al più un
@@ -2317,6 +2331,7 @@ fn main() {
                         sox: None,
                         aspetto_aperto: None,
                         revisioni: Default::default(),
+                        aggiornamento: None,
                         retro_era_in_uso: false,
                         uscendo: false,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
