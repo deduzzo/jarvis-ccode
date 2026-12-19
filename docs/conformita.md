@@ -50,4 +50,4 @@ contiene la prova.
 - La giornata d'uso con 10 sessioni (condizione di fine della tappa 1) e le impressioni su cui correggere.
 - La dettatura con un microfono vero.
 - La fiducia nella cartella del coordinatore, che Claude chiede al primo avvio e che solo l'utente può dare. Dopo, la prima revisione GLM chiesta dal coordinatore.
-- Il passaggio dalla Regia 0.1.0 installata a Jarvis CCode, a Regia chiusa: per la differenza di nome si fa a mano una volta sola.
+- Il primo «Aggiorna» nell'installazione vera: Jarvis CCode 0.3.0 è in `/Applications` con le sessioni riprese; la 0.3.1 è pubblicata e comparirà nella barra.
