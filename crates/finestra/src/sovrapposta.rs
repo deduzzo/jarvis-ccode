@@ -36,6 +36,8 @@ pub(crate) enum Sopra {
     Libero,
     /// La guida di Jarvis CCode (`docs/guida.md`, dentro l'app).
     Guida,
+    /// Le novità (`CHANGELOG.md`), dalla versione nella barra.
+    Novita,
 }
 
 /// La guida, la stessa del repository.
@@ -105,6 +107,16 @@ impl Finestra {
             return;
         }
         self.sopra = Some(Sopra::Guida);
+        self.fuoco.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Apre le novità sopra il mosaico; con l'editor aperto non lo copre.
+    pub(crate) fn apri_novita(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.sopra, Some(Sopra::Editor { .. })) {
+            return;
+        }
+        self.sopra = Some(Sopra::Novita);
         self.fuoco.focus(window, cx);
         cx.notify();
     }
@@ -311,6 +323,21 @@ impl Finestra {
                     .child(gpui_component::text::TextView::markdown("guida", GUIDA).selectable(true).scrollable(true).size_full())
                     .into_any_element(),
             ),
+            Sopra::Novita => (
+                format!("Novità · questa è la {}", env!("CARGO_PKG_VERSION")),
+                "Esc o ✕ chiude".into(),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_4()
+                    .child(
+                        gpui_component::text::TextView::markdown("novita", crate::novita::da_mostrare(crate::novita::CHANGELOG))
+                            .selectable(true)
+                            .scrollable(true)
+                            .size_full(),
+                    )
+                    .into_any_element(),
+            ),
             Sopra::Libero => {
                 let (cw, ch) = (rapporto * f, (f * 1.3).round());
                 // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
@@ -396,7 +423,7 @@ impl Finestra {
                         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                         if x < x0 || x > x0 + w || y < y0 || y > y0 + h {
                             this.chiudi_sopra(false, window, cx);
-                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. }) | Some(Sopra::Guida)) {
+                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. }) | Some(Sopra::Guida) | Some(Sopra::Novita)) {
                             this.fuoco.focus(window, cx);
                         }
                     }),

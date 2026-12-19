@@ -1,0 +1,54 @@
+# Changelog
+
+Le novità di Jarvis CCode, versione per versione. Si leggono anche dentro l'app: un clic sulla
+versione nella barra in alto, o il menu Aiuto → Novità.
+
+Regole: a ogni funzione nuova, miglioramento o correzione si aggiunge una voce sotto
+`## [Unreleased]`, nello stesso commit del codice, in una delle sezioni `### Novità`,
+`### Miglioramenti`, `### Correzioni`. Una voce è una riga `- testo`, scritta per chi usa l'app.
+Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rinominare
+`[Unreleased]` a mano.
+
+## [Unreleased]
+
+### Novità
+
+- La versione è sempre visibile nella barra in alto e nel titolo della finestra: un clic apre queste novità, che si trovano anche nel menu Aiuto → Novità.
+
+## [v0.3.1] - 2026-12-19 17:10
+
+### Correzioni
+
+- Lo spostamento dei dati dai nomi di prima lo fa solo l'app, e mai mentre un custode vecchio li sta usando: prima poteva bloccare il custode della versione precedente.
+
+## [v0.3.0] - 2026-12-19 17:02
+
+### Novità
+
+- Il nome definitivo è Jarvis CCode; il repository è deduzzo/jarvis-ccode.
+
+### Miglioramenti
+
+- Al primo avvio i dati e i diari di Regia o JCCode passano da soli alle cartelle nuove (`jarvis-ccode`), senza perdere le sessioni.
+
+## [v0.2.1] - 2026-12-19 16:57
+
+### Correzioni
+
+- «Riavvia» dell'aggiornamento automatico ora parte: nella 0.2.0 lo script finiva in una cartella che non esisteva.
+
+## [v0.2.0] - 2026-12-19 16:51
+
+### Novità
+
+- Guida completa dentro l'app: menu Aiuto → Guida, ⌘? o il pulsante Guida nella barra.
+- README e guida nel repository.
+
+## [v0.1.1] - 2026-12-19 16:40
+
+### Novità
+
+- Prima versione pubblicata.
+- Diario di debug in `~/Library/Logs`, con tipo e numero dei messaggi e mai il testo o i segreti.
+- Installazione in Applicazioni con `installa.sh` e rilasci su GitHub con `rilascia.sh`.
+- Aggiornamento automatico dalle release: verifica sha256, identificativo e versione, e torna alla versione di prima se la nuova non parte.

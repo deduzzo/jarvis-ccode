@@ -29,6 +29,7 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 - **Da fare (n)**: le richieste del coordinatore che aspettano una tua scelta, per esempio aprire un progetto.
 - **Docker**: la pulizia delle risorse lasciate dalle sessioni chiuse.
 - **Guida**: questa guida.
+- **La versione** (per esempio `v0.3.2`), sempre visibile anche nel titolo della finestra: un clic apre le **Novità**, cioè che cosa è cambiato in ogni versione. Si aprono anche dal menu Aiuto → Novità.
 - **Avviso di versione nuova**: compare quando su GitHub c'è una versione nuova (vedi Aggiornamenti).
 - **Risorse**: processore e memoria del Mac e quanta ne usano le sessioni e i loro server MCP. Passa sopra con il puntatore per il dettaglio.
 

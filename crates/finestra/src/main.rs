@@ -21,6 +21,7 @@ mod richieste;
 mod tasti;
 mod temi;
 mod aggiornamenti;
+mod novita;
 mod aggiornamento_vista;
 mod retro;
 mod revisioni_vista;
@@ -50,7 +51,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva, Dettatura, Guida]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva, Dettatura, Guida, Novita]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -518,6 +519,26 @@ impl Finestra {
                     ),
             )
             .children(self.segno_aggiornamento(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .text_color(rgb(0x9fb0c8))
+                    .cursor_pointer()
+                    .child(concat!("v", env!("CARGO_PKG_VERSION")))
+                    .id("versione")
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("Novità di questa versione e delle precedenti".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.ricerca = None;
+                            this.da_fare_aperto = false;
+                            this.apri_novita(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
             .children(self.risorse.as_ref().map(|r| self.striscia(r)));
         let voci = self.voci_ricerca();
         let elenco = aperta.then(|| {
@@ -1191,7 +1212,7 @@ impl Finestra {
         match &self.sopra {
             // L'editor ha i suoi tasti: qui arrivano solo quelli che non ha usato.
             Some(sovrapposta::Sopra::Editor { .. }) => return,
-            Some(sovrapposta::Sopra::Immagine { .. } | sovrapposta::Sopra::Guida) => {
+            Some(sovrapposta::Sopra::Immagine { .. } | sovrapposta::Sopra::Guida | sovrapposta::Sopra::Novita) => {
                 cx.stop_propagation();
                 return;
             }
@@ -2070,6 +2091,7 @@ impl Render for Finestra {
                 }),
             )
             .on_action(cx.listener(|this, _: &Guida, window, cx| this.apri_guida(window, cx)))
+            .on_action(cx.listener(|this, _: &Novita, window, cx| this.apri_novita(window, cx)))
             .on_action(cx.listener(|this, _: &Cerca, _, cx| {
                 if this.sopra.is_none() {
                     this.apri_ricerca(cx)
@@ -2237,7 +2259,7 @@ fn main() {
                 MenuItem::action("Esci da Jarvis CCode", Esci),
             ]),
             Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
-            Menu::new("Aiuto").items([MenuItem::action("Guida di Jarvis CCode", Guida)]),
+            Menu::new("Aiuto").items([MenuItem::action("Guida di Jarvis CCode", Guida), MenuItem::action("Novità", Novita)]),
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -2245,7 +2267,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions { title: Some("Jarvis CCode".into()), ..Default::default() }),
+                titlebar: Some(gpui::TitlebarOptions { title: Some(concat!("Jarvis CCode ", env!("CARGO_PKG_VERSION")).into()), ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {

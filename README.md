@@ -35,10 +35,10 @@ cargo test --workspace              # tutti i test
 ### Pubblicare una versione
 
 ```sh
-./crates/finestra/rilascia.sh 0.2.0 "cosa cambia"
+./crates/finestra/rilascia.sh 0.2.0
 ```
 
-Lo script aggiorna la versione, prova tutto, impacchetta, crea commit e tag e pubblica la release su GitHub con `jarvis-ccode-0.2.0.zip` e `jarvis-ccode-0.2.0.zip.sha256`: sono i file che l'aggiornamento automatico cerca. Serve `gh` autenticato. Se qualcosa fallisce prima del commit, non viene pubblicato niente.
+Le novità si scrivono man mano in [CHANGELOG.md](CHANGELOG.md), sotto `## [Unreleased]`, nello stesso commit del codice. Lo script le trasforma nella versione nuova con data e ora, le usa come note della release, aggiorna la versione, prova tutto, impacchetta, crea commit e tag e pubblica la release su GitHub con `jarvis-ccode-0.2.0.zip` e `jarvis-ccode-0.2.0.zip.sha256`: sono i file che l'aggiornamento automatico cerca. Serve `gh` autenticato. Se qualcosa fallisce prima del commit, non viene pubblicato niente.
 
 ## Struttura
 
