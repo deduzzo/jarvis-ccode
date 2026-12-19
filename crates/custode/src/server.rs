@@ -238,6 +238,13 @@ fn pid_di(f: &UnixStream) -> Option<i32> {
     (r == 0).then_some(pid)
 }
 
+/// Questi tasti possono lasciare una bozza nella riga del prompt? No se rispondono a un dialogo
+/// («aspetta te»), né se sono solo tasti di controllo o sequenze (Esc, frecce, Ctrl-C, Invio).
+fn forse_bozza(s: &Sessione, b: &[u8]) -> bool {
+    let testo = b.first() != Some(&0x1b) && b.iter().any(|c| *c >= 0x20 && *c != 0x7f);
+    testo && s.stato.lock().unwrap().sintesi() != Sintesi::AspettaTe
+}
+
 fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
     if porta == Porta::Segnali && !matches!(r, Richiesta::Segnale { .. }) {
         return Some(errore("qui si accettano solo segnali"));
@@ -275,7 +282,9 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             match base64::engine::general_purpose::STANDARD.decode(b64) {
                 Ok(b) if b.len() > TASTI_MAX => Some(errore("troppi tasti in un solo invio")),
                 Ok(b) => {
-                    s.bozza.store(true, Ordering::Release);
+                    if forse_bozza(&s, &b) {
+                        s.bozza.store(true, Ordering::Release);
+                    }
                     s.tasti(b);
                     None
                 }
@@ -285,7 +294,9 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
         Richiesta::Incolla { id, testo } => match st.trova(id) {
             Some(_) if testo.len() > TASTI_MAX => Some(errore("testo troppo lungo da incollare")),
             Some(s) => {
-                s.bozza.store(true, Ordering::Release);
+                if forse_bozza(&s, testo.as_bytes()) {
+                    s.bozza.store(true, Ordering::Release);
+                }
                 s.incolla(&testo);
                 None
             }

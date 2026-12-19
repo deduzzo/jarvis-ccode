@@ -499,6 +499,52 @@ fn misure_a_chi_arriva_dopo() {
     cu.ferma();
 }
 
+/// Rispondere a un permesso non è una bozza: finito il turno il coordinatore chiede.
+#[test]
+fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell(
+            "echo SEGRETO=$REGIA_SEGRETO; ( sleep 60 & echo $! > orfano.pid; sleep 1 ) & exec cat".into(),
+        ),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        tempi: custode::Tempi {
+            processo: Duration::from_secs(1),
+            agente: Duration::from_secs(1),
+            verifica: Duration::from_secs(2),
+            giro: Duration::from_millis(200),
+        },
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    c.manda(&Richiesta::Schermo { id });
+    let e = c.aspetta(S, |e| testo(e).contains("SEGRETO=")).expect("segreto a schermo");
+    let segreto: String =
+        testo(&e).split("SEGRETO=").nth(1).unwrap().chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    let mut h = Cliente::nuovo(d.path());
+    let mut segnale = |ev: serde_json::Value| {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: ev });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    };
+    segnale(serde_json::json!({"hook_event_name": "UserPromptSubmit"}));
+    segnale(serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}));
+    tasti(&mut c, id, "1");
+    tasti(&mut c, id, "\x1b");
+    std::thread::sleep(Duration::from_millis(200));
+    segnale(serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "ls"}}));
+    segnale(serde_json::json!({"hook_event_name": "Stop"}));
+    assert!(c.aspetta(S, |e| testo(e).contains("Regia: risultano ancora attivi")).is_some());
+    let pid: i32 = std::fs::read_to_string(d.path().join("orfano.pid")).unwrap().trim().parse().unwrap();
+    // SAFETY: il processo avviato da questo test.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    cu.ferma();
+}
+
 /// Un processo rimasto orfano: il coordinatore aspetta che la finestra liberi la sessione,
 /// poi lo chiede nella sessione e, passata la verifica, segnala che è rimasto.
 #[test]

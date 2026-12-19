@@ -119,21 +119,21 @@ impl Cronometro {
     }
 }
 
-/// Progetti Compose con almeno un container in esecuzione. `None` se `docker` non risponde
-/// entro `tempo`: chi chiama tiene quello che sapeva.
+/// Progetti Compose con almeno un container in esecuzione. Docker assente o spento: nessuno.
+/// `None` solo se `docker` non risponde entro `tempo`: chi chiama tiene quello che sapeva.
 pub fn progetti_docker(docker: &Path, tempo: Duration) -> Option<HashSet<String>> {
     let mut figlio = Command::new(docker)
         .args(["ps", "--format", "{{.Label \"com.docker.compose.project\"}}"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .spawn();
+    let Ok(mut figlio) = figlio else { return Some(HashSet::new()) };
     let fine = Instant::now() + tempo;
     loop {
         match figlio.try_wait() {
             Ok(Some(stato)) if stato.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
+            Ok(Some(_)) | Err(_) => return Some(HashSet::new()),
             Ok(None) if Instant::now() >= fine => {
                 let _ = figlio.kill();
                 let _ = figlio.wait();
@@ -181,8 +181,18 @@ mod tests {
         assert!(da_mandare(Some(&v), &Valori { agenti: 1, ..v }));
     }
 
+    /// Docker spento o assente: nessun progetto (l'icona si spegne). Solo un tempo scaduto
+    /// lascia le cose come stavano.
     #[test]
-    fn docker_assente() {
-        assert_eq!(progetti_docker(Path::new("/nessun/docker"), Duration::from_secs(1)), None);
+    fn docker_assente_o_spento() {
+        let vuoto = Some(HashSet::new());
+        assert_eq!(progetti_docker(Path::new("/nessun/docker"), Duration::from_secs(1)), vuoto);
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("docker");
+        std::fs::write(&f, "#!/bin/sh\necho regia-3\nexit 1\n").unwrap();
+        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(progetti_docker(&f, Duration::from_secs(2)), vuoto);
+        std::fs::write(&f, "#!/bin/sh\nsleep 5\n").unwrap();
+        assert_eq!(progetti_docker(&f, Duration::from_millis(300)), None);
     }
 }
