@@ -119,7 +119,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Fissa => "Dimensione dei caratteri",
         Voce::Movimento => "Riduci il movimento",
         Voce::Carattere => "Carattere dei terminali",
-        Voce::Appesi => "Chiedi di chiudere gli appesi",
+        Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
     }
 }
 

@@ -163,7 +163,7 @@ fn cerca_appesi(
                     std::time::Duration::from_millis(400),
                 );
                 if scritto {
-                    coord.chiesto(s.id, ora, &trovati);
+                    coord.chiesto(s.id, ora);
                 }
             }
         }
