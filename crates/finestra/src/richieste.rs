@@ -41,10 +41,7 @@ impl RichiesteVista {
                 self.aperte.entry(info.richiesta).or_insert((info.clone(), da));
                 self.comparse.entry(info.richiesta).or_insert(ora);
             }
-            Evento::RichiestaChiusa { richiesta } => {
-                self.aperte.remove(richiesta);
-                self.comparse.remove(richiesta);
-            }
+            Evento::RichiestaChiusa { richiesta } => self.risposta(*richiesta, ora),
             _ => {}
         }
     }
@@ -66,9 +63,14 @@ impl RichiesteVista {
     }
 
     /// Risposta data: sparisce subito, senza aspettare il custode.
-    pub fn risposta(&mut self, richiesta: u64) {
-        self.aperte.remove(&richiesta);
+    pub fn risposta(&mut self, richiesta: u64, ora: Instant) {
         self.comparse.remove(&richiesta);
+        if let Some((i, _)) = self.aperte.remove(&richiesta) {
+            // La prossima della stessa sessione va in vista adesso: il ritardo riparte da qui.
+            if let Some(dopo) = self.della(i.id).map(|x| x.richiesta) {
+                self.comparse.insert(dopo, ora);
+            }
+        }
     }
 
     /// Tutto ciò che aspetta l'utente, dalla più vecchia. Le aperture non hanno un'età: vanno
@@ -164,6 +166,17 @@ mod tests {
         assert!(!v.cliccabile(1, t + Duration::from_millis(200)));
         assert!(v.cliccabile(1, t + Duration::from_millis(600)));
         assert!(!v.cliccabile(9, t + Duration::from_secs(5)));
+        // Due richieste della stessa sessione: la seconda va in vista solo quando la prima è
+        // risolta, e da lì riparte il ritardo (niente doppio clic che le risolve entrambe).
+        v.evento(&Evento::RichiestaAperta { info: info(2, 1, 0) }, t);
+        let dopo = t + Duration::from_secs(3);
+        v.risposta(1, dopo);
+        assert_eq!(v.della(1).map(|i| i.richiesta), Some(2));
+        assert!(!v.cliccabile(2, dopo + Duration::from_millis(100)));
+        assert!(v.cliccabile(2, dopo + Duration::from_millis(600)));
+        v.evento(&Evento::RichiestaAperta { info: info(3, 1, 0) }, dopo);
+        v.evento(&Evento::RichiestaChiusa { richiesta: 2 }, dopo + Duration::from_secs(1));
+        assert!(!v.cliccabile(3, dopo + Duration::from_millis(1200)));
     }
 
     #[test]

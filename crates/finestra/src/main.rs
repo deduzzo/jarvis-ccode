@@ -1150,7 +1150,7 @@ impl Render for Finestra {
                                     return;
                                 }
                                 this.coll.manda(r.clone());
-                                this.richieste.risposta(n);
+                                this.richieste.risposta(n, Instant::now());
                                 cx.stop_propagation();
                                 cx.notify();
                             }),
