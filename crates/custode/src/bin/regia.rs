@@ -64,9 +64,9 @@ fn segnale() {
     let _ = rx.recv_timeout(Duration::from_millis(500));
 }
 
-/// Hook di permessi e domande: apre la richiesta e aspetta la risposta data dall'utente in Regia.
+/// Hook di permessi e domande: apre la richiesta e aspetta la risposta data dall'utente in JCCode.
 /// Stampa una decisione solo se la risposta c'è ed è del tipo giusto per l'evento; altrimenti
-/// niente, e decide il terminale come senza Regia. Esce sempre con 0.
+/// niente, e decide il terminale come senza JCCode. Esce sempre con 0.
 fn attendi() {
     let fatto = || -> Option<String> {
         let (id, segreto, socket) = sessione()?;
@@ -93,7 +93,7 @@ fn decisione(evento: &serde_json::Value, esito: &protocollo::Esito) -> Option<se
             Some(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}))
         }
         ("PermissionRequest", Esito::Nega) => Some(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
-            "decision": {"behavior": "deny", "message": "Negato dall'utente in Regia."}}})),
+            "decision": {"behavior": "deny", "message": "Negato dall'utente in JCCode."}}})),
         ("PreToolUse", Esito::Risposte { risposte }) if evento["tool_name"] == "AskUserQuestion" => {
             let input = evento["tool_input"].as_object()?;
             let domande = input.get("questions")?.as_array()?;
@@ -107,13 +107,13 @@ fn decisione(evento: &serde_json::Value, esito: &protocollo::Esito) -> Option<se
             let mut nuovo = input.clone();
             nuovo.insert("answers".into(), answers.into());
             Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                "permissionDecisionReason": "Risposta data dall'utente in Regia", "updatedInput": nuovo}}))
+                "permissionDecisionReason": "Risposta data dall'utente in JCCode", "updatedInput": nuovo}}))
         }
         _ => None,
     }
 }
 
-/// Server MCP di Regia su stdio: risponde ai messaggi e inoltra `mostra_mockup` al custode.
+/// Server MCP di JCCode su stdio: risponde ai messaggi e inoltra `mostra_mockup` al custode.
 /// Ogni chiamata aspetta in un suo filo; intanto si leggono ancora ping e annullamenti.
 fn mcp(ruolo: custode::mcp::Ruolo) {
     use custode::mcp::{self, Azione};
@@ -214,8 +214,8 @@ fn chiama<T: Send + 'static>(
             });
         }
         let r = (|| -> Result<T, String> {
-            let (sid, segreto, socket) = sessione().ok_or("non si è dentro una sessione di Regia")?;
-            let mut s = UnixStream::connect(&socket).map_err(|e| format!("Regia non raggiungibile: {e}"))?;
+            let (sid, segreto, socket) = sessione().ok_or("non si è dentro una sessione di JCCode")?;
+            let mut s = UnixStream::connect(&socket).map_err(|e| format!("JCCode non raggiungibile: {e}"))?;
             let copia = s.try_clone().map_err(|e| e.to_string())?;
             match in_corso.lock().unwrap().get_mut(&chiave) {
                 Some(posto) => *posto = Some(copia),
@@ -249,13 +249,13 @@ fn chiama<T: Send + 'static>(
     });
 }
 
-/// Codex, a fine turno (`notify`): per Regia è l'hook Stop del coordinatore. Esce sempre 0.
+/// Codex, a fine turno (`notify`): per JCCode è l'hook Stop del coordinatore. Esce sempre 0.
 fn notifica_codex() {
     let Some((id, segreto, socket)) = sessione() else { return };
     let _ = chiedi_a(&socket, &Richiesta::Segnale { id, segreto, evento: serde_json::json!({ "hook_event_name": "Stop" }) }, Duration::from_secs(3));
 }
 
-/// Id, segreto e socket dei segnali, se si è dentro una sessione di Regia.
+/// Id, segreto e socket dei segnali, se si è dentro una sessione di JCCode.
 fn sessione() -> Option<(u64, String, PathBuf)> {
     let id = std::env::var("REGIA_SESSIONE").ok()?.parse().ok()?;
     let segreto = std::env::var("REGIA_SEGRETO").ok()?;
@@ -302,7 +302,7 @@ fn progetti(parole: &[&str]) {
 fn apri_progetto(nome: &str, motivo: &str) {
     use protocollo::EsitoApertura as E;
     let Some((id, segreto, socket)) = sessione() else {
-        eprintln!("regia: apri-progetto funziona solo dentro una sessione di Regia");
+        eprintln!("regia: apri-progetto funziona solo dentro una sessione di JCCode");
         std::process::exit(2);
     };
     let r = Richiesta::ChiediApertura { id, segreto, progetto: nome.into(), motivo: motivo.into() };
@@ -310,9 +310,9 @@ fn apri_progetto(nome: &str, motivo: &str) {
         std::process::exit(1)
     };
     match esito {
-        E::Aperta { id } => println!("aperto «{nome}» nella sessione {id} di Regia"),
-        E::GiaAperta { id } => println!("«{nome}» è già aperto nella sessione {id} di Regia"),
-        E::Chiesta { .. } => println!("chiesto all'utente se aprire «{nome}»: deciderà dalla finestra di Regia"),
+        E::Aperta { id } => println!("aperto «{nome}» nella sessione {id} di JCCode"),
+        E::GiaAperta { id } => println!("«{nome}» è già aperto nella sessione {id} di JCCode"),
+        E::Chiesta { .. } => println!("chiesto all'utente se aprire «{nome}»: deciderà dalla finestra di JCCode"),
         E::Rifiutata { motivo } => {
             // Può contenere un percorso: niente caratteri di controllo al terminale.
             println!("non aperto: {}", motivo.chars().filter(|c| !c.is_control()).collect::<String>());

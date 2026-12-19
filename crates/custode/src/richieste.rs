@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub const SCADENZA: Duration = Duration::from_secs(60);
 /// Richieste aperte insieme da una sessione: oltre, l'hook non aspetta e decide il terminale.
 pub const PER_SESSIONE: usize = 4;
-/// Opzioni al più in una domanda di Claude che si risponde da Regia.
+/// Opzioni al più in una domanda di Claude che si risponde da JCCode.
 pub const OPZIONI_MAX: usize = 6;
 /// Caratteri di un'opzione sul suo pulsante nella finestra (oltre, accorciata con «…»).
 pub const OPZIONE_MOSTRATA: usize = 16;
@@ -150,7 +150,7 @@ fn visibile(c: char) -> Option<char> {
 
 /// Strumenti il cui effetto sta tutto nel campo mostrato, con i soli altri campi che non cambiano
 /// che cosa fanno. Solo per questi, con nessun altro campo nell'input e il campo mostrato intero,
-/// si può consentire da Regia.
+/// si può consentire da JCCode.
 const CAMPO_UNICO: [(&str, &str, &[&str]); 4] = [
     ("Bash", "command", &["description", "timeout", "run_in_background"]),
     ("WebFetch", "url", &["prompt"]),
@@ -217,7 +217,7 @@ pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
                     multipla: q["multiSelect"].as_bool().unwrap_or(false),
                 })
                 .collect::<Vec<_>>();
-            // Da Regia solo una domanda a scelta singola con poche opzioni: il resto (più domande,
+            // Da JCCode solo una domanda a scelta singola con poche opzioni: il resto (più domande,
             // scelte multiple, risposte scritte) si fa nel terminale, che così non aspetta.
             let distinte = |o: &[String]| o.iter().map(|x| sul_pulsante(x)).collect::<std::collections::HashSet<_>>().len() == o.len();
             let semplice =
@@ -348,7 +348,7 @@ mod tests {
         let p = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "touch\tx\nls", "description": "d"}}));
         assert_eq!(p, Some(TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "touch⇥x⏎ls".into(), completo: true }));
         let f = da_evento(&json!({"hook_event_name": "PermissionRequest", "tool_name": "Write", "tool_input": {"file_path": "/a/b.rs", "content": "..."}}));
-        // Del Write non si vede il contenuto: da Regia si può solo negare.
+        // Del Write non si vede il contenuto: da JCCode si può solo negare.
         assert_eq!(f, Some(TipoRichiesta::Permesso { strumento: "Write".into(), dettaglio: "/a/b.rs".into(), completo: false }));
         let d = da_evento(&json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
             {"question": "Colore?", "header": "Colore", "multiSelect": false, "options": [{"label": "Blu", "description": "freddo"}, {"label": "Rosso"}]}

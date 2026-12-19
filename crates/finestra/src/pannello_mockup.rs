@@ -23,7 +23,7 @@ impl Finestra {
         self.da_fare_aperto = false;
         self.rifiutato = None;
         let web = self.web.get_or_insert_with(|| vista_web::VistaWeb::nuova(window, cx));
-        // Esc resta di Regia anche quando la tastiera è nella pagina.
+        // Esc resta di JCCode anche quando la tastiera è nella pagina.
         web.vista.reserve_action::<Chiudi>();
         self.mostra_variante();
         self.fuoco.focus(window, cx);

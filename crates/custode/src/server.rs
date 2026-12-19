@@ -188,7 +188,7 @@ pub struct Condiviso {
     pub sessioni: Mutex<Vec<Arc<Sessione>>>,
     pub clienti: Mutex<Vec<Arc<Cliente>>>,
     pub prossimo: AtomicU64,
-    /// Il `rec` di SoX: all'avvio quello trovato, poi quello installato da Regia.
+    /// Il `rec` di SoX: all'avvio quello trovato, poi quello installato da JCCode.
     pub rec: Mutex<Option<std::path::PathBuf>>,
     /// Un'installazione di SoX in corso: una alla volta.
     pub installo_sox: AtomicBool,
@@ -387,7 +387,7 @@ impl Condiviso {
     }
 }
 
-/// Quello che ogni sessione sa di Regia: come cercare e chiedere un altro progetto.
+/// Quello che ogni sessione sa di JCCode: come cercare e chiedere un altro progetto.
 /// Vuoto se il percorso di `regia` non si può scrivere com'è (non UTF-8, caratteri di
 /// controllo, apici inversi): meglio nessuna istruzione che un comando sbagliato.
 pub fn istruzioni(regia: &Path) -> String {
@@ -396,15 +396,15 @@ pub fn istruzioni(regia: &Path) -> String {
     };
     let r = format!("'{}'", p.replace('\'', "'\\''"));
     format!(
-        "Questa sessione gira in Regia, che tiene aperti più progetti. Se per il lavoro ti serve un altro progetto \
+        "Questa sessione gira in JCCode, che tiene aperti più progetti. Se per il lavoro ti serve un altro progetto \
          della cartella dei progetti: `{r} progetti <parole>` lo cerca (nome e descrizione dal suo REGIA.md); \
-         `{r} apri-progetto <nome> --motivo \"perché ti serve\"` chiede di aprirlo in una nuova sessione di Regia \
+         `{r} apri-progetto <nome> --motivo \"perché ti serve\"` chiede di aprirlo in una nuova sessione di JCCode \
          (se è già aperto ti dice quale). Il coordinatore apre da solo quando è chiaro, altrimenti chiede all'utente. \
          Chiedilo solo se serve davvero."
     )
 }
 
-/// Il server MCP di Regia (`regia mcp`) per Claude Code. Vuota se il percorso non è UTF-8.
+/// Il server MCP di JCCode (`regia mcp`) per Claude Code. Vuota se il percorso non è UTF-8.
 pub fn configurazione_mcp(regia: &Path) -> String {
     configurazione_mcp_con(regia, &["mcp"])
 }
@@ -414,7 +414,7 @@ pub fn configurazione_mcp_con(regia: &Path, argomenti: &[&str]) -> String {
     serde_json::json!({ "mcpServers": { "regia": { "type": "stdio", "command": p, "args": argomenti } } }).to_string()
 }
 
-/// La cartella di lavoro del coordinatore, nei dati di Regia.
+/// La cartella di lavoro del coordinatore, nei dati di JCCode.
 pub fn cartella_coordinatore(st: &Condiviso) -> std::path::PathBuf {
     st.cfg.dati.join("coordinatore")
 }
@@ -700,7 +700,7 @@ pub fn consegna_domande(st: &Arc<Condiviso>) {
         }
         let chi = st.trova(q.chi).map(|c| c.nome.clone()).unwrap_or_default();
         let testo = format!(
-            "[Regia] Domanda {} dalla sessione {} («{chi}»): {} — Rispondi con lo strumento rispondi_a_sessione (domanda {}), senza fare altro.",
+            "[JCCode] Domanda {} dalla sessione {} («{chi}»): {} — Rispondi con lo strumento rispondi_a_sessione (domanda {}), senza fare altro.",
             q.n, q.chi, q.testo, q.n
         );
         let (st, s) = (st.clone(), s.clone());
@@ -1043,7 +1043,7 @@ fn installa_sox(st: &Arc<Condiviso>, cliente: &Arc<Cliente>) -> Option<Evento> {
 
 fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
     let s = st.trova(id)?;
-    // Un terminale libero non è una sessione di Regia: non parla con la porta dei segnali.
+    // Un terminale libero non è una sessione di JCCode: non parla con la porta dei segnali.
     if s.libera || s.segreto.is_empty() {
         return None;
     }
@@ -1384,7 +1384,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::FileSalvato { id, percorso } => {
             if let Some(s) = st.trova(id) {
                 let r = percorso.strip_prefix(&s.cartella).unwrap_or(&percorso).display().to_string();
-                fatto(st, id, &format!("l'utente ha salvato {r} dall'editor di Regia: la sessione non lo sa ancora, proponi di avvisarla se serve"));
+                fatto(st, id, &format!("l'utente ha salvato {r} dall'editor di JCCode: la sessione non lo sa ancora, proponi di avvisarla se serve"));
             }
             None
         }
@@ -2089,7 +2089,7 @@ mod tests {
     #[test]
     fn istruzioni_solo_con_percorso_scrivibile() {
         use std::path::Path;
-        assert!(super::istruzioni(Path::new("/Applications/Regia.app/Contents/MacOS/regia")).contains("'/Applications/Regia.app/Contents/MacOS/regia' progetti"));
+        assert!(super::istruzioni(Path::new("/Applications/JCCode.app/Contents/MacOS/regia")).contains("'/Applications/JCCode.app/Contents/MacOS/regia' progetti"));
         assert!(super::istruzioni(Path::new("/a/l'x/regia")).contains("'/a/l'\\''x/regia'"));
         assert_eq!(super::istruzioni(Path::new("/a/`x`/regia")), "");
         assert_eq!(super::istruzioni(Path::new("/a/\nx/regia")), "");

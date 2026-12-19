@@ -1,4 +1,4 @@
-//! Assistenza per SoX: la dettatura di Claude Code registra con `rec`. Se manca, Regia lo
+//! Assistenza per SoX: la dettatura di Claude Code registra con `rec`. Se manca, JCCode lo
 //! propone e, con il consenso, lo installa con Homebrew.
 
 use gpui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px, rgb};
@@ -30,7 +30,7 @@ impl Finestra {
         );
         let (testo, azioni): (String, Vec<AnyElement>) = match stato {
             Sox::Manca { brew: true } => (
-                "La dettatura di Claude Code registra la voce con SoX, che su questo Mac manca. Regia può installarlo con Homebrew (brew install sox)."
+                "La dettatura di Claude Code registra la voce con SoX, che su questo Mac manca. JCCode può installarlo con Homebrew (brew install sox)."
                     .into(),
                 vec![
                     bottone("Installa SoX", 0x1f5f57)

@@ -1,4 +1,4 @@
-//! Temi di colore: quattro di Regia, altri da file TOML nella cartella `temi` dei dati. Un tema
+//! Temi di colore: quattro di JCCode, altri da file TOML nella cartella `temi` dei dati. Un tema
 //! colora l'interfaccia principale e il terminale (16 colori ANSI, testo, fondo, cursore,
 //! selezione). Un file rotto non si carica e lo si dice; le voci mancanti vengono da «Notte».
 
@@ -92,7 +92,7 @@ pub fn crt(nome: &str, k: crate::retro::Crt) -> Tema {
     }
 }
 
-/// I quattro temi di Regia, «Notte» per primo.
+/// I quattro temi di JCCode, «Notte» per primo.
 pub fn propri() -> Vec<Tema> {
     let carta = Tema {
         nome: "Carta".into(),

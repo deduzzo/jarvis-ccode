@@ -1,6 +1,6 @@
 //! regia-custode [--dati CARTELLA] [--comando-prova COMANDO]
 //!
-//! Tiene vive le sessioni di Regia. Senza `--comando-prova` le sessioni sono `claude`.
+//! Tiene vive le sessioni di JCCode. Senza `--comando-prova` le sessioni sono `claude`.
 
 use custode::{Comando, Config, Custode, dati_predefiniti};
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ fn main() {
         // SAFETY: all'avvio, prima di creare thread.
         unsafe { std::env::remove_var(k) };
     }
+    protocollo::nome::migra_se_serve();
     protocollo::diario::avvia("custode");
     let mut dati = dati_predefiniti();
     let mut comando = Comando::Claude;

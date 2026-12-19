@@ -1,4 +1,4 @@
-//! L'aggiornamento nella barra in alto: «Regia X disponibile», poi «Scarico…», poi «Riavvia per
+//! L'aggiornamento nella barra in alto: «JCCode X disponibile», poi «Scarico…», poi «Riavvia per
 //! aggiornare». Il controllo gira in sottofondo all'avvio e ogni sei ore.
 
 use std::time::Duration;
@@ -95,7 +95,7 @@ impl Finestra {
             return;
         }
         let Some(app) = aggiornamenti::app_in_uso() else {
-            self.aggiornamento = Some(Stato::Errore("Regia non gira da un'app: si aggiorna solo l'app installata".into()));
+            self.aggiornamento = Some(Stato::Errore("JCCode non gira da un'app: si aggiorna solo l'app installata".into()));
             cx.notify();
             return;
         };
@@ -123,7 +123,7 @@ impl Finestra {
                 .bg(rgb(0x1f5f57))
                 .text_color(rgb(0xd8fff6))
                 .cursor_pointer()
-                .child(format!("Regia {} disponibile · Aggiorna", r.versione))
+                .child(format!("JCCode {} disponibile · Aggiorna", r.versione))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -131,12 +131,12 @@ impl Finestra {
                         cx.stop_propagation();
                     }),
                 ),
-            Stato::Scarico(r) => base.bg(rgb(0x1a2f52)).text_color(rgb(0x9cc4ff)).child(format!("Scarico Regia {}…", r.versione)),
+            Stato::Scarico(r) => base.bg(rgb(0x1a2f52)).text_color(rgb(0x9cc4ff)).child(format!("Scarico JCCode {}…", r.versione)),
             Stato::Pronta(r, app) => base
                 .bg(rgb(0x1f5f57))
                 .text_color(rgb(0xd8fff6))
                 .cursor_pointer()
-                .child(format!("Riavvia per passare a Regia {}", r.versione))
+                .child(format!("Riavvia per passare a JCCode {}", r.versione))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
@@ -159,7 +159,7 @@ impl Finestra {
             Stato::Installazione(r) => base
                 .bg(rgb(0x1a2f52))
                 .text_color(rgb(0x9cc4ff))
-                .child(format!("Regia {} si installa all'uscita", r.versione)),
+                .child(format!("JCCode {} si installa all'uscita", r.versione)),
             Stato::Errore(e) => base
                 .bg(rgb(0x3a2a3a))
                 .text_color(rgb(0xff8f8f))

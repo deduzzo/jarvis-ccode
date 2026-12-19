@@ -377,7 +377,7 @@ impl Finestra {
                 ),
                 Voce::Appesi => (
                     etichetta(voce),
-                    "Processi e sottoagenti dimenticati: Regia lo chiede alla sessione, che decide".into(),
+                    "Processi e sottoagenti dimenticati: JCCode lo chiede alla sessione, che decide".into(),
                     self.interruttore(voce, imp.chiedi_appesi, cx),
                 ),
                 Voce::Carattere => (
@@ -403,13 +403,13 @@ impl Finestra {
                 ),
                 Voce::Tema => (
                     etichetta(voce),
-                    "Colori dell'interfaccia e dei terminali. Altri temi: file .toml nella cartella temi dei dati di Regia".into(),
+                    "Colori dell'interfaccia e dei terminali. Altri temi: file .toml nella cartella temi dei dati di JCCode".into(),
                     self.passi(voce, self.tema.nome.clone(), "‹", "›", cx),
                 ),
                 Voce::Retro => (
                     etichetta(voce),
                     if self.imp.retro == crate::retro::Modo::Spento || self.retro_costo == 0. {
-                        "Scanline, bagliore, rumore, sfarfallio sul modello di cool-retro-term. Pesa sulle prestazioni: Regia misura il costo e lo segnala".into()
+                        "Scanline, bagliore, rumore, sfarfallio sul modello di cool-retro-term. Pesa sulle prestazioni: JCCode misura il costo e lo segnala".into()
                     } else if self.retro_pesante {
                         format!("Costo misurato: {:.1} ms per fotogramma, oltre i 2: bagliore e sfasamento solo sulla tessera attiva", self.retro_costo).replace('.', ",")
                     } else {

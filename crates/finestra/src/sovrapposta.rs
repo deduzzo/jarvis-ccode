@@ -230,7 +230,7 @@ impl Finestra {
                     let esce = self.uscendo;
                     piede = piede
                         .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(if esce {
-                            "Modifiche non salvate: salvarle prima di uscire da Regia?"
+                            "Modifiche non salvate: salvarle prima di uscire da JCCode?"
                         } else {
                             "Modifiche non salvate."
                         }))

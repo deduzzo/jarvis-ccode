@@ -1,4 +1,4 @@
-//! Regia: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
+//! JCCode: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
 mod aspetto;
@@ -61,13 +61,13 @@ const SOLLEVO: f32 = 6.0;
 /// Durata dello spostamento delle tessere, in secondi.
 const DURATA_CORSA: f32 = 0.22;
 
-/// `~/Library/Application Support/Regia`, o `REGIA_DATI`.
+/// `~/Library/Application Support/JCCode`, o `REGIA_DATI`.
 fn dati() -> PathBuf {
     if let Some(d) = std::env::var_os("REGIA_DATI") {
         return PathBuf::from(d);
     }
     let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Application Support/Regia")
+    casa.join("Library/Application Support/JCCode")
 }
 
 pub struct Tessera {
@@ -167,7 +167,7 @@ pub struct Finestra {
     aspetto_aperto: Option<u64>,
     /// Revisioni chieste dal coordinatore, per tessera.
     revisioni: revisioni_vista::Revisioni,
-    /// Una versione nuova di Regia, da GitHub.
+    /// Una versione nuova di JCCode, da GitHub.
     aggiornamento: Option<aggiornamenti::Stato>,
     /// L'effetto retrò era in uso al fotogramma prima (per far ripartire la misura).
     retro_era_in_uso: bool,
@@ -590,7 +590,7 @@ impl Finestra {
             _ => 0x7fd8a8,
         };
         let fuori_mb: u32 = r.fuori.iter().map(|f| f.1).sum();
-        let mut parti = vec![format!("Regia {}", gb(r.sessioni_mb)), format!("MCP {}", gb(r.mcp_mb))];
+        let mut parti = vec![format!("JCCode {}", gb(r.sessioni_mb)), format!("MCP {}", gb(r.mcp_mb))];
         if !r.fuori.is_empty() {
             parti.push(format!("fuori {} ({})", r.fuori.len(), gb(fuori_mb)));
         }
@@ -598,7 +598,7 @@ impl Finestra {
             parti.push(format!("standby −{}", gb(r.liberati_mb)));
         }
         let dettaglio = format!(
-            "Memoria del Mac: {} GB, libera {} %\nSessioni di Regia: {} (di cui server MCP {})\nSessioni claude fuori da Regia: {} ({})\nLiberata dallo standby: {}",
+            "Memoria del Mac: {} GB, libera {} %\nSessioni di JCCode: {} (di cui server MCP {})\nSessioni claude fuori da JCCode: {} ({})\nLiberata dallo standby: {}",
             r.memoria_gb,
             r.libera_pct,
             gb(r.sessioni_mb),
@@ -2167,6 +2167,7 @@ impl Render for Finestra {
 }
 
 fn main() {
+    protocollo::nome::migra_se_serve();
     protocollo::diario::avvia("finestra");
     let dati = dati();
     application().run(move |cx: &mut App| {
@@ -2203,14 +2204,14 @@ fn main() {
             KeyBinding::new("ctrl-alt-d", Dettatura, None),
         ]);
         cx.set_menus([
-            Menu::new("Regia").items([
+            Menu::new("JCCode").items([
                 MenuItem::action("Impostazioni…", ApriImpostazioni),
                 MenuItem::separator(),
                 MenuItem::action("Cerca progetti e sessioni…", Cerca),
                 MenuItem::action("Nuova sessione…", Nuova),
                 MenuItem::action("Chiudi sessione", ChiudiSessione),
                 MenuItem::separator(),
-                MenuItem::action("Esci da Regia", Esci),
+                MenuItem::action("Esci da JCCode", Esci),
             ]),
             Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
         ]);
@@ -2220,7 +2221,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions { title: Some("Regia".into()), ..Default::default() }),
+                titlebar: Some(gpui::TitlebarOptions { title: Some("JCCode".into()), ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {

@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 pub const ETICHETTA: &str = "com.docker.compose.project";
 const TEMPO: Duration = Duration::from_secs(15);
 
-/// `regia-12` → 12. Niente altro: un progetto con un altro nome non è di Regia.
+/// `regia-12` → 12. Niente altro: un progetto con un altro nome non è di JCCode.
 pub fn sessione_di(progetto: &str) -> Option<u64> {
-    // Corrispondenza esatta: un'etichetta con spazi non è di Regia.
+    // Corrispondenza esatta: un'etichetta con spazi non è di JCCode.
     let n = progetto.strip_prefix("regia-")?;
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || n.len() > 18 {
         return None;

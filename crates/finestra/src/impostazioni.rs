@@ -52,7 +52,7 @@ pub struct Impostazioni {
     pub profilo_retro: Option<String>,
     /// Tema ed effetto retrò dei singoli terminali, per chiave di sessione (vedi `aspetto::chiave`).
     pub aspetti: std::collections::BTreeMap<String, crate::aspetto::Aspetto>,
-    /// Ogni quante ore Regia ricorda al coordinatore le revisioni di sicurezza (0: mai).
+    /// Ogni quante ore JCCode ricorda al coordinatore le revisioni di sicurezza (0: mai).
     pub ore_sicurezza: u32,
 }
 
@@ -125,7 +125,7 @@ impl Impostazioni {
         if let Some(cartella) = percorso.parent() {
             std::fs::create_dir_all(cartella)?;
         }
-        // Nome del provvisorio diverso per ogni processo: due Regia aperte non si pestano i piedi.
+        // Nome del provvisorio diverso per ogni processo: due JCCode aperte non si pestano i piedi.
         let provvisorio = percorso.with_extension(format!("json.{}.nuovo", std::process::id()));
         let mut f = std::fs::File::create(&provvisorio)?;
         std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(self).expect("sempre serializzabile"))?;
@@ -140,7 +140,7 @@ pub fn percorso() -> PathBuf {
         return PathBuf::from(p);
     }
     let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Application Support/Regia/impostazioni.json")
+    casa.join("Library/Application Support/JCCode/impostazioni.json")
 }
 
 /// Dimensioni dei caratteri, in punti, per la tessera in primo piano e per le altre.
