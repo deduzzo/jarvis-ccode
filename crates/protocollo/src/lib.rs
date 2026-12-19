@@ -174,7 +174,9 @@ pub fn indirizzo_locale(url: &str, cartella: &Path) -> Result<(), String> {
                 None => (autorita, ""),
             },
         };
-        let porta_ok = host.1.is_empty() || (host.1.len() > 1 && host.1[1..].bytes().all(|b| b.is_ascii_digit()));
+        // Dopo l'host: niente, oppure «:» e sole cifre (mai `[::1]@altro` o `[::1]x80`).
+        let porta_ok = host.1.is_empty()
+            || host.1.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
         return if matches!(host.0, "localhost" | "127.0.0.1" | "[::1]") && porta_ok { Ok(()) } else { no() };
     }
     let Some(percorso) = url.strip_prefix("file://") else { return no() };

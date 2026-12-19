@@ -129,6 +129,9 @@ mod tests {
             &format!("file://{}/ui/../../fuori.html", c.display()),
             &format!("file://{}/manca.html", c.display()),
             "ftp://localhost/",
+            "http://[::1]@3232235777/",
+            "http://[::1]x80/",
+            "http://localhost:@x/",
         ] {
             assert!(ammesso(no, &c).is_err(), "{no}");
         }

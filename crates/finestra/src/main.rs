@@ -261,7 +261,7 @@ impl Finestra {
     }
 
     fn apri_ricerca(&mut self, cx: &mut Context<Self>) {
-        if self.pannello.is_none() {
+        if self.pannello.is_none() && self.mockup.in_vista.is_none() {
             self.ricerca = Some((ricerca::Campo::default(), 0));
             self.solo_pila = false;
             self.fermo.libera();
@@ -758,6 +758,14 @@ impl Finestra {
         if self.web.take().is_some() {
             self.rifocalizza = true;
         }
+        // Chiuso senza la volontà dell'utente: lo si dice, con il commento che stava scrivendo.
+        if let Some(c) = &self.mockup.sospeso {
+            let mut m = "Mockup chiuso: la chiamata si è interrotta, nessuna risposta consegnata. Tasti fermi: clic su una tessera o Esc.".to_string();
+            if !c.trim().is_empty() {
+                m.push_str(&format!("\nIl tuo commento: {}", richieste::accorciato(c.trim(), 160)));
+            }
+            self.avviso = Some((m, Instant::now()));
+        }
     }
 
     fn attiva(&mut self, id: u64) {
@@ -824,7 +832,8 @@ impl Finestra {
     /// Cmd+W: la prima volta chiede conferma nella tessera, la seconda chiude la sessione.
     fn chiudi_sessione(&mut self, cx: &mut Context<Self>) {
         let Some(a) = self.attivo else { return };
-        if self.pannello.is_some() {
+        // Sotto un pannello la conferma non si vede: niente chiusure.
+        if self.pannello.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() {
             return;
         }
         if self.da_chiudere == Some(a) {
@@ -867,6 +876,10 @@ impl Finestra {
         let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
         if m.platform && matches!(k.key.as_str(), "+" | "=" | "-") {
             self.cambia(grandezza, if k.key == "-" { -1 } else { 1 }, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.mockup.sospeso.is_some() {
             cx.stop_propagation();
             return;
         }
@@ -928,6 +941,9 @@ impl EntityInputHandler for Finestra {
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
         // Con il mockup aperto il testo va al commento, se lo si scrive, e mai a un terminale.
+        if self.mockup.sospeso.is_some() {
+            return;
+        }
         if let Some(v) = self.mockup.in_vista.as_mut() {
             if v.scrivendo {
                 v.commento.inserisci(testo);
@@ -953,7 +969,7 @@ impl EntityInputHandler for Finestra {
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
         // Con la ricerca o il mockup aperti la composizione non è di nessun terminale: il testo
         // finale arriva al campo.
-        if self.ricerca.is_some() || self.mockup.in_vista.is_some() {
+        if self.ricerca.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() {
             self.marcato = None;
             return;
         }
@@ -1268,6 +1284,7 @@ impl Render for Finestra {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         // Un clic su un terminale gli dà la tastiera: la ricerca si chiude.
                         this.ricerca = None;
+                        this.mockup.riprendi_tasti();
                         this.da_fare_aperto = false;
                         if this.attivo != Some(id) {
                             this.attiva(id);
@@ -1437,7 +1454,11 @@ impl Render for Finestra {
             )
             .on_action(cx.listener(|this, _: &Cerca, _, cx| this.apri_ricerca(cx)))
             .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
-                if this.mockup.in_vista.is_some() {
+                if this.mockup.sospeso.is_some() {
+                    // Esc dopo una chiusura non voluta: ripresa dei tasti, niente al terminale.
+                    this.mockup.riprendi_tasti();
+                    cx.notify();
+                } else if this.mockup.in_vista.is_some() {
                     this.chiudi_mockup(window, cx);
                 } else if this.ricerca.take().is_some() {
                     cx.notify();

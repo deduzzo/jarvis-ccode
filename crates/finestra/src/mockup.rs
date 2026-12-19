@@ -61,6 +61,9 @@ pub enum Scelta {
 pub struct MockupVista {
     aperti: BTreeMap<u64, InfoMockup>,
     pub in_vista: Option<InVista>,
+    /// Il pannello si è chiuso senza che l'utente lo volesse: i tasti non vanno a nessuno finché
+    /// non fa clic su una tessera o preme Esc. Dentro, il commento che stava scrivendo.
+    pub sospeso: Option<String>,
 }
 
 impl MockupVista {
@@ -83,14 +86,21 @@ impl MockupVista {
     fn togli_se(&mut self, via: impl Fn(&InVista) -> bool) -> bool {
         let togli = self.in_vista.as_ref().is_some_and(|v| via(v) || !self.aperti.contains_key(&v.mockup));
         if togli {
-            self.in_vista = None;
+            self.sospeso = self.in_vista.take().map(|v| v.commento.testo);
         }
         togli
     }
 
     pub fn scollegato(&mut self) {
         self.aperti.clear();
-        self.in_vista = None;
+        if let Some(v) = self.in_vista.take() {
+            self.sospeso = Some(v.commento.testo);
+        }
+    }
+
+    /// L'utente ha ripreso in mano la finestra: i tasti tornano ai terminali.
+    pub fn riprendi_tasti(&mut self) {
+        self.sospeso = None;
     }
 
     /// La sessione è uscita; `true` se il suo mockup era in vista.
@@ -199,6 +209,29 @@ mod tests {
         m.evento(&Evento::MockupAperto { info: info(5, 6, &["A"]) });
         m.scollegato();
         assert_eq!(m.quanti(), 0);
+    }
+
+    /// Chiuso dal custode mentre era in vista: i tasti restano sospesi (mai al terminale) finché
+    /// l'utente non fa clic altrove, e il commento non va perso.
+    #[test]
+    fn chiusura_non_voluta_sospende_i_tasti() {
+        let mut m = MockupVista::default();
+        m.evento(&Evento::MockupAperto { info: info(1, 3, &["A"]) });
+        m.apri(1, Instant::now());
+        m.in_vista.as_mut().unwrap().commento.inserisci("più grande");
+        assert!(m.evento(&Evento::MockupChiuso { mockup: 1, risposto: false }));
+        assert_eq!(m.sospeso.as_deref(), Some("più grande"));
+        m.riprendi_tasti();
+        assert!(m.sospeso.is_none());
+        // Chiuso dall'utente (Esc): niente sospensione.
+        m.evento(&Evento::MockupAperto { info: info(2, 3, &["A"]) });
+        m.apri(2, Instant::now());
+        m.chiudi();
+        assert!(m.sospeso.is_none());
+        // Uscita della sessione con il pannello aperto: sospeso anche qui.
+        m.apri(2, Instant::now());
+        assert!(m.uscita(3));
+        assert_eq!(m.sospeso.as_deref(), Some(""));
     }
 
     #[test]
