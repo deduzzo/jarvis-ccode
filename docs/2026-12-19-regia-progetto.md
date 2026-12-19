@@ -318,6 +318,8 @@ Le otto scelte rimaste all'utente sono state prese il 19 dicembre 2026 e sono ne
 ### Nota per la tappa 4 (richiesta dell'utente, 2026-12-19)
 
 Il coordinatore può essere Claude (Claude Code, abbonamento) o ChatGPT (Codex CLI con accesso
-ChatGPT), senza consumo di API. Voce come opzione: la modalità vocale delle app desktop non è
-usabile da altri programmi; proposta: dettatura di macOS in ingresso e sintesi vocale del sistema
-in uscita, locali e gratuite, uguali per entrambi. Da decidere nel design della tappa 4.
+ChatGPT), senza consumo di API. Voce come opzione, con le funzioni native dei due programmi:
+Claude Code 2.1.353 ha `/voice` (dettatura, serve SoX) e `/voice call` (conversazione parlata,
+con il login di claude.ai); Codex CLI 0.177.4 ha `/realtime` (conversazione vocale, voce e
+dispositivi a scelta). Da verificare nella tappa 4: il permesso del microfono di macOS per un
+processo avviato dal custode, e che `/realtime` usi l'abbonamento ChatGPT.
