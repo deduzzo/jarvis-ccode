@@ -56,3 +56,12 @@ Data: 19 dicembre 2026.
 - ⌃⌥D e il menu «Sessione → Dettatura» con un microfono vero (serve SoX).
 - ⌘Q con un file modificato nell'editor: «Salva ed esci / Esci senza salvare / Annulla».
 - Effetto retrò a finestra in primo piano: fluidità e avviso di costo.
+
+## Tema ed effetto per terminale
+
+- Il pulsante ◐ nel titolo di ogni tessera apre «Questo terminale»: tema e retrò con ‹ ›
+  («come gli altri», spento, ogni profilo) e «Come gli altri» per tornare alle scelte generali.
+  Esc chiude. La scelta si ricorda per conversazione (uuid), o per cartella.
+- Foto: un terminale con Commodore PET, gli altri senza effetto (`tappa-5-aspetto-per-terminale.png`).
+- I 14 profili di cool-retro-term portano i loro colori, come nell'originale: il tema scelto conta
+  senza retrò o con i tre profili di Regia.

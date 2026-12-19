@@ -1,6 +1,7 @@
 //! Regia: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
+mod aspetto;
 mod bersaglio;
 mod collegamento;
 mod coordinatore_vista;
@@ -145,7 +146,8 @@ pub struct Finestra {
     pub(crate) temi: Vec<temi::Tema>,
     pub(crate) tema: temi::Tema,
     /// Effetto retrò: immagini del profilo, costo misurato, risveglio per l'animazione.
-    retro_imm: Option<retro::Immagini>,
+    /// Immagini dell'effetto per profilo e colore: ogni terminale può averne uno suo.
+    retro_imm: Vec<retro::Immagini>,
     pub(crate) retro_pesante: bool,
     pub(crate) retro_costo: f32,
     retro_t0: Instant,
@@ -158,6 +160,8 @@ pub struct Finestra {
     pulizia: Option<pulizia_vista::PuliziaVista>,
     /// Proposta o installazione di SoX in corso, per la dettatura.
     sox: Option<sox_vista::Sox>,
+    /// La tessera con la scelta di tema ed effetto aperta.
+    aspetto_aperto: Option<u64>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -541,8 +545,30 @@ impl Finestra {
     /// Memoria del Mac e delle sessioni, in una riga.
     /// Il profilo retrò scelto, o il predefinito.
     pub(crate) fn profilo_retro(&self) -> retro::Profilo {
+        Self::profilo_di(self.imp.profilo_retro.as_deref())
+    }
+
+    /// Indice delle immagini dell'effetto per questo profilo e colore, create la prima volta.
+    fn immagini_retro(&mut self, p: &retro::Profilo, luce: u32) -> usize {
+        if let Some(i) = self.retro_imm.iter().position(|x| x.profilo == p.nome && x.luce == luce) {
+            return i;
+        }
+        // Pochi insiemi alla volta: ognuno ha i suoi fotogrammi di rumore.
+        if self.retro_imm.len() >= 8 {
+            self.retro_imm.remove(0);
+        }
+        self.retro_imm.push(retro::immagini(p, luce));
+        self.retro_imm.len() - 1
+    }
+
+    /// Il retrò è acceso da qualche parte: in generale o su un terminale.
+    pub(crate) fn retro_in_uso(&self) -> bool {
+        self.imp.retro != retro::Modo::Spento || self.imp.aspetti.values().any(|a| matches!(a.retro, aspetto::RetroSessione::Profilo(_)))
+    }
+
+    pub(crate) fn profilo_di(nome: Option<&str>) -> retro::Profilo {
         let p = retro::profili();
-        let nome = self.imp.profilo_retro.as_deref().unwrap_or(retro::PREDEFINITO);
+        let nome = nome.unwrap_or(retro::PREDEFINITO);
         p.iter().find(|x| x.nome == nome).or_else(|| p.iter().find(|x| x.nome == retro::PREDEFINITO)).cloned().unwrap_or_else(|| p[0].clone())
     }
 
@@ -872,7 +898,7 @@ impl Finestra {
                 }
             }
             Evento::Righe { id, cols, righe, completo, ref linee, .. } => {
-                let persistenza = self.imp.retro != retro::Modo::Spento;
+                let persistenza = self.retro_in_uso();
                 if let Some(t) = self.tessera_mut(id) {
                     if persistenza && !linee.is_empty() {
                         let prima = t.griglia.linee.iter().map(|l| SharedString::from(l.t.clone())).collect();
@@ -1390,12 +1416,6 @@ impl Render for Finestra {
         let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(self.tessere.len());
         let mut sopra = None;
         let mut dimensioni_nuove = Vec::new();
-        let profilo = self.profilo_retro();
-        let crt = retro::Crt::di(&profilo);
-        let luce_retro = crt.as_ref().map_or(tema.testo, |k| k.luce());
-        if self.imp.retro != retro::Modo::Spento && self.retro_imm.as_ref().map(|i| (i.profilo, i.luce)) != Some((profilo.nome, luce_retro)) {
-            self.retro_imm = Some(retro::immagini(&profilo, luce_retro));
-        }
         let ms_retro = self.retro_t0.elapsed().as_millis();
         let mut passo_retro: Option<u32> = None;
         for (id, posto) in posti {
@@ -1423,18 +1443,30 @@ impl Render for Finestra {
             let (cw, ch) = (rapporto * f, (f * 1.3).round());
             self.celle.insert(id, (cw, ch));
             // Effetto retrò: spento nella pila, più lento sulle tessere piccole.
-            let resa = retro::resa(self.imp.retro, attivo, intera, d.w < 480. || d.h < 300., movimento_ridotto, self.retro_pesante);
+            // Tema ed effetto di questo terminale: i suoi, se li ha, altrimenti quelli generali.
+            let chiave_aspetto = self.tessere.iter().find(|t| t.info.id == id).map(|t| aspetto::chiave(&t.info)).unwrap_or_default();
+            let (nome_tema, modo_retro, nome_profilo) = {
+                let a = self.imp.aspetti.get(&chiave_aspetto);
+                let (t, m, p) = aspetto::effettivo(&self.imp, a);
+                (t.map(str::to_string), m, p.map(str::to_string))
+            };
+            let base = nome_tema.and_then(|n| self.temi.iter().find(|t| t.nome == n).cloned()).unwrap_or_else(|| tema.clone());
+            let profilo = Self::profilo_di(nome_profilo.as_deref());
+            let crt = retro::Crt::di(&profilo);
+            let luce_retro = crt.as_ref().map_or(base.testo, |k| k.luce());
+            let resa = retro::resa(modo_retro, attivo, intera, d.w < 480. || d.h < 300., movimento_ridotto, self.retro_pesante);
+            let imm_retro = resa.map(|_| self.immagini_retro(&profilo, luce_retro));
             if let Some(r) = resa.filter(|r| r.animata) {
                 passo_retro = Some(passo_retro.map_or(r.passo_ms, |p| p.min(r.passo_ms)));
             }
             let tema_tessera = match (resa, &crt) {
                 (Some(_), Some(k)) => temi::crt(profilo.nome, k.clone()),
-                _ => tema.clone(),
+                _ => base,
             };
             let tema = &tema_tessera;
             // Lo schermo è il corpo, sotto il titolo: lì vanno effetto e bordo curvo.
             let schermo_h = (d.h - 4. - titolo_h).max(1.);
-            let strato = resa.zip(self.retro_imm.as_ref()).map(|(r, imm)| {
+            let strato = resa.zip(imm_retro.and_then(|i| self.retro_imm.get(i))).map(|(r, imm)| {
                 div().absolute().left_0().top(px(titolo_h)).child(retro::strato(imm, &profilo, r, d.w - 4., schermo_h, ms_retro, luce_retro))
             });
             // Il testo non si curva: rientra quanto basta per stare tutto dentro lo schermo.
@@ -1447,6 +1479,8 @@ impl Render for Finestra {
             let riga_coord = if intera { self.riga_coordinatore(id, ch, cx) } else { None };
             let extra_h = if riga_coord.is_some() { ch } else { 0. };
             let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
+            let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
+            let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(chiave_aspetto.clone(), cx));
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             if intera {
@@ -1728,7 +1762,8 @@ impl Render for Finestra {
                         .children(richiesta)
                         .children(domanda)
                         .child(Self::strumenti(t, intera && d.w > 300.))
-                        .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta)),
+                        .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta))
+                        .children(pulsante_aspetto),
                 )
                 // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
                 .child(
@@ -1742,7 +1777,8 @@ impl Render for Finestra {
                         .children(corpo),
                 )
                 .children(strato)
-                .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)));
+                .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)))
+                .children(scelta_aspetto);
             if attivo {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
                 sopra = Some(if movimento_ridotto {
@@ -1812,7 +1848,7 @@ impl Render for Finestra {
             // Il costo dell'effetto retrò si misura e, oltre i 2 ms per fotogramma, si dice e si alleggerisce.
             // Contano sia il costo di costruzione sia i fotogrammi davvero ottenuti (il disegno sulla GPU
             // non si vede nel primo): sotto metà del ritmo chiesto, l'effetto è troppo pesante per questo Mac.
-            if self.imp.retro != retro::Modo::Spento && self.fotogrammi > 3 {
+            if self.retro_in_uso() && self.fotogrammi > 3 {
                 self.retro_costo = self.speso.as_secs_f32() * 1000. / self.fotogrammi as f32;
                 let ottenuti = self.fotogrammi as f32 / self.da.elapsed().as_secs_f32();
                 let chiesti = self.retro_passo.map_or(0., |p| 1000. / p as f32);
@@ -1854,6 +1890,21 @@ impl Render for Finestra {
             {
                 self.apri_bersaglio(id, griglia::Punto { riga: riga as u16, car: car as u16 }, window, cx);
             }
+        }
+        // Solo per le foto: «tema|profilo» sulla prima tessera, con la scelta aperta.
+        #[cfg(feature = "foto")]
+        if let Ok(v) = std::env::var("REGIA_PROVA_ASPETTO")
+            && self.aspetto_aperto.is_none()
+            && let Some(t) = self.tessere.first()
+        {
+            let (id, k) = (t.info.id, aspetto::chiave(&t.info));
+            let (tema, profilo) = v.split_once('|').unwrap_or((v.as_str(), ""));
+            let a = aspetto::Aspetto {
+                tema: (!tema.is_empty()).then(|| tema.to_string()),
+                retro: if profilo.is_empty() { aspetto::RetroSessione::Come } else { aspetto::RetroSessione::Profilo(profilo.to_string()) },
+            };
+            self.imp.aspetti.insert(k, a);
+            self.aspetto_aperto = Some(id);
         }
         // Solo per le foto: mostra la proposta di SoX.
         #[cfg(feature = "foto")]
@@ -1963,6 +2014,10 @@ impl Render for Finestra {
                 }
             }))
             .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
+                if this.aspetto_aperto.take().is_some() {
+                    cx.notify();
+                    return;
+                }
                 if matches!(this.sopra, Some(sovrapposta::Sopra::Libero)) {
                     // Esc è del terminale libero (vim, less…): lo si nasconde con ✕ o un clic fuori.
                     cx.propagate();
@@ -2213,10 +2268,11 @@ fn main() {
                         filtro_tag: None,
                         pulizia: None,
                         sox: None,
+                        aspetto_aperto: None,
                         uscendo: false,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
                         temi,
-                        retro_imm: None,
+                        retro_imm: Vec::new(),
                         retro_pesante: false,
                         retro_costo: 0.,
                         retro_t0: Instant::now(),
