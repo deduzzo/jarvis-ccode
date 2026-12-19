@@ -4,6 +4,8 @@
 //!   regia apri <cartella>
 //!   regia chiudi <id>
 //!   regia segnale      (dagli hook: evento su stdin; esce sempre 0 e senza output)
+//!   regia progetti [parole]                        (anche da una sessione)
+//!   regia apri-progetto <nome> --motivo "…"        (solo da una sessione)
 
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Read, Write};
@@ -59,8 +61,75 @@ fn segnale() {
     let _ = rx.recv_timeout(Duration::from_millis(500));
 }
 
+/// Id, segreto e socket dei segnali, se si è dentro una sessione di Regia.
+fn sessione() -> Option<(u64, String, PathBuf)> {
+    let id = std::env::var("REGIA_SESSIONE").ok()?.parse().ok()?;
+    let segreto = std::env::var("REGIA_SEGRETO").ok()?;
+    Some((id, segreto, PathBuf::from(std::env::var_os("REGIA_SEGNALI")?)))
+}
+
+fn esci_con(e: std::io::Result<Evento>) -> Evento {
+    match e {
+        Ok(Evento::Errore { messaggio }) => {
+            eprintln!("regia: {messaggio}");
+            std::process::exit(1);
+        }
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("regia: custode non raggiungibile: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Uscita pensata per chi legge, persona o Claude.
+fn progetti(parole: &[&str]) {
+    let testo = parole.join(" ");
+    let t = Duration::from_secs(10);
+    let e = match sessione() {
+        Some((id, segreto, socket)) => chiedi_a(&socket, &Richiesta::CercaDa { id, segreto, testo }, t),
+        None => chiedi(&Richiesta::Cerca { testo }, t),
+    };
+    let Evento::Trovati { progetti } = esci_con(e) else { std::process::exit(1) };
+    if progetti.is_empty() {
+        println!("nessun progetto trovato");
+    }
+    for p in progetti {
+        let aperto = p.sessione.map(|s| format!(" [aperto nella sessione {s}]")).unwrap_or_default();
+        let descr = if p.descrizione.is_empty() { String::new() } else { format!(" — {}", p.descrizione) };
+        println!("{}{descr}{aperto}", p.nome);
+    }
+}
+
+fn apri_progetto(nome: &str, motivo: &str) {
+    use protocollo::EsitoApertura as E;
+    let Some((id, segreto, socket)) = sessione() else {
+        eprintln!("regia: apri-progetto funziona solo dentro una sessione di Regia");
+        std::process::exit(2);
+    };
+    let r = Richiesta::ChiediApertura { id, segreto, progetto: nome.into(), motivo: motivo.into() };
+    let Evento::Apertura { esito } = esci_con(chiedi_a(&socket, &r, Duration::from_secs(20))) else {
+        std::process::exit(1)
+    };
+    match esito {
+        E::Aperta { id } => println!("aperto «{nome}» nella sessione {id} di Regia"),
+        E::GiaAperta { id } => println!("«{nome}» è già aperto nella sessione {id} di Regia"),
+        E::Chiesta { .. } => println!("chiesto all'utente se aprire «{nome}»: deciderà dalla finestra di Regia"),
+        E::Rifiutata { motivo } => {
+            println!("non aperto: {motivo}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["progetti", parole @ ..] => return progetti(parole),
+        ["apri-progetto", nome] => return apri_progetto(nome, ""),
+        ["apri-progetto", nome, "--motivo", motivo @ ..] => return apri_progetto(nome, &motivo.join(" ")),
+        _ => {}
+    }
     let richiesta = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["segnale"] => {
             // Un hook non deve mai bloccare né decidere: nessun output, sempre 0.
@@ -81,7 +150,9 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("uso: regia elenco | apri <cartella> | chiudi <id>");
+            eprintln!(
+                "uso: regia elenco | apri <cartella> | chiudi <id> | progetti [parole] | apri-progetto <nome> --motivo \"…\""
+            );
             std::process::exit(2);
         }
     };

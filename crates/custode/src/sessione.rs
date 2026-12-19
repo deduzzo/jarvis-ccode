@@ -147,6 +147,8 @@ pub struct Avvio<'a> {
     pub impostazioni: &'a Path,
     pub segnali: &'a Path,
     pub comando: &'a Comando,
+    /// Righe aggiunte al prompt di sistema di Claude.
+    pub istruzioni: &'a str,
 }
 
 fn nome_di(cartella: &Path) -> String {
@@ -185,6 +187,8 @@ impl Sessione {
         ];
         let shell = match a.comando {
             Comando::Claude => {
+                argomenti.push("--append-system-prompt".into());
+                argomenti.push(a.istruzioni.to_string());
                 // Shell di login interattiva: trova `claude` con il PATH dell'utente.
                 let mut v = vec!["-ilc".to_string(), "exec claude \"$@\"".to_string(), "zsh".to_string()];
                 v.append(&mut argomenti);

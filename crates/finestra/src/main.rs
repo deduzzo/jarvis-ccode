@@ -91,6 +91,8 @@ pub struct Finestra {
     ferma_inviata: Option<u64>,
     /// Ultimi progetti trovati dalla ricerca.
     trovati: Vec<protocollo::ProgettoInfo>,
+    /// Domande del coordinatore in attesa: numero, sessione che chiede, progetto, motivo.
+    domande: Vec<(u64, u64, String, String)>,
     /// Per ogni tessera: da dove parte, dove va e quando è partito lo spostamento.
     corsa: HashMap<u64, (Rett, Rett, Instant)>,
     /// Cmd+W premuto su questa sessione: si aspetta la conferma.
@@ -266,6 +268,8 @@ impl Finestra {
                 self.selezione = None;
                 self.marcato = None;
                 self.fermo.libera();
+                // Il custode le rimanda all'iscrizione.
+                self.domande.clear();
             }
             Arrivo::Evento(e) => self.evento(e),
         }
@@ -345,6 +349,13 @@ impl Finestra {
                 }
             }
             Evento::Trovati { progetti } => self.trovati = progetti,
+            Evento::Domanda { domanda, id, progetto, motivo, .. } => {
+                if !self.domande.iter().any(|d| d.0 == domanda) {
+                    self.domande.push((domanda, id, progetto, motivo));
+                }
+            }
+            Evento::DomandaChiusa { domanda } => self.domande.retain(|d| d.0 != domanda),
+            Evento::Apertura { .. } => {}
             Evento::Fatto => {}
         }
     }
@@ -994,6 +1005,7 @@ fn main() {
                         fermo: Fermo::default(),
                         ferma_inviata: None,
                         trovati: Vec::new(),
+                        domande: Vec::new(),
                         corsa: HashMap::new(),
                         visto: HashMap::new(),
                         disposizione: None,

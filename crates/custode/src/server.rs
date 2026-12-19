@@ -79,11 +79,77 @@ pub enum Ordine {
     Iscrivi(Arc<Cliente>),
     Guarda(Arc<Cliente>, u64),
     /// Sessione appena aperta; il cliente che l'ha chiesta riceve `Aperta` anche se non è iscritto.
-    Aperta(Arc<Sessione>, Arc<Cliente>),
+    Aperta(Arc<Sessione>, Option<Arc<Cliente>>),
+    /// Un evento per tutti gli iscritti.
+    Tutti(Evento),
     Stato(u64, Sintesi),
     Misure(u64, crate::misure::Valori),
     Appesi(u64, Evento),
     Via(Arc<Cliente>),
+}
+
+pub struct Domanda {
+    pub chi: u64,
+    pub nome: String,
+    pub cartella: std::path::PathBuf,
+    pub motivo: String,
+}
+
+impl Domanda {
+    fn evento(&self, n: u64) -> Evento {
+        Evento::Domanda {
+            domanda: n,
+            id: self.chi,
+            progetto: self.nome.clone(),
+            cartella: self.cartella.clone(),
+            motivo: self.motivo.clone(),
+        }
+    }
+}
+
+/// La sessione `chi` chiede il progetto `nome`: si apre, si risponde che c'è già, si chiede
+/// all'utente o si rifiuta.
+fn chiedi_apertura(st: &Condiviso, chi: u64, nome: &str, motivo: &str) -> protocollo::EsitoApertura {
+    use crate::aperture::Decisione;
+    use protocollo::EsitoApertura as E;
+    let sessioni = st.sessioni();
+    let candidati: Vec<crate::aperture::Candidato> = st
+        .indice
+        .lock()
+        .unwrap()
+        .per_nome(nome)
+        .into_iter()
+        .map(|p| {
+            let aperta = sessioni.iter().find(|s| stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id);
+            (p.cartella.clone(), aperta)
+        })
+        .collect();
+    let decisione =
+        st.aperture.lock().unwrap().decidi(Instant::now(), chi, &candidati, motivo, sessioni.len());
+    match decisione {
+        Decisione::Apri(c) => match apri_in(st, &c, None) {
+            Ok(id) => E::Aperta { id },
+            Err(e) => E::Rifiutata { motivo: e },
+        },
+        Decisione::GiaAperta(id) => E::GiaAperta { id },
+        Decisione::Rifiuta(m) => E::Rifiutata { motivo: m },
+        Decisione::Chiedi(cartella) => {
+            let mut domande = st.domande.lock().unwrap();
+            // La stessa richiesta ancora in attesa: nessuna domanda nuova.
+            if let Some((n, _)) = domande.iter().find(|(_, d)| d.chi == chi && d.cartella == cartella) {
+                return E::Chiesta { domanda: *n };
+            }
+            if domande.len() >= 32 {
+                return E::Rifiutata { motivo: "troppe domande in attesa".into() };
+            }
+            let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
+            let nome = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let d = Domanda { chi, nome, cartella, motivo: crate::aperture::motivo_pulito(motivo) };
+            st.ordina(Ordine::Tutti(d.evento(n)));
+            domande.insert(n, d);
+            E::Chiesta { domanda: n }
+        }
+    }
 }
 
 pub struct Condiviso {
@@ -100,6 +166,10 @@ pub struct Condiviso {
     /// Impostazione «chiedi di chiudere gli appesi» (vera finché la finestra non dice altro).
     pub coordinatore: AtomicBool,
     pub indice: Mutex<crate::progetti::Indice>,
+    pub aperture: Mutex<crate::aperture::Aperture>,
+    /// Domande all'utente in attesa, per numero.
+    pub domande: Mutex<HashMap<u64, Domanda>>,
+    pub prossima_domanda: AtomicU64,
     pub radici: Mutex<Vec<std::path::PathBuf>>,
 }
 
@@ -166,9 +236,46 @@ impl Condiviso {
             impostazioni: &impostazioni,
             segnali: &self.cfg.dati.join("segnali.sock"),
             comando: &self.cfg.comando,
+            istruzioni: &istruzioni(&self.cfg.regia),
         })?);
         self.figli.lock().unwrap().insert(s.pid);
         Ok(s)
+    }
+}
+
+/// Quello che ogni sessione sa di Regia: come cercare e chiedere un altro progetto.
+fn istruzioni(regia: &Path) -> String {
+    let r = format!("'{}'", regia.display().to_string().replace('\'', "'\\''"));
+    format!(
+        "Questa sessione gira in Regia, che tiene aperti più progetti. Se per il lavoro ti serve un altro progetto \
+         della cartella dei progetti: `{r} progetti <parole>` lo cerca (nome e descrizione dal suo REGIA.md); \
+         `{r} apri-progetto <nome> --motivo \"perché ti serve\"` chiede di aprirlo in una nuova sessione di Regia \
+         (se è già aperto ti dice quale). Il coordinatore apre da solo quando è chiaro, altrimenti chiede all'utente. \
+         Chiedilo solo se serve davvero."
+    )
+}
+
+fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
+    let s = st.trova(id)?;
+    let uguale = s.segreto.len() == segreto.len()
+        && s.segreto.bytes().zip(segreto.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+    uguale.then_some(s)
+}
+
+/// Apre una sessione in `cartella` e la pubblica. `chi` riceve `Aperta` anche se non è iscritto.
+fn apri_in(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result<u64, String> {
+    let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+    let uuid = uuid::Uuid::new_v4().to_string();
+    match st.apri(id, cartella, &uuid, false) {
+        Ok(s) if st.fine.load(Ordering::Acquire) => {
+            s.chiudi();
+            Err("il custode si sta fermando".into())
+        }
+        Ok(s) => {
+            st.ordina(Ordine::Aperta(s, chi));
+            Ok(id)
+        }
+        Err(e) => Err(format!("apertura di {}: {e}", cartella.display())),
     }
 }
 
@@ -268,7 +375,9 @@ fn forse_bozza(s: &Sessione, b: &[u8]) -> bool {
 }
 
 fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
-    if porta == Porta::Segnali && !matches!(r, Richiesta::Segnale { .. }) {
+    if porta == Porta::Segnali
+        && !matches!(r, Richiesta::Segnale { .. } | Richiesta::CercaDa { .. } | Richiesta::ChiediApertura { .. })
+    {
         return Some(errore("qui si accettano solo segnali"));
     }
     match r {
@@ -277,20 +386,23 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             None
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
-        Richiesta::Apri { cartella } => {
-            let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
-            let uuid = uuid::Uuid::new_v4().to_string();
-            match st.apri(id, &cartella, &uuid, false) {
-                Ok(s) if st.fine.load(Ordering::Acquire) => {
-                    s.chiudi();
-                    Some(errore("il custode si sta fermando"))
-                }
-                Ok(s) => {
-                    st.ordina(Ordine::Aperta(s, cliente.clone()));
-                    None
-                }
-                Err(e) => Some(errore(format!("apertura di {}: {e}", cartella.display()))),
+        Richiesta::Apri { cartella } => apri_in(st, &cartella, Some(cliente.clone())).err().map(errore),
+        Richiesta::CercaDa { id, segreto, testo } => match segreto_giusto(st, id, &segreto) {
+            Some(_) => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
+            None => Some(errore("richiesta rifiutata")),
+        },
+        Richiesta::ChiediApertura { id, segreto, progetto, motivo } => {
+            if segreto_giusto(st, id, &segreto).is_none() {
+                return Some(errore("richiesta rifiutata"));
             }
+            Some(Evento::Apertura { esito: chiedi_apertura(st, id, &progetto, &motivo) })
+        }
+        Richiesta::Rispondi { domanda, si } => {
+            let Some(d) = st.domande.lock().unwrap().remove(&domanda) else {
+                return Some(errore("domanda già chiusa"));
+            };
+            st.ordina(Ordine::Tutti(Evento::DomandaChiusa { domanda }));
+            if si { apri_in(st, &d.cartella, None).err().map(errore) } else { None }
         }
         Richiesta::Chiudi { id } => match st.trova(id) {
             Some(s) => {
@@ -499,6 +611,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     for e in ultime.values() {
                         c.manda(e);
                     }
+                    for (n, d) in st.domande.lock().unwrap().iter() {
+                        c.manda(&d.evento(*n));
+                    }
                     c.iscritto.store(true, Ordering::Release);
                     iscritti.push(c);
                 }
@@ -522,10 +637,13 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);
-                if !chi.iscritto.load(Ordering::Acquire) {
+                if let Some(chi) = chi
+                    && !chi.iscritto.load(Ordering::Acquire)
+                {
                     chi.manda(&e);
                 }
             }
+            Ok(Ordine::Tutti(e)) => a_tutti(&iscritti, &e),
             Ok(Ordine::Stato(id, sintesi)) => {
                 a_tutti(&iscritti, &Evento::Stato { id, sintesi });
             }

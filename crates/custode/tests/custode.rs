@@ -638,3 +638,133 @@ fn cerca_dalla_finestra() {
     }
     cu.ferma();
 }
+
+/// Custode con le cartelle dei progetti in `dati/dev` e sessioni che mostrano id e segreto.
+fn avvia_con_progetti(dati: &Path, progetti: &[&str]) -> Custode {
+    let dev = dati.join("dev");
+    for p in progetti {
+        std::fs::create_dir_all(dev.join(p)).unwrap();
+    }
+    Custode::avvia(Config {
+        dati: dati.to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker: None,
+        tempi: Default::default(),
+        radici: vec![dev],
+    })
+    .expect("avvio")
+}
+
+fn segreto_di(c: &mut Cliente, id: u64) -> String {
+    c.manda(&Richiesta::Schermo { id });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Righe { id: x, .. } if *x == id) && testo(e).contains("SEGRETO=")).expect("segreto");
+    testo(&e).split("SEGRETO=").nth(1).unwrap().chars().take_while(|c| c.is_ascii_hexdigit()).collect()
+}
+
+fn segnali(dati: &Path) -> Cliente {
+    let s = UnixStream::connect(dati.join("segnali.sock")).expect("connessione");
+    s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) }
+}
+
+#[test]
+fn apertura_da_sessione() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api", "web"]);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &d.path().join("dev/web"));
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::CercaDa { id, segreto: segreto.clone(), testo: "ap".into() });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Trovati { progetti }) if progetti.len() == 1));
+    h.manda(&Richiesta::ChiediApertura { id, segreto: segreto.clone(), progetto: "api".into(), motivo: "serve l'API".into() });
+    let nuovo = match h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) {
+        Some(Evento::Apertura { esito: protocollo::EsitoApertura::Aperta { id } }) => id,
+        altro => panic!("{altro:?}"),
+    };
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == nuovo)).is_some());
+    // Di nuovo: è già aperto.
+    h.manda(&Richiesta::ChiediApertura { id, segreto, progetto: "api".into(), motivo: "x".into() });
+    assert!(matches!(
+        h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })),
+        Some(Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } }) if id == nuovo
+    ));
+    cu.ferma();
+}
+
+#[test]
+fn segreto_sbagliato_rifiutato() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api"]);
+    let mut c = Cliente::nuovo(d.path());
+    let id = apri(&mut c, &d.path().join("dev/api"));
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::ChiediApertura { id, segreto: "0".repeat(32), progetto: "api".into(), motivo: "x".into() });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    h.manda(&Richiesta::CercaDa { id, segreto: "0".repeat(32), testo: "".into() });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    // La porta dei segnali non accetta altre richieste.
+    h.manda(&Richiesta::Apri { cartella: d.path().join("dev/api") });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    cu.ferma();
+}
+
+#[test]
+fn domanda_e_risposta() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api", "web"]);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &d.path().join("dev/web"));
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    // Senza motivo: dubbio, decide l'utente.
+    h.manda(&Richiesta::ChiediApertura { id, segreto, progetto: "api".into(), motivo: " ".into() });
+    let n = match h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) {
+        Some(Evento::Apertura { esito: protocollo::EsitoApertura::Chiesta { domanda } }) => domanda,
+        altro => panic!("{altro:?}"),
+    };
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Domanda { domanda, id: x, progetto, .. } if *domanda == n && *x == id && progetto == "api")).is_some());
+    // Una finestra che arriva dopo vede la domanda.
+    let mut tardi = Cliente::nuovo(d.path());
+    tardi.manda(&Richiesta::Iscriviti);
+    assert!(tardi.aspetta(S, |e| matches!(e, Evento::Domanda { domanda, .. } if *domanda == n)).is_some());
+    c.manda(&Richiesta::Rispondi { domanda: n, si: true });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::DomandaChiusa { domanda } if *domanda == n)).is_some());
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.nome == "api")).is_some());
+    c.manda(&Richiesta::Rispondi { domanda: n, si: true });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    cu.ferma();
+}
+
+/// I comandi `regia progetti` e `regia apri-progetto` usati da una sessione.
+#[test]
+fn comandi_regia_dalla_sessione() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api", "web"]);
+    std::fs::write(d.path().join("dev/api/REGIA.md"), "# API\nServizi REST.\n").unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Cartelle { radici: vec![d.path().join("dev")] });
+    let id = apri(&mut c, &d.path().join("dev/web"));
+    let segreto = segreto_di(&mut c, id);
+    let regia = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+            .args(args)
+            .env("REGIA_SESSIONE", id.to_string())
+            .env("REGIA_SEGRETO", &segreto)
+            .env("REGIA_SEGNALI", d.path().join("segnali.sock"))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert_eq!(regia(&["progetti", "rest"]).trim(), "api — API: Servizi REST.");
+    assert!(regia(&["progetti"]).contains(&format!("web [aperto nella sessione {id}]")));
+    assert!(regia(&["apri-progetto", "api", "--motivo", "serve", "l'API"]).starts_with("aperto «api» nella sessione"));
+    assert!(regia(&["apri-progetto", "nessuno", "--motivo", "x"]).starts_with("non aperto"));
+    cu.ferma();
+}

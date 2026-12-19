@@ -3,6 +3,7 @@
 
 pub mod hook;
 pub mod server;
+pub mod aperture;
 pub mod appesi;
 pub mod coordinatore;
 pub mod misure;
@@ -301,6 +302,9 @@ impl Custode {
             figli: Mutex::new(Default::default()),
             coordinatore: AtomicBool::new(true),
             indice: Mutex::new(Default::default()),
+            aperture: Mutex::new(Default::default()),
+            domande: Mutex::new(Default::default()),
+            prossima_domanda: AtomicU64::new(0),
             radici: Mutex::new(cfg_radici),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.

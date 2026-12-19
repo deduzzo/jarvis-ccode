@@ -35,6 +35,12 @@ pub enum Richiesta {
     Cartelle { radici: Vec<PathBuf> },
     /// Cerca fra i progetti: risponde `Trovati`.
     Cerca { testo: String },
+    /// Da una sessione (porta dei segnali): cerca fra i progetti.
+    CercaDa { id: u64, segreto: String, testo: String },
+    /// Da una sessione: chiede di aprire un progetto, per nome. Risponde `Apertura`.
+    ChiediApertura { id: u64, segreto: String, progetto: String, motivo: String },
+    /// Dalla finestra: la risposta dell'utente a una `Domanda`.
+    Rispondi { domanda: u64, si: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,6 +61,17 @@ impl Sintesi {
             Sintesi::Sconosciuto => "sconosciuto",
         }
     }
+}
+
+/// Esito di una richiesta di apertura fatta da una sessione.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "esito", rename_all = "snake_case")]
+pub enum EsitoApertura {
+    Aperta { id: u64 },
+    GiaAperta { id: u64 },
+    /// Chiesto all'utente.
+    Chiesta { domanda: u64 },
+    Rifiutata { motivo: String },
 }
 
 /// Un progetto trovato: `sessione` se è già aperto.
@@ -119,6 +136,10 @@ pub enum Evento {
     /// Processi e sottoagenti appesi; `chiesto`: Claude è stato avvisato e sono ancora lì.
     Appesi { id: u64, processi: u32, agenti: u32, chiesto: bool },
     Trovati { progetti: Vec<ProgettoInfo> },
+    Apertura { esito: EsitoApertura },
+    /// Una sessione chiede di aprire un progetto e il coordinatore ha un dubbio: decide l'utente.
+    Domanda { domanda: u64, id: u64, progetto: String, cartella: PathBuf, motivo: String },
+    DomandaChiusa { domanda: u64 },
     Errore { messaggio: String },
     Fatto,
 }
