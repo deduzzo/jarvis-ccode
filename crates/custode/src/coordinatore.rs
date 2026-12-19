@@ -122,8 +122,10 @@ impl Coordinatore {
         let s = self.sessioni.entry(id).or_default();
         let mut out = Vec::new();
         let tutti: HashSet<String> = chiave(a).into_iter().collect();
+        // Si verifica a sessione di nuovo al prompt: mentre lavora gli agenti non risultano.
         if let Some(t) = s.verifica
             && ora.duration_since(t) >= verifica
+            && c.aspetta_prompt
         {
             s.verifica = None;
             // Quelli chiesti e ancora lì: Claude ha deciso di tenerli, o non ci è riuscito.
@@ -165,13 +167,18 @@ impl Coordinatore {
 }
 
 /// Scrive la richiesta: ricontrolla appena prima (lo stato può essere cambiato dalla decisione),
-/// poi testo, pausa, invio. `false` se non ha scritto niente.
+/// poi testo, pausa, di nuovo il controllo, invio. Se fra testo e invio qualcosa è cambiato il
+/// testo si cancella e non si invia. `false` se non è stata inviata.
 pub fn consegna(testo: &str, ricontrolla: impl Fn() -> bool, mut scrivi: impl FnMut(&[u8]), pausa: Duration) -> bool {
     if !ricontrolla() {
         return false;
     }
     scrivi(testo.as_bytes());
     std::thread::sleep(pausa);
+    if !ricontrolla() {
+        scrivi(&vec![0x7f; testo.chars().count()]);
+        return false;
+    }
     scrivi(b"\r");
     true
 }
@@ -222,6 +229,39 @@ mod tests {
         let t0 = Instant::now();
         assert!(chiede(&c.passo(1, t0, &appesi(), &LIBERA)));
         assert!(chiede(&c.passo(1, t0 + Duration::from_secs(5), &appesi(), &LIBERA)));
+    }
+
+    /// Lo stato cambia fra testo e invio: niente invio, e il testo scritto si cancella.
+    #[test]
+    fn invio_annullato_cancella_il_testo() {
+        let volte = std::cell::Cell::new(0);
+        let mut scritto = Vec::new();
+        let ok = consegna(
+            "abc",
+            || {
+                volte.set(volte.get() + 1);
+                volte.get() == 1
+            },
+            |b| scritto.extend_from_slice(b),
+            Duration::ZERO,
+        );
+        assert!(!ok);
+        assert_eq!(scritto, b"abc\x7f\x7f\x7f");
+    }
+
+    /// La verifica si fa con la sessione di nuovo al prompt: mentre Claude lavora i sottoagenti
+    /// non risultano appesi e sembrerebbero spariti.
+    #[test]
+    fn verifica_aspetta_il_prompt() {
+        let mut c = Coordinatore::default();
+        let t0 = Instant::now();
+        c.passo(1, t0, &appesi(), &LIBERA);
+        c.chiesto(1, t0);
+        let lavora = Contesto { aspetta_prompt: false, ..LIBERA };
+        c.passo(1, t0 + Duration::from_secs(150), &Appesi::default(), &lavora);
+        let v = c.passo(1, t0 + Duration::from_secs(400), &appesi(), &LIBERA);
+        assert!(v.contains(&Azione::Avvisa { processi: 1, agenti: 0, chiesto: true }), "{v:?}");
+        assert!(!chiede(&v));
     }
 
     #[test]

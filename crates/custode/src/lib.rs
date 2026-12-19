@@ -87,7 +87,16 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
     let mut cercatori: std::collections::HashMap<u64, appesi::Cercatore> = Default::default();
     let mut coord = coordinatore::Coordinatore::con(tempi.verifica);
     let mut ultimo_giro = std::time::Instant::now();
+    // Consegne in corso, fuori da questo filo: le misure non aspettano i 400 ms.
+    let (fatte_tx, fatte) = std::sync::mpsc::channel::<(u64, Option<std::time::Instant>)>();
+    let mut in_consegna: std::collections::HashSet<u64> = Default::default();
     while !st.fine.load(Ordering::Acquire) {
+        while let Ok((id, inviata)) = fatte.try_recv() {
+            in_consegna.remove(&id);
+            if let Some(t) = inviata {
+                coord.chiesto(id, t);
+            }
+        }
         let ora = std::time::Instant::now();
         let sessioni = st.sessioni();
         let giro = ora.duration_since(ultimo_giro) >= tempi.giro;
@@ -96,8 +105,27 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         for s in sessioni.iter().filter(|s| !s.uscita()) {
             let albero = misure::albero(s.pid as i32);
-            if giro {
-                cerca_appesi(&st, s, &albero, ora, &mut cercatori, &mut coord);
+            if giro && !in_consegna.contains(&s.id) {
+                let consegna = cerca_appesi(&st, s, &albero, ora, &mut cercatori, &mut coord);
+                if let Some(testo) = consegna {
+                    in_consegna.insert(s.id);
+                    let (st, s, tx) = (st.clone(), s.clone(), fatte_tx.clone());
+                    thread::spawn(move || {
+                        let ancora = || {
+                            st.coordinatore.load(Ordering::Acquire)
+                                && !s.occupata()
+                                && !s.uscita()
+                                && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
+                        };
+                        let scritto = coordinatore::consegna(
+                            &testo,
+                            ancora,
+                            |b| s.tasti(b.to_vec()),
+                            std::time::Duration::from_millis(400),
+                        );
+                        let _ = tx.send((s.id, scritto.then(std::time::Instant::now)));
+                    });
+                }
             }
             let (cpu_ns, byte) = misure::campione(&albero);
             let valori = misure::Valori {
@@ -120,7 +148,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
     }
 }
 
-/// Un giro del coordinatore per la sessione `s`.
+/// Un giro del coordinatore per la sessione `s`: manda gli avvisi e dice che cosa scrivere.
 fn cerca_appesi(
     st: &Condiviso,
     s: &sessione::Sessione,
@@ -128,7 +156,7 @@ fn cerca_appesi(
     ora: std::time::Instant,
     cercatori: &mut std::collections::HashMap<u64, appesi::Cercatore>,
     coord: &mut coordinatore::Coordinatore,
-) {
+) -> Option<String> {
     let aspetta = |s: &sessione::Sessione| s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt;
     let agenti: Vec<String> = s.stato.lock().unwrap().sottoagenti.iter().cloned().collect();
     let aspetta_prompt = aspetta(s);
@@ -140,34 +168,19 @@ fn cerca_appesi(
     let contesto = coordinatore::Contesto {
         attivo: st.coordinatore.load(Ordering::Acquire),
         aspetta_prompt,
-        ferma: s.ferma.load(Ordering::Acquire),
+        ferma: s.occupata(),
     };
+    let mut da_scrivere = None;
     for azione in coord.passo(s.id, ora, &trovati, &contesto) {
         match azione {
             coordinatore::Azione::Avvisa { processi, agenti, chiesto } => {
                 let e = protocollo::Evento::Appesi { id: s.id, processi, agenti, chiesto };
                 st.ordina(server::Ordine::Appesi(s.id, e));
             }
-            coordinatore::Azione::Chiedi(testo) => {
-                // Si ricontrolla appena prima di scrivere: lo stato può essere cambiato.
-                let ancora = || {
-                    st.coordinatore.load(Ordering::Acquire)
-                        && !s.ferma.load(Ordering::Acquire)
-                        && !s.uscita()
-                        && aspetta(s)
-                };
-                let scritto = coordinatore::consegna(
-                    &testo,
-                    ancora,
-                    |b| s.tasti(b.to_vec()),
-                    std::time::Duration::from_millis(400),
-                );
-                if scritto {
-                    coord.chiesto(s.id, ora);
-                }
-            }
+            coordinatore::Azione::Chiedi(testo) => da_scrivere = Some(testo),
         }
     }
+    da_scrivere
 }
 
 /// Ogni 5 secondi chiede a Docker quali progetti Compose hanno container attivi.

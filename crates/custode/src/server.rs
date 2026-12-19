@@ -275,6 +275,7 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             match base64::engine::general_purpose::STANDARD.decode(b64) {
                 Ok(b) if b.len() > TASTI_MAX => Some(errore("troppi tasti in un solo invio")),
                 Ok(b) => {
+                    s.bozza.store(true, Ordering::Release);
                     s.tasti(b);
                     None
                 }
@@ -284,24 +285,34 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
         Richiesta::Incolla { id, testo } => match st.trova(id) {
             Some(_) if testo.len() > TASTI_MAX => Some(errore("testo troppo lungo da incollare")),
             Some(s) => {
+                s.bozza.store(true, Ordering::Release);
                 s.incolla(&testo);
                 None
             }
             None => Some(errore(format!("sessione {id} inesistente"))),
         },
-        Richiesta::Ferma { id, ferma } => match st.trova(id) {
-            Some(s) => {
-                s.ferma.store(ferma, Ordering::Release);
-                let mut f = cliente.ferme.lock().unwrap();
-                if ferma {
-                    f.insert(id);
-                } else {
-                    f.remove(&id);
-                }
-                None
+        Richiesta::Ferma { id, ferma } => {
+            let chi = Arc::as_ptr(cliente) as usize;
+            let mut f = cliente.ferme.lock().unwrap();
+            if !ferma {
+                // Anche per una sessione già uscita: il cliente non deve ricordarla.
+                f.remove(&id);
             }
-            None => Some(errore(format!("sessione {id} inesistente"))),
-        },
+            match st.trova(id) {
+                Some(s) => {
+                    let mut ferme = s.ferme.lock().unwrap();
+                    if ferma {
+                        f.insert(id);
+                        ferme.insert(chi);
+                    } else {
+                        ferme.remove(&chi);
+                    }
+                    None
+                }
+                None if ferma => Some(errore(format!("sessione {id} inesistente"))),
+                None => None,
+            }
+        }
         Richiesta::Coordinatore { attivo } => {
             st.coordinatore.store(attivo, Ordering::Release);
             None
@@ -342,6 +353,10 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             }
             let prima = stato.sintesi();
             stato.applica(&evento);
+            // Il prompt è partito: la riga è vuota.
+            if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
+                s.bozza.store(false, Ordering::Release);
+            }
             let dopo = stato.sintesi();
             if prima != dopo {
                 // Ordinato tenendo il lock: due hook vicini arrivano al regista nell'ordine giusto.
@@ -413,9 +428,10 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
         }
     }
     cliente.chiudi();
+    let chi = Arc::as_ptr(&cliente) as usize;
     for id in cliente.ferme.lock().unwrap().drain() {
         if let Some(s) = st.trova(id) {
-            s.ferma.store(false, Ordering::Release);
+            s.ferme.lock().unwrap().remove(&chi);
         }
     }
     st.clienti.lock().unwrap().retain(|c| !Arc::ptr_eq(c, &cliente));

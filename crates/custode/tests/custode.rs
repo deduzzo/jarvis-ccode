@@ -534,9 +534,22 @@ fn coordinatore_chiede_e_verifica() {
         assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     }
     assert!(c.aspetta(S, |e| matches!(e, Evento::Appesi { id: x, processi: 1, chiesto: false, .. } if *x == id)).is_some());
-    // Ferma: niente scritto.
+    // Ferma: niente scritto. Anche un secondo cliente la tiene ferma: se il primo la libera,
+    // resta ferma.
+    let mut c2 = Cliente::nuovo(d.path());
+    c2.manda(&Richiesta::Ferma { id, ferma: true });
     assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("Regia: risultano")).is_none());
     c.manda(&Richiesta::Ferma { id, ferma: false });
+    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("Regia: risultano")).is_none());
+    // Il secondo se ne va, ma ha lasciato una bozza: si aspetta il prossimo prompt.
+    tasti(&mut c2, id, "bozza");
+    std::thread::sleep(Duration::from_millis(200));
+    drop(c2);
+    assert!(c.aspetta(Duration::from_secs(2), |e| testo(e).contains("Regia: risultano")).is_none());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
     assert!(c.aspetta(S, |e| testo(e).contains("Regia: risultano ancora attivi")).is_some());
     assert!(c.aspetta(S, |e| matches!(e, Evento::Appesi { id: x, processi: 1, chiesto: true, .. } if *x == id)).is_some());
     let pid: i32 = std::fs::read_to_string(d.path().join("orfano.pid")).unwrap().trim().parse().unwrap();

@@ -39,7 +39,9 @@ impl StatoSessione {
             "SubagentStart" => {
                 self.vivo = true;
                 // Un id fuori misura non entra: il conto non deve crescere con testo arbitrario.
-                if let Some(id) = evento.get("agent_id").and_then(Value::as_str).filter(|id| id.len() <= 64) {
+                if let Some(id) = evento.get("agent_id").and_then(Value::as_str).filter(|id| id.len() <= 64)
+                    && self.sottoagenti.len() < 256
+                {
                     self.sottoagenti.insert(id.to_string());
                 }
             }
@@ -199,6 +201,9 @@ mod tests {
     fn sottoagente_con_id_fuori_misura() {
         let s = con(&[json!({"hook_event_name": "SubagentStart", "agent_id": "x".repeat(65)})]);
         assert_eq!(s.agenti(), 0);
+        let molti: Vec<Value> =
+            (0..300).map(|i| json!({"hook_event_name": "SubagentStart", "agent_id": format!("a{i}")})).collect();
+        assert_eq!(con(&molti).agenti(), 256);
     }
 
     #[test]

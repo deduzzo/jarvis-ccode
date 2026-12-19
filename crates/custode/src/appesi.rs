@@ -71,8 +71,12 @@ impl Cercatore {
     ) -> Appesi {
         let mut appesi = Appesi::default();
         let nell_albero: std::collections::HashSet<i32> = albero.iter().copied().collect();
-        for &pid in albero {
-            if let Some(p) = info(pid) {
+        for (i, &pid) in albero.iter().enumerate() {
+            // Solo se il padre è nell'albero: un pid riusato fra l'elenco dei figli e questa
+            // lettura è di un altro processo.
+            if let Some(p) = info(pid)
+                && (i == 0 || nell_albero.contains(&p.padre))
+            {
                 self.visti.insert(pid, p.avvio);
             }
             self.fuori.remove(&pid);
@@ -100,7 +104,12 @@ impl Cercatore {
         }
         self.agenti.retain(|id, _| agenti.contains(id));
         for id in agenti {
-            let da = *self.agenti.entry(id.clone()).or_insert(ora);
+            let da = self.agenti.entry(id.clone()).or_insert(ora);
+            // Conta solo l'attesa continua al prompt: il lavoro normale non fa un appeso.
+            if !aspetta_prompt {
+                *da = ora;
+            }
+            let da = *da;
             if aspetta_prompt && ora.duration_since(da) >= self.attesa_agente {
                 appesi.agenti.push(id.clone());
             }
@@ -192,15 +201,26 @@ mod tests {
         assert_eq!(info_di(-5), None);
     }
 
+    /// Un pid nell'elenco dei figli ma con un padre fuori dall'albero è già un altro processo.
+    #[test]
+    fn padre_estraneo_non_entra() {
+        let t0 = Instant::now();
+        let mut c = Cercatore::default();
+        c.passo(t0, &[10, 20], |pid| if pid == 20 { p(1, 7) } else { p(1, 1) }, &[], false);
+        c.passo(t0 + Duration::from_secs(1), &[10], |_| p(1, 7), &[], false);
+        assert!(c.passo(t0 + Duration::from_secs(300), &[10], |_| p(1, 7), &[], false).vuoto());
+    }
+
     #[test]
     fn agente_appeso() {
         let t0 = Instant::now();
         let mut c = Cercatore::default();
         let a = vec!["agent-1".to_string()];
         c.passo(t0, &[10], |_| p(1, 1), &a, false);
-        // Mentre la sessione lavora non è mai appeso.
+        // Mentre la sessione lavora non è mai appeso, e il conto parte da quando aspetta.
         assert!(c.passo(t0 + Duration::from_secs(20 * 60), &[10], |_| p(1, 1), &a, false).vuoto());
-        let r = c.passo(t0 + Duration::from_secs(20 * 60), &[10], |_| p(1, 1), &a, true);
+        assert!(c.passo(t0 + Duration::from_secs(20 * 60), &[10], |_| p(1, 1), &a, true).vuoto());
+        let r = c.passo(t0 + Duration::from_secs(36 * 60), &[10], |_| p(1, 1), &a, true);
         assert_eq!(r.agenti, a);
         // Prima dei 15 minuti no.
         let mut c = Cercatore::default();

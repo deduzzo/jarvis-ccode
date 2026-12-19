@@ -131,8 +131,10 @@ pub struct Sessione {
     tx: EventLoopSender,
     pub proxy: Proxy,
     pub uscita_annunciata: AtomicBool,
-    /// La finestra la tiene ferma.
-    pub ferma: AtomicBool,
+    /// Clienti che la tengono ferma (qualcuno la sta usando).
+    pub ferme: Mutex<std::collections::HashSet<usize>>,
+    /// Una persona ha scritto dall'ultimo prompt inviato: forse c'è una bozza nella riga.
+    pub bozza: AtomicBool,
 }
 
 /// Come avviare una sessione.
@@ -218,7 +220,8 @@ impl Sessione {
             tx,
             proxy,
             uscita_annunciata: AtomicBool::new(false),
-            ferma: AtomicBool::new(false),
+            ferme: Mutex::new(Default::default()),
+            bozza: AtomicBool::new(false),
         })
     }
 
@@ -295,6 +298,11 @@ impl Sessione {
     }
 
     /// Il processo della sessione è uscito?
+    /// Il coordinatore non deve scriverci: tenuta ferma o con una bozza di una persona.
+    pub fn occupata(&self) -> bool {
+        !self.ferme.lock().unwrap().is_empty() || self.bozza.load(Ordering::Acquire)
+    }
+
     pub fn uscita(&self) -> bool {
         self.proxy.uscito.load(Ordering::Acquire)
     }
