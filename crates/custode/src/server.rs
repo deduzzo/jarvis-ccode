@@ -534,6 +534,14 @@ fn rispondi(st: &Condiviso, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) 
             let esito = if consenti { protocollo::Esito::Consenti } else { protocollo::Esito::Nega };
             Some(risposta_dell_utente(st, richiesta, esito))
         }
+        Richiesta::Lascia { richiesta } => {
+            if st.richieste.lock().unwrap().chiudi(richiesta) {
+                chiudi_richieste(st, &[richiesta]);
+                Some(Evento::Fatto)
+            } else {
+                Some(errore("richiesta già chiusa"))
+            }
+        }
         Richiesta::RispondiDomanda { richiesta, risposte } => {
             let risposte = risposte.iter().map(|r| crate::richieste::pulito(r)).collect();
             Some(risposta_dell_utente(st, richiesta, protocollo::Esito::Risposte { risposte }))

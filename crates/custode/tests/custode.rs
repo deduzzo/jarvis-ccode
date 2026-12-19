@@ -1352,3 +1352,20 @@ fn risorse_alla_finestra() {
     assert!(tardi.aspetta(S, |e| matches!(e, Evento::Risorse { .. })).is_some());
     cu.ferma();
 }
+
+/// «Nel terminale»: la domanda torna al terminale subito, senza decisione.
+#[test]
+fn lasciata_al_terminale() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let evento = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+        {"question": "Colore?", "header": "Colore", "options": [{"label": "Blu"}, {"label": "Rosso"}]}
+    ]}});
+    let filo = attendi(d.path(), id, &segreto, evento);
+    let info = richiesta_aperta(&mut c);
+    let prima = std::time::Instant::now();
+    c.manda(&Richiesta::Lascia { richiesta: info.richiesta });
+    assert_eq!(filo.join().unwrap().trim(), "");
+    assert!(prima.elapsed() < Duration::from_secs(3));
+    cu.ferma();
+}

@@ -7,6 +7,7 @@ mod impostazioni;
 mod mosaico_vista;
 mod pannello;
 mod ricerca;
+mod richieste;
 mod tasti;
 
 use std::collections::HashMap;
@@ -25,7 +26,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use mosaico::{Posto, Rett, disponi};
-use protocollo::{Evento, Info, Richiesta};
+use protocollo::{Evento, Info, Richiesta, TipoRichiesta};
 
 use collegamento::{Arrivo, Collegamento};
 use griglia::{Griglia, Punto};
@@ -98,6 +99,13 @@ pub struct Finestra {
     domande: Vec<(u64, u64, String, String)>,
     /// Sessioni nella pila delle ferme, dall'ultima entrata.
     pila: ricerca::PilaVista,
+    standby: ricerca::StandbyVista,
+    /// Permessi e domande di Claude aperti.
+    richieste: richieste::RichiesteVista,
+    /// Ultime risorse del Mac e delle sessioni.
+    risorse: Option<Risorse>,
+    /// L'elenco «Da fare» è aperto.
+    da_fare_aperto: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
     solo_pila: bool,
     /// Ricerca aperta: campo e risultato scelto.
@@ -261,9 +269,9 @@ impl Finestra {
         let Some((campo, _)) = &self.ricerca else { return Vec::new() };
         let aperte: Vec<ricerca::Aperta> =
             self.tessere.iter().map(|t| (t.info.id, t.info.nome.as_str(), self.pila.contiene(t.info.id))).collect();
-        let mut voci = ricerca::unisci(&campo.testo, &aperte, &self.trovati);
+        let mut voci = ricerca::unisci(&campo.testo, &aperte, &self.standby, &self.trovati);
         if self.solo_pila {
-            voci.retain(|v| matches!(v, ricerca::Voce::Pila { .. }));
+            voci.retain(|v| matches!(v, ricerca::Voce::Pila { .. } | ricerca::Voce::Standby { .. }));
         }
         voci
     }
@@ -277,6 +285,8 @@ impl Finestra {
                 self.pila.evento(id, false);
                 self.attiva(id);
             }
+            // Riprende con lo stesso id: la tessera torna con `Aperta`.
+            ricerca::Voce::Standby { id, .. } => self.coll.manda(Richiesta::Riprendi { id }),
             ricerca::Voce::Progetto { cartella, .. } => self.coll.manda(Richiesta::Apri { cartella }),
         }
         self.ricerca = None;
@@ -331,7 +341,8 @@ impl Finestra {
         } else {
             div().text_color(rgb(0x7f8ea8)).child("Cerca progetti e sessioni   ⌘K")
         };
-        let n_pila = self.pila.quante();
+        let n_pila = self.pila.quante() + self.standby.quante();
+        let n_da_fare = self.richieste.quante() + self.domande.len();
         let larga = (vw - 2. * MARGINE).max(0.);
         let barra = div()
             .absolute()
@@ -373,7 +384,27 @@ impl Finestra {
                             cx.stop_propagation();
                         }),
                     )
-            }));
+            }))
+            .children((n_da_fare > 0).then(|| {
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(if self.da_fare_aperto { 0x5a4220 } else { 0x3a2c18 }))
+                    .text_color(rgb(mosaico_vista::CALDO))
+                    .cursor_pointer()
+                    .child(format!("Da fare ({n_da_fare})"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.da_fare_aperto = !this.da_fare_aperto;
+                            this.ricerca = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+            }))
+            .children(self.risorse.as_ref().map(|r| self.striscia(r)));
         let voci = self.voci_ricerca();
         let elenco = aperta.then(|| {
             div()
@@ -397,6 +428,7 @@ impl Finestra {
                             let (segno, nome, nota) = match &v {
                                 ricerca::Voce::Sessione { nome, .. } => ("●", nome.clone(), "sessione aperta".to_string()),
                                 ricerca::Voce::Pila { nome, .. } => ("◐", nome.clone(), "nella pila: Invio per riprenderla".to_string()),
+                                ricerca::Voce::Standby { nome, .. } => ("◌", nome.clone(), "in standby: Invio per riaprirla".to_string()),
                                 ricerca::Voce::Progetto { nome, descrizione, .. } => ("○", nome.clone(), descrizione.clone()),
                             };
                             div()
@@ -423,7 +455,109 @@ impl Finestra {
                         .collect()
                 })
         });
-        div().child(barra).children(elenco)
+        let da_fare = (self.da_fare_aperto && n_da_fare > 0).then(|| self.elenco_da_fare(larga, cx));
+        div().child(barra).children(elenco).children(da_fare)
+    }
+
+    /// Memoria del Mac e delle sessioni, in una riga.
+    fn striscia(&self, r: &Risorse) -> impl IntoElement {
+        let gb = |mb: u32| format!("{:.1} GB", mb as f32 / 1024.).replace('.', ",");
+        let libera = match r.libera_pct {
+            0..=19 => 0xff8f8f,
+            20..=34 => mosaico_vista::CALDO,
+            _ => 0x7fd8a8,
+        };
+        let fuori_mb: u32 = r.fuori.iter().map(|f| f.1).sum();
+        let mut parti = vec![format!("Regia {}", gb(r.sessioni_mb)), format!("MCP {}", gb(r.mcp_mb))];
+        if !r.fuori.is_empty() {
+            parti.push(format!("fuori {} ({})", r.fuori.len(), gb(fuori_mb)));
+        }
+        if r.liberati_mb > 0 {
+            parti.push(format!("standby −{}", gb(r.liberati_mb)));
+        }
+        let dettaglio = format!(
+            "Memoria del Mac: {} GB, libera {} %\nSessioni di Regia: {} (di cui server MCP {})\nSessioni claude fuori da Regia: {} ({})\nLiberata dallo standby: {}",
+            r.memoria_gb,
+            r.libera_pct,
+            gb(r.sessioni_mb),
+            gb(r.mcp_mb),
+            r.fuori.len(),
+            gb(fuori_mb),
+            gb(r.liberati_mb)
+        );
+        div()
+            .id("risorse")
+            .flex_none()
+            .flex()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(rgb(0x8b97ab))
+            .child(div().text_color(rgb(libera)).child(format!("Mac {} % libera", r.libera_pct)))
+            .child(parti.join("  ·  "))
+            .tooltip(move |_, cx| cx.new(|_| Suggerimento(dettaglio.clone())).into())
+    }
+
+    /// L'elenco «Da fare»: un clic porta la sessione in primo piano.
+    fn elenco_da_fare(&self, larga: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let adesso = Instant::now();
+        let aperture: Vec<(u64, u64, String)> = self.domande.iter().map(|(n, id, p, _)| (*n, *id, p.clone())).collect();
+        let voci = self.richieste.da_fare(&aperture);
+        let w = larga.min(640.);
+        div()
+            .absolute()
+            .left(px(MARGINE + larga - w))
+            .top(px(MARGINE + BARRA_H + 4.))
+            .w(px(w))
+            .rounded_md()
+            .bg(rgb(0x0f1c33))
+            .border_1()
+            .border_color(rgb(0x5a4220))
+            .font_family(".SystemUIFont")
+            .text_size(px(13.))
+            .py_1()
+            .children(voci.into_iter().map(|v| {
+                let id = v.sessione();
+                let nome = self.tessera(id).map_or_else(|| format!("s{id:02}"), |t| t.info.nome.clone());
+                let (segno, testo, eta) = match &v {
+                    richieste::DaFare::Richiesta(i) => {
+                        let segno = if matches!(i.tipo, TipoRichiesta::Permesso { .. }) { "⚠" } else { "?" };
+                        let eta = self.richieste.eta(i.richiesta, adesso).map(|s| format!("{} s", s)).unwrap_or_default();
+                        (segno, richieste::accorciato(&richieste::titolo(&i.tipo), 70), eta)
+                    }
+                    richieste::DaFare::Apertura { progetto, .. } => ("↗", format!("Aprire «{progetto}»?"), String::new()),
+                };
+                div()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .gap_2()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x1d3a63)))
+                    .child(div().flex_none().w(px(14.)).flex().justify_center().text_color(rgb(mosaico_vista::CALDO)).child(segno))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(nome))
+                    .child(div().flex_1().overflow_hidden().text_color(rgb(0xc8d3e6)).child(testo))
+                    .child(div().flex_none().text_color(rgb(0x7f8ea8)).child(eta))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.porta_avanti(id);
+                            this.da_fare_aperto = false;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+            }))
+    }
+
+    /// In primo piano, anche se era nella pila.
+    fn porta_avanti(&mut self, id: u64) {
+        if self.pila.contiene(id) {
+            self.coll.manda(Richiesta::Riprendi { id });
+            self.pila.evento(id, false);
+        }
+        self.attiva(id);
     }
 
     /// Dice al custode quale sessione è tenuta ferma, solo quando cambia.
@@ -468,6 +602,7 @@ impl Finestra {
                 self.coll.manda(Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
                 self.coll.manda(Richiesta::Cartelle { radici: self.imp.radici() });
                 self.coll.manda(Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
+                self.coll.manda(Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });
                 self.coll.manda(Richiesta::Iscriviti);
             }
             Arrivo::Scollegato => {
@@ -480,6 +615,10 @@ impl Finestra {
                 // Il custode le rimanda all'iscrizione.
                 self.domande.clear();
                 self.pila.scollegato();
+                self.standby.scollegato();
+                self.richieste.scollegato();
+                self.risorse = None;
+                self.da_fare_aperto = false;
             }
             Arrivo::Evento(e) => self.evento(e),
         }
@@ -537,6 +676,7 @@ impl Finestra {
             Evento::Uscita { id } => {
                 self.tessere.retain(|t| t.info.id != id);
                 self.pila.uscita(id);
+                self.richieste.uscita(id);
                 if self.attivo == Some(id) {
                     self.attivo = None;
                     self.fermo.libera();
@@ -569,13 +709,13 @@ impl Finestra {
                 }
             }
             Evento::DomandaChiusa { domanda } => self.domande.retain(|d| d.0 != domanda),
-            // Gestite nel task 4 (finestra).
-            Evento::RichiestaAperta { .. }
-            | Evento::RichiestaChiusa { .. }
-            | Evento::Decisione { .. }
-            | Evento::Standby { .. }
-            | Evento::FuoriStandby { .. }
-            | Evento::Risorse { .. } => {}
+            e @ (Evento::RichiestaAperta { .. } | Evento::RichiestaChiusa { .. }) => self.richieste.evento(&e, Instant::now()),
+            e @ (Evento::Standby { .. } | Evento::FuoriStandby { .. }) => self.standby.evento(&e),
+            Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb } => {
+                self.risorse = Some(Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb });
+            }
+            // Solo per `regia attendi`.
+            Evento::Decisione { .. } => {}
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
@@ -783,6 +923,16 @@ impl EntityInputHandler for Finestra {
 }
 
 /// Riquadro che compare passando sopra una domanda: il motivo dato dall'agente.
+/// Le ultime risorse mandate dal custode.
+struct Risorse {
+    memoria_gb: u32,
+    libera_pct: u8,
+    sessioni_mb: u32,
+    mcp_mb: u32,
+    fuori: Vec<(u32, u32)>,
+    liberati_mb: u32,
+}
+
 struct Suggerimento(String);
 
 impl Render for Suggerimento {
@@ -978,6 +1128,62 @@ impl Render for Finestra {
                     .child(bottone("Sì", true))
                     .child(bottone("No", false))
             });
+            // Permesso o domanda di Claude: si risponde da qui o dal terminale.
+            let richiesta = self.richieste.della(id).cloned().map(|info| {
+                let n = info.richiesta;
+                let bottone = |testo: String, colore: u32, r: Richiesta| {
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(rgb(colore))
+                        .text_color(rgb(0xe8f0ff))
+                        .cursor_pointer()
+                        .child(testo)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.coll.manda(r.clone());
+                                this.richieste.risposta(n);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                };
+                let titolo = richieste::titolo(&info.tipo);
+                let (pulsanti, nota): (Vec<_>, &str) = match &info.tipo {
+                    TipoRichiesta::Permesso { completo, .. } => {
+                        let mut v = Vec::new();
+                        if *completo {
+                            v.push(bottone("Consenti".into(), 0x1f5f57, Richiesta::RispondiPermesso { richiesta: n, consenti: true }));
+                        }
+                        v.push(bottone("Nega".into(), 0x5a2a33, Richiesta::RispondiPermesso { richiesta: n, consenti: false }));
+                        (v, if *completo { "Oppure rispondi nel terminale." } else { "Qui non si vede tutto: per consentire usa il terminale." })
+                    }
+                    TipoRichiesta::Domanda { domande } => {
+                        let mut v: Vec<_> = domande
+                            .first()
+                            .map(|d| d.opzioni.clone())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|o| bottone(richieste::accorciato(&o, 16), 0x1d3a63, Richiesta::RispondiDomanda { richiesta: n, risposte: vec![o] }))
+                            .collect();
+                        v.push(bottone("Terminale".into(), 0x2a3346, Richiesta::Lascia { richiesta: n }));
+                        (v, "«Terminale» per rispondere lì (anche con un testo tuo).")
+                    }
+                };
+                let suggerimento = format!("{titolo}\n{nota}");
+                // Si accorcia prima il testo della richiesta, mai i pulsanti né il nome della sessione.
+                div()
+                    .flex_shrink(1.)
+                    .min_w(px(0.))
+                    .flex()
+                    .gap_1()
+                    .text_color(rgb(mosaico_vista::CALDO))
+                    .child(div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, 48)))
+                    .id(("richiesta", n))
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(suggerimento.clone())).into())
+                    .children(pulsanti.into_iter().map(|b| b.flex_none()))
+            });
             let tessera = div()
                 .absolute()
                 .left(px(d.x + 2.))
@@ -996,6 +1202,7 @@ impl Render for Finestra {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         // Un clic su un terminale gli dà la tastiera: la ricerca si chiude.
                         this.ricerca = None;
+                        this.da_fare_aperto = false;
                         if this.attivo != Some(id) {
                             this.attiva(id);
                         } else {
@@ -1046,7 +1253,8 @@ impl Render for Finestra {
                         .bg(rgb(0x14294a))
                         .text_color(rgb(0xe8f0ff))
                         .whitespace_nowrap()
-                        .child(div().flex_1().overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                        .child(div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                        .children(richiesta)
                         .children(domanda)
                         .child(Self::strumenti(t, intera && d.w > 300.))
                         .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta)),
@@ -1132,6 +1340,7 @@ impl Render for Finestra {
                     // Un clic fuori dalle tessere libera la ferma e chiude la ricerca.
                     this.fermo.libera();
                     this.ricerca = None;
+                    this.da_fare_aperto = false;
                     this.da_chiudere = None;
                     cx.notify();
                 }),
@@ -1327,6 +1536,10 @@ fn main() {
                         trovati: Vec::new(),
                         domande: Vec::new(),
                         pila: Default::default(),
+                        standby: Default::default(),
+                        richieste: Default::default(),
+                        risorse: None,
+                        da_fare_aperto: false,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,

@@ -21,14 +21,15 @@ pub enum Voce {
     Carattere,
     Appesi,
     Pila,
+    Standby,
 }
 
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi, Pila]
+        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi, Pila, Standby]
     } else {
-        &[Automatica, Fissa, Movimento, Carattere, Appesi, Pila]
+        &[Automatica, Fissa, Movimento, Carattere, Appesi, Pila, Standby]
     }
 }
 
@@ -85,6 +86,7 @@ impl Finestra {
             Voce::Movimento => self.imp.riduci_movimento = !self.imp.riduci_movimento,
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
+            Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
                     let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
@@ -100,6 +102,9 @@ impl Finestra {
         }
         if let Some(p) = self.pannello.as_mut() {
             p.riga = voci(&self.imp).iter().position(|x| *x == voce).unwrap_or(p.riga.min(voci(&self.imp).len() - 1));
+        }
+        if self.imp.ore_standby != prima.ore_standby {
+            self.coll.manda(protocollo::Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });
         }
         if self.imp.minuti_pila != prima.minuti_pila {
             self.coll.manda(protocollo::Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
@@ -126,6 +131,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Carattere => "Carattere dei terminali",
         Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
         Voce::Pila => "Minuti prima della pila",
+        Voce::Standby => "Ore nella pila prima dello standby",
     }
 }
 
@@ -276,6 +282,11 @@ impl Finestra {
                     etichetta(voce),
                     "Il primo piano e il pannello compaiono senza animazione".into(),
                     self.interruttore(voce, imp.riduci_movimento, cx),
+                ),
+                Voce::Standby => (
+                    etichetta(voce),
+                    "Una sessione ferma nella pila da tanto si chiude e libera memoria; si riprende scegliendola".into(),
+                    self.passi(voce, format!("{} h", imp.ore_standby), "−", "+", cx),
                 ),
                 Voce::Pila => (
                     etichetta(voce),

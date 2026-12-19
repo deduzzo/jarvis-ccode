@@ -43,6 +43,8 @@ pub enum Richiesta {
     Attendi { id: u64, segreto: String, evento: serde_json::Value },
     /// Dalla finestra (solo porta comandi): risposta a un permesso.
     RispondiPermesso { richiesta: u64, consenti: bool },
+    /// Dalla finestra (solo porta comandi): la richiesta torna al terminale, senza decisione.
+    Lascia { richiesta: u64 },
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
     RispondiDomanda { richiesta: u64, risposte: Vec<String> },
     /// Dalla finestra: minuti nella pila prima dello standby (1–1440).

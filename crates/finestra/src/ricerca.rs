@@ -40,15 +40,18 @@ impl Campo {
 pub enum Voce {
     Sessione { id: u64, nome: String },
     Pila { id: u64, nome: String },
+    /// Chiusa per liberare memoria: sceglierla la riprende.
+    Standby { id: u64, nome: String },
     Progetto { nome: String, cartella: PathBuf, descrizione: String },
 }
 
 /// Sessione aperta: id, nome, se è nella pila.
 pub type Aperta<'a> = (u64, &'a str, bool);
 
-/// Prima le sessioni nel mosaico, poi quelle nella pila, poi i progetti non aperti. Una sessione
-/// corrisponde se il suo nome contiene tutte le parole; i progetti li filtra il custode.
-pub fn unisci(testo: &str, sessioni: &[Aperta], progetti: &[protocollo::ProgettoInfo]) -> Vec<Voce> {
+/// Prima le sessioni nel mosaico, poi quelle nella pila, poi quelle in standby, poi i progetti
+/// non aperti (senza quelli in standby, già elencati). Una sessione corrisponde se il suo nome
+/// contiene tutte le parole; i progetti li filtra il custode.
+pub fn unisci(testo: &str, sessioni: &[Aperta], standby: &StandbyVista, progetti: &[protocollo::ProgettoInfo]) -> Vec<Voce> {
     let parole: Vec<String> = testo.split_whitespace().map(str::to_lowercase).collect();
     let corrisponde = |nome: &str| {
         let n = nome.to_lowercase();
@@ -65,7 +68,8 @@ pub fn unisci(testo: &str, sessioni: &[Aperta], progetti: &[protocollo::Progetto
             .filter(|(_, n, pila)| *pila && corrisponde(n))
             .map(|(id, n, _)| Voce::Pila { id: *id, nome: n.to_string() }),
     );
-    v.extend(progetti.iter().filter(|p| p.sessione.is_none()).map(|p| Voce::Progetto {
+    v.extend(standby.0.iter().filter(|(_, s)| corrisponde(&s.nome)).map(|(id, s)| Voce::Standby { id: *id, nome: s.nome.clone() }));
+    v.extend(progetti.iter().filter(|p| p.sessione.is_none() && !standby.ha_cartella(&p.cartella)).map(|p| Voce::Progetto {
         nome: p.nome.clone(),
         cartella: p.cartella.clone(),
         descrizione: p.descrizione.clone(),
@@ -120,7 +124,7 @@ mod tests {
     fn risultati_uniti() {
         let sessioni = [(1, "api", false), (2, "api-vecchia", true), (3, "web", false)];
         let progetti = [progetto("api", Some(1)), progetto("api-docs", None)];
-        let v = unisci("API", &sessioni, &progetti);
+        let v = unisci("API", &sessioni, &StandbyVista::default(), &progetti);
         assert_eq!(
             v,
             vec![
@@ -131,16 +135,82 @@ mod tests {
         );
         // Testo vuoto: tutte le sessioni, la pila in fondo; al più RISULTATI voci.
         let molti: Vec<protocollo::ProgettoInfo> = (0..30).map(|i| progetto(&format!("p{i}"), None)).collect();
-        let v = unisci("", &sessioni, &molti);
+        let v = unisci("", &sessioni, &StandbyVista::default(), &molti);
         assert_eq!(v.len(), RISULTATI);
         assert_eq!(v[1], Voce::Sessione { id: 3, nome: "web".into() });
         assert_eq!(v[2], Voce::Pila { id: 2, nome: "api-vecchia".into() });
     }
 
     #[test]
+    fn standby_nella_ricerca() {
+        let mut s = StandbyVista::default();
+        s.evento(&protocollo::Evento::Standby { id: 4, cartella: "/dev/api-docs".into(), liberati_mb: Some(400) });
+        s.evento(&protocollo::Evento::Standby { id: 5, cartella: "/dev/web".into(), liberati_mb: None });
+        assert_eq!((s.quante(), s.liberati_mb()), (2, 400));
+        let progetti = [progetto("api-docs", None), progetto("api-nuova", None)];
+        let v = unisci("api", &[(1, "api", true)], &s, &progetti);
+        assert_eq!(
+            v,
+            vec![
+                Voce::Pila { id: 1, nome: "api".into() },
+                Voce::Standby { id: 4, nome: "api-docs".into() },
+                Voce::Progetto { nome: "api-nuova".into(), cartella: "/dev/api-nuova".into(), descrizione: String::new() },
+            ]
+        );
+        s.evento(&protocollo::Evento::FuoriStandby { id: 4 });
+        assert!(!s.contiene(4) && s.contiene(5));
+        s.scollegato();
+        assert_eq!(s.quante(), 0);
+    }
+
+    #[test]
     fn tasti_al_terminale_senza_fuoco() {
         assert_eq!(destinazione(false), Destinazione::Terminale);
         assert_eq!(destinazione(true), Destinazione::Ricerca);
+    }
+}
+
+/// Una sessione in standby: nome (della cartella) e memoria liberata.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InStandby {
+    pub nome: String,
+    pub cartella: PathBuf,
+    pub liberati_mb: Option<u32>,
+}
+
+/// Le sessioni in standby, viste dalla finestra.
+#[derive(Debug, Default)]
+pub struct StandbyVista(std::collections::BTreeMap<u64, InStandby>);
+
+impl StandbyVista {
+    pub fn evento(&mut self, e: &protocollo::Evento) {
+        match e {
+            protocollo::Evento::Standby { id, cartella, liberati_mb } => {
+                let nome = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| cartella.display().to_string());
+                self.0.insert(*id, InStandby { nome, cartella: cartella.clone(), liberati_mb: *liberati_mb });
+            }
+            protocollo::Evento::FuoriStandby { id } => {
+                self.0.remove(id);
+            }
+            _ => {}
+        }
+    }
+    pub fn scollegato(&mut self) {
+        self.0.clear();
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn contiene(&self, id: u64) -> bool {
+        self.0.contains_key(&id)
+    }
+    pub fn ha_cartella(&self, c: &std::path::Path) -> bool {
+        self.0.values().any(|s| s.cartella == c)
+    }
+    pub fn quante(&self) -> usize {
+        self.0.len()
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn liberati_mb(&self) -> u32 {
+        self.0.values().filter_map(|s| s.liberati_mb).sum()
     }
 }
 

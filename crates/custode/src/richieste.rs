@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 pub const SCADENZA: Duration = Duration::from_secs(60);
 /// Richieste aperte insieme da una sessione: oltre, l'hook non aspetta e decide il terminale.
 pub const PER_SESSIONE: usize = 4;
+/// Opzioni al più in una domanda di Claude che si risponde da Regia.
+pub const OPZIONI_MAX: usize = 6;
 const TESTO_MAX: usize = 300;
 
 struct Aperta {
@@ -205,9 +207,10 @@ pub fn da_evento(e: &serde_json::Value) -> Option<TipoRichiesta> {
                     multipla: q["multiSelect"].as_bool().unwrap_or(false),
                 })
                 .collect::<Vec<_>>();
-            // Le risposte tornano a Claude indicizzate dal testo: due domande uguali non si distinguono.
-            let uniche = domande.iter().map(|d| &d.testo).collect::<std::collections::HashSet<_>>().len() == domande.len();
-            (!domande.is_empty() && uniche).then_some(TipoRichiesta::Domanda { domande })
+            // Da Regia solo una domanda a scelta singola con poche opzioni: il resto (più domande,
+            // scelte multiple, risposte scritte) si fa nel terminale, che così non aspetta.
+            let semplice = matches!(domande.as_slice(), [d] if !d.multipla && (1..=OPZIONI_MAX).contains(&d.opzioni.len()));
+            semplice.then_some(TipoRichiesta::Domanda { domande })
         }
         _ => None,
     }
@@ -332,5 +335,9 @@ mod tests {
             {"question": "Quale?", "header": "B", "options": [{"label": "y"}]}
         ]}});
         assert_eq!(da_evento(&doppia), None);
+        let multipla = json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+            {"question": "Quali?", "header": "A", "multiSelect": true, "options": [{"label": "x"}, {"label": "y"}]}
+        ]}});
+        assert_eq!(da_evento(&multipla), None);
     }
 }

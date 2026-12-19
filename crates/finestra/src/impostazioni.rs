@@ -42,6 +42,8 @@ pub struct Impostazioni {
     pub cartelle: Vec<String>,
     /// Minuti senza attività prima che una sessione ferma vada nella pila.
     pub minuti_pila: u32,
+    /// Ore nella pila prima dello standby: la sessione si chiude e si riprende quando serve.
+    pub ore_standby: u32,
 }
 
 impl Default for Impostazioni {
@@ -56,6 +58,7 @@ impl Default for Impostazioni {
             chiedi_appesi: true,
             cartelle: vec!["~/dev".into()],
             minuti_pila: 30,
+            ore_standby: 2,
         }
     }
 }
@@ -87,6 +90,7 @@ impl Impostazioni {
         self.fissa = entro(self.fissa, FISSA, d.fissa).round();
         self.carattere = self.carattere.filter(|c| !c.trim().is_empty());
         self.minuti_pila = self.minuti_pila.clamp(5, 240);
+        self.ore_standby = self.ore_standby.clamp(1, 24);
         self
     }
 
