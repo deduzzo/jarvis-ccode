@@ -249,6 +249,7 @@ impl Finestra {
             ),
             Sopra::Libero => {
                 let (cw, ch) = (rapporto * f, (f * 1.3).round());
+                let tema = self.tema.clone();
                 let corpo = match self.libero.as_mut() {
                     None => div().text_color(rgb(0x9fb0c8)).child("Apro il terminale…").into_any_element(),
                     Some(t) => {
@@ -265,7 +266,7 @@ impl Finestra {
                             .enumerate()
                             .map(|(i, l)| {
                                 let cur = g.cursore.filter(|c| g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
-                                let (testo, hl) = crate::riga_stilizzata(l, None, cur);
+                                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &tema);
                                 div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
                             })
                             .collect();

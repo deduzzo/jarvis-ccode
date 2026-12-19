@@ -20,8 +20,7 @@ use protocollo::{Info, Linea, StatoSessione, Tratto};
 use crate::Comando;
 
 pub const STORICO: usize = 2000;
-pub const TESTO: u32 = 0xdbe6f8;
-pub const FONDO: u32 = 0x0a1526;
+use protocollo::{INDICE, PREDEFINITO_FONDO, PREDEFINITO_TESTO};
 
 struct Dim {
     cols: usize,
@@ -40,14 +39,10 @@ impl Dimensions for Dim {
     }
 }
 
-const TAVOLOZZA: [u32; 16] = [
-    0x1b2b44, 0xff6b6b, 0xa6e22e, 0xffd089, 0x6fa8ff, 0xc792ea, 0x5ee0d0, 0xc8d3e6, 0x4a6187,
-    0xff8f8f, 0xc3f36a, 0xffe2a8, 0x9cc4ff, 0xdcb6f5, 0x8fe8d6, 0xffffff,
-];
-
+/// I 256 colori: i primi 16 e il testo predefinito restano indici, li risolve il tema della finestra.
 fn indice(i: usize) -> u32 {
     match i {
-        0..=15 => TAVOLOZZA[i],
+        0..=15 => INDICE | i as u32,
         16..=231 => {
             let n = i - 16;
             let liv = |v: usize| if v == 0 { 0 } else { 55 + v as u32 * 40 };
@@ -57,8 +52,9 @@ fn indice(i: usize) -> u32 {
             let g = 8 + (i as u32 - 232) * 10;
             (g << 16) | (g << 8) | g
         }
-        256 | 267 => TESTO,
-        _ => FONDO,
+        // DimBlack…DimWhite: i colori normali.
+        259..=266 => INDICE | (i as u32 - 259),
+        _ => PREDEFINITO_TESTO,
     }
 }
 
@@ -483,10 +479,10 @@ impl Sessione {
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let mut fg = colore(cell.fg).unwrap_or(TESTO);
+            let mut fg = colore(cell.fg).unwrap_or(PREDEFINITO_TESTO);
             let mut bg = colore(cell.bg);
             if cell.flags.contains(Flags::INVERSE) {
-                (fg, bg) = (bg.unwrap_or(FONDO), Some(fg));
+                (fg, bg) = (bg.unwrap_or(PREDEFINITO_FONDO), Some(fg));
             }
             let nascosto = cell.flags.contains(Flags::HIDDEN);
             let ch = if cell.c == '\0' || cell.c == '\t' || nascosto { ' ' } else { cell.c };
@@ -502,7 +498,7 @@ impl Sessione {
             }
             let fine = conta[r];
             let grassetto = cell.flags.contains(Flags::BOLD);
-            if fg == TESTO && bg.is_none() && !grassetto {
+            if fg == PREDEFINITO_TESTO && bg.is_none() && !grassetto {
                 continue;
             }
             match linee[r].s.last_mut() {

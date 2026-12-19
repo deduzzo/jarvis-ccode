@@ -17,6 +17,7 @@ mod ricerca;
 mod sovrapposta;
 mod richieste;
 mod tasti;
+mod temi;
 mod vista_web;
 
 use std::collections::HashMap;
@@ -45,17 +46,10 @@ use pannello::{Pannello, Voce};
 
 actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva]);
 
-const FG: u32 = 0xdbe6f8;
-const BG: u32 = 0x0a1526;
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
 /// Altezza della barra di ricerca in alto.
 const BARRA_H: f32 = 30.0;
-/// Il «tavolo» su cui stanno le tessere, più scuro delle tessere stesse.
-const TAVOLO: u32 = 0x050b16;
-/// Fondo della tessera in primo piano: un filo più chiaro, come una superficie più vicina.
-const BG_SOPRA: u32 = 0x13243e;
-const SELEZIONE: u32 = 0x9cc4ff;
 /// Quanto la tessera in primo piano sborda oltre il suo spazio, a sollevamento completo.
 const SOLLEVO: f32 = 6.0;
 /// Durata dello spostamento delle tessere, in secondi.
@@ -141,6 +135,9 @@ pub struct Finestra {
     discussioni: std::collections::BTreeMap<u64, protocollo::InfoDiscussione>,
     /// Il tag che filtra il mosaico (un clic nella fascia del coordinatore).
     filtro_tag: Option<String>,
+    /// I temi disponibili e quello in uso.
+    pub(crate) temi: Vec<temi::Tema>,
+    pub(crate) tema: temi::Tema,
     /// Il pannello «Pulizia Docker», se aperto.
     pulizia: Option<pulizia_vista::PuliziaVista>,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
@@ -210,21 +207,25 @@ fn riga_stilizzata(
     l: &protocollo::Linea,
     sel: Option<Range<usize>>,
     cursore: Option<usize>,
+    tema: &temi::Tema,
 ) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
     let n = l.t.chars().count();
-    let mut stile: Vec<(u32, Option<u32>, bool)> = vec![(FG, None, false); n];
+    // Il testo predefinito lo dà il contenitore: qui solo ciò che ne differisce.
+    let base = (tema.testo, None, false);
+    let mut stile: Vec<(u32, Option<u32>, bool)> = vec![base; n];
     for t in &l.s {
+        let k = (tema.risolvi(t.fg), t.bg.map(|b| tema.risolvi(b)), t.grassetto);
         for s in stile.iter_mut().take((t.a as usize).min(n)).skip(t.da as usize) {
-            *s = (t.fg, t.bg, t.grassetto);
+            *s = k;
         }
     }
     if let Some(r) = sel {
         for s in stile.iter_mut().take(r.end.min(n)).skip(r.start) {
-            *s = (BG, Some(SELEZIONE), s.2);
+            *s = (tema.tessera, Some(tema.selezione), s.2);
         }
     }
     if let Some(c) = cursore.filter(|c| *c < n) {
-        stile[c] = (BG, Some(FG), stile[c].2);
+        stile[c] = (tema.tessera, Some(tema.cursore), stile[c].2);
     }
     let byte: Vec<usize> = l.t.char_indices().map(|(b, _)| b).chain(std::iter::once(l.t.len())).collect();
     let mut hl = Vec::new();
@@ -235,7 +236,7 @@ fn riga_stilizzata(
         while j < n && stile[j] == k {
             j += 1;
         }
-        if k != (FG, None, false) {
+        if k != base {
             hl.push((
                 byte[i]..byte[j],
                 HighlightStyle {
@@ -1261,6 +1262,7 @@ impl Render for Suggerimento {
 impl Render for Finestra {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t0 = Instant::now();
+        let tema = self.tema.clone();
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         let fid = window.text_system().resolve_font(&font(self.carattere.clone()));
@@ -1396,9 +1398,9 @@ impl Render for Finestra {
                         let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i).map(|c| c.1 as usize);
                         // Righe senza cursore né selezione: dalla cache, rifatte solo quando cambiano.
                         let (testo, hl) = if sel.is_none() && cur.is_none() {
-                            cache[i as usize].get_or_insert_with(|| riga_stilizzata(l, None, None)).clone()
+                            cache[i as usize].get_or_insert_with(|| riga_stilizzata(l, None, None, &tema)).clone()
                         } else {
-                            riga_stilizzata(l, sel, cur)
+                            riga_stilizzata(l, sel, cur, &tema)
                         };
                         div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
                     })
@@ -1527,11 +1529,11 @@ impl Render for Finestra {
                 .top(px(d.y + if intera { 2. } else { 0. }))
                 .w(px(d.w - 4.))
                 .h(px(d.h - if intera { 4. } else { 1. }))
-                .bg(rgb(if attivo { BG_SOPRA } else { BG }))
+                .bg(rgb(if attivo { tema.tessera_attiva } else { tema.tessera }))
                 .text_size(px(f))
                 .line_height(px(ch))
                 .border_1()
-                .border_color(rgb(if attivo { 0x5ee0d0 } else { 0x294366 }))
+                .border_color(rgb(if attivo { tema.bordo_attivo } else { tema.bordo }))
                 .rounded_md()
                 .overflow_hidden()
                 .on_mouse_down(
@@ -1597,8 +1599,8 @@ impl Render for Finestra {
                         .justify_between()
                         .gap_2()
                         .overflow_hidden()
-                        .bg(rgb(0x14294a))
-                        .text_color(rgb(0xe8f0ff))
+                        .bg(rgb(tema.titolo))
+                        .text_color(rgb(tema.titolo_testo))
                         .whitespace_nowrap()
                         .child(div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
                         .children(segno_mockup)
@@ -1733,9 +1735,9 @@ impl Render for Finestra {
         div()
             .size_full()
             .relative()
-            .bg(rgb(TAVOLO))
+            .bg(rgb(tema.tavolo))
             .font_family(self.carattere.clone())
-            .text_color(rgb(FG))
+            .text_color(rgb(tema.testo))
             .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| {
                 this.da_chiudere = None;
                 this.apri_impostazioni(cx)
@@ -1951,6 +1953,13 @@ fn main() {
                         .detach();
                     }
                     let imp = Impostazioni::carica(&impostazioni::percorso());
+                    let (temi, errori_temi) = temi::carica(&dati.join("temi"));
+                    // Solo per le foto: un tema senza toccare le impostazioni salvate.
+                    #[cfg(feature = "foto")]
+                    let imp = Impostazioni { tema: std::env::var("REGIA_PROVA_TEMA").ok().or(imp.tema.clone()), ..imp };
+                    for e in &errori_temi {
+                        eprintln!("{e}");
+                    }
                     let presenti = cx.text_system().all_font_names();
                     let caratteri: Vec<SharedString> = [
                         "JetBrainsMono Nerd Font", "MesloLGS NF", "Hack Nerd Font", "FiraCode Nerd Font", "SF Mono", "Menlo",
@@ -1997,6 +2006,8 @@ fn main() {
                         discussioni: Default::default(),
                         filtro_tag: None,
                         pulizia: None,
+                        tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
+                        temi,
                         solo_pila: false,
                         ricerca: None,
                         attiva_inviata: None,
@@ -2021,7 +2032,7 @@ fn main() {
                         pannello: None,
                         aperture: 0,
                         fuoco,
-                        avviso: None,
+                        avviso: (!errori_temi.is_empty()).then(|| (errori_temi.join("\n"), Instant::now())),
                         fotogrammi: 0,
                         speso: Duration::ZERO,
                         da: Instant::now(),
@@ -2042,7 +2053,7 @@ mod tests {
     #[test]
     fn stili_senza_sovrapposizioni() {
         let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true }] };
-        let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0));
+        let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0), &temi::notte());
         assert_eq!(t.as_ref(), "àbc def");
         // Gli intervalli sono in byte, ordinati e non sovrapposti.
         let mut fine = 0;

@@ -44,6 +44,8 @@ pub struct Impostazioni {
     pub minuti_pila: u32,
     /// Ore nella pila prima dello standby: la sessione si chiude e si riprende quando serve.
     pub ore_standby: u32,
+    /// Il tema di colore, per nome; se manca o non c'è più, «Notte».
+    pub tema: Option<String>,
 }
 
 impl Default for Impostazioni {
@@ -59,6 +61,7 @@ impl Default for Impostazioni {
             cartelle: vec!["~/dev".into()],
             minuti_pila: 30,
             ore_standby: 2,
+            tema: None,
         }
     }
 }

@@ -16,6 +16,7 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
 objc2 = "0.6"
 block2 = "0.6"
 gpui-component = { version = "1.0.0", features = ["tree-sitter-rust", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-python", "tree-sitter-html", "tree-sitter-css", "tree-sitter-toml", "tree-sitter-yaml", "tree-sitter-markdown", "tree-sitter-markdown-inline", "tree-sitter-bash", "tree-sitter-php", "tree-sitter-sql"] }

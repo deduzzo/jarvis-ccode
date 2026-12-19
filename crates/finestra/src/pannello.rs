@@ -24,14 +24,15 @@ pub enum Voce {
     Standby,
     Coordinatore,
     VoceAvvio,
+    Tema,
 }
 
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
     } else {
-        &[Automatica, Fissa, Movimento, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
+        &[Automatica, Fissa, Movimento, Tema, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio]
     }
 }
 
@@ -80,6 +81,23 @@ impl Finestra {
     pub fn cambia(&mut self, voce: Voce, verso: i32, cx: &mut Context<Self>) {
         let v = verso as f32;
         let (prima, carattere_prima) = (self.imp.clone(), self.carattere.clone());
+        if voce == Voce::Tema {
+            let n = self.temi.len().max(1) as i32;
+            let ora = self.temi.iter().position(|t| t.nome == self.tema.nome).unwrap_or(0) as i32;
+            if let Some(t) = self.temi.get((ora + verso).rem_euclid(n) as usize).cloned() {
+                self.imp.tema = Some(t.nome.clone());
+                self.tema = t;
+                // Le righe in cache hanno i colori del tema di prima.
+                for t in self.tessere.iter_mut() {
+                    t.cache.clear();
+                }
+                if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
+                    eprintln!("impostazioni non salvate: {e}");
+                }
+            }
+            cx.notify();
+            return;
+        }
         // Il coordinatore lo tiene il custode, che lo salva e lo annuncia a tutte le finestre.
         if matches!(voce, Voce::Coordinatore | Voce::VoceAvvio) {
             use protocollo::ModoCoordinatore::*;
@@ -106,7 +124,7 @@ impl Finestra {
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
-            Voce::Coordinatore | Voce::VoceAvvio => {}
+            Voce::Coordinatore | Voce::VoceAvvio | Voce::Tema => {}
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
                     let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
@@ -154,6 +172,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Standby => "Ore nella pila prima dello standby",
         Voce::Coordinatore => "Coordinatore",
         Voce::VoceAvvio => "Voce all'avvio",
+        Voce::Tema => "Tema",
     }
 }
 
@@ -343,6 +362,11 @@ impl Finestra {
                         "›",
                         cx,
                     ),
+                ),
+                Voce::Tema => (
+                    etichetta(voce),
+                    "Colori dell'interfaccia e dei terminali. Altri temi: file .toml nella cartella temi dei dati di Regia".into(),
+                    self.passi(voce, self.tema.nome.clone(), "‹", "›", cx),
                 ),
                 Voce::VoceAvvio => (
                     etichetta(voce),

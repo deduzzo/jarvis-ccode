@@ -44,6 +44,7 @@ impl Finestra {
         let cols = (((w - 16.) / cw) as u16).max(10);
         let righe = (((h - testa_h - 12.) / ch) as u16).max(2);
         self.celle.insert(id, (cw, ch));
+        let tema = self.tema.clone();
         let t = self.tessere.iter_mut().find(|t| t.info.id == id)?;
         if t.inviate != (cols, righe) {
             t.inviate = (cols, righe);
@@ -56,7 +57,7 @@ impl Finestra {
             .enumerate()
             .map(|(i, l)| {
                 let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
-                let (testo, hl) = crate::riga_stilizzata(l, None, cur);
+                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &tema);
                 div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl)).into_any_element()
             })
             .collect();

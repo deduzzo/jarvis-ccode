@@ -344,6 +344,13 @@ pub struct Info {
 }
 
 /// Tratto di stile su una riga, in colonne del terminale `[da, a)`.
+/// Bit che segna un colore del tema anziché un RGB: `INDICE | i` per i 16 colori ANSI.
+pub const INDICE: u32 = 0x0100_0000;
+/// Il testo predefinito del terminale, risolto dal tema.
+pub const PREDEFINITO_TESTO: u32 = INDICE | 16;
+/// Il fondo predefinito (serve al testo in negativo), risolto dal tema.
+pub const PREDEFINITO_FONDO: u32 = INDICE | 17;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tratto {
     pub da: u16,
