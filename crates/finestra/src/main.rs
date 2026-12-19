@@ -50,7 +50,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva, Dettatura]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva, Dettatura, Guida]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -475,6 +475,27 @@ impl Finestra {
                         }),
                     )
             }))
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(0xc8d3e6))
+                    .cursor_pointer()
+                    .child("Guida")
+                    .id("guida")
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("La guida di JCCode (⌘?)".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.ricerca = None;
+                            this.da_fare_aperto = false;
+                            this.apri_guida(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .flex_none()
@@ -1170,7 +1191,7 @@ impl Finestra {
         match &self.sopra {
             // L'editor ha i suoi tasti: qui arrivano solo quelli che non ha usato.
             Some(sovrapposta::Sopra::Editor { .. }) => return,
-            Some(sovrapposta::Sopra::Immagine { .. }) => {
+            Some(sovrapposta::Sopra::Immagine { .. } | sovrapposta::Sopra::Guida) => {
                 cx.stop_propagation();
                 return;
             }
@@ -2048,6 +2069,7 @@ impl Render for Finestra {
                     cx.notify();
                 }),
             )
+            .on_action(cx.listener(|this, _: &Guida, window, cx| this.apri_guida(window, cx)))
             .on_action(cx.listener(|this, _: &Cerca, _, cx| {
                 if this.sopra.is_none() {
                     this.apri_ricerca(cx)
@@ -2202,6 +2224,7 @@ fn main() {
             KeyBinding::new("cmd-k", Cerca, None),
             KeyBinding::new("cmd-s", Salva, None),
             KeyBinding::new("ctrl-alt-d", Dettatura, None),
+        KeyBinding::new("cmd-?", Guida, None),
         ]);
         cx.set_menus([
             Menu::new("JCCode").items([
@@ -2214,6 +2237,7 @@ fn main() {
                 MenuItem::action("Esci da JCCode", Esci),
             ]),
             Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
+            Menu::new("Aiuto").items([MenuItem::action("Guida di JCCode", Guida)]),
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();

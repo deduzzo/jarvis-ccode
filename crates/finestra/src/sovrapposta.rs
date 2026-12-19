@@ -34,7 +34,12 @@ pub(crate) enum Sopra {
     Immagine { percorso: PathBuf, nome: String },
     /// Il terminale libero (`Finestra::libero`).
     Libero,
+    /// La guida di JCCode (`docs/guida.md`, dentro l'app).
+    Guida,
 }
+
+/// La guida, la stessa del repository.
+pub(crate) const GUIDA: &str = include_str!("../../../docs/guida.md");
 
 impl Finestra {
     /// Apre un file nell'editor sopra il mosaico, alla riga data (da 1).
@@ -91,6 +96,16 @@ impl Finestra {
             }
             None => {}
         }
+        cx.notify();
+    }
+
+    /// Apre la guida sopra il mosaico; con l'editor aperto non lo copre.
+    pub(crate) fn apri_guida(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.sopra, Some(Sopra::Editor { .. })) {
+            return;
+        }
+        self.sopra = Some(Sopra::Guida);
+        self.fuoco.focus(window, cx);
         cx.notify();
     }
 
@@ -286,6 +301,16 @@ impl Finestra {
                 "Esc o ✕ chiude".into(),
                 div().flex_1().min_h_0().flex().justify_center().items_center().child(img(percorso.clone()).max_w_full().max_h_full()).into_any_element(),
             ),
+            Sopra::Guida => (
+                "Guida di JCCode".into(),
+                "Esc o ✕ chiude".into(),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_4()
+                    .child(gpui_component::text::TextView::markdown("guida", GUIDA).selectable(true).scrollable(true).size_full())
+                    .into_any_element(),
+            ),
             Sopra::Libero => {
                 let (cw, ch) = (rapporto * f, (f * 1.3).round());
                 // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
@@ -371,7 +396,7 @@ impl Finestra {
                         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                         if x < x0 || x > x0 + w || y < y0 || y > y0 + h {
                             this.chiudi_sopra(false, window, cx);
-                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. })) {
+                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. }) | Some(Sopra::Guida)) {
                             this.fuoco.focus(window, cx);
                         }
                     }),

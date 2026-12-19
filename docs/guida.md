@@ -1,0 +1,158 @@
+# Guida di JCCode
+
+JCCode riunisce in una sola finestra tutte le sessioni di Claude Code. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Le sessioni restano vive anche se chiudi la finestra: le tiene un processo separato, il custode.
+
+Questa guida si apre anche dentro l'app, dal menu **Aiuto → Guida di JCCode** (⌘?) o dal pulsante **Guida** nella barra in alto.
+
+## Installazione
+
+1. Scarica `JCCode-X.Y.Z.zip` dall'ultima release su GitHub (repository `deduzzo/jarvis-code`) e scompattalo.
+2. Sposta `JCCode.app` in **Applicazioni** e aprila.
+
+Chi ha il codice sorgente può installare con `crates/finestra/installa.sh`, a JCCode chiusa. Lo script compila, prepara la copia nuova accanto a quella installata e la sostituisce solo a copia riuscita.
+
+Servono **Claude Code** (il comando `claude`) e, per alcune funzioni, Codex, GLM, Docker e SoX. Le funzioni che li usano dicono da sole se manca qualcosa.
+
+## La finestra
+
+### Il mosaico
+
+Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti, copia e incolla e scorrimento funzionano come in un terminale normale.
+
+- La tessera in cui stai scrivendo resta ferma finché non invii: il mosaico non te la sposta sotto le dita.
+- Una sessione che chiede un **permesso** o fa una **domanda** passa in primo piano, con i pulsanti delle risposte. Puoi rispondere dalla scheda o dal terminale: vale la prima risposta.
+- Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
+
+### La barra in alto
+
+- **Cerca progetti e sessioni (⌘K)**: trova un progetto nelle cartelle dei progetti e lo apre, oppure riporta in primo piano una sessione aperta o ferma.
+- **Da fare (n)**: le richieste del coordinatore che aspettano una tua scelta, per esempio aprire un progetto.
+- **Docker**: la pulizia delle risorse lasciate dalle sessioni chiuse.
+- **Guida**: questa guida.
+- **Avviso di versione nuova**: compare quando su GitHub c'è una versione nuova (vedi Aggiornamenti).
+- **Risorse**: processore e memoria del Mac e quanta ne usano le sessioni e i loro server MCP. Passa sopra con il puntatore per il dettaglio.
+
+### La pila e lo standby
+
+Una sessione ferma e senza compiti esce dal mosaico dopo un po' (**Minuti prima della pila**). Resta viva e la ritrovi con ⌘K.
+
+Se resta nella pila a lungo (**Ore nella pila prima dello standby**), JCCode la chiude per liberare memoria. Quando la scegli riparte da dove era, con la stessa conversazione.
+
+### Aprire file, immagini, link e comandi
+
+Con **⌘+clic** su ciò che compare in un terminale:
+
+- **file di testo**: si apre nell'editor sopra il mosaico, alla riga indicata. ⌘S salva, ⌘F cerca, ⌘W o ✕ chiude. Se ci sono modifiche non salvate, JCCode chiede prima di chiudere. La sessione non sa del salvataggio: diglielo tu se serve (il coordinatore è avvisato).
+- **immagine**: si apre in grande. Esc chiude.
+- **link esterno**: JCCode chiede conferma e lo apre nel browser.
+- **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
+
+### Mockup
+
+Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. La pagina si apre nella vista web sopra il mosaico, con le varianti affiancate. Scegli, approva, chiedi una modifica o rimanda: la risposta torna alla sessione, che aspetta. Le pagine non locali chiedono conferma prima di aprirsi.
+
+## Sessioni
+
+- **Nuova sessione (⌘N)**: scegli una cartella e parte Claude Code lì dentro.
+- **Chiudi sessione (⌘W)**: chiude la sessione attiva.
+- Una sessione può chiedere di aprire **un altro progetto** quando il lavoro lo richiede. Il comando `regia apri-progetto` è dentro l'app: se il coordinatore ha dubbi lo chiede a te in «Da fare».
+- Ogni progetto può avere un file `REGIA.md` con nome e descrizione, usati dalla ricerca. Non tocca i file del progetto che già esistono.
+- **Processi dimenticati**: se una sessione lascia processi o sottoagenti appesi, JCCode lo chiede alla sessione, che decide se chiuderli. Puoi spegnere la domanda nelle impostazioni.
+
+### Permessi
+
+Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre una tua azione, sulla scheda o nel terminale.
+
+## Il coordinatore
+
+Il coordinatore è una sessione speciale che segue le altre: ne legge lo stato, ti consiglia, scrive alle sessioni e propone di aprire progetti. **Non decide mai al posto tuo**. Usa il tuo abbonamento, niente chiavi API.
+
+- In **Impostazioni → Coordinatore** scegli **Claude** o **ChatGPT (Codex)**, oppure **Nessuno**.
+- **Voce all'avvio**: il coordinatore parte con la voce nativa del programma scelto.
+- Quando una sessione finisce un turno o fa una domanda, il coordinatore riceve un avviso in una riga, appena è libero.
+
+### Revisioni con altri modelli
+
+Il coordinatore può chiedere una **revisione** del lavoro di una sessione a **Codex** o a **GLM**:
+
+- **avversariale**: cerca errori e casi trascurati;
+- **sicurezza**: la fa solo GLM. Il coordinatore la chiede da solo per i progetti con commit nuovi, ogni tante ore (**Impostazioni → Revisioni di sicurezza**);
+- **strumenti**: controlla che strumenti come `rtk` siano usati bene e consiglia skill utili. Per farla manda al revisore i comandi recenti e l'elenco delle skill.
+
+La prima volta per ogni progetto e revisore **conferma tu**, dalla tessera: il codice va a un servizio esterno. I revisori lavorano in sola lettura e non possono leggere chiavi e credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di JCCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
+
+## Voce e dettatura
+
+- **Dettatura (⌃⌥D)**, dal menu **Sessione**: detta nella sessione attiva, con la trascrizione che compare mentre parli.
+- Serve **SoX** per il microfono. Se manca, JCCode propone di installarlo con Homebrew e lo installa con il tuo consenso.
+
+## Aspetto
+
+- **Tema**: colori dell'interfaccia e dei terminali. Altri temi si aggiungono come file `.toml` nella cartella `temi` dei dati di JCCode.
+- **Effetto retrò**: scanline, bagliore, rumore e sfarfallio, con vari profili (ambra, fosforo, schermo curvo e altri). Pesa sulle prestazioni: JCCode misura quanto costa ogni fotogramma e, oltre i 2 ms, lo limita alla tessera attiva.
+- **Per terminale**: il pulsante ◐ su una tessera dà a quel terminale un tema e un effetto suoi.
+- **Carattere dei terminali**: meglio uno con le icone (Nerd Font).
+- **Riduci il movimento**: niente animazioni per il primo piano e il pannello.
+
+## Impostazioni (⌘,)
+
+| Voce | Che cosa fa |
+| --- | --- |
+| Dimensione automatica dei caratteri | Si adatta al numero di terminali e alla finestra |
+| Fattore di ingrandimento | Quanto più grande è il primo piano rispetto al mosaico |
+| Dimensione minima | I caratteri non scendono mai sotto questa misura |
+| Dimensione dei caratteri | Misura fissa, se l'automatica è spenta |
+| Riduci il movimento | Primo piano e pannello senza animazioni |
+| Carattere dei terminali | Il carattere usato nei terminali |
+| Chiedi alle sessioni di chiudere gli appesi | Processi e sottoagenti dimenticati: decide la sessione |
+| Minuti prima della pila | Dopo quanto una sessione ferma esce dal mosaico |
+| Ore nella pila prima dello standby | Dopo quanto una sessione nella pila si chiude per liberare memoria |
+| Revisioni di sicurezza | Ogni quante ore il coordinatore le chiede a GLM; «spente» le spegne |
+| Coordinatore | Claude, ChatGPT (Codex) o Nessuno |
+| Voce all'avvio | Il coordinatore parte con la voce |
+| Tema, Effetto retrò, Profilo retrò | L'aspetto |
+
+Le cartelle dei progetti (dove cerca ⌘K) sono nel file delle impostazioni, campo `cartelle`. Il valore predefinito è `~/dev`.
+
+## Docker
+
+Il pulsante **Docker** elenca le risorse lasciate dalle sessioni chiuse: container, reti, immagini e volumi con l'etichetta di JCCode. Le rimuove con la tua conferma. I volumi avvisano che i dati si perdono. La cache di build è solo mostrata. Le risorse senza etichetta e i Docker remoti non vengono mai toccati.
+
+## Aggiornamenti
+
+JCCode guarda l'ultima release su GitHub all'avvio e ogni 6 ore. Se il controllo non riesce, riprova dopo 15 minuti.
+
+1. Nella barra compare **«JCCode X disponibile · Aggiorna»**: un clic scarica la versione e ne verifica l'impronta sha256, l'identificativo e la versione.
+2. Compare **«Riavvia per passare a X»**. Se il riavvio chiuderebbe revisioni in corso o il terminale libero, JCCode lo dice e aspetta un secondo clic.
+3. JCCode si chiude. Se ci sono modifiche non salvate nell'editor, prima chiede. Uno script sostituisce l'app e la riapre, e le sessioni riprendono.
+
+Se la versione nuova non si apre entro 15 secondi, torna quella di prima: non resti mai senza JCCode.
+
+## Diario
+
+JCCode scrive quello che fa in `~/Library/Logs/JCCode/finestra.log` e `custode.log`. Il diario registra il tipo e il numero dei messaggi, mai il testo che scrivi, i tasti o i segreti. Il file è leggibile solo da te e ruota a 10 MB. Per spegnere il dettaglio avvia JCCode con `REGIA_DEBUG=0`.
+
+Se qualcosa non va, il diario è la prima cosa da guardare e da allegare a una segnalazione.
+
+## Dati e privacy
+
+- I dati stanno in `~/Library/Application Support/JCCode`: stato delle sessioni, cartella del coordinatore e rapporti delle revisioni.
+- I socket del custode sono accessibili solo al tuo utente del Mac. Le sessioni non possono comandare il custode.
+- JCCode non manda niente in rete da sé, tranne il controllo delle versioni su GitHub e le revisioni che confermi.
+- Le cartelle col nome di prima (Regia) passano a JCCode da sole al primo avvio.
+
+## Scorciatoie
+
+| Tasti | Azione |
+| --- | --- |
+| ⌘K | Cerca progetti e sessioni |
+| ⌘N | Nuova sessione |
+| ⌘W | Chiude la sessione o la finestra sopra il mosaico |
+| ⌘, | Impostazioni |
+| ⌘? | Guida |
+| ⌘S | Salva nell'editor |
+| ⌘F | Cerca nell'editor |
+| ⌃⌥D | Dettatura |
+| ⌘+clic | Apre file, immagini, link e comandi da un terminale |
+| Esc | Chiude la finestra sopra il mosaico |
+| ⌘Q | Esce da JCCode; le sessioni restano vive nel custode |
