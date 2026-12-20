@@ -196,7 +196,7 @@ pub fn lancia(
             }
             _ => return Err(format!("{} non è un .exe né un comando di npm (.cmd)", programma.display())),
         };
-        let letture = letture_programma(&eseguibile, pacchetto.as_deref(), casa)?;
+        let letture = letture_programma(programma, &eseguibile, pacchetto.as_deref(), casa)?;
         if !eseguibile.is_file() {
             return Err(format!("l'eseguibile del revisore non è un file: {}", eseguibile.display()));
         }
@@ -734,7 +734,8 @@ fn verifica_cartella(cartella: &Path, casa: &Path, uso: UsoCartella, senza_maius
     for &nome in RISERVATE.iter().chain(&RISERVATE_WINDOWS).chain(profilo) {
         // Path interpreta anche '/' come separatore su Windows.
         let riservato = if senza_maiuscole { PathBuf::from(nome.to_uppercase()) } else { PathBuf::from(nome) };
-        if riservato.starts_with(relativo) || (matches!(uso, UsoCartella::Progetto) && relativo.starts_with(&riservato)) {
+        let ammette_sottocartelle = matches!(uso, UsoCartella::Pacchetto) && profilo.contains(&nome);
+        if riservato.starts_with(relativo) || (!ammette_sottocartelle && relativo.starts_with(&riservato)) {
             return Err(format!("il revisore non può leggere {} perché si sovrappone al percorso riservato {nome}", cartella.display()));
         }
     }
@@ -744,7 +745,7 @@ fn verifica_cartella(cartella: &Path, casa: &Path, uso: UsoCartella, senza_maius
 /// Lo shim .cmd serve solo al custode. Node ufficiale è autonomo. Le distribuzioni che
 /// richiedono DLL accanto a node.exe nel profilo potrebbero non funzionare nella gabbia.
 #[cfg(any(windows, test))]
-fn letture_programma<'a>(eseguibile: &'a Path, pacchetto: Option<&'a Path>, casa: &Path) -> Result<Vec<&'a Path>, String> {
+fn letture_programma<'a>(programma: &Path, eseguibile: &'a Path, pacchetto: Option<&'a Path>, casa: &Path) -> Result<Vec<&'a Path>, String> {
     let mut letture = Vec::new();
     // Non cambiare i permessi delle installazioni esterne al profilo.
     if percorso_confrontabile(eseguibile, true)?.starts_with(percorso_confrontabile(casa, true)?) {
@@ -752,6 +753,13 @@ fn letture_programma<'a>(eseguibile: &'a Path, pacchetto: Option<&'a Path>, casa
     }
     if let Some(p) = pacchetto {
         verifica_cartella(p, casa, UsoCartella::Pacchetto, true)?;
+        // Anche la cartella dello shim può trovarsi dentro un altro node_modules.
+        let cartella = programma.parent().ok_or_else(|| format!("comando npm senza cartella: {}", programma.display()))?;
+        let base = percorso_confrontabile(cartella, true)?;
+        let radice = percorso_confrontabile(p, true)?;
+        if radice == base || !radice.starts_with(&base) {
+            return Err(format!("il pacchetto {} deve stare sotto la cartella del comando npm {}", p.display(), cartella.display()));
+        }
         letture.push(p);
     }
     Ok(letture)
@@ -1114,27 +1122,55 @@ mod tests {
     #[test]
     fn pacchetto_esclude_radici_del_profilo_e_percorsi_riservati() {
         let casa = casa_finta();
-        let node = casa.join("bin/node.exe");
+        let verifica = |p: &Path| verifica_cartella(p, &casa, UsoCartella::Pacchetto, true);
         for p in casa.ancestors() {
-            assert!(letture_programma(&node, Some(p), &casa).is_err(), "{}", p.display());
+            assert!(verifica(p).is_err(), "{}", p.display());
         }
         for nome in ["AppData", "AppData/Roaming", "appdata/LOCAL", "AppData/LocalLow", ".ssh", ".npmrc", "Library", "a/../b"] {
-            assert!(letture_programma(&node, Some(&casa.join(nome)), &casa).is_err(), "{nome}");
+            assert!(verifica(&casa.join(nome)).is_err(), "{nome}");
         }
+        for p in [
+            casa.join(".ssh").join("x"),
+            casa.join(".config").join("npm").join("node_modules").join("@a"),
+            casa.join(".codex").join("x"),
+            casa.join("Library").join("Keychains").join("x"),
+        ] {
+            assert!(verifica(&p).is_err(), "{}", p.display());
+        }
+        for nome in ["Roaming", "Local", "LocalLow"] {
+            verifica(&casa.join("AppData").join(nome).join("npm").join("node_modules").join("@openai")).unwrap();
+        }
+    }
+
+    #[test]
+    fn pacchetto_solo_sotto_la_cartella_dello_shim() {
+        let casa = casa_finta();
+        let npm = casa.join("AppData").join("Roaming").join("npm");
+        let shim = npm.join("codex.cmd");
+        let node = casa.join("bin").join("node.exe");
+        let verifica = |p: &Path| letture_programma(&shim, &node, Some(p), &casa).map(|_| ());
+        verifica(&npm.join("node_modules").join("@openai")).unwrap();
+        verifica(&npm.with_file_name("NPM").join("node_modules").join("@openai")).unwrap();
+        for altra in [casa.join("altro"), npm.with_file_name("npm-altro")] {
+            let p = altra.join("node_modules").join("@x");
+            assert!(verifica(&p).is_err(), "{}", p.display());
+        }
+        assert!(verifica(&npm).is_err());
     }
 
     #[test]
     fn letture_limitate_al_file_eseguibile_e_al_pacchetto_npm() {
         let casa = casa_finta();
         let npm = casa.join("AppData/Roaming/npm");
+        let shim = npm.join("codex.cmd");
         let node = npm.join("node.exe");
         let pacchetto = npm.join("node_modules/@openai");
-        let letture = letture_programma(&node, Some(&pacchetto), &casa).unwrap();
+        let letture = letture_programma(&shim, &node, Some(&pacchetto), &casa).unwrap();
         assert_eq!(letture, [node.as_path(), pacchetto.as_path()]);
         let exe = casa.with_file_name("NICOLÒ").join("codex.exe");
-        assert_eq!(letture_programma(&exe, None, &casa).unwrap(), [exe.as_path()]);
+        assert_eq!(letture_programma(&exe, &exe, None, &casa).unwrap(), [exe.as_path()]);
         let esterno = casa.with_file_name("Programmi").join("node.exe");
-        assert_eq!(letture_programma(&esterno, Some(&pacchetto), &casa).unwrap(), [pacchetto.as_path()]);
+        assert_eq!(letture_programma(&shim, &esterno, Some(&pacchetto), &casa).unwrap(), [pacchetto.as_path()]);
     }
 
     #[cfg(windows)]
