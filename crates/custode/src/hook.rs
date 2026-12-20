@@ -110,43 +110,76 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], co
     Ok(f)
 }
 
-/// Il percorso senza `.` e `..`, con i collegamenti simbolici risolti fin dove esiste: un file
-/// nuovo in una cartella che è un collegamento verso fuori resta fuori.
-fn risolvi(p: &Path) -> PathBuf {
-    let mut pulito = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                pulito.pop();
+/// Il percorso come lo vede il filesystem: si canonicalizza il prefisso più lungo che esiste del
+/// percorso grezzo (così `..` dopo un collegamento simbolico va dove va davvero), poi si
+/// aggiungono i componenti che non esistono ancora. Un `..` fra questi non si può risolvere
+/// senza indovinare: `None`, e chi chiama nega. Un file nuovo in una cartella che è un
+/// collegamento verso fuori resta fuori.
+fn risolvi(p: &Path) -> Option<PathBuf> {
+    let parti: Vec<Component> = p.components().collect();
+    for k in (0..=parti.len()).rev() {
+        let prefisso: PathBuf = parti[..k].iter().collect();
+        if prefisso.as_os_str().is_empty() {
+            continue;
+        }
+        let Ok(vero) = std::fs::canonicalize(&prefisso) else { continue };
+        let mut fuori = vero;
+        for c in &parti[k..] {
+            match c {
+                Component::CurDir => {}
+                Component::Normal(n) => fuori.push(n),
+                _ => return None,
             }
-            altro => pulito.push(altro),
         }
+        return Some(fuori);
     }
-    let mut resto = Vec::new();
-    let mut base = pulito.as_path();
-    loop {
-        if let Ok(vero) = std::fs::canonicalize(base) {
-            return resto.iter().rev().fold(vero, |acc, n| acc.join(n));
-        }
-        match (base.parent(), base.file_name()) {
-            (Some(su), Some(nome)) => {
-                resto.push(nome.to_os_string());
-                base = su;
-            }
-            _ => return pulito,
-        }
-    }
+    None
 }
 
-/// I file che Claude Code scrive per sé fuori dal progetto: il piano e la memoria automatica.
-fn proprio_di_claude(p: &Path, casa: &Path) -> bool {
-    let claude = risolvi(&casa.join(".claude"));
+/// Il nome della cartella di Claude Code in `~/.claude/projects` per un percorso: ogni carattere
+/// che non è una lettera o una cifra ASCII diventa `-` (`/Users/a/my.app` → `-Users-a-my-app`).
+fn nome_progetto_claude(p: &Path) -> String {
+    p.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// La radice del repository git della cartella: la memoria automatica di Claude Code è per
+/// repository (sottocartelle e worktree compresi). Per un worktree, `.git` è un file che punta a
+/// `<radice>/.git/worktrees/<nome>`.
+fn radice_git(cartella: &Path) -> Option<PathBuf> {
+    for d in cartella.ancestors() {
+        let g = d.join(".git");
+        if g.is_dir() {
+            return Some(d.to_path_buf());
+        }
+        if g.is_file() {
+            let t = std::fs::read_to_string(&g).ok()?;
+            let dir = PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
+            let dir = if dir.is_absolute() { dir } else { d.join(dir) };
+            // <radice>/.git/worktrees/<nome> → <radice>
+            let git = dir.parent()?.parent()?;
+            return if git.file_name().is_some_and(|n| n == ".git") { git.parent().map(Path::to_path_buf) } else { Some(d.to_path_buf()) };
+        }
+    }
+    None
+}
+
+/// I file che Claude Code scrive per sé fuori dal progetto: i piani e la memoria automatica di
+/// questo progetto (non quella degli altri).
+fn proprio_di_claude(p: &Path, cartella: &Path, casa: &Path) -> bool {
+    let claude = risolvi(&casa.join(".claude")).unwrap_or_else(|| casa.join(".claude"));
     if p.starts_with(claude.join("plans")) {
         return true;
     }
-    // <casa>/.claude/projects/<progetto>/memory/…
-    p.strip_prefix(claude.join("projects")).is_ok_and(|r| r.components().nth(1).is_some_and(|c| c.as_os_str() == "memory"))
+    let Ok(r) = p.strip_prefix(claude.join("projects")) else { return false };
+    let mut c = r.components();
+    let (Some(nome), Some(memoria)) = (c.next(), c.next()) else { return false };
+    if memoria.as_os_str() != "memory" {
+        return false;
+    }
+    let mut candidati = vec![cartella.to_path_buf()];
+    candidati.extend(risolvi(cartella));
+    candidati.extend(radice_git(cartella));
+    candidati.iter().any(|x| nome.as_os_str() == nome_progetto_claude(x).as_str())
 }
 
 /// L'esito di `regia confine` per un evento `PreToolUse`: un JSON che nega, oppure niente.
@@ -177,8 +210,11 @@ pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: 
         let base = evento["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| cartella.to_path_buf());
         base.join(p)
     };
-    let vero = risolvi(&p);
-    if vero.starts_with(risolvi(cartella)) || proprio_di_claude(&vero, casa) {
+    let Some(vero) = risolvi(&p) else {
+        return nega(format!("{}: «..» in una cartella che non esiste, Jarvis CCode non sa dove finirebbe: modifica negata.", p.display()));
+    };
+    let radice = risolvi(cartella).unwrap_or_else(|| cartella.to_path_buf());
+    if vero.starts_with(&radice) || proprio_di_claude(&vero, cartella, casa) {
         return None;
     }
     nega(format!(
@@ -386,9 +422,53 @@ mod tests {
         assert_eq!(esito_confine(&post, &p, false, &casa), None);
         // Piano e memoria di Claude Code restano scrivibili.
         assert_eq!(e("Write", "file_path", &casa.join(".claude/plans/piano.md")), None);
-        assert_eq!(e("Write", "file_path", &casa.join(".claude/projects/-x/memory/MEMORY.md")), None);
+        let mia = nome_progetto_claude(&p);
+        assert_eq!(e("Write", "file_path", &casa.join(format!(".claude/projects/{mia}/memory/MEMORY.md"))), None);
         assert!(negato(&e("Write", "file_path", &casa.join(".claude/settings.json"))));
-        assert!(negato(&e("Write", "file_path", &casa.join(".claude/projects/-x/altro.json"))));
+        assert!(negato(&e("Write", "file_path", &casa.join(format!(".claude/projects/{mia}/altro.json")))));
+    }
+
+    #[test]
+    fn memoria_solo_del_progetto_corrente() {
+        let d = tempfile::tempdir().unwrap();
+        let casa = d.path().join("casa");
+        let p = d.path().join("progetto");
+        std::fs::create_dir_all(&p).unwrap();
+        let e = |f: PathBuf| esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &p), &p, false, &casa);
+        let altro = nome_progetto_claude(&d.path().join("progetto-altro"));
+        assert!(negato(&e(casa.join(format!(".claude/projects/{altro}/memory/MEMORY.md")))));
+        assert_eq!(e(casa.join(format!(".claude/projects/{}/memory/MEMORY.md", nome_progetto_claude(&p)))), None);
+        // Dentro un repository git la memoria è quella della radice.
+        let repo = d.path().join("repo");
+        let sotto = repo.join("app");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&sotto).unwrap();
+        let f = casa.join(format!(".claude/projects/{}/memory/m.md", nome_progetto_claude(&repo)));
+        assert_eq!(esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &sotto), &sotto, false, &casa), None);
+    }
+
+    #[test]
+    fn nome_della_cartella_di_claude() {
+        assert_eq!(nome_progetto_claude(Path::new("/Users/a/dev/jarvis-code/.claude/x_y")), "-Users-a-dev-jarvis-code--claude-x-y");
+        assert_eq!(nome_progetto_claude(Path::new("/a/Università x")), "-a-Universit--x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn punti_dopo_un_collegamento() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("progetto");
+        let fuori = d.path().join("fuori/sotto");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::create_dir_all(&fuori).unwrap();
+        std::os::unix::fs::symlink(&fuori, p.join("ponte")).unwrap();
+        let e = |f: PathBuf| esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &p), &p, false, d.path());
+        // Per il filesystem `progetto/ponte/..` è `fuori`, non `progetto`.
+        assert!(negato(&e(p.join("ponte/../x.rs"))));
+        // `..` dopo una cartella che non esiste: negato.
+        assert!(negato(&e(p.join("nuova/../x.rs"))));
+        assert!(negato(&e(p.join("nuova/../../progetto/x.rs"))));
+        assert_eq!(e(p.join("nuova/./x.rs")), None);
     }
 
     #[cfg(unix)]
