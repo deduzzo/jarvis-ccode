@@ -607,7 +607,7 @@ impl Custode {
             cfg,
             fine: AtomicBool::new(false),
             ordini: tx,
-            figli: Mutex::new(Default::default()),
+            pty: Default::default(),
             coordinatore: AtomicBool::new(true),
             indice: Mutex::new({
                 // Il primo indice si legge prima di aprire le porte: nessuna ricerca lo trova vuoto.

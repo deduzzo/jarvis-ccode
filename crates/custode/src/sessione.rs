@@ -221,9 +221,21 @@ pub struct Sessione {
     pub locale: Option<crate::locale::Locale>,
 }
 
+/// PID riservati alle PTY, compresi coordinatore, terminali liberi e sessioni
+/// che il regista non ha ancora annunciato. L'uscita è quella del ciclo della PTY.
+#[derive(Default)]
+pub struct PtyVive(Mutex<HashMap<u32, Arc<AtomicBool>>>);
+
+impl PtyVive {
+    pub fn pid(&self) -> std::collections::HashSet<u32> {
+        blocca(&self.0).iter().filter_map(|(&pid, uscito)| (!uscito.load(Ordering::Acquire)).then_some(pid)).collect()
+    }
+}
+
 /// Come avviare una sessione.
 pub struct Avvio<'a> {
     pub id: u64,
+    pub pty: &'a PtyVive,
     pub cartella: &'a Path,
     /// Anche le cartelle degli altri progetti restano fuori dalle eccezioni di servizio.
     pub progetti: &'a [PathBuf],
@@ -421,11 +433,20 @@ impl Sessione {
         if let Some((amb, _)) = a.locale {
             env.extend(amb.iter().cloned());
         }
+        let sola = a.ruolo == Ruolo::SolaLettura;
+        // Il file degli hook è nei dati del custode. In sola lettura Claude riceve
+        // il JSON direttamente, senza alcuna eccezione di lettura per quel file.
+        let impostazioni = if sola && !a.codex && a.goose.is_none() {
+            let file = sistema::file::apri_senza_collegamenti(a.impostazioni)?;
+            serde_json::from_reader::<_, serde_json::Value>(file)?.to_string()
+        } else {
+            a.impostazioni.display().to_string()
+        };
         let mut argomenti = vec![
             if a.riprendi { "--resume".to_string() } else { "--session-id".to_string() },
             a.uuid.to_string(),
             "--settings".to_string(),
-            a.impostazioni.display().to_string(),
+            impostazioni,
         ];
         // Anche il programma di prova li riceve: così si prova `claude` con altre opzioni.
         if !a.mcp.is_empty() {
@@ -439,12 +460,11 @@ impl Sessione {
         if a.locale.is_some() {
             argomenti.extend(crate::locale::ARGOMENTI_CLAUDE.iter().map(|x| x.to_string()));
         }
-        if a.ruolo == Ruolo::SolaLettura {
+        if sola {
             argomenti.push("--permission-mode".into());
             argomenti.push("plan".into());
         }
         let codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) && !matches!(a.comando, Comando::Shell(_));
-        let sola = a.ruolo == Ruolo::SolaLettura;
         if let Some(amb) = a.goose {
             env.extend(amb.iter().cloned());
             env.extend(ambiente_goose_sola_lettura(sola));
@@ -469,13 +489,13 @@ impl Sessione {
         };
         #[cfg(unix)]
         let (p, args) = match &isolamento {
-            Some(g) => sistema::sola_lettura::comando(a.cartella, g.temporanea.path(), &g.scritture, &p, args)?,
+            Some(g) => sistema::sola_lettura::comando(a.cartella, g.temporanea.path(), &g.scritture, a.segnali, &p, args)?,
             None => (p, args),
         };
         #[cfg(windows)]
         let (p, args, gabbia) = match &isolamento {
             Some(g) => {
-                let mut letture = vec![a.regia, a.impostazioni];
+                let mut letture = vec![a.regia];
                 letture.extend(g.leggibili.iter().map(PathBuf::as_path));
                 let (p, args, gabbia) = sistema::gabbia::sessione(
                     &p, args, a.cartella, g.temporanea.path(), &g.scritture, &letture, a.segnali,
@@ -497,11 +517,17 @@ impl Sessione {
             #[cfg(windows)]
             escape_args: true,
         };
+        // Chi accetta una connessione non deve vedere la PTY fra la nascita
+        // del processo e la registrazione del PID. Il profilo è già pronto.
+        let mut vive = blocca(&a.pty.0);
         let pty = tty::new(&opts, ws, a.id)?;
         #[cfg(unix)]
         let pid = pty.child().id();
         #[cfg(windows)]
         let pid = pty.child_watcher().pid().map_or(0, |p| p.get());
+        vive.retain(|_, uscito| !uscito.load(Ordering::Acquire));
+        vive.insert(pid, proxy.uscito.clone());
+        drop(vive);
         let el = EventLoop::new(term.clone(), proxy.clone(), pty, true, false)?;
         let tx = el.channel();
         let _ = proxy.tx.set(tx.clone());

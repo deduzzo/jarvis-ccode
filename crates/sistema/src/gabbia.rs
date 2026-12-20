@@ -155,7 +155,7 @@ mod imp {
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
+        ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
         REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
@@ -293,6 +293,20 @@ mod imp {
         Revoca,
     }
 
+    /// La presa AF_UNIX è un reparse point di NTFS. Anche per contarne le ACE
+    /// si apre l'oggetto stesso, senza provare a seguire il percorso come un link.
+    fn apri_per_acl(p: &Path, modifica: bool) -> io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
+        };
+        std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL | if modifica { WRITE_DAC | FILE_READ_ATTRIBUTES } else { 0 })
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(p)
+            .map_err(|e| io::Error::new(e.kind(), format!("permessi di {} non accessibili: {e}", p.display())))
+    }
+
     fn modifica_acl(p: &Path, file: &std::fs::File, sid: PSID, regola: Regola) -> io::Result<()> {
         // Più sessioni possono condividere il progetto, lo strumento e il socket. Una revoca
         // concorrente non deve ripristinare per errore un'ACL letta prima di un'altra revoca.
@@ -412,12 +426,12 @@ mod imp {
 
     fn conta_voci(p: &Path, sid: &str, accetta: impl Fn(&ACE_HEADER, u32) -> bool) -> io::Result<usize> {
         let sid = sid_da_testo(sid)?;
-        let w = largo(p.as_os_str());
+        let file = apri_per_acl(p, false)?;
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: come in `modifica_acl`.
         let e = unsafe {
-            GetNamedSecurityInfoW(w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd)
+            GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd)
         };
         if e != 0 {
             return Err(da_win32(e, &format!("permessi di {} non letti", p.display())));
@@ -444,7 +458,7 @@ mod imp {
                 }
             }
         }
-        // SAFETY: allocato da GetNamedSecurityInfoW.
+        // SAFETY: allocato da GetSecurityInfo.
         unsafe { LocalFree(sd) };
         Ok(n)
     }
@@ -501,21 +515,14 @@ mod imp {
         }
 
         fn imposta(&mut self, p: &Path, regola: Regola) -> io::Result<()> {
-            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
-            };
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
             if !p.is_absolute() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("percorso non assoluto: {}", p.display())));
             }
-            // Il socket AF_UNIX è un reparse point di NTFS. L'handle permette di lavorare sulla
-            // sua ACL direttamente e di revocare sempre sull'oggetto originale, anche se rinominato.
-            let file = std::fs::OpenOptions::new()
-                .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(p)
-                .map_err(|e| io::Error::new(e.kind(), format!("permessi di {} non accessibili: {e}", p.display())))?;
+            // L'handle permette di revocare sempre sull'oggetto originale, anche se rinominato.
+            let file = apri_per_acl(p, true)?;
             if regola == Regola::Concedi(Accesso::Connessione) {
                 let info = file.metadata()?;
                 if info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
@@ -746,8 +753,19 @@ mod imp {
         let radice = progetto.canonicalize()?;
         let riservata = confronto(&radice)?;
         let casa = confronto(&crate::cartelle::casa().canonicalize()?)?;
+        if !segnali.ends_with("segnali.sock") {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "presa dei segnali non valida"));
+        }
+        let dati = segnali.parent().ok_or_else(|| io::Error::other("manca la cartella dei dati"))?;
+        let dati = confronto(&dati.canonicalize()?)?;
         let concedibile = |p: &Path| -> io::Result<()> {
-            if p.parent().is_none() || casa.starts_with(confronto(p)?) {
+            let nome = confronto(p)?;
+            // Anche una concessione in sola lettura su una cartella superiore
+            // darebbe per eredità un'ACE ai file del custode e alla presa dei comandi.
+            if nome.starts_with(&dati) || dati.starts_with(&nome) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("nessuna ACL sui dati del custode: {}", p.display())));
+            }
+            if p.parent().is_none() || casa.starts_with(&nome) {
                 return Err(io::Error::other(format!("nessuna ACL per la sola lettura sulla radice o sul profilo: {}", p.display())));
             }
             Ok(())
@@ -790,16 +808,23 @@ mod imp {
         }
         // Il socket dei comandi e il resto della cartella del custode rimangono esclusi.
         g.concedi(segnali, Accesso::Connessione)?;
-        for p in leggibili {
-            if p.try_exists()? && !leggibile_da_tutti_i_pacchetti(p)? {
-                let p = p.canonicalize()?;
-                concedibile(&p)?;
+        let concedi_lettura = |g: &mut Gabbia, p: &Path| -> io::Result<()> {
+            let p = p.canonicalize()?;
+            concedibile(&p)?;
+            if !leggibile_da_tutti_i_pacchetti(&p)? {
                 g.concedi(&p, Accesso::Lettura)?;
+            }
+            Ok(())
+        };
+        for p in leggibili {
+            if p.try_exists()? {
+                concedi_lettura(&mut g, p)?;
             }
         }
         // In Program Files e System32 non cambiamo i permessi delle installazioni di sistema.
         let exe = programma.canonicalize()?;
         if confronto(&exe)?.starts_with(&casa) {
+            concedibile(&exe)?;
             g.concedi(&exe, Accesso::Lettura)?;
         }
         // Per uno shim npm, nella_shell_di_login ha già risolto lo script. Node altrimenti
@@ -808,11 +833,7 @@ mod imp {
             && let Some(script) = argomenti.first()
             && let Some(p) = super::radice_pacchetto(Path::new(script))
         {
-            if !leggibile_da_tutti_i_pacchetti(&p)? {
-                let p = p.canonicalize()?;
-                concedibile(&p)?;
-                g.concedi(&p, Accesso::Lettura)?;
-            }
+            concedi_lettura(&mut g, &p)?;
             argomenti.splice(0..0, ["--preserve-symlinks".into(), "--preserve-symlinks-main".into()]);
         }
         let mut v = vec![AVVIO_SESSIONE.into(), g.sid(), percorso(progetto)?, percorso(programma)?];
@@ -926,8 +947,10 @@ m""#);
     mod windows {
         use super::super::{AVVIO_SESSIONE, Accesso, Gabbia, Scritture, esegui_sessione, leggibile_da_tutti_i_pacchetti, sessione, voci_per};
         use std::fs::OpenOptions;
-        use std::io::{ErrorKind, Write};
+        use std::io::{ErrorKind, Read, Write};
         use std::path::{Path, PathBuf};
+
+        const SEGNALE: &[u8] = b"{\"op\":\"segnale\",\"id\":1,\"segreto\":\"prova\",\"evento\":{\"hook_event_name\":\"SessionStart\"}}\n";
 
         /// Il figlio delle prove esegue l'operazione di `REGIA_GABBIA_OP` sul percorso indicato.
         /// Esce con 0 se riesce, 5 se l'operazione è negata, 2 se il file non
@@ -945,6 +968,11 @@ m""#);
                 "cancella" => std::fs::remove_file(p),
                 "rimuovi_cartella" => std::fs::remove_dir(p),
                 "elenca" => std::fs::read_dir(p).map(|_| ()),
+                "prese" => {
+                    let dati = Path::new(p);
+                    assert!(crate::ipc::collega(&dati.join("custode.sock")).is_err());
+                    crate::ipc::collega(&dati.join("segnali.sock")).and_then(|mut s| s.write_all(SEGNALE))
+                }
                 _ => panic!("operazione sconosciuta {cosa}"),
             };
             let codice = match r {
@@ -964,6 +992,7 @@ m""#);
         /// suo profilo, come i progetti veri).
         struct Prova {
             d: tempfile::TempDir,
+            dati: PathBuf,
             programma: PathBuf,
             progetto: PathBuf,
             lavoro: PathBuf,
@@ -985,7 +1014,8 @@ m""#);
             std::fs::create_dir_all(casa_finta.join(".ssh")).unwrap();
             std::fs::write(casa_finta.join(".ssh").join("id_test"), "chiave privata finta").unwrap();
             std::fs::write(fuori.join("altro.txt"), "altro progetto").unwrap();
-            Prova { d, programma, progetto, lavoro, casa_finta, fuori }
+            let dati = c("dati");
+            Prova { d, dati, programma, progetto, lavoro, casa_finta, fuori }
         }
 
         fn ambiente(lavoro: &Path, op: &str) -> Vec<(String, String)> {
@@ -1002,9 +1032,64 @@ m""#);
         }
 
         #[test]
+        fn in_sola_lettura_solo_la_presa_dei_segnali() {
+            let p = prova();
+            let comandi = p.dati.join("custode.sock");
+            let segnali = p.dati.join("segnali.sock");
+            let stato = p.dati.join("stato.json");
+            std::fs::write(&stato, "{}").unwrap();
+            let riservata = crate::ipc::ascolta(&comandi).unwrap();
+            let ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let leggibili = [p.programma.parent().unwrap()];
+            let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &Scritture::default(), &leggibili, &segnali).unwrap();
+            let sid = g.sid();
+            for f in [&p.dati, &comandi, &stato] {
+                assert_eq!(voci_per(f, &sid).unwrap(), 0, "{}", f.display());
+            }
+            assert_eq!(voci_per(&segnali, &sid).unwrap(), 1);
+            // Controllo positivo: fuori dall'AppContainer la presa dei comandi risponde.
+            let esterno = crate::ipc::collega(&comandi).unwrap();
+            drop((riservata.accept().unwrap(), esterno));
+            for (op, file) in [("elenca", &p.dati), ("leggi", &stato)] {
+                let (c, t) = nella_gabbia(&g, &p, &format!("{op}:{}", file.display()));
+                assert_eq!(c, 5, "{op} su {}: {t}", file.display());
+            }
+            let (c, t) = nella_gabbia(&g, &p, &format!("prese:{}", p.dati.display()));
+            assert_eq!(c, 0, "{t}");
+            ascolto.set_nonblocking(true).unwrap();
+            let (mut flusso, _) = ascolto.accept().unwrap();
+            let mut ricevuto = [0; SEGNALE.len()];
+            flusso.read_exact(&mut ricevuto).unwrap();
+            assert_eq!(ricevuto, SEGNALE);
+            drop(g);
+            assert_eq!(voci_per(&segnali, &sid).unwrap(), 0);
+        }
+
+        #[test]
+        fn nessuna_concessione_ricorsiva_sui_dati_del_custode() {
+            let p = prova();
+            let segnali = p.dati.join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let sotto = p.dati.join("sotto");
+            std::fs::create_dir(&sotto).unwrap();
+            let comandi = p.dati.join("custode.sock");
+            let _comandi = crate::ipc::ascolta(&comandi).unwrap();
+            assert!(matches!(
+                sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &Scritture::default(), &[], &comandi),
+                Err(e) if e.kind() == ErrorKind::PermissionDenied
+            ));
+            for vietata in [p.d.path(), &p.dati, &sotto] {
+                assert!(matches!(
+                    sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &Scritture::default(), &[vietata], &segnali),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied
+                ));
+            }
+        }
+
+        #[test]
         fn sessione_in_sola_lettura_anche_da_cmd() {
             let p = prova();
-            let segnali = p.d.path().join("segnali.sock");
+            let segnali = p.dati.join("segnali.sock");
             let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
             let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe");
             let args = ["/d", "/q", "/c", "copy", "/b", "/y"].map(String::from).to_vec();
@@ -1083,7 +1168,7 @@ m""#);
         #[test]
         fn memoria_assente_all_avvio_e_file_creati_dopo_restano_in_sola_lettura() {
             let p = prova();
-            let segnali = p.d.path().join("segnali.sock");
+            let segnali = p.dati.join("segnali.sock");
             let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
             let claude = p.casa_finta.join(".claude");
             let dir = claude.join(r"projects\esempio");

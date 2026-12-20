@@ -125,7 +125,8 @@ mod tests {
     fn arresto_attende_la_pulizia_anche_per_la_pty_non_ancora_pubblicata() {
         let d = tempfile::tempdir().unwrap();
         let cu = crate::server::custode_di_prova(d.path());
-        let s = cu.st.apri_con(1, d.path(), "uuid", false, crate::sessione::Ruolo::SolaLettura).unwrap();
+        let progetto = tempfile::tempdir().unwrap();
+        let s = cu.st.apri_con(1, progetto.path(), "uuid", false, crate::sessione::Ruolo::SolaLettura).unwrap();
         crate::server::blocca(&cu.st.nascenti).push(s.clone());
         let registro = d.path().join("temporanee");
         let voce = fs::read_dir(registro).unwrap().next().unwrap().unwrap();

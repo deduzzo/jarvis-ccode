@@ -3,6 +3,7 @@
 
 use crate::gabbia::Scritture;
 use std::io;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,10 +14,12 @@ fn testo(p: &Path) -> io::Result<&str> {
 /// Prepara l'avvio nella PTY. Il chiamante imposta TMPDIR sulla temporanea privata e passa
 /// in `scritture` solo le cartelle di servizio indispensabili al programma. Sia queste sia la
 /// temporanea devono già esistere e restare separate dal progetto, anche dopo i collegamenti.
+/// Nella cartella dei dati del custode è raggiungibile solo la presa `segnali`.
 pub fn comando(
     progetto: &Path,
     temporanea: &Path,
     scritture: &Scritture,
+    segnali: &Path,
     programma: &Path,
     argomenti: Vec<String>,
 ) -> io::Result<(PathBuf, Vec<String>)> {
@@ -33,7 +36,16 @@ pub fn comando(
         permesse.push(p);
     }
     let escluse = scritture.esclusioni(&permesse)?;
-    let (eseguibile, mut args) = gabbia(&progetto, &permesse, &escluse)?;
+    // SBPL confronta i percorsi fisici (per esempio /private/tmp, non /tmp). Non
+    // seguire un collegamento al posto del socket quando lo si rimonta con bwrap.
+    let dati = segnali.parent().ok_or_else(|| io::Error::other("presa dei segnali senza cartella"))?.canonicalize()?;
+    if !segnali.ends_with("segnali.sock") || !segnali.symlink_metadata()?.file_type().is_socket() {
+        return Err(io::Error::other("presa dei segnali non valida"));
+    }
+    if progetto.starts_with(&dati) || permesse.iter().any(|p| p.starts_with(&dati) || dati.starts_with(p)) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "sola lettura: la cartella dei dati del custode deve restare separata"));
+    }
+    let (eseguibile, mut args) = gabbia(&progetto, &permesse, &escluse, &dati)?;
     // Prova proprio questo profilo prima di annunciare la sessione: per esempio su Linux
     // bubblewrap può essere installato ma gli spazi dei nomi utente vietati dal sistema.
     let esito = Command::new(&eseguibile)
@@ -57,15 +69,23 @@ pub fn comando(
 /// I percorsi sono parametri, mai codice del profilo. Le scritture sui dispositivi servono
 /// alle redirezioni della shell e alla PTY. Il socket dei segnali resta raggiungibile.
 #[cfg(target_os = "macos")]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf]) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
     let mut profilo = String::from(
         r#"(version 1)
 (allow default)
 (deny file-write*)
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
+(deny network-outbound (remote unix-socket (path-literal (param "COMANDI"))))
+(deny file-read* (subpath (param "DATI")))
+(allow file-read* (literal (param "SEGNALI")))
 "#,
     );
-    let mut args = vec!["-D".into(), format!("PROGETTO={}", testo(progetto)?)];
+    let mut args = vec![
+        "-D".into(), format!("PROGETTO={}", testo(progetto)?),
+        "-D".into(), format!("DATI={}", testo(dati)?),
+        "-D".into(), format!("COMANDI={}", testo(&dati.join("custode.sock"))?),
+        "-D".into(), format!("SEGNALI={}", testo(&dati.join("segnali.sock"))?),
+    ];
     for (i, p) in permesse.iter().enumerate() {
         args.extend(["-D".into(), format!("CARTELLA{i}={}", testo(p)?)]);
         profilo.push_str(&format!("(allow file-write* (subpath (param \"CARTELLA{i}\")))\n"));
@@ -101,7 +121,7 @@ pub fn bwrap_fidato(candidati: &[&Path]) -> Option<PathBuf> {
 /// La sessione conserva la sua PTY e la rete per le API. /tmp resta leggibile anche quando
 /// contiene il progetto o il socket dei segnali.
 #[cfg(not(target_os = "macos"))]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf]) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
     let bwrap = bwrap_fidato(&BWRAP_FIDATI.map(Path::new)).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -134,7 +154,15 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf]) -> io::Res
     for p in escluse {
         args.extend(["--ro-bind".into(), testo(p)?.into(), testo(p)?.into()]);
     }
-    args.push("--".into());
+    // Le sorgenti di --ro-bind appartengono alla radice dell'host. Nella radice
+    // della sessione il tmpfs copre tutti i dati e contiene solo il socket degli hook.
+    let segnali = dati.join("segnali.sock");
+    args.extend([
+        "--tmpfs", testo(dati)?,
+        "--ro-bind", testo(&segnali)?, testo(&segnali)?,
+        "--remount-ro", testo(dati)?,
+        "--",
+    ].map(String::from));
     Ok((bwrap, args))
 }
 
@@ -154,8 +182,34 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for p in [d.path().to_path_buf(), alias.clone(), alias.join("sotto")] {
             let scritture = Scritture { consentite: vec![p], ..Default::default() };
-            let errore = comando(&progetto, tmp.path(), &scritture, Path::new("/bin/sh"), vec![]).unwrap_err();
+            let errore = comando(&progetto, tmp.path(), &scritture, &d.path().join("segnali.sock"), Path::new("/bin/sh"), vec![]).unwrap_err();
             assert_eq!(errore.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn i_dati_del_custode_non_sono_un_progetto_ne_una_cartella_di_servizio() {
+        let d = tempfile::tempdir().unwrap();
+        let progetto = d.path().join("repo");
+        let tmp = d.path().join("tmp");
+        let base = d.path().join("base");
+        let dati = base.join("dati");
+        let sessioni = dati.join("sessioni");
+        for p in [&progetto, &tmp, &sessioni] {
+            fs::create_dir_all(p).unwrap();
+        }
+        let alias = d.path().join("alias");
+        symlink(&dati, &alias).unwrap();
+        let segnali = alias.join("segnali.sock");
+        let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        let verifica = |repo: &Path, servizio: &Path| {
+            let scritture = Scritture { consentite: vec![servizio.to_owned()], ..Default::default() };
+            let errore = comando(repo, &tmp, &scritture, &segnali, Path::new("/bin/sh"), vec![]).unwrap_err();
+            assert_eq!(errore.kind(), io::ErrorKind::PermissionDenied);
+        };
+        verifica(&sessioni, &progetto);
+        for servizio in [&base, &dati, &sessioni] {
+            verifica(&progetto, servizio);
         }
     }
 
@@ -171,13 +225,16 @@ mod tests {
         let memoria = trascrizioni.join("memory");
         symlink(&progetto, &memoria).unwrap();
         let scritture = Scritture { consentite: vec![trascrizioni], escluse: vec![memoria] };
-        let errore = comando(&progetto, &tmp, &scritture, Path::new("/bin/sh"), vec![]).unwrap_err();
+        let errore = comando(&progetto, &tmp, &scritture, &d.path().join("segnali.sock"), Path::new("/bin/sh"), vec![]).unwrap_err();
         assert_eq!(errore.kind(), io::ErrorKind::PermissionDenied);
     }
 
     /// Fuori dalla CI su Linux la macchina può non avere bubblewrap.
     fn prova_shell(progetto: &Path, tmp: &Path, scritture: &Scritture, script: &str) -> bool {
-        let c = comando(progetto, tmp, scritture, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
+        let dati = tempfile::tempdir().unwrap();
+        let segnali = dati.path().join("segnali.sock");
+        let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        let c = comando(progetto, tmp, scritture, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
         let (p, args) = match c {
             Ok(c) => c,
             Err(e) if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {

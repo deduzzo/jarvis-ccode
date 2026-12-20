@@ -94,7 +94,7 @@ Su macOS [Bash 3.2 di Apple](https://github.com/apple-oss-distributions/bash/blo
 
 Il file `~/.claude.json` resta in sola lettura. Su macOS Claude Code 2.1.353 ha completato un turno con `--session-id` e uno con `--resume`, sia nel terminale interattivo sia con `-p`. La prova ha usato una home temporanea già configurata, la modalità piano e risposte simulate da un endpoint locale. La trascrizione è cresciuta e la configurazione è rimasta invariata. Il primo accesso e il rinnovo delle credenziali non sono stati provati.
 
-Le eccezioni sono accessibili anche ai figli dell'agente. È una protezione delle scritture locali della sessione. Su Unix non nasconde i file in lettura e non impedisce di parlare con servizi esterni via rete o socket. Le azioni eseguite da altri programmi o servizi indipendenti rimangono soggette ai loro permessi.
+Le eccezioni sono accessibili anche ai figli dell'agente. Su Unix, esclusi i dati del custode descritti sotto, restano possibili le letture e i collegamenti ad altri servizi via rete o socket. Le azioni eseguite da programmi o servizi indipendenti rimangono soggette ai loro permessi.
 
 **Cambio di ruolo.** Si rifiuta subito una sessione occupata o con richieste aperte, evitando che un clic vecchio cambi un turno successivo. Si salva il nuovo ruolo in `stato.json` prima di fermare la PTY. Il regista aspetta l'uscita e riusa la ripresa dallo standby con lo stesso id, lo stesso profilo e un segreto nuovo. Claude usa `--resume` se esiste la trascrizione e lo stesso `--session-id` se è assente. Se la verifica fallisce, la sessione resta in standby. Per Codex si aspetta l'id dagli hook. Goose riprende `regia-<uuid>`. L'evento `Aperta` sullo stesso id aggiorna la tessera. Se manca la gabbia, la ripresa si ferma in standby, senza ripiego in scrittura.
 
@@ -103,6 +103,20 @@ Lo standby automatico, «Sospendi ora», la sospensione chiesta dal coordinatore
 Il primo hook che conferma che l’agente è vivo conclude la ripresa. Fino ad allora l’utente può vedere la PTY ma le risposte alle richieste ripristinate devono aspettare. Se l’agente esce prima, il custode rimette la conversazione in standby con la scheda, il profilo e le eventuali domande e i mockup. I permessi dello scorso avvio restano scartati.
 
 Il coordinatore può chiedere `blocca_sessione` (anche da `regia blocca-sessione <id>`). Non esiste un comando per sbloccare. La finestra chiede conferma per quella conversazione e manda `Sblocca` sulla porta dei comandi, che esclude i processi delle sessioni e i discendenti. La porta dei segnali e il ponte del telefono lo rifiutano. Lo sblocco riserva la scrittura sotto lo stesso mutex delle aperture, comprese le sessioni nascenti e quelle in standby.
+
+## Accesso ai comandi del custode (21 dicembre 2026)
+
+**Sessioni in sola lettura.** Dei dati del custode resta raggiungibile solo `segnali.sock`. Per gli hook di Claude il custode passa il JSON direttamente a [`--settings`](https://code.claude.com/docs/en/cli-reference). Una cartella di servizio scrivibile che si sovrappone ai dati impedisce l'avvio.
+
+- Su macOS il profilo SBPL nega `file-read*` sui dati, con un'eccezione per i segnali, e `network-outbound` verso il socket Unix `custode.sock`. I parametri contengono i percorsi fisici, compreso il prefisso `/private` per `/tmp` e `/var`.
+- Su Linux bubblewrap copre i dati con un `tmpfs`, rimonta il solo socket dei segnali con `--ro-bind` e rende il `tmpfs` di sola lettura.
+- Su Windows il SID dell'AppContainer riceve il diritto di collegarsi a `segnali.sock`. Nessuna ACE per i dati o per `custode.sock`. Sono escluse anche concessioni ereditabili da una cartella superiore.
+
+**Tutte le sessioni.** Per ogni connessione a `custode.sock` il kernel fornisce il PID con `LOCAL_PEERPID` su macOS, `SO_PEERCRED` su Linux e `SIO_AF_UNIX_GETPEERPID` su Windows. Su Unix si verifica anche l'utente effettivo. Il custode confronta il mittente e i suoi antenati con le PTY vive, inclusi coordinatore e terminali liberi. La creazione della PTY e la registrazione del PID avvengono sotto lo stesso mutex usato per leggerne l'elenco. Su Unix si controlla anche il capo della sessione del terminale, che può restare riconoscibile dopo l'uscita di un processo intermedio.
+
+Se il mittente appartiene a una sessione o il suo PID non è verificabile, su quella connessione vale la stessa regola di `segnali.sock`. Sono ammessi solo `Segnale`, `Strumento`, `CercaDa`, `ChiediApertura`, `Attendi` e `Mockup`. Ogni richiesta deve presentare il segreto della sessione. Il rifiuto di un comando riservato precede qualsiasi decisione e finisce nel diario con l'operazione e gli identificativi, senza contenuti né segreti.
+
+**Limite.** La finestra, il ponte del telefono e `regia` lanciato dal Terminale restano clienti esterni. Il controllo si basa sulla parentela visibile al collegamento. Altri processi dello stesso utente, compresi quelli che il sistema non riconduce più a una PTY viva, restano nel perimetro di fiducia. Un token in un file `0600` sarebbe leggibile anche dalle sessioni ordinarie dello stesso utente. Per questo il protocollo della finestra e del ponte resta invariato.
 
 ## Licenza (20 dicembre 2026)
 

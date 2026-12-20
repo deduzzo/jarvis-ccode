@@ -37,9 +37,9 @@ const RIGHE_PER_PEZZO: usize = 32;
 /// Da dove arriva un cliente.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Porta {
-    /// Finestra e comando `regia`: tutte le richieste, ma non dai processi delle sessioni.
+    /// La finestra, il ponte e `regia` esterno possono inviare anche comandi riservati.
     Comandi,
-    /// Hook delle sessioni: solo `Segnale`.
+    /// Hook e strumenti delle sessioni, solo col segreto.
     Segnali,
 }
 
@@ -275,9 +275,7 @@ pub struct Condiviso {
     pub cfg: Config,
     pub fine: AtomicBool,
     pub ordini: Sender<Ordine>,
-    /// Pid dei processi di ogni sessione mai aperta, registrati appena nati e mai tolti:
-    /// chi ne discende non comanda il custode.
-    pub figli: Mutex<HashSet<u32>>,
+    pub pty: crate::sessione::PtyVive,
     /// Impostazione «chiedi di chiudere gli appesi» (vera finché la finestra non dice altro).
     pub coordinatore: AtomicBool,
     pub indice: Mutex<crate::progetti::Indice>,
@@ -626,8 +624,9 @@ impl Condiviso {
             progetti.extend(blocca(&self.indice).tutti().iter().map(|p| p.cartella.clone()));
             progetti.extend(self.tutte().iter().map(|s| s.cartella.clone()));
         }
-        let s = Arc::new(Sessione::apri(Avvio {
+        Sessione::apri(Avvio {
             id,
+            pty: &self.pty,
             progetti: &progetti,
             cartella,
             uuid,
@@ -644,9 +643,7 @@ impl Condiviso {
             locale: ambiente.as_deref().zip(locale.as_ref()),
             codex,
             goose: ambiente_goose.as_deref(),
-        })?);
-        blocca(&self.figli).insert(s.pid);
-        Ok(s)
+        }).map(Arc::new)
     }
 
     /// L'ambiente di Claude Code per una sessione locale. Se il modello non è in memoria con i
@@ -2011,6 +2008,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
     let s = Arc::new(
         Sessione::apri(Avvio {
             id,
+            pty: &st.pty,
             progetti: &[],
             cartella: &cartella,
             uuid: "",
@@ -2031,7 +2029,6 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
         })
         .map_err(|e| format!("terminale libero: {e}"))?,
     );
-    st.figli.lock().unwrap().insert(s.pid);
     if st.fine.load(Ordering::Acquire) {
         s.chiudi();
         return Err("il custode si sta fermando".into());
@@ -2094,29 +2091,72 @@ pub(crate) fn stessa_cartella(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
 }
 
-/// Il processo `pid` discende da uno dei `figli`? Se il mittente stesso non si legge, sì.
-fn discende_da(pid: i32, figli: &std::collections::HashSet<u32>) -> bool {
-    let mut p = pid;
-    for _ in 0..64 {
-        if p <= 1 {
-            return false;
-        }
-        if figli.contains(&(p as u32)) {
-            return true;
-        }
-        let Some(info) = sistema::processi::info(p) else {
-            // Il mittente stesso illeggibile: si rifiuta. Un antenato illeggibile è di un altro
-            // utente (root): sopra di lui non ci sono sessioni.
-            return p == pid;
-        };
-        p = info.padre;
-    }
-    true
+/// Il sistema identifica il mittente all'apertura. La provenienza del telefono
+/// e il segreto di una singola richiesta non cambiano mai i diritti del flusso.
+#[derive(Clone, Copy, Debug)]
+enum Accesso {
+    Esterno,
+    Limitato(Option<i32>),
+    Segnali,
 }
 
-/// Pid del processo all'altro capo del socket.
-fn pid_di(f: &Flusso) -> Option<i32> {
-    sistema::ipc::pid_compagno(f)
+impl Accesso {
+    fn nuovo(st: &Condiviso, f: &Flusso, porta: Porta) -> Self {
+        if porta == Porta::Segnali {
+            return Self::Segnali;
+        }
+        let pid = sistema::ipc::pid_compagno(f);
+        if puo_comandare(pid, &st.pty.pid()) {
+            Self::Esterno
+        } else {
+            Self::Limitato(pid)
+        }
+    }
+
+    fn rifiuto(self, r: &Richiesta) -> Option<&'static str> {
+        // Elenco chiuso. I sei gestori verificano sempre id e segreto.
+        if matches!(r, Richiesta::Segnale { .. } | Richiesta::CercaDa { .. }
+            | Richiesta::ChiediApertura { .. } | Richiesta::Attendi { .. }
+            | Richiesta::Mockup { .. } | Richiesta::Strumento { .. })
+        {
+            return None;
+        }
+        match self {
+            Self::Esterno => None,
+            Self::Limitato(_) => Some("le sessioni non possono comandare il custode"),
+            Self::Segnali => Some("qui si accettano solo segnali"),
+        }
+    }
+}
+
+/// Il mittente non deve essere una PTY né un suo discendente. Un PID mancante
+/// (anche di una PTY su Windows) non dà mai accesso ai comandi riservati.
+fn puo_comandare(pid: Option<i32>, pty: &HashSet<u32>) -> bool {
+    let Some(pid) = pid.filter(|p| *p > 0) else { return false };
+    if pty.contains(&0) {
+        return false;
+    }
+    // Alacritty chiama setsid per ciascuna PTY. Anche se un padre è già uscito
+    // il processo può ancora appartenere alla stessa sessione Unix.
+    #[cfg(unix)]
+    if sistema::processi::capo_sessione(pid).is_some_and(|p| pty.contains(&p)) {
+        return false;
+    }
+    let mut p = pid;
+    for _ in 0..64 {
+        if pty.contains(&(p as u32)) {
+            return false;
+        }
+        if p <= 1 {
+            return true;
+        }
+        let Some(padre) = sistema::processi::padre(p) else {
+            // Su Windows il PID del padre resta anche dopo la sua uscita.
+            return cfg!(windows) && p != pid;
+        };
+        p = padre;
+    }
+    false
 }
 
 /// Chi ha fatto un'azione, per il diario: il Mac o un telefono (nome e inizio della chiave).
@@ -2219,14 +2259,24 @@ fn forse_bozza(s: &Sessione, b: &[u8]) -> bool {
     testo && s.stato.lock().unwrap().sintesi() != Sintesi::AspettaTe
 }
 
-fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
+fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, accesso: Accesso, r: Richiesta) -> Option<Evento> {
+    if let Some(motivo) = accesso.rifiuto(&r) {
+        let chi = match accesso {
+            Accesso::Limitato(Some(pid)) => format!("pid {pid}"),
+            Accesso::Limitato(None) => "mittente sconosciuto".into(),
+            _ => "presa dei segnali".into(),
+        };
+        let cosa = protocollo::diario::in_breve(&r).unwrap_or_default();
+        protocollo::guaio!("comando riservato rifiutato ({chi}): {cosa}");
+        return Some(errore(motivo));
+    }
     if let Some(b) = protocollo::diario::richiesta(&r) {
-        protocollo::traccia!("← {b} ({porta:?})");
+        protocollo::traccia!("← {b} ({accesso:?})");
     }
     // Che cosa fa, letto prima della risposta (dopo la richiesta è chiusa).
-    let azione = if porta == Porta::Comandi { descrivi_azione(st, &r) } else { None };
-    let decisione = if porta == Porta::Comandi { decisioni::prepara(st, &r) } else { None };
-    let risposta = rispondi_dentro(st, cliente, porta, r);
+    let azione = if matches!(accesso, Accesso::Esterno) { descrivi_azione(st, &r) } else { None };
+    let decisione = if matches!(accesso, Accesso::Esterno) { decisioni::prepara(st, &r) } else { None };
+    let risposta = rispondi_dentro(st, cliente, r);
     if let Some(mut voce) = decisione
         && matches!(risposta, Some(Evento::Fatto))
     {
@@ -2252,20 +2302,7 @@ fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richie
     risposta
 }
 
-fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richiesta) -> Option<Evento> {
-    if porta == Porta::Segnali
-        && !matches!(
-            r,
-            Richiesta::Segnale { .. }
-                | Richiesta::CercaDa { .. }
-                | Richiesta::ChiediApertura { .. }
-                | Richiesta::Attendi { .. }
-                | Richiesta::Mockup { .. }
-                | Richiesta::Strumento { .. }
-        )
-    {
-        return Some(errore("qui si accettano solo segnali"));
-    }
+fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) -> Option<Evento> {
     match r {
         Richiesta::Iscriviti => {
             st.ordina(Ordine::Iscrivi(cliente.clone()));
@@ -3045,23 +3082,7 @@ pub fn pulisci_richieste(st: &Condiviso) {
 }
 
 pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
-    if porta == Porta::Comandi {
-        let figli = st.figli.lock().unwrap().clone();
-        if pid_di(&flusso).is_none_or(|p| discende_da(p, &figli)) {
-            let mut f = flusso;
-            let _ = f.set_write_timeout(Some(SCRITTURA_MAX));
-            // Si legge la richiesta prima di rispondere: chi scrive dopo una chiusura vedrebbe
-            // solo «Broken pipe» invece del motivo.
-            let _ = f.set_read_timeout(Some(Duration::from_secs(1)));
-            if let Ok(copia) = f.try_clone() {
-                let _ = leggi_riga(&mut BufReader::new(copia));
-            }
-            let mut j = serde_json::to_string(&errore("le sessioni non possono comandare il custode")).unwrap();
-            j.push('\n');
-            let _ = f.write_all(j.as_bytes());
-            return;
-        }
-    }
+    let accesso = Accesso::nuovo(&st, &flusso, porta);
     let (Ok(lettura), Ok(scrittura)) = (flusso.try_clone(), flusso.try_clone()) else { return };
     let _ = scrittura.set_write_timeout(Some(SCRITTURA_MAX));
     // Lo stesso buffer su tutti i sistemi: un cliente lento si chiude dopo lo stesso tempo.
@@ -3099,7 +3120,7 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
             continue;
         }
         let risposta = match serde_json::from_str::<Richiesta>(&riga) {
-            Ok(q) => rispondi(&st, &cliente, porta, q),
+            Ok(q) => rispondi(&st, &cliente, accesso, q),
             Err(e) => Some(errore(format!("richiesta non valida: {e}"))),
         };
         if let Some(e) = risposta
@@ -3430,6 +3451,27 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
     }
 }
 
+#[cfg(test)]
+mod prove_accesso {
+    use super::*;
+
+    #[test]
+    fn senza_pid_valido_non_si_comanda() {
+        for pid in [None, Some(-1), Some(0)] {
+            assert!(!puo_comandare(pid, &HashSet::new()));
+        }
+    }
+
+    #[test]
+    fn riconosce_il_processo_della_pty_e_i_suoi_figli() {
+        let pid = std::process::id();
+        let padre = sistema::processi::info(pid as i32).unwrap().padre;
+        assert!(!puo_comandare(Some(pid as i32), &HashSet::from([pid])));
+        assert!(!puo_comandare(Some(pid as i32), &HashSet::from([padre as u32])));
+        assert!(puo_comandare(Some(pid as i32), &HashSet::new()));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod prove_regista {
     use super::*;
@@ -3471,6 +3513,22 @@ mod prove_regista {
         let mut r = BufReader::new(s);
         ricevi(&mut r, |e| matches!(e, Evento::StatoCoordinatore { .. }));
         r
+    }
+
+    #[test]
+    fn il_pid_e_riservato_dalla_nascita_fino_all_uscita_della_pty() {
+        let d = tempfile::tempdir().unwrap();
+        let cu = avvia(d.path());
+        let s = cu.st.apri(1, d.path(), "uuid", false).unwrap();
+        // Il regista non ha ancora ricevuto l'ordine di pubblicarla.
+        assert!(cu.st.pty.pid().contains(&s.pid));
+        s.chiudi();
+        let fine = Instant::now() + Duration::from_secs(5);
+        while !s.uscita() && Instant::now() < fine {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(s.uscita());
+        assert!(!cu.st.pty.pid().contains(&s.pid));
     }
 
     #[test]

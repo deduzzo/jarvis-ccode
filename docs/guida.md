@@ -44,6 +44,8 @@ Anche i comandi della shell approvati nella tessera restano in sola lettura sui 
 
 Con il lucchetto chiuso Claude Code parte di proposito in **modalità piano** (`plan mode`). Può leggere il progetto e proporre modifiche. Cambiare modalità nel terminale lascia attivo il lucchetto. Claude può leggere le memorie del progetto in `memory/`. Solo una sessione sbloccata può aggiornarle.
 
+In sola lettura la sessione e i suoi comandi non possono leggere i dati del custode né collegarsi alla presa dei comandi. Resta disponibile il canale degli hook e degli strumenti, che richiede il segreto della sessione. Tieni i progetti e le cartelle di servizio degli agenti separati dai dati di Jarvis CCode.
+
 Gli hook di avvio di Claude possono salvare il loro ambiente in `session-env/<uuid>` per la sola conversazione aperta. Su Mac il socket dei messaggi tra sessioni sta nella temporanea privata. Se hai impostato un percorso temporaneo troppo lungo per il socket, i messaggi possono restare disattivati. Se la pulizia dei file temporanei si interrompe, il custode la ritenta al riavvio.
 
 Su Linux occorre **bubblewrap** funzionante (su Ubuntu, `sudo apt install bubblewrap`). Su Windows il processo isolato non raggiunge i server locali. Su macOS alcuni comandi di Codex che richiedono un secondo ambiente isolato possono fallire.
@@ -103,7 +105,9 @@ Su macOS e Linux, **Approva** spegne il server locale della variante scelta se l
 
 ### Permessi
 
-Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre una tua azione, sulla scheda o nel terminale.
+Per approvare un permesso serve una tua azione. Anche quando autorizzi un comando della shell in una sessione con scrittura, il custode rifiuta i tentativi della sessione, del coordinatore e dei loro processi figli di rispondere al posto tuo, inviare tasti o sbloccare una sessione. Puoi controllare i rifiuti nel diario del custode.
+
+**Limiti della protezione.** Il custode riconosce i processi che il sistema collega a una sessione attiva. `regia` avviato da un Terminale esterno continua a funzionare. Anche gli altri programmi del tuo account che il sistema non riconduce più a una sessione possono inviare comandi al custode. Avvia solo programmi di cui ti fidi.
 
 ### Registro delle decisioni
 

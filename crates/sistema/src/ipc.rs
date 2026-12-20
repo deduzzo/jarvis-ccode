@@ -37,7 +37,7 @@ pub fn collega(percorso: &Path) -> io::Result<Flusso> {
     Flusso::connect(percorso)
 }
 
-/// Il pid del processo all'altro capo del socket, se il sistema lo dice.
+/// PID riferito dal kernel. Su Unix si accettano solo processi dello stesso utente.
 pub fn pid_compagno(f: &Flusso) -> Option<i32> {
     imp::pid_compagno(f)
 }
@@ -71,7 +71,13 @@ mod imp {
         let r = unsafe {
             libc::getsockopt(f.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len)
         };
-        (r == 0).then_some(pid)
+        if r != 0 || len as usize != std::mem::size_of_val(&pid) || pid <= 0 {
+            return None;
+        }
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: socket valido e due variabili per le credenziali effettive.
+        let stesso_utente = unsafe { libc::getpeereid(f.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid() };
+        stesso_utente.then_some(pid)
     }
 
     #[cfg(not(target_vendor = "apple"))]
@@ -82,7 +88,8 @@ mod imp {
         let r = unsafe {
             libc::getsockopt(f.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut c as *mut libc::ucred).cast(), &mut len)
         };
-        (r == 0 && c.pid > 0).then_some(c.pid)
+        // SAFETY: geteuid restituisce l'utente effettivo del chiamante.
+        (r == 0 && len as usize == std::mem::size_of_val(&c) && c.pid > 0 && c.uid == unsafe { libc::geteuid() }).then_some(c.pid)
     }
 
     #[cfg(target_vendor = "apple")]
@@ -134,7 +141,7 @@ mod imp {
                 None,
             )
         };
-        (r == 0 && pid > 0).then_some(pid as i32)
+        (r == 0 && scritti as usize == std::mem::size_of_val(&pid) && pid > 0).then(|| i32::try_from(pid).ok()).flatten()
     }
 
     pub fn buffer_invio(f: &Flusso, byte: usize) {
@@ -147,13 +154,13 @@ mod imp {
 
     pub fn chiuso_dall_altra_parte(f: &Flusso) -> bool {
         let s = f.as_raw_socket() as ws::SOCKET;
-        let mut p = ws::WSAPOLLFD { fd: s, events: ws::POLLRDNORM as i16, revents: 0 };
+        let mut p = ws::WSAPOLLFD { fd: s, events: ws::POLLRDNORM, revents: 0 };
         // SAFETY: un solo descrittore valido, attesa zero.
         let n = unsafe { ws::WSAPoll(&mut p, 1, 0) };
         if n <= 0 {
             return n < 0;
         }
-        if p.revents & (ws::POLLHUP | ws::POLLERR | ws::POLLNVAL) as i16 != 0 {
+        if p.revents & (ws::POLLHUP | ws::POLLERR | ws::POLLNVAL) != 0 {
             return true;
         }
         let mut b = [0u8; 1];
@@ -180,7 +187,6 @@ mod tests {
         s.read_exact(&mut b).unwrap();
         assert_eq!(&b, b"ciao");
         assert!(!chiuso_dall_altra_parte(&s));
-        #[cfg(unix)]
         assert_eq!(pid_compagno(&s), Some(std::process::id() as i32));
         drop(c);
         // La chiusura arriva subito ma non istantaneamente su tutti i sistemi.

@@ -295,6 +295,87 @@ fn sessione_non_comanda_il_custode() {
     cu.ferma();
 }
 
+/// Eseguito dalla shell della PTY, come figlio della sessione o del coordinatore.
+#[test]
+fn figlio_della_sessione() {
+    let Ok(numero) = std::env::var("REGIA_PROVA_PERMESSO") else { return };
+    let richiesta = numero.parse().unwrap();
+    let id = std::env::var("REGIA_SESSIONE").unwrap().parse().unwrap();
+    let segreto = std::env::var("REGIA_SEGRETO").unwrap();
+    let presa = std::env::var_os("REGIA_SEGNALI").unwrap();
+    let dati = Path::new(&presa).parent().unwrap();
+    for (mut c, motivo) in [(Cliente::nuovo(dati), "le sessioni non possono"), (segnali(dati), "solo segnali")] {
+        // Il segreto vale per la singola ricerca, anche se la connessione resta aperta.
+        rifiuto(&mut c, Richiesta::CercaDa { id, segreto: String::new(), testo: "prova".into() }, "richiesta rifiutata");
+        c.manda(&Richiesta::CercaDa { id, segreto: segreto.clone(), testo: "prova".into() });
+        let e = c.aspetta(S, |_| true);
+        assert!(matches!(e, Some(Evento::Trovati { .. })), "{e:?}");
+        rifiuto(&mut c, Richiesta::RispondiPermesso { richiesta, consenti: true }, motivo);
+    }
+    for r in [Richiesta::Sblocca { id }, Richiesta::Tasti { id, b64: "cHJvdmE=".into() }, Richiesta::Iscriviti] {
+        rifiuto(&mut Cliente::nuovo(dati), r.clone(), "le sessioni non possono");
+        rifiuto(&mut segnali(dati), r, "solo segnali");
+    }
+}
+
+#[test]
+fn sessione_e_coordinatore_lasciano_il_permesso_alla_finestra() {
+    let eseguibile = std::env::current_exe().unwrap();
+    // Il diario è globale al processo. Isoliamo questa prova dalle altre in parallelo.
+    let Some(diari) = std::env::var_os("REGIA_PROVA_DIARIO") else {
+        let d = tempfile::tempdir().unwrap();
+        let esito = std::process::Command::new(eseguibile)
+            .args(["--exact", "sessione_e_coordinatore_lasciano_il_permesso_alla_finestra"])
+            .env("REGIA_PROVA_DIARIO", d.path())
+            .output()
+            .unwrap();
+        assert!(esito.status.success(), "{esito:?}");
+        let diario = std::fs::read_to_string(d.path().join("custode.log")).unwrap();
+        // Quattro rifiuti per ciascuna PTY su entrambe le prese, anche a debug spento.
+        assert_eq!(diario.matches("comando riservato rifiutato (pid ").count(), 8, "{diario}");
+        assert_eq!(diario.matches("comando riservato rifiutato (presa dei segnali)").count(), 8, "{diario}");
+        assert!(!diario.contains("cHJvdmE="), "tasti nel diario");
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    protocollo::diario::avvia_in(Path::new(&diari), "custode", false);
+    let cmd = format!(
+        "echo SEGRETO=$REGIA_SEGRETO; read n; REGIA_PROVA_PERMESSO=$n {} --exact figlio_della_sessione --nocapture; echo ESITO=$?; exec cat",
+        shlex::try_quote(eseguibile.to_str().unwrap()).unwrap()
+    );
+    let cu = avvia(d.path(), &cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri_sotto(&mut c, d.path(), "progetto");
+    let segreto = segreto_di(&mut c, id);
+    let (k, _) = coordinatore(&mut c);
+    let mut hook = segnali(d.path());
+    hook.manda(&Richiesta::Attendi { id, segreto, evento: permesso_bash("ls") });
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    for chi in [id, k] {
+        tasti(&mut c, chi, &format!("{richiesta}\r"));
+        let schermo = aspetta_testo(&mut c, chi, "ESITO=");
+        assert!(schermo.contains("ESITO=0"), "{schermo}");
+    }
+    // Dal Terminale dell'utente la CLI continua a vedere entrambe le sessioni.
+    let esito = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .arg("elenco")
+        .env("REGIA_DATI", d.path())
+        .env("REGIA_DIARI", d.path().join("diari"))
+        .env("REGIA_IMPOSTAZIONI", d.path().join("imp.json"))
+        .output()
+        .unwrap();
+    assert!(esito.status.success(), "{esito:?}");
+    assert!(matches!(serde_json::from_slice(&esito.stdout), Ok(Evento::Sessioni { sessioni }) if sessioni.len() == 2));
+    // La finestra si ricollega, ritrova il permesso aperto e lo nega.
+    let mut finestra = Cliente::nuovo(d.path());
+    finestra.manda(&Richiesta::Iscriviti);
+    assert_eq!(richiesta_aperta(&mut finestra).richiesta, richiesta);
+    finestra.manda(&Richiesta::RispondiPermesso { richiesta, consenti: false });
+    assert_eq!(hook.aspetta(S, |_| true), Some(Evento::Decisione { esito: Some(protocollo::Esito::Nega) }));
+    cu.ferma();
+}
+
 #[test]
 fn le_sessioni_non_vedono_la_cartella_dati() {
     let d = tempfile::tempdir().unwrap();
@@ -685,7 +766,12 @@ fn cerca_dalla_finestra() {
 
 /// Custode con le cartelle dei progetti in `dati/dev` e sessioni che mostrano id e segreto.
 fn avvia_con_progetti(dati: &Path, progetti: &[&str]) -> Custode {
-    let dev = dati.join("dev");
+    avvia_con_progetti_in(dati, dati, progetti)
+}
+
+/// In sola lettura la gabbia nasconde l'intera cartella dei dati.
+fn avvia_con_progetti_in(dati: &Path, base: &Path, progetti: &[&str]) -> Custode {
+    let dev = base.join("dev");
     for p in progetti {
         std::fs::create_dir_all(dev.join(p)).unwrap();
     }
@@ -887,6 +973,7 @@ fn pila_dal_vero() {
 #[test]
 fn una_sola_sessione_in_scrittura_per_cartella() {
     let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
     let cu = Custode::avvia(Config {
         dati: d.path().to_path_buf(),
         comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
@@ -905,9 +992,9 @@ fn una_sola_sessione_in_scrittura_per_cartella() {
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    let id = apri(&mut c, d.path());
+    let id = apri(&mut c, progetti.path());
     let gia_aperta = |c: &mut Cliente| {
-        c.manda(&Richiesta::Apri { cartella: d.path().to_path_buf() });
+        c.manda(&Richiesta::Apri { cartella: progetti.path().to_path_buf() });
         let e = c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Errore { .. }));
         assert!(matches!(e, Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id), "{e:?}");
     };
@@ -921,7 +1008,7 @@ fn una_sola_sessione_in_scrittura_per_cartella() {
     }
     assert!(c.aspetta(S, |e| matches!(e, Evento::Pila { id: x, in_pila: true } if *x == id)).is_some());
     // La risposta e l'uscita dalla pila arrivano in un ordine qualsiasi.
-    c.manda(&Richiesta::Apri { cartella: d.path().to_path_buf() });
+    c.manda(&Richiesta::Apri { cartella: progetti.path().to_path_buf() });
     let (mut risposta, mut fuori) = (false, false);
     while !(risposta && fuori) {
         match c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Pila { .. })) {
@@ -931,16 +1018,16 @@ fn una_sola_sessione_in_scrittura_per_cartella() {
         }
     }
     // Anche con un profilo esplicito: nessuna seconda scrittrice.
-    c.manda(&Richiesta::ApriProfilo { cartella: d.path().to_path_buf(), profilo: "Codex".into() });
+    c.manda(&Richiesta::ApriProfilo { cartella: progetti.path().to_path_buf(), profilo: "Codex".into() });
     let e = c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Errore { .. } | Evento::EsitoStrumento { .. }));
     assert!(matches!(e, Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id), "{e:?}");
     // In sola lettura, chiesta esplicitamente, si apre accanto.
-    c.manda(&Richiesta::ApriSolaLettura { cartella: d.path().to_path_buf() });
+    c.manda(&Richiesta::ApriSolaLettura { cartella: progetti.path().to_path_buf() });
     let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. }));
     assert!(matches!(&e, Some(Evento::Aperta { info }) if info.sola_lettura && info.id != id), "{e:?}");
     gia_aperta(&mut c);
     // Una cartella con la sola lettura ma senza scrittrice si apre in scrittura.
-    let altra = d.path().join("altra");
+    let altra = progetti.path().join("altra");
     std::fs::create_dir_all(&altra).unwrap();
     c.manda(&Richiesta::ApriSolaLettura { cartella: altra.clone() });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.sola_lettura)).is_some());
@@ -2845,7 +2932,8 @@ fn proposta_non_scrive_con_richiesta_aperta() {
 #[test]
 fn apri_in_sola_lettura_o_chiedendo() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia_con_progetti(d.path(), &["api", "web"]);
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti_in(d.path(), progetti.path(), &["api", "web"]);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     let (k, seg_k) = coordinatore(&mut c);
@@ -2870,7 +2958,8 @@ fn apri_in_sola_lettura_o_chiedendo() {
 #[test]
 fn sola_lettura_anche_dopo_lo_standby() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia_con_progetti(d.path(), &["api"]);
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti_in(d.path(), progetti.path(), &["api"]);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     let (k, seg_k) = coordinatore(&mut c);
@@ -4207,7 +4296,8 @@ fn terminale_libero_escluso_da_leggi_schermo() {
 #[test]
 fn discussione_apre_il_progetto_in_sola_lettura() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia_con_progetti(d.path(), &["web"]);
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti_in(d.path(), progetti.path(), &["web"]);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     let a = apri_sotto(&mut c, d.path(), "a");
@@ -4514,7 +4604,8 @@ fn rifiuto(c: &mut Cliente, r: Richiesta, motivo: &str) {
 fn lucchetto_uscita_prima_della_conferma_conserva_profilo_uuid_e_scheda() {
     use custode::stato_file::{InStandby, SessioneSalvata, StatoFile};
     let d = tempfile::tempdir().unwrap();
-    let cartella = d.path().join("repo");
+    let progetti = tempfile::tempdir().unwrap();
+    let cartella = progetti.path().join("repo");
     std::fs::create_dir(&cartella).unwrap();
     let file = d.path().join("stato.json");
     let id = 7;
@@ -4560,13 +4651,14 @@ fn lucchetto_uscita_prima_della_conferma_conserva_profilo_uuid_e_scheda() {
 #[test]
 fn lucchetto_trascrizione_non_verificabile_riprova_con_resume() {
     let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
     let cu = Custode::avvia(Config {
-        comando: Comando::Programma(programma_con_argomenti(d.path())),
+        comando: Comando::Programma(programma_con_argomenti(progetti.path())),
         ..config(d.path(), "")
     }).unwrap();
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    let id = apri_sotto(&mut c, d.path(), "repo");
+    let id = apri_sotto(&mut c, progetti.path(), "repo");
     let segreto = segreto_di(&mut c, id);
     let uuid = uuid_di(&mut c, id);
     let radice = d.path().join("conversazioni");
@@ -4591,9 +4683,10 @@ fn lucchetto_trascrizione_non_verificabile_riprova_con_resume() {
 fn lucchetto_riavvio_fallito_rinvia_domanda_e_mockup_fino_alla_ripresa() {
     use custode::stato_file::{SessioneSalvata, StatoFile};
     let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
     let file = d.path().join("stato.json");
     let id = 5;
-    let cartella = d.path().join("repo");
+    let cartella = progetti.path().join("repo");
     let sessione = SessioneSalvata {
         id, cartella: cartella.clone(), uuid: uuid::Uuid::new_v4().to_string(), sola_lettura: true, ..Default::default()
     };
@@ -4643,14 +4736,15 @@ fn lucchetto_riavvio_fallito_rinvia_domanda_e_mockup_fino_alla_ripresa() {
 #[test]
 fn lucchetto_stessa_conversazione_anche_al_riavvio() {
     let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
     let avvia = || Custode::avvia(Config {
-        comando: Comando::Programma(programma_con_argomenti(d.path())),
+        comando: Comando::Programma(programma_con_argomenti(progetti.path())),
         ..config(d.path(), "")
     }).unwrap();
     let cu = avvia();
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    let id = apri_sotto(&mut c, d.path(), "repo");
+    let id = apri_sotto(&mut c, progetti.path(), "repo");
     let segreto = segreto_di(&mut c, id);
     let uuid = uuid_di(&mut c, id);
     let progetto = d.path().join("conversazioni/-repo");
@@ -4715,7 +4809,12 @@ fn lucchetto_rifiuta_lavoro_permesso_domanda_e_mockup() {
 #[test]
 fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
     let d = tempfile::tempdir().unwrap();
-    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, progetti.path());
+    let segreto = segreto_di(&mut c, id);
     let (k, seg_k) = coordinatore(&mut c);
     ferma_su_prompt(d.path(), &mut c, id, &segreto);
     let a = serde_json::json!({"id":id, "sola_lettura":false});
@@ -4729,7 +4828,7 @@ fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
     rifiuto(&mut segnali(d.path()), Richiesta::Sblocca { id }, "solo segnali");
     rifiuto(&mut c, Richiesta::ApriLibero { da: id, comando: String::new() }, "bloccata");
     rifiuto(&mut c, Richiesta::Blocca { id: k }, "sessione di lavoro");
-    let scrive = apri(&mut c, d.path());
+    let scrive = apri(&mut c, progetti.path());
     assert_ne!(scrive, id);
     rifiuto(&mut c, Richiesta::Sblocca { id }, "già la scrittura");
     let seg_scrive = segreto_di(&mut c, scrive);
@@ -4742,9 +4841,67 @@ fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
 }
 
 #[test]
+fn lucchetto_dalla_pty_solo_segnali_con_segreto() {
+    // Anche il percorso /tmp (su macOS è un alias di /private/tmp) deve essere protetto.
+    let d = tempfile::tempdir_in("/tmp").unwrap();
+    let dati = d.path().join("dati privati");
+    let repo = d.path().join("progetto");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir(&dati).unwrap();
+    std::fs::write(dati.join("privato"), "riservato").unwrap();
+    std::os::unix::fs::symlink(&dati, repo.join("alias")).unwrap();
+    let programma = d.path().join("claude-di-prova");
+    std::fs::write(&programma, r#"#!/bin/sh
+python3 -I -c '
+import json, os, socket, sys
+segnali = os.environ["REGIA_SEGNALI"]
+for dati in [os.path.dirname(segnali), "alias"]:
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(dati + "/custode.sock")
+    except (FileNotFoundError, PermissionError):
+        pass
+    else:
+        sys.exit("presa dei comandi raggiungibile")
+    try:
+        open(dati + "/privato").read()
+    except (FileNotFoundError, PermissionError):
+        pass
+    else:
+        sys.exit("file del custode leggibile")
+    try:
+        elenco = os.listdir(dati)
+    except PermissionError:
+        pass
+    else:
+        assert elenco == ["segnali.sock"], elenco
+impostazioni = json.loads(sys.argv[sys.argv.index("--settings") + 1])
+assert "SessionStart" in impostazioni["hooks"] and "Write" in impostazioni["permissions"]["deny"]
+with socket.socket(socket.AF_UNIX) as s:
+    s.connect(segnali)
+    richiesta = dict(op="segnale", id=int(os.environ["REGIA_SESSIONE"]),
+                     segreto=os.environ["REGIA_SEGRETO"], evento=dict(hook_event_name="SessionStart"))
+    s.sendall((json.dumps(richiesta) + "\n").encode())
+    assert json.loads(s.makefile().readline())["ev"] == "fatto"
+print("SEGNALE RICEVUTO")
+' "$@"
+exec cat
+"#).unwrap();
+    std::fs::set_permissions(&programma, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cu = Custode::avvia(Config { comando: Comando::Programma(programma), ..config(&dati, "") }).unwrap();
+    let mut c = Cliente::nuovo(&dati);
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriSolaLettura { cartella: repo });
+    let info = attesa_ruolo(&mut c, 1, true);
+    aspetta_testo(&mut c, info.id, "SEGNALE RICEVUTO");
+    cu.ferma();
+}
+
+#[test]
 fn lucchetto_shell_in_pty_e_pulizia_temporanea() {
     let d = tempfile::tempdir().unwrap();
-    let repo = d.path().join("repo");
+    let progetti = tempfile::tempdir().unwrap();
+    let repo = progetti.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     let cu = avvia(d.path(), r#"
         (echo no > vietato) 2>/dev/null && exit 2
@@ -4762,7 +4919,7 @@ fn lucchetto_shell_in_pty_e_pulizia_temporanea() {
     let percorso = testo.split_once("INIZIO").unwrap().1.split_once("/FINE").unwrap().0;
     let tmp = Path::new(percorso);
     assert_eq!(std::fs::read_to_string(tmp.join("prova")).unwrap(), "si\n");
-    assert!(!repo.join("vietato").exists() && !d.path().join("vietato").exists());
+    assert!(!repo.join("vietato").exists() && !progetti.path().join("vietato").exists());
     c.manda(&Richiesta::Chiudi { id });
     c.aspetta(S, |e| matches!(e, Evento::Uscita { .. })).unwrap();
     assert!(!tmp.exists());
@@ -4772,6 +4929,7 @@ fn lucchetto_shell_in_pty_e_pulizia_temporanea() {
 #[test]
 fn lucchetto_codex_e_goose_riprendono_col_proprio_id() {
     let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
     let cu = avvia(d.path(), r#"
         echo SEGRETO=$REGIA_SEGRETO
         echo "MODO=$GOOSE_MODE"
@@ -4782,7 +4940,7 @@ fn lucchetto_codex_e_goose_riprendono_col_proprio_id() {
     c.manda(&Richiesta::Iscriviti);
     let sid = "0aa1b2c3-0000-4000-8000-000000000001";
     for profilo in ["Codex", "Goose"] {
-        let cartella = d.path().join(profilo);
+        let cartella = progetti.path().join(profilo);
         std::fs::create_dir(&cartella).unwrap();
         c.manda(&Richiesta::ApriProfilo { cartella, profilo: profilo.into() });
         let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
@@ -4832,14 +4990,15 @@ fn lucchetto_senza_gabbia_resta_in_standby_bloccata() {
 #[test]
 fn lucchetto_aperture_automatiche_anche_loro_in_sola_lettura() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia_con_progetti(d.path(), &["api", "web"]);
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti_in(d.path(), progetti.path(), &["api", "web"]);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    c.manda(&Richiesta::ApriSolaLettura { cartella: d.path().join("dev/api") });
+    c.manda(&Richiesta::ApriSolaLettura { cartella: progetti.path().join("dev/api") });
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
     let id = info.id;
     let segreto = segreto_di(&mut c, id);
-    c.manda(&Richiesta::Cartelle { radici: vec![d.path().join("dev")] });
+    c.manda(&Richiesta::Cartelle { radici: vec![progetti.path().join("dev")] });
     c.manda(&Richiesta::Cerca { testo: "web".into() });
     c.aspetta(S, |e| matches!(e, Evento::Trovati { .. })).unwrap();
     let mut h = segnali(d.path());

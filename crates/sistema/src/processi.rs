@@ -29,6 +29,32 @@ pub fn info(pid: i32) -> Option<Info> {
     imp::info(pid)
 }
 
+/// Solo il padre. Su macOS la scheda completa può essere inaccessibile per
+/// un antenato di sistema anche se il kernel ne espone la parentela.
+#[cfg(target_os = "macos")]
+pub fn padre(pid: i32) -> Option<i32> {
+    let mut dati = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+    let dim = std::mem::size_of_val(&dati) as i32;
+    // SAFETY: il buffer è della dimensione attesa, lo si legge solo se riempito.
+    unsafe {
+        let n = libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, dati.as_mut_ptr().cast(), dim);
+        (n == dim).then(|| dati.assume_init().pbsi_ppid as i32)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn padre(pid: i32) -> Option<i32> {
+    info(pid).map(|p| p.padre)
+}
+
+/// Capo della sessione Unix cui appartiene il processo, anche se il padre è uscito.
+#[cfg(unix)]
+pub fn capo_sessione(pid: i32) -> Option<u32> {
+    // SAFETY: getsid interroga il kernel senza usare memoria del chiamante.
+    let sid = unsafe { libc::getsid(pid) };
+    (sid > 0).then_some(sid as u32)
+}
+
 /// Tutti i processi visibili.
 pub fn tutti() -> Vec<Info> {
     imp::tutti()

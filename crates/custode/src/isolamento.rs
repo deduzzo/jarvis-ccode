@@ -199,8 +199,11 @@ mod tests {
         let mut scritture = servizi_claude(&claude, &progetto, &progetto, &[], UUID).unwrap();
         let file = claude.join("session-env").join(UUID).join("sessionstart-hook-2.sh");
         let prefisso = prefisso_claude(&tmp.canonicalize().unwrap(), &mut scritture).unwrap();
+        let dati = tempfile::tempdir().unwrap();
+        let segnali = dati.path().join("segnali.sock");
+        let _ascolto = sistema::ipc::ascolta(&segnali).unwrap();
         let esegui = |script: &str| {
-            let (p, args) = sistema::sola_lettura::comando(&progetto, &tmp, &scritture, &prefisso, vec![script.into()]).unwrap();
+            let (p, args) = sistema::sola_lettura::comando(&progetto, &tmp, &scritture, &segnali, &prefisso, vec![script.into()]).unwrap();
             let mut c = std::process::Command::new(p);
             c.args(args).current_dir(&progetto).env("TMPDIR", &tmp).env_remove("CLAUDE_ENV_FILE");
             c

@@ -87,6 +87,8 @@ jobs:
         run: cargo test -p sistema -p protocollo -p mosaico
       - name: Cartelle delle sessioni in sola lettura
         run: cargo test -p custode --lib isolamento::tests
+      - name: Accesso ai comandi del custode
+        run: cargo test -p custode --lib server::prove_accesso
       - name: Prove della gabbia dei revisori
         run: cargo test -p custode revisioni -- --nocapture
 
