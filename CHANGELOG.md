@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Telefono: più Mac nello stesso telefono. «Abbina un altro Mac» ora aggiunge invece di sostituire; si passa da un Mac all'altro dal menu, ognuno ha la sua chiave delle notifiche e toccare la notifica di un altro Mac porta a quel Mac.
 - Telefono: le revisioni con il loro rapporto, la memoria del Mac sopra le sessioni (con processi appesi e Docker sulle schede), i mockup da scegliere con l'anteprima delle varianti dentro l'app (Approva, Modifica…, Rimanda) e il relay del Mac nel menu.
 - Telefono: il coordinatore come una chat a bolle con le sue risposte, che il telefono può leggere ad alta voce; con «Mani libere» ascolta la domanda successiva e la manda dopo tre secondi, mostrandola e lasciandoti annullare (solo testo: la voce non consente mai permessi).
 - Ponte del telefono: la chat del coordinatore (le ultime risposte lette dalla sua conversazione, di Claude o di Codex), il testo dei rapporti delle revisioni, la risposta ai mockup e le pagine dei mockup. Le pagine passano dal collegamento cifrato solo dagli indirizzi locali già approvati sul Mac per quel mockup, mai da altri indirizzi o porte.

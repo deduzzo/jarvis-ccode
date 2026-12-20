@@ -58,6 +58,12 @@ class CustodiaFinta implements Custodia {
   Future<void> salvaMac(String m) async => macSalvato = m;
   @override
   Future<void> dimentica() async => macSalvato = null;
+
+  List<MacSalvato> elenco = [];
+  @override
+  Future<List<MacSalvato>> macs() async => List.of(elenco);
+  @override
+  Future<void> salvaMacs(List<MacSalvato> m) async => elenco = List.of(m);
 }
 
 /// Un nucleo che registra le chiamate e lascia alle prove i flussi.
@@ -172,10 +178,14 @@ class NucleoFinto implements Nucleo {
 
   /// Le notifiche «cifrate» delle prove: il blob è una chiave di questa mappa.
   final notificheFinte = <String, NotificaApp>{};
+  /// Se un blob è qui, si apre solo con questa chiave (come la notifica di un Mac preciso).
+  final chiaviFinte = <String, List<int>>{};
+
   @override
   NotificaApp apriNotifica(List<int> chiave, String blob) {
     final n = notificheFinte[blob];
-    if (n == null) throw Exception('notifica illeggibile');
+    final k = chiaviFinte[blob];
+    if (n == null || (k != null && k.join(',') != chiave.join(','))) throw Exception('notifica illeggibile');
     return n;
   }
 }

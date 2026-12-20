@@ -40,20 +40,32 @@ struct ContenutoNotifica: Decodable {
   /// Stesso dato aggiuntivo del Mac: un blob di un altro uso non si apre.
   static let aad = Data("jarvis-ccode/notifica/1".utf8)
 
-  static func apri(_ blob: String, chiave: Data) -> ContenutoNotifica? {
+  /// Le chiavi salvate sono una per Mac abbinato, una dopo l'altra (32 byte ciascuna): la
+  /// notifica si apre con quella del Mac che l'ha mandata.
+  static func apriConUna(_ blob: String, chiavi: Data) -> ContenutoNotifica? {
+    guard !chiavi.isEmpty, chiavi.count % 32 == 0 else { return nil }
+    for i in 0..<(chiavi.count / 32) {
+      let k = chiavi.subdata(in: (chiavi.startIndex + i * 32)..<(chiavi.startIndex + i * 32 + 32))
+      if let n = apri(blob, chiave: k, silenzioso: true) { return n }
+    }
+    registro.notice("notifica non decifrata con nessuna chiave")
+    return nil
+  }
+
+  static func apri(_ blob: String, chiave: Data, silenzioso: Bool = false) -> ContenutoNotifica? {
     guard chiave.count == 32, let dati = Data(base64Encoded: blob), dati.count > 28 else { return nil }
     do {
       let scatola = try ChaChaPoly.SealedBox(combined: dati)
       let chiaro = try ChaChaPoly.open(scatola, using: SymmetricKey(data: chiave), authenticating: aad)
       return try JSONDecoder().decode(ContenutoNotifica.self, from: chiaro)
     } catch {
-      registro.notice("notifica non decifrata: \(String(describing: error), privacy: .public)")
+      if !silenzioso { registro.notice("notifica non decifrata: \(String(describing: error), privacy: .public)") }
       return nil
     }
   }
 }
 
-/// La chiave delle notifiche nel portachiavi condiviso fra app ed estensione, leggibile dopo il
+/// Le chiavi delle notifiche (una per Mac, 32 byte ciascuna) nel portachiavi condiviso fra app ed estensione, leggibile dopo il
 /// primo sblocco e mai copiata in backup su un altro telefono.
 enum ChiaveNotifiche {
   static let servizio = "it.deduzzo.jarvisccode.notifiche"
@@ -106,7 +118,7 @@ enum ChiaveNotifiche {
 func preparaNotifica(_ c: UNMutableNotificationContent) -> Bool {
   if let blob = c.userInfo["jc"] as? String,
      let chiave = ChiaveNotifiche.leggi(),
-     let n = ContenutoNotifica.apri(blob, chiave: chiave) {
+     let n = ContenutoNotifica.apriConUna(blob, chiavi: chiave) {
     c.title = n.titolo
     c.body = n.testo
     c.threadIdentifier = "jc-\(n.sessione)"

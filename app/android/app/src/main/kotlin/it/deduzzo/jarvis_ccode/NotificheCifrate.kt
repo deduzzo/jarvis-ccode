@@ -89,6 +89,18 @@ object NotificheCifrate {
         null
     }
 
+    /**
+     * Le chiavi salvate sono una per Mac abbinato, una dopo l'altra (32 byte ciascuna): la
+     * notifica si apre con quella del Mac che l'ha mandata.
+     */
+    fun apriConUna(blob: String, chiavi: ByteArray): JSONObject? {
+        if (chiavi.isEmpty() || chiavi.size % 32 != 0) return null
+        for (i in 0 until chiavi.size / 32) {
+            apri(blob, chiavi.copyOfRange(i * 32, i * 32 + 32))?.let { return it }
+        }
+        return null
+    }
+
     private fun azione(ctx: Context, azione: String, blob: String, codice: Int): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -105,7 +117,7 @@ object NotificheCifrate {
     fun mostra(ctx: Context, blob: String, collasso: String) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel(CANALE, "Aspettano te", NotificationManager.IMPORTANCE_HIGH))
-        val n = chiave(ctx)?.let { apri(blob, it) }
+        val n = chiave(ctx)?.let { apriConUna(blob, it) }
         val id = collasso.hashCode()
         val b = Notification.Builder(ctx, CANALE)
             .setSmallIcon(R.mipmap.ic_launcher)

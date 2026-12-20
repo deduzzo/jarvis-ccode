@@ -92,6 +92,9 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   StreamSubscription<String>? _link;
   Uint8List? _segreto;
   String? _mac;
+
+  /// Tutti i Mac abbinati, ciascuno con la sua chiave delle notifiche; `_mac` è quello collegato.
+  List<MacSalvato> _macs = const [];
   bool _pronto = false;
   String? _linkInArrivo;
   bool _privato = false;
@@ -153,6 +156,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
         s = letto;
       }
       mac = await widget.custodia.mac();
+      _macs = await _elencoMac(mac);
     } catch (e) {
       if (mounted) setState(() => _erroreAvvio = 'Il portachiavi del telefono non risponde: $e');
       return;
@@ -179,6 +183,33 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     }
   }
 
+  /// L'elenco dei Mac; la prima volta dopo la Fase 2 nasce dal Mac salvato e dalla sua chiave.
+  Future<List<MacSalvato>> _elencoMac(String? mac) async {
+    var l = await widget.custodia.macs();
+    if (mac != null && !l.any((m) => m.nodo == nodoDi(mac))) {
+      // Una chiave sola nel nativo, di nessun altro Mac: è quella che questo Mac conosce già.
+      Uint8List? vecchia;
+      try {
+        final k = await widget.notifiche.chiave();
+        if (k != null && k.length == 32 && !l.any((m) => m.chiave != null && _uguali(m.chiave!, k))) vecchia = k;
+      } catch (_) {}
+      l = [...l, MacSalvato(mac, vecchia)];
+      await widget.custodia.salvaMacs(l);
+    }
+    return l;
+  }
+
+  /// Le chiavi di tutti i Mac, una dopo l'altra, dove le legge la parte nativa (estensione delle
+  /// notifiche su iOS, servizio di Firebase su Android). Vero se il portachiavi le ha tenute.
+  Future<bool> _chiaviAlNativo() async {
+    final tutte = <int>[for (final m in _macs) ...?m.chiave];
+    final ora = await widget.notifiche.chiave();
+    if (ora != null && _uguali(ora, tutte)) return true;
+    await widget.notifiche.salvaChiave(Uint8List.fromList(tutte));
+    final salvata = await widget.notifiche.chiave();
+    return salvata != null && _uguali(salvata, tutte);
+  }
+
   /// Chiave (creata al primo giro), permesso e token: il Mac li riceve a ogni collegamento. Le
   /// notifiche sono un di più: se qualcosa manca l'app funziona lo stesso.
   static bool _uguali(List<int> a, List<int> b) {
@@ -190,16 +221,24 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   Future<void> _preparaNotifiche() async {
+    final mac = _mac;
+    if (mac == null) return;
     try {
-      var k = await widget.notifiche.chiave();
-      if (k == null || k.length != 32) {
-        k = widget.nucleo.nuovaChiaveNotifiche();
-        await widget.notifiche.salvaChiave(k);
-        // Una chiave che il portachiavi non ha tenuto non si manda al Mac: le notifiche
-        // arriverebbero illeggibili.
-        final salvata = await widget.notifiche.chiave();
-        if (salvata == null || !_uguali(salvata, k)) return;
+      // Ogni Mac ha la sua chiave: uno non legge le notifiche dell'altro.
+      var i = _macs.indexWhere((m) => m.nodo == nodoDi(mac));
+      if (i < 0) {
+        _macs = [..._macs, MacSalvato(mac, null)];
+        i = _macs.length - 1;
       }
+      var k = _macs[i].chiave;
+      if (k == null) {
+        k = widget.nucleo.nuovaChiaveNotifiche();
+        _macs = [for (final (j, m) in _macs.indexed) j == i ? m.conChiave(k) : m];
+        await widget.custodia.salvaMacs(_macs);
+      }
+      // Una chiave che il portachiavi non ha tenuto non si manda al Mac: le notifiche
+      // arriverebbero illeggibili.
+      if (!await _chiaviAlNativo()) return;
       if (!await widget.notifiche.chiediPermesso()) return;
       final t = await widget.notifiche.token();
       if (t != null) collegamento.registraNotifiche(t.piattaforma, t.token, k);
@@ -221,27 +260,38 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   /// Un tocco su una notifica, ad app sbloccata: si decifra con la chiave del telefono e si
   /// porta l'utente dove serve. Consenti passa sempre dalla lettura e dalla biometria.
   Future<void> _gestisci(RispostaNotifica r) async {
-    NotificaApp n;
-    try {
-      final k = await widget.notifiche.chiave();
-      if (k == null) throw Exception('chiave mancante');
-      n = widget.nucleo.apriNotifica(k, r.blob);
-    } catch (_) {
+    // Si apre con la chiave del Mac che l'ha mandata: così si sa anche di quale Mac è.
+    NotificaApp? n;
+    MacSalvato? da;
+    for (final m in _macs) {
+      final k = m.chiave;
+      if (k == null) continue;
+      try {
+        n = widget.nucleo.apriNotifica(k, r.blob);
+        da = m;
+        break;
+      } catch (_) {}
+    }
+    if (n == null || da == null) {
       _avvisa('Notifica illeggibile: apri le attese dall\'elenco');
       return;
     }
+    final notifica = n;
     await widget.notifiche.pulisci();
     if (!mounted) return;
+    // Di un altro Mac: prima si passa a quello.
+    if (da.nodo != nodoDi(_mac ?? '')) await _passaA(da.mac);
+    if (!mounted) return;
     final nav = _navigatore.currentState;
-    final permesso = n.tipo == 'permesso';
-    if (r.azione == 'consenti' && permesso && n.consentibile) {
+    final permesso = notifica.tipo == 'permesso';
+    if (r.azione == 'consenti' && permesso && notifica.consentibile) {
       nav?.popUntil((r) => r.isFirst);
       nav?.push(MaterialPageRoute<void>(
-        builder: (_) => SchermataNotifica(notifica: n, nucleo: widget.nucleo, collegamento: collegamento, sblocco: sblocco),
+        builder: (_) => SchermataNotifica(notifica: notifica, nucleo: widget.nucleo, collegamento: collegamento, sblocco: sblocco),
       ));
     } else if (r.azione == 'nega' && permesso) {
       nav?.popUntil((r) => r.isFirst);
-      _quandoCollegato(() => _negaSeAperta(n));
+      _quandoCollegato(() => _negaSeAperta(notifica));
     } else {
       // Apri: l'elenco mostra già ciò che aspetta te.
       nav?.popUntil((r) => r.isFirst);
@@ -341,10 +391,31 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     setState(() => _privato = stato != AppLifecycleState.resumed && sblocco.aperto);
   }
 
+  /// Il Mac (JSON) al posto di quello con la stessa chiave pubblica, o in fondo se è nuovo.
+  Future<void> _aggiornaElenco(String mac) async {
+    final nodo = nodoDi(mac);
+    final c = _macs.any((m) => m.nodo == nodo);
+    _macs = c ? [for (final m in _macs) m.nodo == nodo ? m.conMac(mac) : m] : [..._macs, MacSalvato(mac, null)];
+    await widget.custodia.salvaMacs(_macs);
+  }
+
+  /// Passa a un altro Mac abbinato: uno solo collegato alla volta.
+  Future<void> _passaA(String mac) async {
+    final s = _segreto;
+    if (s == null) return;
+    await widget.custodia.salvaMac(mac);
+    if (!mounted) return;
+    setState(() => _mac = mac);
+    await collegamento.ferma();
+    collegamento.avvia(s, mac);
+    await _preparaNotifiche();
+  }
+
   /// Il Mac ha comunicato un relay nuovo: si salva (il collegamento lo usa già).
   Future<void> _relayDelMac(String mac) async {
     try {
       await widget.custodia.salvaMac(mac);
+      await _aggiornaElenco(mac);
       if (mounted) setState(() => _mac = mac);
     } catch (_) {
       // Portachiavi non disponibile: al prossimo avvio si riparte dal relay di prima.
@@ -364,6 +435,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     if (!await sblocco.conferma('Cambia il relay')) return null;
     try {
       await widget.custodia.salvaMac(nuovo);
+      await _aggiornaElenco(nuovo);
     } catch (e) {
       return 'Il portachiavi non risponde: $e';
     }
@@ -375,36 +447,41 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   Future<void> _abbinato(String mac) async {
-    // Un Mac nuovo al posto di un altro: il vecchio non deve più poter leggere le notifiche.
-    if (_mac != null && _mac != mac) await _cambiaChiaveNotifiche();
+    // Un Mac in più (o lo stesso abbinato di nuovo): gli altri restano, ciascuno con la sua chiave.
+    await _aggiornaElenco(mac);
     setState(() {
-      _mac = mac;
       _linkInArrivo = null;
       _abbinaAltro = false;
     });
-    await collegamento.ferma();
-    collegamento.avvia(_segreto!, mac);
-    await _preparaNotifiche();
+    await _passaA(mac);
   }
 
   Future<void> _dimentica() async {
     // Senza Mac il prossimo abbinamento non chiede conferme: dimenticarlo vuole la biometria.
     if (!await sblocco.conferma('Dimentica il Mac abbinato')) return;
+    final via = nodoDi(_mac ?? '');
     await collegamento.ferma();
     await widget.custodia.dimentica();
-    await _cambiaChiaveNotifiche();
-    setState(() => _mac = null);
-  }
-
-  /// Una chiave delle notifiche nuova: quelle di un Mac dimenticato (o sostituito), che ha ancora
-  /// la vecchia, restano illeggibili sul telefono.
-  Future<void> _cambiaChiaveNotifiche() async {
+    // La sua chiave delle notifiche sparisce: quelle che manda ancora restano illeggibili.
+    _macs = [for (final m in _macs) if (m.nodo != via) m];
     try {
-      await widget.notifiche.salvaChiave(widget.nucleo.nuovaChiaveNotifiche());
+      await widget.custodia.salvaMacs(_macs);
+      await _chiaviAlNativo();
     } catch (_) {
       // Portachiavi non disponibile: le notifiche erano già spente.
     }
+    if (_macs.isNotEmpty) {
+      await _passaA(_macs.first.mac);
+    } else {
+      setState(() => _mac = null);
+    }
   }
+
+  /// Gli altri Mac abbinati, per il menu: nome e Mac salvato.
+  List<({String nome, String mac})> _altri() => [
+        for (final m in _macs)
+          if (m.nodo != nodoDi(_mac ?? '')) (nome: macSalvato(m.mac).nome, mac: m.mac),
+      ];
 
   String _relayMostrato() {
     final m = _mac;
@@ -462,6 +539,8 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       onAbbinaAltro: () => setState(() => _abbinaAltro = true),
       onRelay: _impostaRelay,
       relay: _relayMostrato(),
+      altri: _altri(),
+      onPassaA: _passaA,
       dettatura: widget.dettatura,
       lettore: widget.lettore,
       vistaWeb: widget.vistaWeb,

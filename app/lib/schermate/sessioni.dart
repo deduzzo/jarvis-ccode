@@ -27,6 +27,8 @@ class SchermataSessioni extends StatefulWidget {
     required this.onAbbinaAltro,
     this.onRelay,
     this.relay = '',
+    this.altri = const [],
+    this.onPassaA,
     this.dettatura,
     this.lettore,
     this.vistaWeb = true,
@@ -42,6 +44,10 @@ class SchermataSessioni extends StatefulWidget {
 
   /// Il relay del Mac salvato (vuoto: quello del Mac).
   final String relay;
+
+  /// Gli altri Mac abbinati: si passa a uno di loro dal menu.
+  final List<({String nome, String mac})> altri;
+  final Future<void> Function(String mac)? onPassaA;
 
   /// Le prove la spengono: niente vista web nei test.
   final bool vistaWeb;
@@ -205,9 +211,11 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                         'revisioni' => _apriRevisioni(),
                         'relay' => _relay(),
                         'altro' => widget.onAbbinaAltro(),
-                        _ => _dimentica(),
+                        'dimentica' => _dimentica(),
+                        _ => widget.onPassaA?.call(v.substring(4)),
                       },
                       itemBuilder: (_) => [
+                        for (final a in widget.altri) PopupMenuItem(value: 'mac:${a.mac}', child: Text('Passa a ${a.nome}')),
                         const PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
                         if (widget.onRelay != null) const PopupMenuItem(value: 'relay', child: Text('Relay')),
                         const PopupMenuItem(value: 'altro', child: Text('Abbina un altro Mac')),

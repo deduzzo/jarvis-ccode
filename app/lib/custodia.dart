@@ -3,6 +3,39 @@ import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+/// Un Mac abbinato: il suo JSON (dal nucleo) e la chiave delle notifiche che conosce solo lui.
+class MacSalvato {
+  const MacSalvato(this.mac, this.chiave);
+
+  final String mac;
+  final Uint8List? chiave;
+
+  /// La chiave pubblica del Mac: lo identifica anche se cambia relay o indirizzi.
+  String get nodo => nodoDi(mac);
+
+  MacSalvato conMac(String m) => MacSalvato(m, chiave);
+  MacSalvato conChiave(Uint8List k) => MacSalvato(mac, k);
+
+  Map<String, Object?> json() => {'mac': mac, if (chiave != null) 'chiave': base64Encode(chiave!)};
+
+  static MacSalvato? daJson(Object? j) {
+    if (j is! Map || j['mac'] is! String) return null;
+    final k = j['chiave'];
+    final chiave = k is String ? base64Decode(k) : null;
+    return MacSalvato(j['mac'] as String, chiave != null && chiave.length == 32 ? chiave : null);
+  }
+}
+
+/// La chiave pubblica scritta nel JSON di un Mac salvato (vuota se illeggibile).
+String nodoDi(String mac) {
+  try {
+    final m = jsonDecode(mac);
+    return m is Map && m['nodo'] is String ? m['nodo'] as String : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 /// Dove l'app tiene l'identità del telefono e il Mac abbinato.
 abstract class Custodia {
   Future<Uint8List?> segreto();
@@ -14,6 +47,10 @@ abstract class Custodia {
 
   /// Dimentica il Mac; l'identità del telefono resta.
   Future<void> dimentica();
+
+  /// Tutti i Mac abbinati, ciascuno con la sua chiave delle notifiche.
+  Future<List<MacSalvato>> macs();
+  Future<void> salvaMacs(List<MacSalvato> m);
 }
 
 /// Il portachiavi del telefono: su iOS solo su questo dispositivo e mai in iCloud, su Android
@@ -21,6 +58,7 @@ abstract class Custodia {
 class CustodiaPortachiavi implements Custodia {
   static const _segreto = 'identita';
   static const _mac = 'mac';
+  static const _macs = 'macs';
 
   final _p = const FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device, synchronizable: false),
@@ -44,4 +82,15 @@ class CustodiaPortachiavi implements Custodia {
 
   @override
   Future<void> dimentica() => _p.delete(key: _mac);
+
+  @override
+  Future<List<MacSalvato>> macs() async {
+    final s = await _p.read(key: _macs);
+    if (s == null) return const [];
+    final l = jsonDecode(s);
+    return l is List ? [for (final j in l) ?MacSalvato.daJson(j)] : const [];
+  }
+
+  @override
+  Future<void> salvaMacs(List<MacSalvato> m) => _p.write(key: _macs, value: jsonEncode([for (final x in m) x.json()]));
 }
