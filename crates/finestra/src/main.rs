@@ -1038,6 +1038,7 @@ impl Finestra {
                 self.coll.manda(Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });
                 self.coll.manda(Richiesta::OreSicurezza { ore: self.imp.ore_sicurezza });
                 self.coll.manda(self.imp.soglie_avvisi());
+                self.coll.manda(self.imp.impostazioni_locali());
                 self.coll.manda(Richiesta::Iscriviti);
             }
             Arrivo::Scollegato => {
@@ -1468,8 +1469,12 @@ impl Finestra {
             }
             return;
         }
+        if self.locali.as_ref().is_some_and(|p| p.scrive(window, cx)) {
+            // Il campo di Unsloth ha i suoi tasti.
+            return;
+        }
         if self.pulizia.is_some() || self.locali.is_some() {
-            // I pannelli Docker e locale non hanno campi: i tasti non vanno alle sessioni sotto.
+            // I pannelli Docker e locale: i tasti non vanno alle sessioni sotto.
             cx.stop_propagation();
             return;
         }
@@ -1848,12 +1853,9 @@ impl Render for Finestra {
             let agenti = t.misure.map_or(0, |m| m.0);
             let nome = mosaico_vista::titolo(&t.info.nome, agenti);
             let nome = if t.info.sola_lettura { format!("{nome} (sola lettura)") } else { nome };
-            let nome = match &t.info.locale {
-                Some(m) => format!("{nome} · locale {}", m.rsplit('/').next().unwrap_or(m).trim_end_matches("-GGUF")),
-                None if t.info.codex => format!("{nome} · Codex"),
-                None if t.info.goose => format!("{nome} · Goose"),
-                None => nome,
-            };
+            // Locale, Codex o Goose: un marchio col colore suo accanto al nome.
+            let marchio = mosaico_vista::marchio(&t.info)
+                .map(|(testo, colore)| div().flex_none().px_1().rounded_sm().border_1().border_color(rgb(colore)).text_color(rgb(colore)).child(testo));
             let titolo = if intera && t.griglia.scorrimento > 0 {
                 format!("{nome}  ↑{}", t.griglia.scorrimento)
             } else {
@@ -2056,6 +2058,7 @@ impl Render for Finestra {
                         .text_color(rgb(tema.titolo_testo))
                         .whitespace_nowrap()
                         .child(div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
+                        .children(marchio)
                         .children(segno_mockup)
                         .children(segno_discussione)
                         .children(richiesta)
@@ -2333,6 +2336,7 @@ impl Render for Finestra {
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
         let pulizia = self.vista_pulizia(vw, vh, cx);
         let benvenuto = self.vista_benvenuto(vh, cx);
+        self.campi_locali(window, cx);
         let locali = self.vista_locali(vw, vh, cx);
         let nuovo = self.vista_nuovo_progetto(cx);
         // Solo per le foto: il pannello del telefono con un QR e due telefoni finti, senza ponte
@@ -2489,6 +2493,8 @@ impl Render for Finestra {
                 } else if this.mockup.in_vista.is_some() {
                     this.chiudi_mockup(window, cx);
                 } else if this.pulizia.take().is_some() || this.locali.take().is_some() {
+                    // Un campo di Unsloth poteva avere il fuoco: torna alle sessioni.
+                    this.fuoco.focus(window, cx);
                     cx.notify();
                 } else if this.benvenuto.is_some() {
                     // La configurazione iniziale non si salta con Esc: «Fatto» la chiude.

@@ -551,6 +551,7 @@ impl Custode {
             goose: Default::default(),
             memorie: Default::default(),
             ottimizzati: Default::default(),
+            impostazioni_locali: Default::default(),
             carico_locale: Default::default(),
             compiti_iniziali: Default::default(),
             rec: Mutex::new(cfg.rec.clone()),

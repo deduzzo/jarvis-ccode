@@ -14,6 +14,12 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Impostazioni → Coordinatore: si sceglie oltre quale parte del contesto una sessione è segnalata (di serie 85%) e dopo quanti minuti senza progressi una sessione che lavora è «bloccata» (di serie 10).
+- Nuova sessione → Unsloth Studio: si sceglie l'indirizzo di Unsloth (di serie 127.0.0.1:8888, solo indirizzi di questo Mac) e si aggiungono variabili d'ambiente per le sessioni locali.
+
+### Miglioramenti
+
+- Le sessioni locali partono con le impostazioni consigliate per i modelli sul Mac: attribuzione spenta (la cache del modello non si invalida a ogni turno), niente traffico non essenziale, niente cache dei prompt di Anthropic, contesto uguale a quello caricato.
+- Le tessere delle sessioni locali, Codex e Goose hanno un marchio col loro colore accanto al nome: viola «locale · modello», verde «Codex», azzurro «Goose».
 
 ## [v0.5.7] - 2026-12-20 20:13
 

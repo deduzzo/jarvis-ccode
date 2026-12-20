@@ -236,7 +236,10 @@ pub struct Condiviso {
     /// creazione e salvate con lei.
     pub memorie: Mutex<HashMap<u64, Vec<String>>>,
     /// I modelli già caricati da Jarvis CCode con i parametri ottimizzati.
-    pub ottimizzati: Mutex<std::collections::HashSet<String>>,
+    /// Con il contesto per sessione con cui sono stati caricati.
+    pub ottimizzati: Mutex<std::collections::HashMap<String, u64>>,
+    /// Indirizzo di Unsloth Studio e variabili in più per le sessioni locali, dalla finestra.
+    pub impostazioni_locali: Mutex<crate::locale::Impostazioni>,
     /// Un caricamento di modello locale alla volta.
     pub carico_locale: Mutex<()>,
     /// Il primo compito di una sessione locale appena aperta: parte quando aspetta un prompt.
@@ -547,10 +550,12 @@ impl Condiviso {
             return Ok(crate::profili::ambiente_endpoint(&p));
         }
         let _uno = self.carico_locale.lock().unwrap();
-        let amb = crate::locale::ambiente_unsloth(None).or_else(|_| crate::locale::ambiente_unsloth(Some(&l.modello)))?;
+        let imp = self.impostazioni_locali.lock().unwrap().clone();
+        let unsloth = |m: Option<&str>| crate::locale::ambiente_unsloth(m).map(|a| crate::locale::completa_ambiente(a, &imp, None));
+        let amb = unsloth(None).or_else(|_| unsloth(Some(&l.modello)))?;
         let pronto = crate::locale::valore(&amb, "ANTHROPIC_MODEL").is_some_and(|m| m.split(':').next() == Some(l.modello.as_str()));
-        if pronto && self.ottimizzati.lock().unwrap().contains(&l.modello) {
-            return Ok(amb);
+        if pronto && let Some(contesto) = self.ottimizzati.lock().unwrap().get(&l.modello).copied() {
+            return Ok(crate::locale::completa_ambiente(amb, &imp, Some(contesto)));
         }
         let indirizzo = crate::locale::valore(&amb, "ANTHROPIC_BASE_URL").and_then(crate::locale::indirizzo_da_url).ok_or("indirizzo di Unsloth mancante")?;
         let chiave = crate::locale::valore(&amb, "ANTHROPIC_AUTH_TOKEN").ok_or("chiave di Unsloth mancante")?;
@@ -565,9 +570,11 @@ impl Condiviso {
         if codice != 200 {
             return Err(format!("Unsloth non ha caricato {} (HTTP {codice}): {}", l.modello, risposta.chars().take(200).collect::<String>()));
         }
-        self.ottimizzati.lock().unwrap().clear();
-        self.ottimizzati.lock().unwrap().insert(l.modello.clone());
-        crate::locale::ambiente_unsloth(None)
+        let mut o = self.ottimizzati.lock().unwrap();
+        o.clear();
+        o.insert(l.modello.clone(), p.contesto);
+        drop(o);
+        crate::locale::ambiente_unsloth(None).map(|a| crate::locale::completa_ambiente(a, &imp, Some(p.contesto)))
     }
 }
 
@@ -1996,7 +2003,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 let pr = crate::profili::Profili::carica(&st2.cfg.dati);
                 let profili = pr.tutti().iter().map(crate::profili::Profilo::info).collect();
                 let predefinito = pr.predefinito().nome;
-                let e = match crate::locale::modelli() {
+                let imp = st2.impostazioni_locali.lock().unwrap().clone();
+                let e = match crate::locale::modelli(&imp) {
                     Ok(modelli) => Evento::ModelliLocali { modelli, errore: None, profili, predefinito },
                     Err(e) => Evento::ModelliLocali { modelli: vec![], errore: Some(e), profili, predefinito },
                 };
@@ -2206,6 +2214,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         }
         Richiesta::MinutiPila { minuti } => {
             st.attesa_pila_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
+            None
+        }
+        Richiesta::ImpostazioniLocali { indirizzo, variabili } => {
+            *st.impostazioni_locali.lock().unwrap() = crate::locale::Impostazioni::da(&indirizzo, &variabili);
             None
         }
         Richiesta::SoglieAvvisi { contesto_pct, minuti_bloccata } => {

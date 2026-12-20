@@ -97,6 +97,21 @@ pub fn titolo(nome: &str, agenti: u32) -> String {
     if agenti == 0 { nome.to_string() } else { format!("{nome} (+{agenti})") }
 }
 
+/// Colori dei motori diversi da Claude, gli stessi del pannello «Nuova sessione».
+pub const COLORE_CODEX: u32 = 0x7fd8a8;
+pub const COLORE_GOOSE: u32 = 0x8fc7ff;
+
+/// Il marchio della tessera per le sessioni che non usano Claude: «locale · <modello>» con il
+/// colore delle sessioni locali, «Codex» e «Goose» con i loro. `None` per Claude.
+pub fn marchio(info: &protocollo::Info) -> Option<(String, u32)> {
+    match &info.locale {
+        Some(m) => Some((format!("locale · {}", m.rsplit('/').next().unwrap_or(m).trim_end_matches("-GGUF")), crate::locali_vista::COLORE_LOCALE)),
+        None if info.codex => Some(("Codex".into(), COLORE_CODEX)),
+        None if info.goose => Some(("Goose".into(), COLORE_GOOSE)),
+        None => None,
+    }
+}
+
 /// Memoria leggibile: MB sotto il gigabyte, GB con un decimale (virgola) sopra.
 pub fn formato_memoria(mb: u32) -> String {
     if mb < 1024 {
@@ -144,6 +159,29 @@ mod tests {
     fn titolo_con_agenti() {
         assert_eq!(titolo("s01", 3), "s01 (+3)");
         assert_eq!(titolo("s01", 0), "s01");
+    }
+
+    #[test]
+    fn marchio_locale_col_suo_colore() {
+        let info = |locale: Option<&str>, codex, goose| protocollo::Info {
+            id: 1,
+            cartella: "/x".into(),
+            nome: "x".into(),
+            uuid: String::new(),
+            sintesi: Sintesi::AspettaPrompt,
+            libera: false,
+            coordinatore: false,
+            sola_lettura: false,
+            locale: locale.map(str::to_string),
+            codex,
+            goose,
+        };
+        assert_eq!(marchio(&info(Some("unsloth/Qwen3.5-9B-GGUF"), false, false)), Some(("locale · Qwen3.5-9B".into(), crate::locali_vista::COLORE_LOCALE)));
+        assert_eq!(marchio(&info(None, true, false)), Some(("Codex".into(), COLORE_CODEX)));
+        assert_eq!(marchio(&info(None, false, true)), Some(("Goose".into(), COLORE_GOOSE)));
+        assert_eq!(marchio(&info(None, false, false)), None);
+        // Tre colori diversi fra loro.
+        assert!(crate::locali_vista::COLORE_LOCALE != COLORE_CODEX && COLORE_CODEX != COLORE_GOOSE);
     }
 
     #[test]

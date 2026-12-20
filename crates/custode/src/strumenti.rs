@@ -182,7 +182,8 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             crate::server::apri_dal_coordinatore(st, chi.id, nome, sola, testo(a, "motivo").unwrap_or_default())
         }
         "modelli_locali" => {
-            let m = crate::locale::modelli()?;
+            let imp = st.impostazioni_locali.lock().unwrap().clone();
+            let m = crate::locale::modelli(&imp)?;
             Ok(json!({ "fornitore": "unsloth", "modelli": m }))
         }
         "apri_sessione_locale" => {
