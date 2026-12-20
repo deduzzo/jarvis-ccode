@@ -15,6 +15,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Telefono: nel terminale si può tornare indietro nello storico trascinando lo schermo verso il basso oltre il bordo; «In fondo» riporta allo schermo dal vivo, e scrivere o premere un tasto ci torna da solo. Funziona anche in «Prova senza Mac».
 - Telefono: sotto lo stato del collegamento si legge quando è arrivato l'ultimo aggiornamento dal Mac («aggiornato 12 s fa»), anche da scollegati: così si capisce se quello che vedi è recente.
+- Il coordinatore può mostrarti una sessione che ha bisogno di te: la sua tessera si ingrandisce e si colora per qualche secondo. Non diventa attiva da sola: quello che scrivi resta dove stai scrivendo, finché non la clicchi.
+- Il coordinatore sa da quanto tempo ogni sessione aspetta un prompt o una tua risposta.
 
 ### Miglioramenti
 
@@ -22,6 +24,13 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Un riavvio di Jarvis CCode non fa più perdere le domande di Claude e i mockup in attesa: tornano dopo la ripartenza e la tua risposta arriva alla sessione ripresa come messaggio. I permessi aperti invece non tornano, perché nessuno potrebbe più eseguirli: se serve, Claude li richiede.
 - Editor: se il file è cambiato sul disco mentre lo modificavi, il salvataggio non viene più solo rifiutato: puoi scegliere «Sovrascrivi» (vince il testo dell'editor) o «Ricarica dal disco» (lasci le tue modifiche e vedi il file com'è ora).
 - La striscia delle risorse in alto mostra anche il processore usato dalle sessioni, quante sessioni sono nel mosaico, nella pila e in standby, e i residui Docker di sessioni chiuse ancora attivi: un clic su «Docker: N da pulire» apre la pulizia.
+- Ogni sessione modifica solo i file della sua cartella: Claude Code rifiuta di scrivere in un altro progetto (Codex resta nel sandbox del progetto). Per lavorare su un altro progetto serve un'altra sessione.
+- Le sessioni in sola lettura lo sono davvero: uscire dal modo plan non basta più a Claude per modificare file; Codex resta nel sandbox di sola lettura e Goose chiede all'utente prima di ogni strumento.
+- Il coordinatore non legge più quello che stai scrivendo nel prompt di una sessione: quando guarda lo schermo, la riga di input è tolta.
+
+### Correzioni
+
+- Lo standby chiesto dal coordinatore fa gli stessi controlli di quello automatico: non chiude più una sessione con sottoagenti al lavoro, processi appesi o una domanda d'apertura in sospeso.
 
 ## [v0.5.5] - 2026-12-20 18:19
 

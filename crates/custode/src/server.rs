@@ -229,6 +229,9 @@ pub struct Condiviso {
     pub codex: Mutex<HashSet<u64>>,
     /// Le sessioni Goose, con il nome del loro profilo, anche in standby.
     pub goose: Mutex<HashMap<u64, (String, String)>>,
+    /// Le cartelle della memoria di Claude Code consentite a ciascuna sessione, decise alla sua
+    /// creazione e salvate con lei.
+    pub memorie: Mutex<HashMap<u64, Vec<String>>>,
     /// I modelli già caricati da Jarvis CCode con i parametri ottimizzati.
     pub ottimizzati: Mutex<std::collections::HashSet<String>>,
     /// Un caricamento di modello locale alla volta.
@@ -261,6 +264,10 @@ pub struct Condiviso {
     pub mockup: Mutex<crate::mockup::Registro>,
     pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
     pub pila: Mutex<crate::pila::Pila>,
+    /// L'ultima richiesta di primo piano del coordinatore (al più una ogni `strumenti::PRIMO_PIANO_OGNI`).
+    pub ultimo_primo_piano: Mutex<Option<Instant>>,
+    /// Sessioni con processi o sottoagenti appesi all'ultimo giro del regista.
+    pub con_appesi: Mutex<std::collections::HashSet<u64>>,
     /// La sessione in primo piano nella finestra (0: nessuna).
     pub attiva: AtomicU64,
     pub attesa_pila_s: AtomicU64,
@@ -401,7 +408,7 @@ impl Condiviso {
                     .filter(|s| !standby.contains_key(&s.id) && !s.libera && !s.coordinatore)
                     .map(|s| {
                         let g = self.goose.lock().unwrap().get(&s.id).cloned();
-                        crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0) }
+                        crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: self.memorie.lock().unwrap().get(&s.id).cloned() }
                     })
                     .collect()
             },
@@ -463,7 +470,11 @@ impl Condiviso {
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
         let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
         let consentiti: &[&str] = if coordinatore { &["mcp__regia"] } else { &["mcp__regia__mostra_mockup"] };
-        let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti)?;
+        // Ogni sessione di lavoro modifica solo la sua cartella; in sola lettura nemmeno quella.
+        // Le memorie si calcolano alla creazione; alla ripresa valgono quelle salvate.
+        let memorie = if coordinatore { Vec::new() } else { self.memorie.lock().unwrap().entry(id).or_insert_with(|| hook::memorie_di_claude(cartella)).clone() };
+        let confini = hook::Confini { cartella: (!coordinatore).then_some(cartella), sola_lettura: ruolo == Ruolo::SolaLettura, memorie: &memorie };
+        let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti, confini)?;
         let locale = self.locali.lock().unwrap().get(&id).cloned();
         let ambiente = match &locale {
             Some(l) => Some(self.prepara_locale(l).map_err(std::io::Error::other)?),
@@ -1489,11 +1500,27 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
     uguale.then_some(s)
 }
 
+/// La sessione può andare in standby: ferma su un prompt, senza sottoagenti né processi appesi,
+/// senza richieste, mockup o domande d'apertura, e non in primo piano. La stessa regola per lo
+/// standby automatico e per quello chiesto dal coordinatore. Un lucchetto alla volta.
+pub fn ferma_senza_compiti(st: &Condiviso, s: &Sessione) -> bool {
+    !st.con_appesi.lock().unwrap().contains(&s.id)
+        && !s.occupata()
+        && st.attiva.load(Ordering::Acquire) != s.id
+        && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
+        && !st.richieste.lock().unwrap().ha_aperte(s.id)
+        && !st.mockup.lock().unwrap().di_sessione(s.id)
+        && {
+            let stato = s.stato.lock().unwrap();
+            stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
+        }
+}
+
 /// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
 pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
     let g = st.goose.lock().unwrap().get(&s.id).cloned();
     let voce = crate::stato_file::InStandby {
-        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0) },
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: st.memorie.lock().unwrap().get(&s.id).cloned() },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };
@@ -2201,6 +2228,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 st.ordina(Ordine::Tutti(Evento::Scheda { id, scheda }));
             }
             let dopo = stato.sintesi();
+            s.segna_sintesi(prima, dopo);
             match evento.get("hook_event_name").and_then(|v| v.as_str()) {
                 Some("UserPromptSubmit") => st.avvisi.lock().unwrap().nuovo_turno(id),
                 Some("PostToolUseFailure") => st.avvisi.lock().unwrap().errore_strumento(id),

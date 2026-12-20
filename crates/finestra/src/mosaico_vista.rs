@@ -4,9 +4,37 @@
 use mosaico::{Ferma, Rett, Tessera};
 use protocollo::{Sintesi, peso};
 
-/// Pesi delle tessere: dallo stato di ogni sessione; quella in cui si scrive pesa almeno 7.
-pub fn pesi(sessioni: &[(u64, Sintesi)], attivo: Option<u64>) -> Vec<Tessera> {
-    sessioni.iter().map(|&(id, s)| Tessera { id, peso: peso(s, attivo == Some(id)) }).collect()
+/// Pesi delle tessere: dallo stato di ogni sessione; quella in cui si scrive pesa almeno 7, quella
+/// che il coordinatore vuole mostrare quanto una che aspetta.
+pub fn pesi_con(sessioni: &[(u64, Sintesi)], attivo: Option<u64>, evidenziata: Option<u64>) -> Vec<Tessera> {
+    sessioni
+        .iter()
+        .map(|&(id, s)| Tessera { id, peso: if evidenziata == Some(id) { peso(Sintesi::AspettaTe, false) } else { peso(s, attivo == Some(id)) } })
+        .collect()
+}
+
+/// Quanto resta in evidenza una tessera chiesta dal coordinatore.
+pub const EVIDENZA: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// La tessera che il coordinatore vuole mostrare all'utente: si ingrandisce e si colora per
+/// qualche secondo. Non diventa attiva e non prende la tastiera: quello lo fa solo un clic.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Evidenza(Option<(u64, std::time::Instant)>);
+
+impl Evidenza {
+    pub fn chiedi(&mut self, id: u64, ora: std::time::Instant) {
+        self.0 = Some((id, ora));
+    }
+
+    /// La tessera in evidenza adesso, se c'è.
+    pub fn di(&self, ora: std::time::Instant) -> Option<u64> {
+        self.0.filter(|(_, t)| ora.saturating_duration_since(*t) < EVIDENZA).map(|(id, _)| id)
+    }
+
+    /// Un clic dell'utente (o la tessera chiusa) la toglie.
+    pub fn togli(&mut self) {
+        self.0 = None;
+    }
 }
 
 /// La tessera in cui si scrive resta dov'è finché non si invia.
@@ -94,6 +122,21 @@ mod tests {
     use mosaico::{Posto, disponi};
 
     #[test]
+    fn evidenza_non_cambia_la_tessera_attiva() {
+        let s = [(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::InProduzione)];
+        let attivo = Some(1);
+        let ora = std::time::Instant::now();
+        let mut e = Evidenza::default();
+        e.chiedi(3, ora);
+        let p = pesi_con(&s, attivo, e.di(ora));
+        let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
+        // La tessera chiesta si ingrandisce; quella attiva resta attiva (pesa come prima).
+        assert_eq!(di(3), 8.);
+        assert_eq!(di(1), pesi_con(&s, attivo, None).iter().find(|t| t.id == 1).unwrap().peso);
+        assert_eq!(e.di(ora + EVIDENZA), None, "dopo qualche secondo finisce");
+    }
+
+    #[test]
     fn titolo_con_agenti() {
         assert_eq!(titolo("s01", 3), "s01 (+3)");
         assert_eq!(titolo("s01", 0), "s01");
@@ -129,22 +172,22 @@ mod tests {
     #[test]
     fn pesi_da_stati() {
         let s = [(1, Sintesi::AspettaTe), (2, Sintesi::InProduzione), (3, Sintesi::Sconosciuto), (4, Sintesi::AspettaPrompt)];
-        let p = pesi(&s, Some(2));
+        let p = pesi_con(&s, Some(2), None);
         let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
         assert_eq!((di(1), di(2), di(3), di(4)), (8., 7., 2., 8.));
         // Una sessione che aspetta resta a 8 anche quando ci si scrive.
-        assert_eq!(pesi(&s, Some(1)).iter().find(|t| t.id == 1).unwrap().peso, 8.);
+        assert_eq!(pesi_con(&s, Some(1), None).iter().find(|t| t.id == 1).unwrap().peso, 8.);
     }
 
     #[test]
     fn ferma_resta_ferma() {
         let mut s = vec![(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::AspettaPrompt)];
-        let prima = disponi(AREA, &pesi(&s, Some(2)), None);
+        let prima = disponi(AREA, &pesi_con(&s, Some(2), None), None);
         let mut f = Fermo::default();
         f.tasto(2, Some(rett(&prima, 2)), false);
         s[0].1 = Sintesi::AspettaTe;
         s[2].1 = Sintesi::InProduzione;
-        let dopo = disponi(AREA, &pesi(&s, Some(2)), f.ferma);
+        let dopo = disponi(AREA, &pesi_con(&s, Some(2), None), f.ferma);
         assert_eq!(rett(&dopo, 2), rett(&prima, 2));
     }
 

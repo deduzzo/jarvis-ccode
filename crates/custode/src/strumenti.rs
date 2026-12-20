@@ -13,6 +13,8 @@ use crate::sessione::Sessione;
 
 pub const SCHERMO_MAX: usize = 200;
 pub const PROPOSTA_MAX: usize = 4000;
+/// Al più una richiesta di primo piano ogni tanto: il coordinatore non fa ballare il mosaico.
+pub const PRIMO_PIANO_OGNI: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// I prompt proposti, al più uno per sessione.
 #[derive(Default)]
@@ -83,9 +85,18 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             let n = a.get("righe").and_then(Value::as_u64).unwrap_or(60).clamp(1, SCHERMO_MAX as u64) as usize;
             let schermo = s.istantanea();
             let righe: Vec<&str> = schermo.linee.iter().map(|l| l.t.trim_end()).collect();
+            let claude = !s.codex && !s.goose;
+            let bozza = s.bozza.load(Ordering::Acquire);
+            let taglio = taglio_bozza(&righe, schermo.cursore.map(|c| c.0 as usize), claude, bozza);
+            let righe = &righe[..taglio.unwrap_or(righe.len())];
             let fine = righe.iter().rposition(|r| !r.is_empty()).map_or(0, |i| i + 1);
             let inizio = fine.saturating_sub(n);
-            Ok(json!({ "id": s.id, "testo": righe[inizio..fine].join("\n") }))
+            let mut testo = righe[inizio..fine].join("\n");
+            if taglio.is_some() {
+                testo.push_str(if testo.is_empty() { "" } else { "\n" });
+                testo.push_str(RIGA_OMESSA);
+            }
+            Ok(json!({ "id": s.id, "testo": testo }))
         }
         "aggiorna_scheda" => {
             let s = di_lavoro(st, numero(a, "id")?)?;
@@ -129,17 +140,33 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
         }
         "standby" => {
             let s = di_lavoro(st, numero(a, "id")?)?;
-            let ferma = !s.occupata()
-                && st.attiva.load(Ordering::Acquire) != s.id
-                && !st.richieste.lock().unwrap().ha_aperte(s.id)
-                && !st.mockup.lock().unwrap().di_sessione(s.id)
-                && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt;
-            if !ferma {
-                return Err("la sessione non è ferma su un prompt senza richieste: niente standby".into());
+            // Gli stessi controlli dello standby automatico.
+            if !crate::server::ferma_senza_compiti(st, &s) {
+                return Err("la sessione non è ferma su un prompt senza compiti (richieste, mockup, domande, sottoagenti o processi appesi, o è in primo piano): niente standby".into());
             }
             let mb = crate::misure::campione(&crate::misure::albero(s.pid as i32)).1 / (1024 * 1024);
             crate::server::metti_in_standby(st, &s, mb as u32);
             Ok(json!({ "id": s.id, "standby": true }))
+        }
+        "porta_in_primo_piano" => {
+            // La finestra ingrandisce e colora la tessera per qualche secondo, ma non la rende
+            // attiva: la tastiera resta dov'è finché l'utente non clicca. Le sessioni ferme
+            // (pila, standby) non si riprendono da qui.
+            let id = numero(a, "id")?;
+            if crate::server::in_standby(st, id) || st.pila.lock().unwrap().in_pila(id) {
+                return Err(format!("la sessione {id} è ferma (nella pila o in standby): non la porto in primo piano"));
+            }
+            let s = di_lavoro(st, id)?;
+            {
+                let mut ultimo = st.ultimo_primo_piano.lock().unwrap();
+                let ora = std::time::Instant::now();
+                if ultimo.is_some_and(|t| ora.duration_since(t) < PRIMO_PIANO_OGNI) {
+                    return Err("troppo presto: al più una richiesta di primo piano ogni 2 secondi".into());
+                }
+                *ultimo = Some(ora);
+            }
+            st.ordina(Ordine::Tutti(Evento::PrimoPiano { id: s.id }));
+            Ok(json!({ "id": s.id, "nota": "La tessera si ingrandisce e si colora per qualche secondo; non diventa attiva: la sceglie l'utente con un clic." }))
         }
         "riprendi" => {
             let id = numero(a, "id")?;
@@ -244,6 +271,78 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
     }
 }
 
+/// Al posto del riquadro di input tolto da `leggi_schermo`.
+pub const RIGA_OMESSA: &str = "[riga del prompt omessa: quello che l'utente scrive non si legge]";
+
+/// Una riga di bordo: almeno dieci `─` e quasi solo bordo (Claude Code a volte ci scrive un'etichetta).
+fn bordo(r: &str) -> bool {
+    let t = r.trim();
+    let n = t.chars().count();
+    let linee = t.chars().filter(|c| *c == '─' || *c == '━').count();
+    t.starts_with(['─', '━', '╭', '╰']) && linee >= 10 && linee * 2 >= n
+}
+
+/// La riga con cui comincia un prompt: `❯` di Claude Code (o `>`, anche dentro `│` nelle versioni
+/// vecchie col riquadro arrotondato), `›` di Codex, `( O)>` di Goose.
+fn segno_prompt(r: &str) -> bool {
+    let t = r.trim_start().trim_start_matches('│').trim_start();
+    t.starts_with('❯') || t.starts_with('>') || t.starts_with('›') || t.starts_with("( O)>")
+}
+
+/// Una scelta numerata di un dialogo (`› 1. Sì` di Codex, `❯ 2. No` di Claude Code): ha il segno
+/// del prompt ma non è il prompt.
+fn scelta(r: &str) -> bool {
+    let t = r.trim_start().trim_start_matches(['│', '❯', '>', '›']).trim_start();
+    let cifre = t.chars().take_while(char::is_ascii_digit).count();
+    cifre > 0 && t[cifre..].starts_with('.')
+}
+
+/// Righe dopo il riquadro di input di Claude Code: suggerimenti, modo, completamenti.
+const PIEDE_MAX: usize = 8;
+
+/// Da quale riga dello schermo comincia la bozza da non far leggere al coordinatore; `None` se
+/// non c'è niente da togliere.
+///
+/// Si taglia il riquadro di input, non si ricostruisce la bozza dai tasti: i byte digitati non
+/// dicono che cosa c'è nella riga (frecce, storia, incolla, completamenti, testo cancellato), lo
+/// schermo sì. Quindi:
+/// - Claude Code: il riquadro è una riga che comincia col segno del prompt fra due bordi `─`, in
+///   fondo; si toglie dal bordo di sopra fino alla fine (sotto ci sono suggerimenti e
+///   completamenti, che possono ripetere la bozza). Si toglie sempre, anche senza bozza: il testo
+///   grigio dopo `❯` può essere un suggerimento di Claude, che il coordinatore scambierebbe per
+///   scritto dall'utente. Con un dialogo aperto (permesso, domanda) il riquadro non c'è e la bozza
+///   nemmeno: si legge tutto, dialogo compreso.
+/// - Codex e Goose non hanno un riquadro riconoscibile con sicurezza (il segno `›` è anche quello
+///   delle scelte nei dialoghi di Codex): si taglia solo se l'utente ha scritto dall'ultimo invio
+///   (`bozza`), dalla riga del prompt sopra il cursore (al più 10 righe: una bozza su più righe)
+///   o, senza cursore, dall'ultima riga col segno del prompt; se non si trova niente, dall'ultima
+///   riga non vuota. Meglio togliere una riga in più che mostrare la bozza.
+pub fn taglio_bozza(righe: &[&str], cursore: Option<usize>, claude: bool, bozza: bool) -> Option<usize> {
+    if claude {
+        // Solo gli ultimi due bordi, con sotto al più il piede: una citazione `> …` fra due bordi
+        // più su, seguita da un dialogo, non è il riquadro di input.
+        let bordi: Vec<usize> = (0..righe.len()).filter(|&i| bordo(righe[i])).collect();
+        let [.., su, giu] = bordi[..] else { return None };
+        let piede = righe[giu + 1..].iter().filter(|r| !r.trim().is_empty()).count();
+        return (giu > su + 1 && segno_prompt(righe[su + 1]) && !scelta(righe[su + 1]) && piede <= PIEDE_MAX).then_some(su);
+    }
+    if !bozza {
+        return None;
+    }
+    let prompt = |i: &usize| segno_prompt(righe[*i]) && !scelta(righe[*i]);
+    let ultima = righe.iter().rposition(|r| !r.trim().is_empty())?;
+    let fondo = cursore.filter(|c| *c < righe.len()).unwrap_or(ultima);
+    let su = fondo.saturating_sub(10);
+    if let Some(i) = (su..=fondo).rev().find(prompt) {
+        return Some(i);
+    }
+    // Niente prompt ma scelte numerate in fondo: è un dialogo, che copre la riga del prompt.
+    if (su..=ultima).any(|i| scelta(righe[i])) {
+        return None;
+    }
+    Some(fondo)
+}
+
 /// Un lucchetto alla volta, mai annidati: gli hook li prendono in un altro ordine.
 fn elenca(st: &Condiviso) -> Value {
     let mut v: Vec<Value> = Vec::new();
@@ -260,6 +359,7 @@ fn elenca(st: &Condiviso) -> Value {
             "sola_lettura": s.sola_lettura,
             "locale": s.locale.as_ref().map(|l| l.modello.clone()),
             "programma": if s.codex { "codex" } else if s.goose { "goose" } else { "claude" },
+            "attesa": s.attesa_s(),
             "richieste_aperte": richieste,
             "mockup_da_vedere": mockup,
             "scheda": scheda,
@@ -283,7 +383,8 @@ fn elenca(st: &Condiviso) -> Value {
 pub fn istruzioni() -> String {
     "Sei il coordinatore di Jarvis CCode, l'app che tiene aperte molte sessioni di Claude Code in un mosaico. \
      Aiuti l'utente a non perdere il filo: chi ha finito, chi aspetta, che cosa fa ciascuna sessione. \
-     Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni; leggi_schermo (ultime righe \
+     Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni (con «attesa»: da quanti secondi una sessione aspetta); \
+     porta_in_primo_piano (ingrandisce e colora per qualche secondo una sessione che l'utente deve guardare; non la rende attiva, al più una volta ogni 2 secondi); leggi_schermo (ultime righe \
      di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
      nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); ritira_proposta \
      (quando una proposta è superata); standby e \
@@ -294,8 +395,7 @@ pub fn istruzioni() -> String {
      e dopo modifiche sensibili; con tipo «strumenti» ogni tanto, per controllare l'uso di rtk e degli altri strumenti e farti \
      consigliare skill utili. Alterna i revisori per avere sguardi diversi. Quando è pronta leggila con \
      leggi_revisione: riassumi nella scheda e proponi le correzioni importanti. \
-     Nello schermo di Claude Code il testo grigio dopo «❯» può essere un suggerimento di Claude, non scritto \
-     dall'utente: non darlo per scritto. Jarvis CCode ti manda avvisi quando succede qualcosa di importante: guarda, aggiorna le schede e, se serve, \
+     leggi_schermo non mostra la riga del prompt: quello che l'utente sta scrivendo resta suo. Jarvis CCode ti manda avvisi quando succede qualcosa di importante: guarda, aggiorna le schede e, se serve, \
      proponi o consiglia. Non puoi approvare permessi né scrivere direttamente alle sessioni: decide sempre l'utente. \
      Eccezione: le sessioni LOCALI (campo «locale» in elenca_sessioni), che usano un modello sul Mac. Le apri con \
      apri_sessione_locale (modelli da modelli_locali) e le guidi tu con dai_direttiva. Un modello locale è più debole: \
@@ -306,4 +406,62 @@ pub fn istruzioni() -> String {
      considerare finito un passaggio delicato chiedi una revisione avversariale. Anche alle sessioni locali non approvi \
      permessi."
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BORDO: &str = "────────────────────────────────────────";
+
+    #[test]
+    fn claude_riquadro_di_input_tolto() {
+        let r = ["⏺ Fatto: i test passano.", "", BORDO, "❯ bozza segreta dell'utente", "  seconda riga", BORDO, "  ⏵⏵ accept edits on (shift+tab to cycle)"];
+        assert_eq!(taglio_bozza(&r, None, true, false), Some(2));
+        // Anche senza bozza: il suggerimento grigio di Claude non arriva al coordinatore.
+        assert_eq!(taglio_bozza(&r, None, true, true), Some(2));
+        // Riquadro arrotondato delle versioni vecchie.
+        let r = ["⏺ ok", "╭────────────────────────────╮", "│ > bozza                    │", "╰────────────────────────────╯"];
+        assert_eq!(taglio_bozza(&r, None, true, true), Some(1));
+    }
+
+    #[test]
+    fn claude_dialogo_resta_leggibile() {
+        let r = ["⏺ Bash(rm -rf build)", BORDO, " Bash command", "   rm -rf build", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel"];
+        assert_eq!(taglio_bozza(&r, None, true, true), None);
+        // Un bordo nel testo con il segno del prompt sotto, ma più su c'è il riquadro vero: si
+        // taglia dal riquadro in fondo.
+        let r = [BORDO, "> citazione", BORDO, "testo", BORDO, "❯ bozza", BORDO];
+        assert_eq!(taglio_bozza(&r, None, true, false), Some(4));
+        // Una citazione fra due bordi e sotto un dialogo: il dialogo resta.
+        let r = [BORDO, "> citazione", BORDO, "⏺ Bash(ls)", BORDO, " Bash command", " Do you want to proceed?", " ❯ 1. Yes", "   2. No"];
+        assert_eq!(taglio_bozza(&r, None, true, true), None);
+    }
+
+    #[test]
+    fn scelte_dei_dialoghi_non_sono_il_prompt() {
+        // Codex con una bozza scritta e cancellata, poi un dialogo: le scelte restano.
+        let r = ["• Vuole eseguire rm -rf build", "› 1. Sì", "  2. No", "› bozza"];
+        assert_eq!(taglio_bozza(&r, None, false, true), Some(3));
+        let r = ["• Vuole eseguire rm -rf build", "› 1. Sì", "  2. No"];
+        assert_eq!(taglio_bozza(&r, Some(1), false, true), None);
+        assert_eq!(taglio_bozza(&r, None, false, true), None);
+        assert!(scelta("› 1. Sì") && scelta(" ❯ 12. No") && !scelta("› 1 mela") && !scelta("› bozza"));
+    }
+
+    #[test]
+    fn codex_e_goose_solo_con_la_bozza() {
+        let r = ["• Ho finito.", "", "› bozza segreta", "", "  ⏎ send   ⌃J newline"];
+        assert_eq!(taglio_bozza(&r, Some(2), false, false), None);
+        assert_eq!(taglio_bozza(&r, Some(2), false, true), Some(2));
+        // Bozza su più righe: il cursore è in fondo, si risale al segno.
+        let r = ["• ok", "› prima riga", "  seconda riga", "  terza"];
+        assert_eq!(taglio_bozza(&r, Some(3), false, true), Some(1));
+        // Goose senza cursore.
+        let r = ["risposta", "( O)> bozza"];
+        assert_eq!(taglio_bozza(&r, None, false, true), Some(1));
+        // Niente segno né cursore: si toglie almeno l'ultima riga.
+        let r = ["risposta", "bozza?", ""];
+        assert_eq!(taglio_bozza(&r, None, false, true), Some(1));
+    }
 }

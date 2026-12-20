@@ -263,16 +263,15 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             }
             if giro && !in_consegna.contains(&s.id) {
                 let (consegna, senza_appesi) = cerca_appesi(&st, s, &albero, ora, &mut cercatori, &mut coord);
-                let ferma_senza_compiti = senza_appesi
-                    && !s.occupata()
-                    && st.attiva.load(Ordering::Acquire) != s.id
-                    && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
-                    && !st.richieste.lock().unwrap().ha_aperte(s.id)
-                    && !st.mockup.lock().unwrap().di_sessione(s.id)
-                    && {
-                        let stato = s.stato.lock().unwrap();
-                        stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
-                    };
+                {
+                    let mut appesi = st.con_appesi.lock().unwrap();
+                    if senza_appesi {
+                        appesi.remove(&s.id);
+                    } else {
+                        appesi.insert(s.id);
+                    }
+                }
+                let ferma_senza_compiti = server::ferma_senza_compiti(&st, s);
                 let attesa = std::time::Duration::from_secs(st.attesa_pila_s.load(Ordering::Acquire));
                 let standby = std::time::Duration::from_secs(st.standby_s.load(Ordering::Acquire));
                 let mut pila = st.pila.lock().unwrap();
@@ -517,6 +516,7 @@ impl Custode {
             locali: Default::default(),
             codex: Default::default(),
             goose: Default::default(),
+            memorie: Default::default(),
             ottimizzati: Default::default(),
             carico_locale: Default::default(),
             compiti_iniziali: Default::default(),
@@ -542,6 +542,8 @@ impl Custode {
             mockup: Default::default(),
             attese_mockup: Default::default(),
             pila: Mutex::new(Default::default()),
+            con_appesi: Default::default(),
+            ultimo_primo_piano: Default::default(),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),
             standby_s: AtomicU64::new(tempi_standby),
@@ -580,6 +582,10 @@ impl Custode {
             if let Some(g) = &s.goose {
                 st.goose.lock().unwrap().insert(s.id, (g.clone(), s.goose_impronta.clone().unwrap_or_default()));
             }
+            // Senza memorie salvate (stato di una versione vecchia) il confine resta stretto:
+            // solo la memoria della cartella, senza leggere il repository.
+            let m = s.memorie.clone().unwrap_or_else(|| vec![hook::nome_progetto_claude(&s.cartella)]);
+            st.memorie.lock().unwrap().insert(s.id, m);
         }
         for (id, k) in &salvato.schede {
             st.schede.lock().unwrap().metti(*id, k.clone());

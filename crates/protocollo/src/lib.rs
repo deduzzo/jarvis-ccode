@@ -608,6 +608,9 @@ pub enum Evento {
     Proposta { info: InfoProposta },
     /// Proposta inviata o scartata (o sostituita, o sessione uscita).
     PropostaChiusa { proposta: u64, inviata: bool },
+    /// Il coordinatore chiede di mostrare una sessione: la finestra la ingrandisce e la colora per
+    /// qualche secondo, senza renderla attiva (la tastiera resta dov'è).
+    PrimoPiano { id: u64 },
     /// Il coordinatore attuale (modo `Nessuno`: spento).
     StatoCoordinatore { modo: ModoCoordinatore, voce: bool, id: Option<u64> },
     /// La scheda di una sessione è cambiata (o arriva a chi si iscrive).

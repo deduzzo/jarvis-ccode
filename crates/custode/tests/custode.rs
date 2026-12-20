@@ -229,6 +229,9 @@ fn impostazioni_per_sessione() {
         assert!(cmd.ends_with(" segnale"), "{ev}: {cmd}");
     }
     assert!(!v.to_string().contains("decision"));
+    // Il confine del progetto vale per questa sessione, non per le impostazioni dell'utente.
+    assert_eq!(v["permissions"]["blockWritesOutsideWorkingDirectories"], true);
+    assert!(v["hooks"]["PreToolUse"].to_string().contains(" confine "), "{v}");
     cu.ferma();
     let dopo = globali.as_ref().and_then(|g| std::fs::metadata(g).ok()).and_then(|m| m.modified().ok());
     assert_eq!(prima, dopo);
@@ -2117,6 +2120,12 @@ fn apri_in_sola_lettura_o_chiedendo() {
     let r = strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "api", "sola_lettura": true})).unwrap();
     let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if !info.coordinatore));
     assert!(matches!(&e, Some(Evento::Aperta { info }) if info.sola_lettura && info.cartella.ends_with("api")), "{e:?} {r}");
+    // Sola lettura vera: le regole deny restano anche se Claude esce dal modo plan.
+    let Some(Evento::Aperta { info }) = e else { unreachable!() };
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(format!("sessioni/{}/impostazioni.json", info.id))).unwrap()).unwrap();
+    for r in ["Edit", "Write", "NotebookEdit", "Edit(//**)"] {
+        assert!(v["permissions"]["deny"].as_array().unwrap().iter().any(|x| x == r), "manca {r}: {v}");
+    }
     strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "web", "sola_lettura": false})).unwrap();
     assert!(c.aspetta(S, |e| matches!(e, Evento::Domanda { progetto, .. } if progetto == "web")).is_some(), "in scrittura chiede");
     assert!(strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "non-esiste", "sola_lettura": true})).is_err());
@@ -3013,5 +3022,153 @@ fn profilo_cambiato_dopo_l_apertura_non_riparte() {
     c.manda(&Richiesta::Elenco);
     let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
     assert!(sessioni.iter().all(|s| s.id != info.id), "{sessioni:?}");
+    cu.ferma();
+}
+
+/// `regia confine` dal vero: nega una modifica fuori dalla cartella, tace dentro.
+#[test]
+fn regia_confine_nega_fuori() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("progetto");
+    std::fs::create_dir_all(&p).unwrap();
+    let prova = |file: &Path, extra: &[&str]| {
+        let mut figlio = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+            .arg("confine")
+            .arg(&p)
+            .args(extra)
+            .env("HOME", d.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ev = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": file}, "cwd": p});
+        figlio.stdin.take().unwrap().write_all(ev.to_string().as_bytes()).unwrap();
+        let o = figlio.wait_with_output().unwrap();
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap()
+    };
+    assert_eq!(prova(&p.join("a.rs"), &[]), "");
+    let fuori = prova(&d.path().join("altro/a.rs"), &[]);
+    let v: serde_json::Value = serde_json::from_str(fuori.trim()).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(prova(&p.join("a.rs"), &["--sola-lettura"]).contains("\"deny\""));
+}
+
+/// `leggi_schermo` non restituisce il riquadro di input di Claude Code con la bozza dell'utente.
+#[test]
+fn leggi_schermo_senza_bozza() {
+    let d = tempfile::tempdir().unwrap();
+    let bordo = "─".repeat(30);
+    let cmd = format!("echo SEGRETO=$REGIA_SEGRETO; printf 'OUTPUT-VISIBILE\\n{bordo}\\n❯ BOZZA-SEGRETA\\n{bordo}\\n  ? for shortcuts\\n'; exec cat");
+    let cu = avvia(d.path(), &cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let fine = Instant::now() + S;
+    let testo = loop {
+        let v = strumento(d.path(), k, &seg_k, "leggi_schermo", serde_json::json!({"id": s})).unwrap();
+        let t = v["testo"].as_str().unwrap().to_string();
+        if t.contains("OUTPUT-VISIBILE") || Instant::now() > fine {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(testo.contains("OUTPUT-VISIBILE"), "{testo}");
+    assert!(!testo.contains("BOZZA-SEGRETA") && !testo.contains("for shortcuts"), "{testo}");
+    assert!(testo.contains("riga del prompt omessa"), "{testo}");
+    cu.ferma();
+}
+
+/// Lo standby chiesto dal coordinatore fa i controlli di quello automatico: un sottoagente
+/// ancora al lavoro lo ferma.
+#[test]
+fn standby_del_coordinatore_aspetta_i_sottoagenti() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "SubagentStart", "agent_id": "a1"}) });
+    std::thread::sleep(Duration::from_millis(200));
+    let e = strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s}));
+    assert!(e.is_err(), "{e:?}");
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "SubagentStop", "agent_id": "a1"}) });
+    std::thread::sleep(Duration::from_millis(200));
+    strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s})).unwrap();
+    cu.ferma();
+}
+
+/// Le memorie di Claude consentite si decidono alla creazione della sessione e si salvano: alla
+/// ripresa valgono quelle salvate, non si ricalcolano dal filesystem.
+#[test]
+fn memorie_del_confine_salvate_e_riusate() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("progetto");
+    std::fs::create_dir_all(&p).unwrap();
+    let stato = d.path().join("stato.json");
+    let id = {
+        let cu = avvia(d.path(), "exec cat");
+        let mut c = Cliente::nuovo(d.path());
+        let id = apri(&mut c, &p);
+        cu.ferma();
+        id
+    };
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&stato).unwrap()).unwrap();
+    let s = v["sessioni"].as_array_mut().unwrap().iter_mut().find(|s| s["id"] == id).expect("sessione salvata");
+    assert!(s["memorie"].as_array().is_some_and(|m| !m.is_empty()), "{s}");
+    s["memorie"] = serde_json::json!(["-salvata"]);
+    std::fs::write(&stato, serde_json::to_vec(&v).unwrap()).unwrap();
+    let cu = avvia(d.path(), "exec cat");
+    let f = d.path().join(format!("sessioni/{id}/impostazioni.json"));
+    let fine = Instant::now() + S;
+    let mut testo = String::new();
+    while Instant::now() < fine {
+        testo = std::fs::read_to_string(&f).unwrap_or_default();
+        if testo.contains("--memoria -salvata") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(testo.contains("--memoria -salvata") && !testo.contains("--memoria -private") && testo.matches("--memoria").count() == 1, "{testo}");
+    cu.ferma();
+}
+
+/// `porta_in_primo_piano` chiede alla finestra di mostrare la sessione; `elenca_sessioni` dice da
+/// quanto aspetta.
+#[test]
+fn primo_piano_e_attesa_dal_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let attesa = |c: &str| {
+        let v = strumento(d.path(), k, c, "elenca_sessioni", serde_json::json!({})).unwrap();
+        v["sessioni"].as_array().unwrap().iter().find(|x| x["id"] == s).unwrap()["attesa"].clone()
+    };
+    assert!(attesa(&seg_k).is_null(), "non ancora in attesa");
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(attesa(&seg_k).as_u64().is_some_and(|x| x >= 1), "{}", attesa(&seg_k));
+    strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": s})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PrimoPiano { id } if *id == s)).is_some());
+    // Al più una ogni 2 secondi.
+    let e = strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": s}));
+    assert!(e.as_ref().is_err_and(|e| e.contains("troppo presto")), "{e:?}");
+    std::thread::sleep(Duration::from_millis(2100));
+    assert!(strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": k})).is_err(), "non il coordinatore");
+    assert!(strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": 999})).is_err());
+    // Una sessione in standby resta ferma.
+    strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id } if *id == s)).is_some());
+    let e = strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": s}));
+    assert!(e.as_ref().is_err_and(|e| e.contains("ferma")), "{e:?}");
     cu.ferma();
 }

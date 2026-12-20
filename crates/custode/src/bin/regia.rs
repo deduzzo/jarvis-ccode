@@ -16,7 +16,7 @@
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Read, Write};
 use sistema::ipc::Flusso;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -85,6 +85,17 @@ fn attendi() {
     };
     if let Some(riga) = fatto() {
         println!("{riga}");
+    }
+}
+
+/// `regia confine <cartella> [--sola-lettura] [--memoria <nome>]…`: nega le modifiche fuori dalla cartella (o tutte).
+/// Un evento illeggibile non decide niente: restano `blockWritesOutsideWorkingDirectories` e le regole deny.
+fn confine(cartella: &Path, sola_lettura: bool, memorie: &[String]) {
+    let mut dati = Vec::new();
+    let _ = std::io::stdin().take(4 * 1024 * 1024).read_to_end(&mut dati);
+    let Ok(evento) = serde_json::from_slice::<serde_json::Value>(&dati) else { return };
+    if let Some(v) = custode::hook::esito_confine(&evento, cartella, sola_lettura, memorie, &sistema::cartelle::casa()) {
+        println!("{v}");
     }
 }
 
@@ -349,6 +360,12 @@ fn main() {
         }
         ["attendi"] => {
             attendi();
+            std::process::exit(0);
+        }
+        // L'hook del confine: legge l'evento e stampa solo un diniego, mai un consenso.
+        ["confine", cartella, resto @ ..] => {
+            let memorie: Vec<String> = resto.windows(2).filter(|w| w[0] == "--memoria").map(|w| w[1].to_string()).collect();
+            confine(Path::new(cartella), resto.contains(&"--sola-lettura"), &memorie);
             std::process::exit(0);
         }
         ["segnale"] => {
