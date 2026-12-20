@@ -74,11 +74,15 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   bool _privato = false;
   bool _daSfondo = false;
   bool _abbinaAltro = false;
+  String? _erroreAvvio;
+  Timer? _orologio;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Anche in primo piano: cinque minuti senza tocchi e si richiude.
+    _orologio = Timer.periodic(const Duration(seconds: 15), (_) => sblocco.controlla(widget.adesso()));
     sblocco.addListener(_sbloccoCambiato);
     _link = widget.link.listen((u) {
       if (widget.accettaLink && u.startsWith('jarvisccode://abbina')) setState(() => _linkInArrivo = u);
@@ -89,6 +93,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _orologio?.cancel();
     _link?.cancel();
     sblocco.removeListener(_sbloccoCambiato);
     collegamento.dispose();
@@ -96,19 +101,33 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   Future<void> _sblocca() async {
-    if (await sblocco.sblocca()) await _dopoSblocco();
+    if (await sblocco.sblocca()) {
+      sblocco.tocco(widget.adesso());
+      await _dopoSblocco();
+    }
   }
 
-  /// Solo da sbloccata l'app legge il portachiavi e si collega.
+  /// Solo da sbloccata l'app legge il portachiavi e si collega. Un portachiavi che non risponde
+  /// non lascia uno schermo vuoto: lo dice e offre di riprovare.
   Future<void> _dopoSblocco() async {
-    var s = await widget.custodia.segreto();
-    if (s == null) {
-      s = widget.nucleo.nuovaIdentita();
-      await widget.custodia.salvaSegreto(s);
+    Uint8List s;
+    String? mac;
+    try {
+      final letto = await widget.custodia.segreto();
+      if (letto == null) {
+        s = widget.nucleo.nuovaIdentita();
+        await widget.custodia.salvaSegreto(s);
+      } else {
+        s = letto;
+      }
+      mac = await widget.custodia.mac();
+    } catch (e) {
+      if (mounted) setState(() => _erroreAvvio = 'Il portachiavi del telefono non risponde: $e');
+      return;
     }
-    final mac = await widget.custodia.mac();
     if (!mounted || !sblocco.aperto) return;
     setState(() {
+      _erroreAvvio = null;
       _segreto = s;
       _mac = mac;
       _pronto = true;
@@ -132,9 +151,17 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       case AppLifecycleState.paused || AppLifecycleState.hidden || AppLifecycleState.detached:
         sblocco.inBackground(ora);
         _daSfondo = true;
+        // In sfondo il telefono si scollega: così il Mac sa di dovergli mandare le notifiche.
+        if (stato == AppLifecycleState.paused && collegamento.attivo) collegamento.ferma();
       case AppLifecycleState.resumed:
         sblocco.inPrimoPiano(ora);
-        if (_daSfondo && !sblocco.aperto && !sblocco.inCorso) _sblocca();
+        if (_daSfondo && !sblocco.aperto && !sblocco.inCorso) {
+          _sblocca();
+        } else if (_daSfondo && sblocco.aperto) {
+          sblocco.tocco(ora);
+          final (s, mac) = (_segreto, _mac);
+          if (s != null && mac != null && !collegamento.attivo) collegamento.avvia(s, mac);
+        }
         _daSfondo = false;
       case AppLifecycleState.inactive:
         break;
@@ -163,6 +190,21 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
 
   Widget _corpo() {
     if (!sblocco.aperto) return const SizedBox.shrink(key: ValueKey('sblocco'));
+    if (_erroreAvvio != null) {
+      return Center(
+        key: const ValueKey('errore'),
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.key_off_rounded, color: Colori.ambra, size: 48),
+            const SizedBox(height: 16),
+            Text(_erroreAvvio!, textAlign: TextAlign.center, style: const TextStyle(color: Colori.testo)),
+            const SizedBox(height: 24),
+            PulsanteNeon(testo: 'Riprova', icona: Icons.refresh_rounded, onPressed: _dopoSblocco),
+          ]),
+        ),
+      );
+    }
     if (!_pronto) return const SizedBox.shrink(key: ValueKey('attesa'));
     if (_mac == null || _linkInArrivo != null || _abbinaAltro) {
       return SchermataAbbina(
@@ -201,7 +243,8 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       theme: tema(),
       navigatorKey: _navigatore,
       builder: (context, child) => Stack(children: [
-        child!,
+        // Ogni tocco rimanda la chiusura per inattività.
+        Listener(behavior: HitTestBehavior.translucent, onPointerDown: (_) => sblocco.tocco(widget.adesso()), child: child!),
         // Sopra il navigatore: copre anche le pagine e le finestre aperte.
         if (!sblocco.aperto)
           Positioned.fill(

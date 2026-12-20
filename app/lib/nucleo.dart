@@ -6,10 +6,26 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show
 import 'src/rust/api.dart' as rust;
 import 'src/rust/frb_generated.dart' show RustLib;
 import 'src/rust/stato.dart' show Attesa_Permesso;
-import 'src/rust/api.dart' show InvitoApp, NotiziaApp, PassoAbbinamento, TastoApp;
+import 'src/rust/api.dart' show InvitoApp, NotificaApp, NotiziaApp, PassoAbbinamento, TastoApp;
 
 export 'src/rust/api.dart'
-    show InvitoApp, NotiziaApp, NotiziaApp_Collegamento, NotiziaApp_Sessioni, NotiziaApp_Attese, NotiziaApp_Schermo, NotiziaApp_Avviso, PassoAbbinamento, PassoAbbinamento_Codice, PassoAbbinamento_Fatto, PassoAbbinamento_Errore, TastoApp;
+    show
+        InvitoApp,
+        NotificaApp,
+        NotiziaApp,
+        NotiziaApp_Collegamento,
+        NotiziaApp_Sessioni,
+        NotiziaApp_Attese,
+        NotiziaApp_Schermo,
+        NotiziaApp_Avviso,
+        NotiziaApp_Progetti,
+        NotiziaApp_Profili,
+        NotiziaApp_Coordinatore,
+        PassoAbbinamento,
+        PassoAbbinamento_Codice,
+        PassoAbbinamento_Fatto,
+        PassoAbbinamento_Errore,
+        TastoApp;
 export 'src/rust/cliente.dart' show StatoCollegamento;
 export 'src/rust/stato.dart';
 
@@ -27,6 +43,9 @@ abstract class Nucleo {
   /// Lancia un'eccezione se l'indirizzo non è un invito.
   InvitoApp leggiInvito(String url);
   Stream<PassoAbbinamento> abbina(List<int> segreto, String url, String nome);
+
+  /// Ferma l'abbinamento in corso (la schermata si chiude con la X).
+  void annullaAbbinamento();
   Stream<NotiziaApp> collega(List<int> segreto, String mac);
   Future<void> scollega();
 
@@ -47,6 +66,28 @@ abstract class Nucleo {
   void confermaDiscussione(BigInt discussione, bool si);
   void tieniFerma(BigInt id, bool ferma);
   void scorri(BigInt id, int righe);
+
+  /// Cerca fra i progetti del Mac: risponde con `NotiziaApp_Progetti`.
+  void cerca(String testo);
+
+  /// Chiede profili e modelli: risponde con `NotiziaApp_Profili`.
+  void chiediProfili();
+  void apriProfilo(String cartella, String profilo);
+  void apriLocale(String cartella, String modello);
+
+  /// Riporta una sessione dalla pila o dallo standby.
+  void riprendi(BigInt id);
+
+  /// `claude`, `codex` o `nessuno`.
+  void scegliCoordinatore(String modo, bool voce);
+
+  Uint8List nuovaChiaveNotifiche();
+
+  /// Dove mandare le notifiche e con che chiave cifrarle: il nucleo lo ripete a ogni collegamento.
+  void registraNotifiche(String piattaforma, String token, List<int> chiave);
+
+  /// Decifra una notifica; lancia un'eccezione se la chiave non è quella giusta.
+  NotificaApp apriNotifica(List<int> chiave, String blob);
 }
 
 class NucleoRust implements Nucleo {
@@ -59,6 +100,8 @@ class NucleoRust implements Nucleo {
   @override
   Stream<PassoAbbinamento> abbina(List<int> segreto, String url, String nome) =>
       rust.abbina(segreto: segreto, url: url, nomeTelefono: nome);
+  @override
+  void annullaAbbinamento() => rust.annullaAbbinamento();
   @override
   Stream<NotiziaApp> collega(List<int> segreto, String mac) => rust.collega(segreto: segreto, mac: mac);
   @override
@@ -97,4 +140,23 @@ class NucleoRust implements Nucleo {
   void tieniFerma(BigInt id, bool ferma) => rust.tieniFerma(id: id, ferma: ferma);
   @override
   void scorri(BigInt id, int righe) => rust.scorri(id: id, righe: righe);
+  @override
+  void cerca(String testo) => rust.cerca(testo: testo);
+  @override
+  void chiediProfili() => rust.chiediProfili();
+  @override
+  void apriProfilo(String cartella, String profilo) => rust.apriProfilo(cartella: cartella, profilo: profilo);
+  @override
+  void apriLocale(String cartella, String modello) => rust.apriLocale(cartella: cartella, modello: modello);
+  @override
+  void riprendi(BigInt id) => rust.riprendi(id: id);
+  @override
+  void scegliCoordinatore(String modo, bool voce) => rust.scegliCoordinatore(modo: modo, voce: voce);
+  @override
+  Uint8List nuovaChiaveNotifiche() => rust.nuovaChiaveNotifiche();
+  @override
+  void registraNotifiche(String piattaforma, String token, List<int> chiave) =>
+      rust.registraNotifiche(piattaforma: piattaforma, token: token, chiave: chiave);
+  @override
+  NotificaApp apriNotifica(List<int> chiave, String blob) => rust.apriNotifica(chiave: chiave, blob: blob);
 }

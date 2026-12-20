@@ -116,24 +116,7 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      floatingActionButton: FloatingActionButton(
-        tooltip: 'Nuova sessione',
-        onPressed: _nuovaSessione,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        highlightElevation: 0,
-        shape: const CircleBorder(),
-        child: Ink(
-          width: 56,
-          height: 56,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: Colori.neon,
-            boxShadow: [BoxShadow(color: Colori.viola.withValues(alpha: 0.5), blurRadius: 20)],
-          ),
-          child: const Icon(Icons.add_rounded, color: Colori.fondo, size: 30),
-        ),
-      ),
+      floatingActionButton: PulsanteNuovo(onPressed: _nuovaSessione),
       body: SafeArea(
         child: ListenableBuilder(
           listenable: widget.collegamento,
@@ -228,6 +211,38 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
   }
 }
 
+/// Il «+» per una sessione nuova: un cerchio con il bagliore rotondo (il FloatingActionButton
+/// disegnava sotto un'ombra quadrata).
+class PulsanteNuovo extends StatelessWidget {
+  const PulsanteNuovo({super.key, required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+        message: 'Nuova sessione',
+        child: Container(
+          width: 60,
+          height: 60,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: Colori.neon,
+            boxShadow: [BoxShadow(color: Colori.viola.withValues(alpha: 0.5), blurRadius: 20)],
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onPressed,
+              child: const Icon(Icons.add_rounded, color: Colori.fondo, size: 30),
+            ),
+          ),
+        ),
+      );
+}
+
 class _Titolo extends StatelessWidget {
   const _Titolo(this.testo);
 
@@ -280,11 +295,14 @@ class BarraCollegamento extends StatelessWidget {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(testo, style: const TextStyle(fontWeight: FontWeight.w600)),
-              if (c.messaggio.isNotEmpty && c.stato != StatoCollegamento.collegato)
+              if (c.errore != null)
+                Text(c.errore!, style: const TextStyle(color: Colori.ambra, fontSize: 12), maxLines: 3, overflow: TextOverflow.ellipsis)
+              else if (c.messaggio.isNotEmpty && c.stato != StatoCollegamento.collegato)
                 Text(c.messaggio, style: const TextStyle(color: Colori.tenue, fontSize: 12), maxLines: 2, overflow: TextOverflow.ellipsis),
             ]),
           ),
-          if (revocato) PulsanteVetro(testo: 'Abbina di nuovo', onPressed: onAbbinaDiNuovo),
+          if (revocato) PulsanteVetro(testo: 'Abbina di nuovo', onPressed: () => onAbbinaDiNuovo()),
+          if (!revocato && c.errore != null) PulsanteVetro(testo: 'Riprova', onPressed: c.riprova),
         ]),
       ),
     );

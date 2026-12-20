@@ -145,4 +145,24 @@ void main() {
     expect(nuc.chiamate.where((c) => c.startsWith('abbina(')), anyOf(isEmpty, everyElement(contains(urlProva))));
     expect(find.textContaining('cambiato'), findsOneWidget);
   });
+
+  testWidgets('la X durante il codice annulla l\'abbinamento nel nucleo', (t) async {
+    final nuc = NucleoFinto();
+    final link = StreamController<String>();
+    await avvia(t, bio: BiometriaFinta(), cus: CustodiaFinta(macSalvato: macProva), nuc: nuc, link: link.stream);
+    link.add(urlProva);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Abbina'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Sostituisci'));
+    await t.pumpAndSettle();
+    nuc.passi.add(const PassoAbbinamento.codice(codice: '123456'));
+    await t.pumpAndSettle();
+    expect(find.text('123 456'), findsOneWidget);
+    expect(nuc.chiamate, isNot(contains('annullaAbbinamento')));
+    await t.tap(find.byIcon(Icons.close_rounded));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('annullaAbbinamento'));
+    expect(find.byType(SchermataSessioni), findsOneWidget);
+  });
 }

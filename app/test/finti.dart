@@ -39,8 +39,14 @@ class CustodiaFinta implements Custodia {
   Uint8List? s;
   String? macSalvato;
 
+  /// Un portachiavi che non risponde (bloccato, guasto).
+  bool rotta = false;
+
   @override
-  Future<Uint8List?> segreto() async => s;
+  Future<Uint8List?> segreto() async {
+    if (rotta) throw Exception('portachiavi bloccato');
+    return s;
+  }
   @override
   Future<void> salvaSegreto(Uint8List x) async => s = x;
   @override
@@ -74,9 +80,15 @@ class NucleoFinto implements Nucleo {
   }
 
   @override
+  void annullaAbbinamento() => chiamate.add('annullaAbbinamento');
+
+  /// Se c'è, `collega` dà questo flusso al posto delle notizie.
+  Stream<NotiziaApp>? flussoCollega;
+
+  @override
   Stream<NotiziaApp> collega(List<int> segreto, String mac) {
     chiamate.add('collega($mac)');
-    return notizie.stream;
+    return flussoCollega ?? notizie.stream;
   }
 
   @override
@@ -113,9 +125,34 @@ class NucleoFinto implements Nucleo {
   void tieniFerma(BigInt id, bool ferma) => chiamate.add('ferma($id,$ferma)');
   @override
   void scorri(BigInt id, int righe) => chiamate.add('scorri($id,$righe)');
+  @override
+  void cerca(String testo) => chiamate.add('cerca($testo)');
+  @override
+  void chiediProfili() => chiamate.add('profili');
+  @override
+  void apriProfilo(String cartella, String profilo) => chiamate.add('apriProfilo($cartella,$profilo)');
+  @override
+  void apriLocale(String cartella, String modello) => chiamate.add('apriLocale($cartella,$modello)');
+  @override
+  void riprendi(BigInt id) => chiamate.add('riprendi($id)');
+  @override
+  void scegliCoordinatore(String modo, bool voce) => chiamate.add('coordinatore($modo,$voce)');
+  @override
+  Uint8List nuovaChiaveNotifiche() => Uint8List.fromList(List.filled(32, 7));
+  @override
+  void registraNotifiche(String piattaforma, String token, List<int> chiave) => chiamate.add('registra($piattaforma,$token)');
+
+  /// Le notifiche «cifrate» delle prove: il blob è una chiave di questa mappa.
+  final notificheFinte = <String, NotificaApp>{};
+  @override
+  NotificaApp apriNotifica(List<int> chiave, String blob) {
+    final n = notificheFinte[blob];
+    if (n == null) throw Exception('notifica illeggibile');
+    return n;
+  }
 }
 
-SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'}) => SessioneApp(
+SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione', bool standby = false}) => SessioneApp(
       id: BigInt.from(id),
       nome: nome,
       cartella: '/Users/prova/$nome',
@@ -129,4 +166,5 @@ SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'
       cpu: 3.5,
       memoriaMb: 120,
       inPila: false,
+      inStandby: standby,
     );

@@ -18,6 +18,14 @@ class Collegamento extends ChangeNotifier {
   bool sessioniArrivate = false;
   List<Attesa> attese = const [];
   SchermoApp? schermo;
+  List<ProgettoApp>? progetti;
+  ProfiliApp? profili;
+  CoordinatoreApp? coordinatore;
+
+  /// Il nucleo ha smesso di rispondere (un errore nel flusso): si può riprovare.
+  String? errore;
+  List<int>? _segreto;
+  String? _mac;
 
   final _avvisi = StreamController<String>.broadcast();
   final _nuove = StreamController<Attesa>.broadcast();
@@ -28,25 +36,72 @@ class Collegamento extends ChangeNotifier {
   /// Attese appena arrivate: banner e vibrazione.
   Stream<Attesa> get nuoveAttese => _nuove.stream;
 
-  bool get attivo => _flusso != null;
+  /// Acceso (anche se il nucleo deve ancora rispondere).
+  bool get attivo => _attivo;
+  bool _attivo = false;
+
+  /// Ogni avvio o fermata cambia giro: le risposte di un giro vecchio non contano più.
+  int _giro = 0;
+
+  /// La chiusura in corso: un avvio aspetta che finisca, così `scollega` non spegne il nuovo.
+  Future<void> _chiusura = Future.value();
 
   void avvia(List<int> segreto, String mac) {
-    _flusso?.cancel();
+    final giro = ++_giro;
+    _attivo = true;
+    _segreto = segreto;
+    _mac = mac;
     stato = StatoCollegamento.collegamento;
-    _flusso = nucleo.collega(segreto, mac).listen(applica);
+    errore = null;
+    final vecchio = _flusso;
+    _flusso = null;
+    if (vecchio != null) _chiusura = _chiusura.then((_) => vecchio.cancel());
+    _chiusura.then((_) {
+      if (giro != _giro) return;
+      _flusso = nucleo.collega(segreto, mac).listen(applica, onError: (Object e) {
+        if (giro != _giro) return;
+        // Mai uno schermo vuoto: si dice che cosa è successo e si offre di riprovare.
+        _flusso?.cancel();
+        _interrotto('Collegamento interrotto: $e');
+      }, onDone: () {
+        if (giro != _giro || stato == StatoCollegamento.revocato) return;
+        _interrotto('Collegamento chiuso');
+      });
+    });
     notifyListeners();
   }
 
-  Future<void> ferma() async {
-    await _flusso?.cancel();
+  void _interrotto(String perche) {
     _flusso = null;
-    await nucleo.scollega();
+    _attivo = false;
     stato = null;
+    errore = perche;
+    notifyListeners();
+  }
+
+  /// Dopo un errore: riparte con lo stesso Mac.
+  void riprova() {
+    final s = _segreto, m = _mac;
+    if (s != null && m != null) avvia(s, m);
+  }
+
+  Future<void> ferma() {
+    ++_giro;
+    _attivo = false;
+    final f = _flusso;
+    _flusso = null;
+    stato = null;
+    errore = null;
     sessioni = const [];
     sessioniArrivate = false;
     attese = const [];
     schermo = null;
     notifyListeners();
+    _chiusura = _chiusura.then((_) async {
+      await f?.cancel();
+      await nucleo.scollega();
+    });
+    return _chiusura;
   }
 
   @visibleForTesting
@@ -69,6 +124,12 @@ class Collegamento extends ChangeNotifier {
         this.schermo = schermo;
       case NotiziaApp_Avviso(:final testo):
         _avvisi.add(testo);
+      case NotiziaApp_Progetti(:final progetti):
+        this.progetti = progetti;
+      case NotiziaApp_Profili(:final profili):
+        this.profili = profili;
+      case NotiziaApp_Coordinatore(:final coordinatore):
+        this.coordinatore = coordinatore;
     }
     notifyListeners();
   }
