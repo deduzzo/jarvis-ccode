@@ -326,6 +326,32 @@ introduce una via nuova verso quella porta, quindi:
 - l'abbinamento si conferma solo dalla finestra (azione dell'utente), mai da `regia` o dagli
   strumenti MCP del coordinatore.
 
+### Che cosa protegge il portachiavi, e che cosa no (Fase 0)
+
+Come è fatto oggi (`crates/ponte/src/archivio.rs`):
+
+- **App firmata** (team J9B2J29CRS, diritto `keychain-access-groups` con il gruppo
+  `J9B2J29CRS.it.deduzzo.jarvis-ccode`): chiave ed elenco stanno nel portachiavi a protezione dati
+  (`kSecUseDataProtectionKeychain`), non sincronizzato. Nessun altro programma senza quel diritto
+  li legge o li scrive. **Da fare con l'app firmata**: aggiungere il diritto al pacchetto e provare
+  che il ponte firmato scrive lì e che `security find-generic-password` non vede le voci.
+- **Binario non firmato** (sviluppo, prove): il ponte ripiega sul portachiavi di login. Ogni
+  scrittura cancella e ricrea la voce, così l'ACL è quello predefinito, che si fida solo del
+  programma che l'ha creata: un altro programma che legge o cambia la voce fa comparire la
+  richiesta di macOS all'utente. Le API per un ACL esplicito (`SecAccessCreate`,
+  `SecTrustedApplication`) sono deprecate e non esposte da `security-framework`: non si usano.
+- **Sempre**: l'elenco dei dispositivi è sigillato con un HMAC-SHA256 la cui chiave deriva dalla
+  chiave del ponte (etichetta `jarvis-ccode/dispositivi`). Un elenco con sigillo assente o
+  sbagliato vale come vuoto: il diario scrive «elenco dei dispositivi manomesso: ignorato» e
+  nessun `Ciao` passa. La voce `chiave` porta un marcatore del ponte; senza marcatore si cancella e
+  si ricrea (e i telefoni vanno riabbinati).
+
+Che cosa **non** protegge: un processo dello stesso utente che riesce a leggere la voce `chiave`
+(per esempio perché l'utente ha cliccato «Consenti sempre» alla richiesta di macOS, o perché ha
+creato lui le voci prima del ponte, quando il marcatore è già al suo posto) può falsificare il
+sigillo e aggiungere la propria chiave. Contro questo serve il portachiavi a protezione dati
+dell'app firmata; il sigillo da solo ferma chi scrive nell'elenco senza conoscere la chiave.
+
 ### Registro delle azioni
 
 - Il diario del ponte registra collegamenti, scollegamenti, rifiuti e ogni richiesta con
