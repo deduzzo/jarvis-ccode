@@ -101,6 +101,39 @@ pub enum Richiesta {
     MinutiPila { minuti: u32 },
     /// Dalla finestra: la risposta dell'utente a una `Domanda`.
     Rispondi { domanda: u64, si: bool },
+    /// Dalla finestra (solo porta comandi): accende o spegne il ponte del telefono. `relay` vuoto:
+    /// i relay pubblici di n0; altrimenti l'indirizzo di un `iroh-relay` proprio.
+    Telefono {
+        attivo: bool,
+        #[serde(default)]
+        relay: String,
+    },
+    /// Dalla finestra: un QR nuovo per abbinare un telefono (risponde `QrAbbinamento`).
+    Abbina,
+    /// Dalla finestra: il QR si è chiuso, l'invito non vale più.
+    AnnullaAbbinamento,
+    /// Dalla finestra: la decisione dell'utente su un abbinamento (`DaConfermare`).
+    ConfermaAbbinamento { abbinamento: u64, si: bool },
+    /// Dalla finestra: l'elenco dei telefoni abbinati (risponde `Dispositivi`).
+    Dispositivi,
+    /// Dalla finestra: toglie un telefono e chiude subito il suo collegamento.
+    RevocaDispositivo { chiave: String },
+}
+
+/// Un telefono abbinato, come lo mostra la finestra.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InfoDispositivo {
+    /// La chiave pubblica del telefono.
+    pub chiave: String,
+    pub nome: String,
+    /// Secondi dall'epoca Unix.
+    pub abbinato: u64,
+    /// Ultimo collegamento in questa accensione del ponte (secondi dall'epoca Unix).
+    pub ultimo: Option<u64>,
+    /// Ultimo collegamento diretto (`true`) o attraverso il relay (`false`).
+    pub diretto: Option<bool>,
+    /// Collegato adesso.
+    pub collegato: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -546,6 +579,15 @@ pub enum Evento {
     Pila { id: u64, in_pila: bool },
     Errore { messaggio: String },
     Fatto,
+    /// Il telefono: impostazione (`attivo`, `relay`), ponte acceso o no, e l'ultimo errore.
+    StatoTelefono { attivo: bool, relay: String, acceso: bool, errore: Option<String> },
+    /// Il QR da mostrare per abbinare un telefono; vale `scade_s` secondi.
+    QrAbbinamento { url: String, scade_s: u32 },
+    /// Un telefono vuole abbinarsi: decide l'utente, sul Mac.
+    DaConfermare { abbinamento: u64, nome: String, codice: String },
+    /// Fine di un abbinamento: «abbinato», «rifiutato», «il telefono non c'è più», …
+    AbbinamentoChiuso { abbinamento: u64, esito: String },
+    Dispositivi { dispositivi: Vec<InfoDispositivo> },
 }
 
 /// Prepara il testo degli appunti per il terminale. Toglie i caratteri di controllo tranne
@@ -662,7 +704,14 @@ mod tests {
             Richiesta::Incolla { id: 1, testo: "a\nb".into() },
             Richiesta::Scorri { id: 1, righe: -3 },
             Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },
+            Richiesta::Telefono { attivo: true, relay: "https://r.example".into() },
+            Richiesta::Abbina,
+            Richiesta::AnnullaAbbinamento,
+            Richiesta::ConfermaAbbinamento { abbinamento: 2, si: false },
+            Richiesta::Dispositivi,
+            Richiesta::RevocaDispositivo { chiave: "k".into() },
         ];
+        assert_eq!(serde_json::from_str::<Richiesta>(r#"{"op":"telefono","attivo":false}"#).unwrap(), Richiesta::Telefono { attivo: false, relay: String::new() });
         for r in richieste {
             let j = serde_json::to_string(&r).unwrap();
             assert!(!j.contains('\n'));
@@ -679,6 +728,11 @@ mod tests {
             Evento::Uscita { id: 1 },
             Evento::Errore { messaggio: "no".into() },
             Evento::Fatto,
+            Evento::StatoTelefono { attivo: true, relay: String::new(), acceso: false, errore: Some("e".into()) },
+            Evento::QrAbbinamento { url: "jarvisccode://abbina?v=1".into(), scade_s: 300 },
+            Evento::DaConfermare { abbinamento: 1, nome: "n".into(), codice: "000001".into() },
+            Evento::AbbinamentoChiuso { abbinamento: 1, esito: "abbinato".into() },
+            Evento::Dispositivi { dispositivi: vec![InfoDispositivo { chiave: "k".into(), nome: "n".into(), abbinato: 1, ultimo: None, diretto: None, collegato: false }] },
         ];
         for e in eventi {
             let j = serde_json::to_string(&e).unwrap();

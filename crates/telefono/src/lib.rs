@@ -1,5 +1,13 @@
-//! Il nucleo del telefono: identità, abbinamento e canale verso il ponte del Mac. La Fase 1 lo
-//! collegherà all'app Flutter; qui lo usa `telefono-prova` dal terminale.
+//! Il nucleo del telefono: identità, abbinamento e canale verso il ponte del Mac. Dalla Fase 1
+//! è collegato all'app Flutter (modulo `api`); lo usa anche `telefono-prova` dal terminale.
+// Il ponte verso Dart, scritto da flutter_rust_bridge_codegen: non modificarlo a mano.
+#[allow(clippy::all, unexpected_cfgs, unused)]
+mod frb_generated;
+pub mod api;
+
+pub mod cliente;
+pub mod stato;
+pub mod tasti;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey};
@@ -89,9 +97,15 @@ impl Canale {
 async fn endpoint(id: &Identita, qr: &InvitoQr) -> Result<Endpoint, String> {
     let b = match &qr.relay {
         None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
-        Some(u) => {
+        // Il relay pubblico: con la scoperta di n0 il telefono ritrova il Mac anche se cambia rete.
+        Some(u) if qr.n0 => {
             let u: RelayUrl = u.parse().map_err(|e| format!("relay non valido: {e}"))?;
             Endpoint::builder(presets::N0).relay_mode(RelayMode::custom([u]))
+        }
+        // Un relay proprio: niente server di n0, il Mac si trova attraverso il suo relay.
+        Some(u) => {
+            let u: RelayUrl = u.parse().map_err(|e| format!("relay non valido: {e}"))?;
+            Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([u]))
         }
     };
     b.secret_key(SecretKey::from_bytes(&id.segreto)).bind().await.map_err(|e| format!("rete del telefono: {e}"))

@@ -28,14 +28,15 @@ pub enum Voce {
     Tema,
     Retro,
     ProfiloRetro,
+    Telefono,
 }
 
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, Telefono]
     } else {
-        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza]
+        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, Telefono]
     }
 }
 
@@ -71,6 +72,8 @@ impl Finestra {
         let voce = voci(&self.imp)[p.riga.min(n - 1)];
         match tasto {
             "escape" => return self.chiudi_impostazioni(cx),
+            // Invio sulla voce del telefono apre il suo pannello; lo spazio e le frecce la accendono.
+            "enter" if voce == Voce::Telefono => return self.apri_telefono(cx),
             "up" => p.riga = (p.riga + n - 1) % n,
             "down" | "tab" => p.riga = (p.riga + 1) % n,
             "left" | "-" => return self.cambia(voce, -1, cx),
@@ -83,6 +86,10 @@ impl Finestra {
     /// Cambia una voce di un passo (`verso` ±1), salva e ridisegna.
     pub fn cambia(&mut self, voce: Voce, verso: i32, cx: &mut Context<Self>) {
         let v = verso as f32;
+        // Il ponte del telefono lo tiene il custode, che salva la scelta.
+        if voce == Voce::Telefono {
+            return self.interruttore_telefono(cx);
+        }
         let (prima, carattere_prima) = (self.imp.clone(), self.carattere.clone());
         if matches!(voce, Voce::Retro | Voce::ProfiloRetro) {
             if voce == Voce::Retro {
@@ -151,7 +158,7 @@ impl Finestra {
                 let ora = PASSI.iter().position(|p| *p >= self.imp.ore_sicurezza).unwrap_or(4) as i32;
                 self.imp.ore_sicurezza = PASSI[(ora + verso).clamp(0, PASSI.len() as i32 - 1) as usize];
             }
-            Voce::Coordinatore | Voce::VoceAvvio | Voce::Tema | Voce::Retro | Voce::ProfiloRetro => {}
+            Voce::Coordinatore | Voce::VoceAvvio | Voce::Tema | Voce::Retro | Voce::ProfiloRetro | Voce::Telefono => {}
             Voce::Carattere => {
                 if !self.caratteri.is_empty() {
                     let ora = self.caratteri.iter().position(|c| *c == self.carattere).unwrap_or(0) as i32;
@@ -206,6 +213,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Tema => "Tema",
         Voce::Retro => "Effetto retrò",
         Voce::ProfiloRetro => "Profilo retrò",
+        Voce::Telefono => "Telefono",
     }
 }
 
@@ -263,7 +271,13 @@ impl Finestra {
             .border_color(rgb(if acceso { P_ACCENTO } else { P_BORDO }))
             .bg(rgb(if acceso { 0x1f7f76 } else { 0x1a2b45 }))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.cambia(voce, 1, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // Sulla voce del telefono il clic sulla riga apre il pannello: qui solo l'interruttore.
+                if voce == Voce::Telefono {
+                    cx.stop_propagation();
+                }
+                this.cambia(voce, 1, cx)
+            }))
             .child(pallino)
             .into_any_element()
     }
@@ -333,6 +347,9 @@ impl Finestra {
             }
             if voce == Voce::Coordinatore {
                 righe.push(sezione("Coordinatore"));
+            }
+            if voce == Voce::Telefono {
+                righe.push(sezione("Telefono"));
             }
             let (titolo, spiega, controllo): (&str, String, gpui::AnyElement) = match voce {
                 Voce::Automatica => (
@@ -422,6 +439,15 @@ impl Finestra {
                     "I primi tre seguono il tema; gli altri sono i 14 di cool-retro-term, monocromi".into(),
                     self.passi(voce, self.profilo_retro().nome.to_string(), "‹", "›", cx),
                 ),
+                Voce::Telefono => (
+                    etichetta(voce),
+                    match (&self.telefono.errore, self.telefono.acceso) {
+                        (Some(e), _) => format!("Ponte: {e}. Invio o clic per aprire"),
+                        (None, true) => "Ponte acceso: abbina un telefono e vedi quelli abbinati. Invio o clic per aprire".into(),
+                        (None, false) => "Usa Jarvis CCode dal telefono, abbinato con un QR. Invio o clic per aprire".into(),
+                    },
+                    self.interruttore(voce, self.telefono.attivo, cx),
+                ),
                 Voce::VoceAvvio => (
                     etichetta(voce),
                     "Quando il coordinatore parte attiva la sua voce: /voice call con Claude, /realtime con Codex".into(),
@@ -449,6 +475,9 @@ impl Finestra {
                     .border_color(if scelto { gpui::hsla(0.47, 0.67, 0.62, 0.55) } else { gpui::hsla(0., 0., 0., 0.) })
                     .when(scelto, |d| d.bg(rgb(P_SCELTA)))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if voce == Voce::Telefono {
+                            return this.apri_telefono(cx);
+                        }
                         if let Some(p) = this.pannello.as_mut() {
                             p.riga = i;
                         }

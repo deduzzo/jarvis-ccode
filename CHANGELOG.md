@@ -14,6 +14,9 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Il titolo della finestra mostra il nome per esteso: Jarvis CCode (Jarvis Coordinated Code).
+- L'app Jarvis CCode per iPhone e Android: si apre solo con Face ID, impronta o codice (e lo richiede dopo 5 minuti in background), si abbina al Mac con il QR, mostra le sessioni con la loro scheda, apre il terminale di una sessione per leggere e scrivere (con Esc, Tab, frecce e ⌃C), risponde a permessi, domande e proposte (Consenti chiede sempre la biometria) e si ricollega da sola. Sul telefono vero si abbina solo dallo scanner dell'app, e cambiare Mac chiede conferma e biometria.
+- Il telefono si accende dalle impostazioni: Jarvis CCode avvia il ponte per il telefono, lo riaccende se cade e lo ricorda ai riavvii. Di serie è spento.
+- Impostazioni → Telefono: accendi il ponte per il telefono, abbina un telefono con il QR e il codice di conferma, vedi i telefoni abbinati con l'ultimo collegamento e revocali.
 - Prima prova del collegamento dal telefono: `jarvis-ponte` e `telefono-prova` si abbinano con un QR e un codice di conferma, direttamente o attraverso un relay. Non è ancora nell'app.
 
 ### Miglioramenti
@@ -26,6 +29,12 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Telefono: una revoca fatta dalla finestra chiude subito il collegamento aperto di quel telefono.
+- Telefono: se il telefono se ne va mentre il Mac chiede la conferma dell'abbinamento, un «sì» dato dopo non lo abbina più.
+- Telefono: un telefono che non riesce a stare dietro agli aggiornamenti viene scollegato invece di far crescere la memoria del Mac.
+- Telefono: arrivano al telefono solo gli schermi della sessione che sta guardando, non quelli di tutte le sessioni aperte prima.
+- Telefono: con un relay proprio, né il Mac né il telefono usano più i server di n0 per trovarsi.
+- Sicurezza: il nome del telefono nella conferma dell'abbinamento non può più contenere caratteri invisibili o che girano il testo, che potrebbero far sembrare un telefono un altro.
 - Nel pannello «Nuova sessione con…» Codex e Goose hanno la loro descrizione invece di ripetere il nome.
 - Sicurezza: una sessione aperta con un profilo resta legata a quello che hai approvato. Se poi il profilo cambia server, modello o chiave, la sessione non riparte con quello nuovo.
 

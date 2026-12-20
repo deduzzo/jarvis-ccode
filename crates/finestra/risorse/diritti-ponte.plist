@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<!-- Gli stessi diritti di diritti.plist, più il gruppo del portachiavi dove il ponte tiene la sua
+     chiave e l'elenco dei telefoni. Diritto ristretto: vale solo con il profilo di provisioning
+     (REGIA_PROFILO), altrimenti macOS rifiuta il binario all'avvio. -->
+<key>com.apple.security.device.audio-input</key><true/>
+<key>keychain-access-groups</key><array><string>J9B2J29CRS.it.deduzzo.jarvis-ccode</string></array>
+</dict></plist>
