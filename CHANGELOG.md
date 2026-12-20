@@ -14,6 +14,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Miglioramenti
 
 - Un riavvio di Jarvis CCode non fa più perdere le domande di Claude e i mockup in attesa: tornano dopo la ripartenza e la tua risposta arriva alla sessione ripresa come messaggio. I permessi aperti invece non tornano, perché nessuno potrebbe più eseguirli: se serve, Claude li richiede.
+- Editor: se il file è cambiato sul disco mentre lo modificavi, il salvataggio non viene più solo rifiutato: puoi scegliere «Sovrascrivi» (vince il testo dell'editor) o «Ricarica dal disco» (lasci le tue modifiche e vedi il file com'è ora).
 
 ## [v0.5.5] - 2026-12-20 18:19
 

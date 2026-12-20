@@ -21,14 +21,47 @@ pub fn leggi(p: &Path) -> Result<String, String> {
     String::from_utf8(b).map_err(|_| "non è testo UTF-8".into())
 }
 
-/// Salva `nuovo` se sul disco c'è ancora `originale`; altrimenti non tocca nulla.
-pub fn salva(p: &Path, originale: &str, nuovo: &str) -> Result<(), String> {
-    let ora = std::fs::read(p).map_err(|e| format!("non salvato, il file non si legge più: {e}"))?;
-    if ora != originale.as_bytes() {
-        return Err("non salvato: il file è cambiato sul disco da quando l'hai aperto".into());
+/// Perché un salvataggio non è avvenuto.
+#[derive(Debug, PartialEq)]
+pub enum NonSalvato {
+    /// Sul disco non c'è più il testo aperto: qualcuno l'ha cambiato. Si chiede all'utente se
+    /// sovrascriverlo o ricaricarlo.
+    Cambiato,
+    /// Un altro errore, già spiegato.
+    Errore(String),
+}
+
+impl NonSalvato {
+    pub fn messaggio(&self) -> String {
+        match self {
+            NonSalvato::Cambiato => "Il file è cambiato sul disco da quando l'hai aperto.".into(),
+            NonSalvato::Errore(m) => m.clone(),
+        }
     }
-    let permessi = std::fs::metadata(p).map_err(|e| e.to_string())?.permissions();
-    // Scritto accanto e poi rinominato: un salvataggio a metà non lascia un file rovinato.
+}
+
+/// Salva `nuovo` se sul disco c'è ancora `originale`; altrimenti non tocca nulla.
+pub fn salva(p: &Path, originale: &str, nuovo: &str) -> Result<(), NonSalvato> {
+    let ora = std::fs::read(p).map_err(|e| NonSalvato::Errore(format!("non salvato, il file non si legge più: {e}")))?;
+    if ora != originale.as_bytes() {
+        return Err(NonSalvato::Cambiato);
+    }
+    let permessi = std::fs::metadata(p).map_err(|e| NonSalvato::Errore(e.to_string()))?.permissions();
+    scrivi(p, nuovo, Some(permessi)).map_err(NonSalvato::Errore)
+}
+
+/// «Sovrascrivi»: salva `nuovo` qualunque cosa ci sia sul disco, con i permessi del file se c'è
+/// ancora (se è sparito lo ricrea).
+pub fn sovrascrivi(p: &Path, nuovo: &str) -> Result<(), String> {
+    let permessi = std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.permissions());
+    if p.exists() && permessi.is_none() {
+        return Err("non salvato: non è più un file".into());
+    }
+    scrivi(p, nuovo, permessi)
+}
+
+/// Scritto accanto e poi rinominato: un salvataggio a metà non lascia un file rovinato.
+fn scrivi(p: &Path, nuovo: &str, permessi: Option<std::fs::Permissions>) -> Result<(), String> {
     let nome = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = p.with_file_name(format!(".{nome}.regia-{}", std::process::id()));
     let scrivi = || -> std::io::Result<()> {
@@ -36,7 +69,9 @@ pub fn salva(p: &Path, originale: &str, nuovo: &str) -> Result<(), String> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(nuovo.as_bytes())?;
         f.sync_all()?;
-        std::fs::set_permissions(&tmp, permessi)?;
+        if let Some(permessi) = permessi {
+            std::fs::set_permissions(&tmp, permessi)?;
+        }
         std::fs::rename(&tmp, p)
     };
     scrivi().map_err(|e| {
@@ -87,13 +122,46 @@ mod tests {
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o751, "permessi conservati");
         // Qualcuno lo cambia: il salvataggio con il vecchio originale non lo sovrascrive.
         std::fs::write(&f, "di un altro\n").unwrap();
-        assert!(salva(&f, "due\n", "tre\n").unwrap_err().contains("cambiato"));
+        assert_eq!(salva(&f, "due\n", "tre\n"), Err(NonSalvato::Cambiato));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "di un altro\n");
         // Né se è sparito.
         std::fs::remove_file(&f).unwrap();
         assert!(salva(&f, "due\n", "tre\n").is_err());
         assert!(!f.exists());
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "nessun file temporaneo rimasto");
+    }
+
+    /// File cambiato sul disco: «Sovrascrivi» scrive il testo dell'editor, con i permessi del
+    /// file; «Ricarica dal disco» legge quello nuovo.
+    #[cfg(unix)]
+    #[test]
+    fn cambiato_sul_disco_sovrascrivi_o_ricarica() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.sh");
+        std::fs::write(&f, "mio\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let originale = leggi(&f).unwrap();
+        std::fs::write(&f, "di un altro\n").unwrap();
+        let e = salva(&f, &originale, "modificato\n").unwrap_err();
+        assert_eq!(e, NonSalvato::Cambiato);
+        assert!(e.messaggio().contains("cambiato sul disco"));
+        // Ricarica: il testo nuovo del disco, che diventa l'originale per il prossimo salvataggio.
+        let ricaricato = leggi(&f).unwrap();
+        assert_eq!(ricaricato, "di un altro\n");
+        assert_eq!(salva(&f, &ricaricato, "dopo la ricarica\n"), Ok(()));
+        // Sovrascrivi: vince l'editor, i permessi restano.
+        std::fs::write(&f, "ancora un altro\n").unwrap();
+        sovrascrivi(&f, "vince l'editor\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "vince l'editor\n");
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o750);
+        // Sparito: sovrascrivi lo ricrea; una cartella al suo posto no.
+        std::fs::remove_file(&f).unwrap();
+        sovrascrivi(&f, "di nuovo\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "di nuovo\n");
+        let c = d.path().join("cartella");
+        std::fs::create_dir(&c).unwrap();
+        assert!(sovrascrivi(&c, "x").is_err());
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2, "nessun file temporaneo rimasto");
     }
 
     #[test]
