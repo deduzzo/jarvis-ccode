@@ -1251,12 +1251,20 @@ fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_
         .ok_or_else(|| format!("nessuna sessione di lavoro con id {id}"))?;
     let revisore = revisore_da(a)?;
     let tipo = tipo_da(a)?;
+    #[cfg(windows)]
+    if revisore == protocollo::Revisore::Glm {
+        return Err(crate::revisioni::GLM_NON_DISPONIBILE.into());
+    }
     if (revisore, tipo) == (protocollo::Revisore::Codex, protocollo::TipoRevisione::Sicurezza) {
         // Provato: il modello di Codex rifiuta le revisioni di sicurezza, anche difensive.
+        #[cfg(windows)]
+        return Err("le revisioni di sicurezza richiedono GLM, che non è disponibile su Windows".into());
+        #[cfg(unix)]
         return Err("Codex non fa revisioni di sicurezza: chiedila a glm".into());
     }
     if st.cfg.revisori.di(revisore).is_none() {
-        return Err(format!("{} non è installato su questo Mac", crate::revisioni::nome_revisore(revisore)));
+        let dove = if cfg!(windows) { "questo computer" } else { "questo Mac" };
+        return Err(format!("{} non è installato su {dove}", crate::revisioni::nome_revisore(revisore)));
     }
     let focus = crate::schede::riga(a.get("focus").and_then(|v| v.as_str()).unwrap_or(""), 600);
     let motivo = crate::schede::riga(a.get("motivo").and_then(|v| v.as_str()).unwrap_or(""), 240);
@@ -1321,17 +1329,12 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
         let esito = match st.cfg.revisori.di(info.revisore) {
             None => Err("revisore non installato".to_string()),
             Some(p) => {
-                let (prog, args, da_se) = crate::revisioni::comando(info.revisore, p, &info.cartella, &testo, &rapporto);
-                // Il revisore non legge le credenziali della casa (chiavi ssh, cloud, portachiavi).
-                let casa = sistema::cartelle::casa();
-                // Ciò che il revisore deve vedere anche se sta in /tmp (che nella gabbia di Linux è suo).
+                // Su Linux queste cartelle devono restare visibili anche se sono in /tmp.
                 let visibili = [info.cartella.as_path(), cartella_rapporti.as_path(), p.parent().unwrap_or(p)];
-                match crate::revisioni::in_sandbox(&casa, &prog, &args, &visibili) {
-                    Ok((prog, args)) => {
-                        crate::revisioni::esegui(&prog, &args, da_se, &info.cartella, &rapporto, scadenza, &st.fine, &st.revisori_vivi)
-                    }
-                    Err(e) => Err(e),
-                }
+                crate::revisioni::lancia(
+                    info.revisore, p, &info.cartella, &testo, &rapporto, &sistema::cartelle::casa(),
+                    &visibili, scadenza, &st.fine, &st.revisori_vivi,
+                )
             }
         };
         let nome = info.cartella.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1430,7 +1433,7 @@ fn ultime_risposte(st: &Condiviso, id: u64) -> Evento {
 /// dall'ultima revisione di sicurezza.
 pub fn promemoria_sicurezza(st: &Arc<Condiviso>, ora: Instant) {
     let ore = st.ore_sicurezza.load(Ordering::Acquire);
-    if ore == 0 || st.coord.lock().unwrap().id.is_none() {
+    if cfg!(windows) || ore == 0 || st.coord.lock().unwrap().id.is_none() {
         return;
     }
     let ogni = Duration::from_secs(ore as u64 * 3600);

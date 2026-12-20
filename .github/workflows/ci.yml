@@ -82,6 +82,8 @@ jobs:
       # Le prove dei crate già portati: sistema (canale, processi, link, cartelle) e protocollo.
       - name: Prove
         run: cargo test -p sistema -p protocollo -p mosaico
+      - name: Prove della gabbia dei revisori
+        run: cargo test -p custode revisioni -- --nocapture
 
   # I pacchetti di Linux e Windows, senza firma, come artefatti della CI (non si pubblicano qui:
   # le release le fa rilascia.sh). Il nome è quello che cerca l'aggiornamento.

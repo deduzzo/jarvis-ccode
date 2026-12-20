@@ -34,8 +34,8 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
   per telefono, ricerca e mosaico, allarmi nell'app e l'interruttore del ponte nella barra.
 - Windows e Linux: la CI è verde sui tre sistemi dalla 0.5.6 (`rilascia.sh` si ferma se non lo è).
   Dalla 0.5.7: shell di login, scorciatoie con Ctrl+Maiusc, pacchetti tar.gz e zip, aggiornamento
-  che riconosce il sistema, mockup nel browser, mai `cmd.exe`. Restano la gabbia dei revisori su
-  Windows (decisione dell'utente), la vista web con wry e l'applicazione automatica dei pacchetti.
+  che riconosce il sistema, mockup nel browser, mai `cmd.exe`. Su Windows Codex ora esegue le
+  revisioni in un AppContainer. Restano la vista web con wry e l'applicazione automatica dei pacchetti.
 - Licenze: `cargo deny check licenses` nella CI; la licenza del progetto è ancora da scegliere.
 
 ## Tappe del progetto
@@ -184,12 +184,12 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
 
 | Requisito | Stato | Dove | Prova o cosa manca |
 | --- | --- | --- | --- |
-| `chiedi_revisione` solo dal coordinatore, consenso per progetto e revisore | Fatto e provato | `server.rs:1185-1240`, `revisioni.rs:576` | `revisione_chiesta_confermata_e_letta`, `revisione_rifiutata_non_parte`, `consensi_per_cartella_e_revisore`; `tappa-5.md` |
-| Revisore in sola lettura (Codex in sandbox, GLM, gabbia bwrap su Linux) | Fatto e provato | `revisioni.rs:117-145, 362-505` | `codex_in_sandbox_di_sola_lettura`, `il_revisore_non_legge_le_credenziali` |
+| `chiedi_revisione` solo dal coordinatore, consenso per progetto e revisore | Fatto e provato | `server.rs` (`chiedi_revisione`), `revisioni.rs` (`Consensi`) | `revisione_chiesta_confermata_e_letta`, `revisione_rifiutata_non_parte`, `consensi_per_cartella_e_revisore`; `tappa-5.md` |
+| Revisore in sola lettura (Codex sui tre sistemi, GLM solo su Unix) | Fatto e provato | `revisioni.rs` (`comando`, `lancia`) | `codex_in_sandbox_di_sola_lettura`, `il_revisore_non_legge_le_credenziali`, `revisione_nella_gabbia_su_windows` |
 | Rapporto `N.md`, stato nella tessera, `leggi_revisione` come dati | Fatto e provato | `finestra/src/revisioni_vista.rs:113`, `server.rs:1336` | `i_numeri_continuano_dopo_i_rapporti_vecchi` |
-| Uso degli strumenti con i segreti oscurati | Fatto e provato | `revisioni.rs:299` | `i_segreti_nei_comandi_non_escono` |
-| Promemoria di sicurezza ogni N ore | Fatto e provato | `server.rs:1369-1405` | `promemoria_solo_con_commit_nuovi` |
-| Codex respinto per le revisioni di sicurezza; limite di 30 minuti | Fatto, non provato | `server.rs:1194`, `revisioni.rs:17` | Mancano i due test |
+| Uso degli strumenti con i segreti oscurati | Fatto e provato | `revisioni.rs` (`oscura`) | `i_segreti_nei_comandi_non_escono` |
+| Promemoria di sicurezza ogni N ore su Unix | Fatto e provato | `server.rs` (`promemoria_sicurezza`) | `promemoria_solo_con_commit_nuovi` |
+| Rifiuto di Codex per le revisioni di sicurezza e limite di 30 minuti | Fatto e provato su Unix | `server.rs` (`chiedi_revisione`), `revisioni.rs` (`sorveglia`) | `codex_respinto_per_le_revisioni_di_sicurezza`, `revisione_fermata_alla_scadenza` |
 
 ## Sessioni locali, Codex, Goose, profili
 
@@ -266,10 +266,10 @@ spec). **Nessuna prova su un telefono vero.**
 
 La CI gira a ogni push, su ogni branch, su macOS, Linux e Windows (`.github/workflows/ci.yml`) ed è
 verde sui tre sistemi dalla 0.5.6 (cba64f3, efad59d, 27eca18). Su Windows si compila tutto il
-workspace e si provano `sistema`, `protocollo` e `mosaico`; le prove d'insieme di custode e ponte
-sono solo Unix. Su Linux, dopo le prove, la finestra vera parte su uno schermo virtuale. Dalla 0.5.7
-due job impacchettano Linux e Windows e provano l'installazione in una casa finta. Nessuna prova su
-un PC Windows o Linux vero.
+workspace e si provano `sistema`, `protocollo`, `mosaico` e le revisioni di `custode`. Le prove
+d'insieme di custode e ponte girano solo su Unix. Su Linux, dopo le prove, la finestra vera parte
+su uno schermo virtuale. Dalla 0.5.7 due job impacchettano Linux e Windows e provano
+l'installazione in una casa finta. Nessuna prova su un PC Windows o Linux vero.
 
 | Requisito | Stato | Dove | Prova o cosa manca |
 | --- | --- | --- | --- |
@@ -280,15 +280,15 @@ un PC Windows o Linux vero.
 | Chiusura ordinata su Windows | Fatto e provato in CI, con un limite | `sistema/src/processi.rs` (`segnala_gruppo`, `lega_i_discendenti`), `custode/src/bin/regia-custode.rs` | Il custode si lega i discendenti con un job object che li chiude quando esce, anche se crolla: `figli_legati_su_windows`. Riaggancia e Termina mandano Ctrl-Break al gruppo, che il programma gestisce: `chiusura_ordinata_su_windows`. **Limite:** Ctrl-Break parte solo verso i gruppi nella console di chi chiama; il custode è staccato e le sessioni stanno in ConPTY, quindi per loro resta `TerminateProcess` dopo i 3 secondi della chiusura gentile |
 | Sospensione su Windows | Mancante | `processi.rs` | Non serve finché non c'è «Sospendi» a mano (residuo di `spec-regia.md`); lo standby chiude e riprende |
 | Sessioni su Linux e Windows | Fatto, provato su Mac e Linux | `sistema/src/programmi.rs` (`nella_shell_di_login`), `custode/src/sessione.rs` (52f13ee, 48677f6) | La shell di login dell'utente (`$SHELL` POSIX, altrimenti zsh, bash o sh) invece di `/bin/zsh -ilc`. Su Windows i programmi si cercano con `.exe`/`.cmd`/`.bat` e **mai con `cmd.exe`**: un `.exe` parte da solo, un comando di npm parte come `node.exe` col suo script, un altro `.cmd`/`.bat` si rifiuta (prova `cfg(windows)` con «a & calc»). Claude vero su Windows non provato |
-| Gabbia dei revisori su Linux (bwrap) | Fatto e provato | `custode/src/revisioni.rs:362-505` | `il_revisore_non_legge_le_credenziali` obbligatorio in CI |
-| Gabbia dei revisori su Windows | **Mancante, decisione dell'utente aperta** | `revisioni.rs:507-510`, `docs/guida.md` (4c1d511) | Il revisore non parte e dice perché: la sandbox di Codex impedisce di scrivere ma non di leggere chiavi e credenziali. L'utente decide se accettarla così, usare un utente Windows separato o AppContainer |
+| Gabbia dei revisori su Linux (bwrap) | Fatto e provato | `custode/src/revisioni.rs` (`in_sandbox`, `argomenti_bwrap`) | `il_revisore_non_legge_le_credenziali` obbligatorio in CI |
+| Gabbia dei revisori su Windows (AppContainer) | Fatto e provato | `sistema/src/gabbia.rs`, `custode/src/revisioni.rs`, `.github/workflows/ci.yml` | In `sistema` le prove `la_gabbia_concede_solo_il_necessario`, `le_concessioni_si_tolgono_alla_fine` e `node_nella_gabbia` verificano accessi, revoca e avvio di Node. In `custode` la prova `revisione_nella_gabbia_su_windows` usa uno shim npm e verifica il rapporto e la pulizia. Node è obbligatorio nella CI Windows. |
 | Vista web dei mockup con wry | **Mancante** | `finestra/src/vista_web_altri.rs` (4c1d511) | Fuori dal Mac «Apri nel browser» apre la pagina, solo se locale (localhost o file della cartella della sessione). wry non entra ora: GPUI su Linux non è GTK |
 | Scorciatoie con Ctrl fuori dal Mac | Fatto e provato | `finestra/src/scorciatoie.rs` (21430fe) | Ctrl+Maiusc al posto di ⌘ (Ctrl da solo resta alle sessioni), Ctrl+clic, Ctrl+, , F1, Ctrl nei campi di testo; etichette e guida col tasto del sistema. Test in `scorciatoie.rs`; tasti veri su Linux e Windows mai |
 | Ponte del telefono fuori dal Mac | **Parziale** | `ponte/src/main.rs` | Niente portachiavi; su Windows compila (Ctrl-C al posto dei segnali Unix), le prove solo su Unix |
 | Pacchetti tar.gz e zip, aggiornamento senza strumenti del Mac | Fatto e provato in CI, con un limite | `finestra/impacchetta-linux.sh`, `impacchetta-windows.ps1`, `aggiornamenti.rs` (c132913) | Job `pacchetto-linux` e `pacchetto-windows`: impacchettano, installano in una casa finta, controllano sha256. L'aggiornamento cerca il pacchetto del sistema; una release senza non si propone. **Limite:** fuori dal Mac il clic apre la pagina della release, l'applicazione automatica del pacchetto non c'è. Senza firma (SmartScreen la prima volta) |
 | `rilascia.sh` rifiuta se la CI non è verde | Fatto, non provato | `finestra/rilascia.sh:25-29` (88725fb) | Da vedere al prossimo rilascio |
 | Prova della finestra su Linux con Xvfb | Fatto e provato, senza foto | `ci/linux/prova-finestra.sh`, job Linux della CI | La finestra vera parte su Xvfb con il Vulkan software di Mesa e cartelle temporanee, avvia il custode, si collega e dopo 20 secondi è ancora in piedi. Provata anche nel container `ci/linux/Dockerfile`. **Limite:** la foto no: `render_to_image` di GPUI su Linux non c'è e lo schermo di Xvfb fotografato resta nero |
-| Guida e README per Linux e Windows | **Parziale** | `docs/guida.md` | Gabbia (bwrap, Windows ferma) e tasti sì; installazione dai pacchetti e limiti di Windows no |
+| Guida e README per Linux e Windows | **Parziale** | `docs/guida.md` | La guida descrive le gabbie di Linux e Windows, i limiti di AppContainer e i tasti. Manca l’installazione dai pacchetti |
 
 ## Aggiunte richieste durante il lavoro
 
@@ -322,9 +322,9 @@ un PC Windows o Linux vero.
 | 7 | Residui di `spec-regia.md`: foto del mockup nello storico, spegnere il server di sviluppo, varianti con scorrimento sincronizzato, «Sospendi» a mano, registro delle decisioni | Spec precedente | — | Da piccolo a medio | Decide se servono |
 | 8 | ~~Soglie degli avvisi fissi (85%, 10 minuti) nelle impostazioni~~ | Coordinatore | `custode/src/allarmi.rs`, `finestra/src/pannello.rs` | Fatto nel branch `rifiniture-avvisi-locali-porting` | No |
 | 9 | Più cartelle dei progetti dall'interfaccia | Progetti e pila | `finestra/src/benvenuto.rs:153` | Medio | Decide se servono |
-| 10 | Windows e Linux: gabbia dei revisori su Windows, vista web con wry, applicazione automatica dei pacchetti fuori dal Mac, ponte senza portachiavi, chiusura gentile delle sessioni in ConPTY, foto della finestra su Linux, guida per installare | Porting | Vedi sezione | Da piccolo a grande | Sì per la gabbia di Windows (decisione aperta); per il resto no, ma mancano le macchine vere |
+| 10 | Windows e Linux: vista web con wry, applicazione automatica dei pacchetti fuori dal Mac, ponte senza portachiavi, chiusura gentile delle sessioni in ConPTY, foto della finestra su Linux, guida per installare | Porting | Vedi sezione | Da piccolo a grande | No, ma mancano le macchine vere |
 | 11 | ~~Sessioni locali: indirizzo di Unsloth e variabili d'ambiente, colore della tessera~~ | Sessioni locali | `custode/src/locale.rs`, `finestra/src/locali_vista.rs`, `mosaico_vista.rs` | Fatto nel branch `rifiniture-avvisi-locali-porting` | Prova con Unsloth vero |
-| 12 | Test mancanti dove il codice c'è: `FileSalvato`, terminale libero escluso da `leggi_schermo`, discussione che apre in sola lettura, passaggio Claude/Codex, `/realtime`, standby e Docker, Codex respinto e 30 minuti per le revisioni, commento del mockup ripulito, ripresa locale, direttiva consegnata, profili server, comandi `regia profili`/`apri-con`/`locale`/`profilo-predefinito`; figli dei processi su Windows | Varie | Vedi sezioni | Piccolo ciascuno | No |
+| 12 | Test mancanti dove il codice c'è: `FileSalvato`, terminale libero escluso da `leggi_schermo`, discussione che apre in sola lettura, passaggio Claude/Codex, `/realtime`, standby e Docker, commento del mockup ripulito, ripresa locale, direttiva consegnata, profili server, comandi `regia profili`/`apri-con`/`locale`/`profilo-predefinito`; figli dei processi su Windows | Varie | Vedi sezioni | Piccolo ciascuno | No |
 
 ## Fatto, non provato: serve l'utente
 
@@ -360,10 +360,11 @@ Su un PC Windows o Linux vero (nessuno a disposizione):
 Registrate il 20 dicembre 2026: `dai_direttiva` scrive alle sessioni locali senza clic; il ponte del
 telefono apre un endpoint iroh; `/voice` tocca le impostazioni globali di Claude Code; l'app del
 telefono in Flutter; il progetto Compose `regia-<id>` al posto dell'etichetta `regia.session`; i
-server MCP condivisi scartati; «fissare un'istanza» superato dal mosaico.
+server MCP condivisi scartati; «fissare un'istanza» superato dal mosaico. È registrata anche
+la scelta di AppContainer per le revisioni con Codex su Windows.
 
 Restano da registrare: la pila chiusa dallo standby a 2 ore; AF_UNIX invece delle named pipe su
-Windows; senza bubblewrap il revisore non parte; una sola vista web per volta; il mockup da vedere si
+Windows; su Linux senza bubblewrap il revisore non parte; una sola vista web per volta; il mockup da vedere si
 riapre dal segno «◆» e non dal clic sulla tessera.
 
 ## Rimandato

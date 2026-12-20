@@ -103,7 +103,11 @@ La prima volta per ogni progetto e revisore **conferma tu**, dalla tessera: il c
 
 **Su Linux** la gabbia dei revisori è bubblewrap (`sudo apt install bubblewrap`): Jarvis CCode usa solo quello di sistema (`/usr/bin/bwrap` o `/bin/bwrap`, di root), mai uno trovato nel PATH, e senza bubblewrap funzionante il revisore non parte. Nella gabbia il revisore non vede gli altri tuoi programmi, ha una `/tmp` sua (niente agenti SSH e GPG, niente schermo), non raggiunge D-Bus e il portachiavi della sessione e riceve solo le variabili d'ambiente che gli servono (lingua, casa, chiavi e indirizzi delle API). La rete resta, perché i revisori parlano con i loro servizi. **Limite noto:** le socket Unix *astratte* (che non stanno in un file e vivono nella rete del computer, come quelle di alcuni D-Bus o di X11) restano raggiungibili; chiuderle richiederebbe un filtro seccomp.
 
-**Su Windows** la gabbia dei revisori non c'è ancora e i revisori non partono: la sandbox di Codex impedisce di scrivere ma non di leggere chiavi e credenziali, quindi da sola non basta.
+**Su Windows** ogni revisione di Codex parte in un AppContainer separato. Codex può leggere il progetto, i programmi e i pacchetti che gli servono e le cartelle di sistema accessibili alle app. Il resto del profilo, comprese le chiavi SSH e le cartelle degli altri progetti, resta escluso. Codex può collegarsi a Internet, ma non alla rete locale né a `localhost`. GLM richiede uno script Bash e su Windows non è disponibile. Di conseguenza non sono disponibili le revisioni di sicurezza.
+
+Codex scrive il rapporto in una cartella temporanea. Se la revisione riesce, Jarvis CCode copia il rapporto nei propri dati. **Anche la cartella di Codex è scrivibile** (`CODEX_HOME`, di norma `%USERPROFILE%\.codex`), perché Codex deve poter aggiornare i dati di accesso e i token.
+
+Jarvis CCode aggiunge i permessi necessari all'avvio e li toglie alla fine, anche in caso di errore, poi elimina la cartella temporanea. Nei progetti molto grandi il primo avvio può essere più lento perché Windows propaga i permessi (ACL) a tutti i file.
 
 ## Voce e dettatura
 

@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Anche su Windows puoi chiedere a Codex di rivedere il progetto in sola lettura, in un ambiente isolato dalle tue chiavi SSH e dagli altri progetti.
+
 ## [v0.5.8] - 2026-12-20 21:11
 
 ### Novità
