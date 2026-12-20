@@ -30,6 +30,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Telefono: «Tieni ferma» resta valido anche dopo che il collegamento cade e si riprende, e chiudere l'abbinamento con la X ferma davvero il tentativo in corso.
 - Sicurezza: «Consenti» dal telefono vale solo per il comando che hai letto. Se nel frattempo il Mac si è riavviato e allo stesso numero corrisponde un altro permesso, il sì viene rifiutato.
 - Telefono: una revoca fatta dalla finestra chiude subito il collegamento aperto di quel telefono.
 - Telefono: se il telefono se ne va mentre il Mac chiede la conferma dell'abbinamento, un «sì» dato dopo non lo abbina più.

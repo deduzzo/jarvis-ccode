@@ -1,7 +1,7 @@
 //! Il collegamento dell'app al Mac: si collega, tiene lo stato, e se il collegamento cade riprova
 //! da solo con attese crescenti. Revocato: smette e lo dice.
 
-use crate::stato::{Attesa, SchermoApp, SessioneApp, StatoApp};
+use crate::stato::{Attesa, CoordinatoreApp, ProfiliApp, ProgettoApp, SchermoApp, SessioneApp, StatoApp};
 use crate::tasti::{Tasto, byte};
 use crate::{Canale, Identita, collega};
 use base64::Engine as _;
@@ -34,6 +34,9 @@ pub enum Notizia {
     Attese(Vec<Attesa>),
     Schermo(Option<SchermoApp>),
     Avviso(String),
+    Progetti(Vec<ProgettoApp>),
+    Profili(ProfiliApp),
+    Coordinatore(CoordinatoreApp),
 }
 
 enum Comando {
@@ -41,6 +44,10 @@ enum Comando {
     Guarda(u64),
     Smetti,
     Tasto(u64, Tasto),
+    /// Tiene ferma (o libera) una sessione; si rimanda dopo ogni ricollegamento.
+    TieniFerma(u64, bool),
+    /// La registrazione delle notifiche; si rimanda a ogni collegamento.
+    Notifiche(Richiesta),
     Ferma,
 }
 
@@ -79,6 +86,15 @@ impl Cliente {
         let _ = self.tx.send(Comando::Tasto(id, t));
     }
 
+    pub fn tieni_ferma(&self, id: u64, ferma: bool) {
+        let _ = self.tx.send(Comando::TieniFerma(id, ferma));
+    }
+
+    /// Registra le notifiche (`RegistraNotifiche`): parte subito se collegato e a ogni collegamento.
+    pub fn notifiche(&self, r: Richiesta) {
+        let _ = self.tx.send(Comando::Notifiche(r));
+    }
+
     /// Chiude il collegamento e aspetta che il compito finisca.
     pub async fn ferma(self) {
         let _ = self.tx.send(Comando::Ferma);
@@ -91,6 +107,7 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
     let mut tentativo = 0usize;
     let mut primo = true;
     let mut messaggio = String::new();
+    let mut notifiche: Option<Richiesta> = None;
     loop {
         uscita(Notizia::Collegamento {
             stato: if primo { StatoCollegamento::Collegamento } else { StatoCollegamento::Riconnessione },
@@ -102,8 +119,8 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
             c = rx.recv() => match c {
                 None | Some(Comando::Ferma) => return,
                 Some(c) => {
-                    // Fuori linea: si ricordano solo quale schermo aprire.
-                    fuori_linea(&mut stato, c, &uscita);
+                    // Fuori linea: si ricordano quale schermo aprire, le ferme e le notifiche.
+                    fuori_linea(&mut stato, &mut notifiche, c, &uscita);
                     continue;
                 }
             },
@@ -132,7 +149,7 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
                         _ = &mut dormi => break,
                         c = rx.recv() => match c {
                             None | Some(Comando::Ferma) => return,
-                            Some(c) => fuori_linea(&mut stato, c, &uscita),
+                            Some(c) => fuori_linea(&mut stato, &mut notifiche, c, &uscita),
                         },
                     }
                 }
@@ -149,6 +166,15 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
         let mut ok = canale.manda(&Richiesta::Iscriviti).await.is_ok();
         if ok && let Some(g) = stato.guardata() {
             ok = canale.manda(&Richiesta::Schermo { id: g }).await.is_ok();
+        }
+        // Il custode dimentica le ferme di una connessione caduta: si rimandano.
+        for id in stato.ferme() {
+            if ok {
+                ok = canale.manda(&Richiesta::Ferma { id, ferma: true }).await.is_ok();
+            }
+        }
+        if ok && let Some(r) = &notifiche {
+            ok = canale.manda(r).await.is_ok();
         }
         let mut controllo = tokio::time::interval(CONTROLLO_PERCORSO);
         while ok {
@@ -169,6 +195,15 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
                         if let Some(a) = c.avviso {
                             uscita(Notizia::Avviso(a));
                         }
+                        if let Some(p) = c.progetti {
+                            uscita(Notizia::Progetti(p));
+                        }
+                        if let Some(p) = c.profili {
+                            uscita(Notizia::Profili(p));
+                        }
+                        if c.coordinatore {
+                            uscita(Notizia::Coordinatore(stato.coordinatore()));
+                        }
                     }
                 },
                 c = rx.recv() => match c {
@@ -176,7 +211,7 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
                         canale.chiudi().await;
                         return;
                     }
-                    Some(c) => ok = in_linea(&mut stato, &mut canale, c, &uscita).await,
+                    Some(c) => ok = in_linea(&mut stato, &mut notifiche, &mut canale, c, &uscita).await,
                 },
                 _ = controllo.tick() => {
                     let d = canale.diretto();
@@ -201,19 +236,29 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
 }
 
 /// Un comando mentre non si è collegati.
-fn fuori_linea(stato: &mut StatoApp, c: Comando, uscita: &impl Fn(Notizia)) {
+fn fuori_linea(stato: &mut StatoApp, notifiche: &mut Option<Richiesta>, c: Comando, uscita: &impl Fn(Notizia)) {
     match c {
         Comando::Guarda(id) => stato.guarda(id),
         Comando::Smetti => stato.smetti(),
+        Comando::TieniFerma(id, f) => stato.ferma(id, f),
+        Comando::Notifiche(r) => *notifiche = Some(r),
         Comando::Manda(_) | Comando::Tasto(..) => uscita(Notizia::Avviso("Non collegato al Mac: riprova fra poco".into())),
         Comando::Ferma => {}
     }
 }
 
 /// Un comando a collegamento aperto. `false` se il canale non scrive più.
-async fn in_linea(stato: &mut StatoApp, canale: &mut Canale, c: Comando, uscita: &impl Fn(Notizia)) -> bool {
+async fn in_linea(stato: &mut StatoApp, notifiche: &mut Option<Richiesta>, canale: &mut Canale, c: Comando, uscita: &impl Fn(Notizia)) -> bool {
     let r = match c {
         Comando::Manda(r) => r,
+        Comando::TieniFerma(id, ferma) => {
+            stato.ferma(id, ferma);
+            Richiesta::Ferma { id, ferma }
+        }
+        Comando::Notifiche(r) => {
+            *notifiche = Some(r.clone());
+            r
+        }
         Comando::Guarda(id) => {
             stato.guarda(id);
             uscita(Notizia::Schermo(stato.schermo()));

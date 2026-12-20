@@ -23,6 +23,51 @@ pub struct SessioneApp {
     pub cpu: f32,
     pub memoria_mb: u32,
     pub in_pila: bool,
+    /// Chiusa per liberare memoria: si riprende con lo stesso id (`Riprendi`).
+    pub in_standby: bool,
+}
+
+/// Un progetto trovato cercando (come ⌘K); `sessione` se è già aperto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProgettoApp {
+    pub nome: String,
+    pub cartella: String,
+    pub descrizione: String,
+    pub sessione: Option<u64>,
+}
+
+/// Un profilo con cui aprire una sessione (Claude, Codex, profili salvati).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfiloApp {
+    pub nome: String,
+    /// `claude`, `codex`, `unsloth` o `endpoint`.
+    pub tipo: String,
+    pub descrizione: String,
+}
+
+/// Un modello locale (Unsloth Studio).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelloApp {
+    pub id: String,
+    pub nome: String,
+    pub caricato: bool,
+}
+
+/// Profili e modelli per aprire una sessione.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfiliApp {
+    pub profili: Vec<ProfiloApp>,
+    pub predefinito: String,
+    pub modelli: Vec<ModelloApp>,
+    pub errore: Option<String>,
+}
+
+/// Il coordinatore: `claude`, `codex` o `nessuno`, con la voce e la sua sessione.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoordinatoreApp {
+    pub modo: String,
+    pub voce: bool,
+    pub id: Option<u64>,
 }
 
 /// Una domanda di Claude (`AskUserQuestion`).
@@ -85,6 +130,9 @@ pub struct Cambi {
     pub attese: bool,
     pub schermo: bool,
     pub avviso: Option<String>,
+    pub progetti: Option<Vec<ProgettoApp>>,
+    pub profili: Option<ProfiliApp>,
+    pub coordinatore: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -112,7 +160,12 @@ struct Grezzo {
 pub struct StatoApp {
     sessioni: BTreeMap<u64, Sessione>,
     pila: BTreeSet<u64>,
+    /// Sessioni in standby: id e cartella.
+    standby: BTreeMap<u64, String>,
     coordinatore: Option<u64>,
+    coord: CoordinatoreApp,
+    /// Sessioni tenute ferme dal telefono: si rimandano dopo ogni ricollegamento.
+    ferme: BTreeSet<u64>,
     attese: BTreeMap<(u8, u64), Attesa>,
     guardata: Option<u64>,
     schermo: Option<Grezzo>,
@@ -172,8 +225,26 @@ impl StatoApp {
     /// Dimentica sessioni, attese e schermo (ricollegamento: il custode rimanda tutto), ma
     /// ricorda quale sessione era aperta.
     pub fn azzera(&mut self) {
-        let guardata = self.guardata;
-        *self = StatoApp { guardata, ..Default::default() };
+        let (guardata, ferme) = (self.guardata, std::mem::take(&mut self.ferme));
+        *self = StatoApp { guardata, ferme, ..Default::default() };
+    }
+
+    /// Il telefono tiene ferma (o libera) una sessione.
+    pub fn ferma(&mut self, id: u64, ferma: bool) {
+        if ferma {
+            self.ferme.insert(id);
+        } else {
+            self.ferme.remove(&id);
+        }
+    }
+
+    /// Le sessioni da tenere ferme di nuovo dopo un ricollegamento.
+    pub fn ferme(&self) -> Vec<u64> {
+        self.ferme.iter().copied().collect()
+    }
+
+    pub fn coordinatore(&self) -> CoordinatoreApp {
+        self.coord.clone()
     }
 
     pub fn applica(&mut self, e: Evento) -> Cambi {
@@ -228,14 +299,45 @@ impl StatoApp {
                 }
                 c.sessioni = true;
             }
-            Evento::StatoCoordinatore { id, .. } => {
+            Evento::StatoCoordinatore { modo, voce, id } => {
                 self.coordinatore = id;
+                let modo = match modo {
+                    protocollo::ModoCoordinatore::Nessuno => "nessuno",
+                    protocollo::ModoCoordinatore::Claude => "claude",
+                    protocollo::ModoCoordinatore::Codex => "codex",
+                };
+                self.coord = CoordinatoreApp { modo: modo.into(), voce, id };
                 c.sessioni = true;
+                c.coordinatore = true;
+            }
+            Evento::Standby { id, cartella, .. } => {
+                self.standby.insert(id, cartella.display().to_string());
+                c.sessioni = true;
+            }
+            Evento::FuoriStandby { id } => {
+                c.sessioni = self.standby.remove(&id).is_some();
+            }
+            Evento::Trovati { progetti } => {
+                c.progetti = Some(
+                    progetti
+                        .into_iter()
+                        .map(|p| ProgettoApp { nome: p.nome, cartella: p.cartella.display().to_string(), descrizione: p.descrizione, sessione: p.sessione })
+                        .collect(),
+                );
+            }
+            Evento::ModelliLocali { modelli, errore, profili, predefinito } => {
+                c.profili = Some(ProfiliApp {
+                    profili: profili.into_iter().map(|p| ProfiloApp { nome: p.nome, tipo: p.tipo, descrizione: p.descrizione }).collect(),
+                    predefinito,
+                    modelli: modelli.into_iter().map(|m| ModelloApp { id: m.id, nome: m.nome, caricato: m.caricato }).collect(),
+                    errore,
+                });
             }
             Evento::Uscita { id } => {
                 let nome = self.nome(id);
                 self.sessioni.remove(&id);
                 self.pila.remove(&id);
+                self.ferme.remove(&id);
                 let prima = self.attese.len();
                 self.attese.retain(|_, a| !matches!(a, Attesa::Permesso { id: i, .. } | Attesa::Domanda { id: i, .. } | Attesa::Proposta { id: i, .. } if *i == id));
                 c.attese = prima != self.attese.len();
@@ -354,10 +456,35 @@ impl StatoApp {
                     cpu: s.cpu,
                     memoria_mb: s.memoria_mb,
                     in_pila: self.pila.contains(id),
+                    in_standby: false,
                 })
             })
             .collect();
+        // Le sessioni in standby, in fondo: non sono più vive ma si riprendono con un tocco.
+        for (id, cartella) in &self.standby {
+            if self.sessioni.contains_key(id) {
+                continue;
+            }
+            let nome = std::path::Path::new(cartella).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("sessione {id}"));
+            v.push(SessioneApp {
+                id: *id,
+                nome,
+                cartella: cartella.clone(),
+                sintesi: "standby".into(),
+                tipo: "claude".into(),
+                compito: String::new(),
+                attivita: String::new(),
+                consiglio: String::new(),
+                tag: Vec::new(),
+                agenti: 0,
+                cpu: 0.0,
+                memoria_mb: 0,
+                in_pila: false,
+                in_standby: true,
+            });
+        }
         let peso = |s: &SessioneApp| match (s.tipo.as_str(), s.sintesi.as_str()) {
+            _ if s.in_standby => 3,
             ("coordinatore", _) => 0,
             (_, "aspetta_te") => 1,
             _ => 2,
@@ -500,6 +627,53 @@ mod tests {
         assert!(matches!(&s.attese()[0], Attesa::Domanda { domande, .. } if domande[0].multipla && domande[0].opzioni.len() == 2));
         assert!(s.applica(Evento::Uscita { id: 3 }).attese);
         assert!(s.attese().is_empty());
+    }
+
+    #[test]
+    fn standby_e_ripresa() {
+        let mut s = StatoApp::default();
+        s.applica(Evento::Sessioni { sessioni: vec![info(1, "alfa", Sintesi::InProduzione)] });
+        assert!(s.applica(Evento::Standby { id: 2, cartella: "/p/beta".into(), liberati_mb: Some(300) }).sessioni);
+        let v = s.sessioni();
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[1].nome.as_str(), v[1].in_standby, v[1].sintesi.as_str()), ("beta", true, "standby"));
+        assert!(s.applica(Evento::FuoriStandby { id: 2 }).sessioni);
+        assert_eq!(s.sessioni().len(), 1);
+    }
+
+    #[test]
+    fn trovati_e_profili() {
+        let mut s = StatoApp::default();
+        let c = s.applica(Evento::Trovati { progetti: vec![protocollo::ProgettoInfo { nome: "alfa".into(), cartella: "/p/alfa".into(), descrizione: "d".into(), sessione: Some(4) }] });
+        assert_eq!(c.progetti.unwrap()[0], ProgettoApp { nome: "alfa".into(), cartella: "/p/alfa".into(), descrizione: "d".into(), sessione: Some(4) });
+        let c = s.applica(Evento::ModelliLocali {
+            modelli: vec![protocollo::ModelloLocale { id: "m1".into(), nome: "Qwen".into(), quant: None, caricato: true, contesto: None }],
+            errore: None,
+            profili: vec![protocollo::ProfiloInfo { nome: "Codex".into(), tipo: "codex".into(), descrizione: "x".into() }],
+            predefinito: "Codex".into(),
+        });
+        let p = c.profili.unwrap();
+        assert_eq!((p.predefinito.as_str(), p.profili[0].tipo.as_str(), p.modelli[0].caricato), ("Codex", "codex", true));
+    }
+
+    #[test]
+    fn coordinatore_modo() {
+        let mut s = StatoApp::default();
+        let c = s.applica(Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: true, id: Some(9) });
+        assert!(c.coordinatore);
+        assert_eq!(s.coordinatore(), CoordinatoreApp { modo: "codex".into(), voce: true, id: Some(9) });
+    }
+
+    #[test]
+    fn ferme_sopravvivono_al_ricollegamento() {
+        let mut s = StatoApp::default();
+        s.ferma(3, true);
+        s.ferma(4, true);
+        s.ferma(4, false);
+        s.azzera();
+        assert_eq!(s.ferme(), vec![3]);
+        s.applica(Evento::Uscita { id: 3 });
+        assert!(s.ferme().is_empty());
     }
 
     #[test]

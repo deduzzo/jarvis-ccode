@@ -57,6 +57,27 @@ sealed class Attesa with _$Attesa {
   }) = Attesa_Discussione;
 }
 
+/// Il coordinatore: `claude`, `codex` o `nessuno`, con la voce e la sua sessione.
+class CoordinatoreApp {
+  final String modo;
+  final bool voce;
+  final BigInt? id;
+
+  const CoordinatoreApp({required this.modo, required this.voce, this.id});
+
+  @override
+  int get hashCode => modo.hashCode ^ voce.hashCode ^ id.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CoordinatoreApp &&
+          runtimeType == other.runtimeType &&
+          modo == other.modo &&
+          voce == other.voce &&
+          id == other.id;
+}
+
 /// Una domanda di Claude (`AskUserQuestion`).
 class DomandaApp {
   final String testo;
@@ -105,6 +126,122 @@ class LineaApp {
           runtimeType == other.runtimeType &&
           testo == other.testo &&
           tratti == other.tratti;
+}
+
+/// Un modello locale (Unsloth Studio).
+class ModelloApp {
+  final String id;
+  final String nome;
+  final bool caricato;
+
+  const ModelloApp({
+    required this.id,
+    required this.nome,
+    required this.caricato,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ nome.hashCode ^ caricato.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelloApp &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          nome == other.nome &&
+          caricato == other.caricato;
+}
+
+/// Profili e modelli per aprire una sessione.
+class ProfiliApp {
+  final List<ProfiloApp> profili;
+  final String predefinito;
+  final List<ModelloApp> modelli;
+  final String? errore;
+
+  const ProfiliApp({
+    required this.profili,
+    required this.predefinito,
+    required this.modelli,
+    this.errore,
+  });
+
+  @override
+  int get hashCode =>
+      profili.hashCode ^
+      predefinito.hashCode ^
+      modelli.hashCode ^
+      errore.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProfiliApp &&
+          runtimeType == other.runtimeType &&
+          profili == other.profili &&
+          predefinito == other.predefinito &&
+          modelli == other.modelli &&
+          errore == other.errore;
+}
+
+/// Un profilo con cui aprire una sessione (Claude, Codex, profili salvati).
+class ProfiloApp {
+  final String nome;
+
+  /// `claude`, `codex`, `unsloth` o `endpoint`.
+  final String tipo;
+  final String descrizione;
+
+  const ProfiloApp({
+    required this.nome,
+    required this.tipo,
+    required this.descrizione,
+  });
+
+  @override
+  int get hashCode => nome.hashCode ^ tipo.hashCode ^ descrizione.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProfiloApp &&
+          runtimeType == other.runtimeType &&
+          nome == other.nome &&
+          tipo == other.tipo &&
+          descrizione == other.descrizione;
+}
+
+/// Un progetto trovato cercando (come ⌘K); `sessione` se è già aperto.
+class ProgettoApp {
+  final String nome;
+  final String cartella;
+  final String descrizione;
+  final BigInt? sessione;
+
+  const ProgettoApp({
+    required this.nome,
+    required this.cartella,
+    required this.descrizione,
+    this.sessione,
+  });
+
+  @override
+  int get hashCode =>
+      nome.hashCode ^
+      cartella.hashCode ^
+      descrizione.hashCode ^
+      sessione.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProgettoApp &&
+          runtimeType == other.runtimeType &&
+          nome == other.nome &&
+          cartella == other.cartella &&
+          descrizione == other.descrizione &&
+          sessione == other.sessione;
 }
 
 /// Lo schermo della sessione aperta, completo.
@@ -175,6 +312,9 @@ class SessioneApp {
   final int memoriaMb;
   final bool inPila;
 
+  /// Chiusa per liberare memoria: si riprende con lo stesso id (`Riprendi`).
+  final bool inStandby;
+
   const SessioneApp({
     required this.id,
     required this.nome,
@@ -189,6 +329,7 @@ class SessioneApp {
     required this.cpu,
     required this.memoriaMb,
     required this.inPila,
+    required this.inStandby,
   });
 
   @override
@@ -205,7 +346,8 @@ class SessioneApp {
       agenti.hashCode ^
       cpu.hashCode ^
       memoriaMb.hashCode ^
-      inPila.hashCode;
+      inPila.hashCode ^
+      inStandby.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -224,7 +366,8 @@ class SessioneApp {
           agenti == other.agenti &&
           cpu == other.cpu &&
           memoriaMb == other.memoriaMb &&
-          inPila == other.inPila;
+          inPila == other.inPila &&
+          inStandby == other.inStandby;
 }
 
 /// Un tratto di stile: `[da, a)` in unità UTF-16 del testo della riga (come le stringhe di Dart).

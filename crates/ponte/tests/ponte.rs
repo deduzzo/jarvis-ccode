@@ -844,6 +844,18 @@ async fn cliente_si_riconnette() {
     let sid = v[0].id;
     c.guarda(sid);
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some());
+    // Notifiche registrate e una sessione (inesistente: il custode lo dice) tenuta ferma.
+    c.notifiche(Richiesta::RegistraNotifiche { piattaforma: "fcm".into(), token: "tok-1".into(), chiave: "11".repeat(32) });
+    c.tieni_ferma(999_999, true);
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Avviso(a) if a.contains("999999"))).await.is_some(), "ferma mandata");
+    let tel = id.chiave_pubblica();
+    for _ in 0..100 {
+        if archivio.dispositivi().iter().any(|d| d.push.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(archivio.registra_push(&tel, None).unwrap(), "notifiche registrate");
     // Il ponte si spegne e si riaccende (stesso archivio, stessa porta).
     p.ferma().await;
     assert!(notizia(&mut rx, Duration::from_secs(40), |n| matches!(n, Notizia::Collegamento { stato: SC::Riconnessione, .. })).await.is_some(), "riconnessione");
@@ -863,8 +875,27 @@ async fn cliente_si_riconnette() {
     assert!(notizia(&mut rx, Duration::from_secs(30), |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some(), "ricollegato");
     // Le attese di prima non valgono più: il telefono riceve un elenco nuovo, qui vuoto.
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Attese(v) if v.is_empty())).await.is_some(), "attese azzerate");
-    // Lo schermo guardato torna da solo.
-    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some(), "schermo riaperto");
+    // Lo schermo guardato torna da solo, e la ferma si rimanda (in un ordine qualsiasi).
+    let (mut schermo, mut ferma) = (false, false);
+    let fine = tokio::time::Instant::now() + S;
+    while !(schermo && ferma) {
+        let Ok(Some(n)) = tokio::time::timeout_at(fine, rx.recv()).await else { break };
+        match n {
+            Notizia::Schermo(Some(s)) if s.id == sid => schermo = true,
+            Notizia::Avviso(a) if a.contains("999999") => ferma = true,
+            _ => {}
+        }
+    }
+    assert!(schermo, "schermo riaperto");
+    assert!(ferma, "ferma rimandata");
+    // Le notifiche si rimandano da sole a ogni collegamento.
+    for _ in 0..200 {
+        if archivio.dispositivi().iter().any(|d| d.push.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(archivio.dispositivi()[0].push.as_ref().map(|p| p.token.as_str()), Some("tok-1"), "notifiche rimandate");
     // Un tasto arriva alla sessione: `cat` lo ripete sullo schermo.
     c.manda(Richiesta::Incolla { id: sid, testo: "eco-di-prova".into() });
     c.tasto(sid, telefono::tasti::Tasto::Invio);
