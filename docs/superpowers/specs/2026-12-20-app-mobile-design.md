@@ -492,20 +492,23 @@ nello stesso telefono, widget e Live Activity («3 sessioni ti aspettano»).
   campi nuovi sempre con `#[serde(default)]`.
 - **Batteria e dati**: dosaggio degli schermi e nessuna connessione in background.
 
-## Domande aperte per l'utente
+## Decisioni dell'utente (20 dicembre 2026)
 
-1. **Solo per te o pubblica?** Uso personale (app firmata da te, push inviate dal Mac con le tue
-   credenziali Apple/Firebase, nessun server) o distribuzione su App Store/Play (serve un piccolo
-   inoltro push e un account sviluppatore pubblico)?
-2. **«Controllo totale» quanto?** Il telefono abbinato è sempre Completo (scrive ovunque, apre e
-   chiude sessioni), o preferisci scegliere il livello per dispositivo e chiedere Face ID anche
-   per scrivere nei terminali?
-3. **Relay**: partire con quelli pubblici e gratuiti di n0 o mettere subito un `iroh-relay` tuo
-   (VPS o un tuo server)?
-4. **Interfaccia**: va bene Flutter (una sola interfaccia, nucleo Rust) o vuoi app native
-   (SwiftUI e Compose, più curate ma due interfacce)?
-5. **Priorità**: prima iPhone, prima Android o insieme? E il terminale con scrittura serve già
-   nell'MVP o bastano richieste, schede e chat con il coordinatore?
+1. **Uso personale.** L'app la firma l'utente con i suoi account Apple e Google. Le notifiche
+   partono direttamente dal ponte verso APNs e FCM con le sue credenziali, che stanno nel
+   portachiavi del Mac. Nessun server nostro, nessun inoltro push.
+2. **Controllo completo.** Ogni telefono abbinato ha il livello Completo. I livelli Osserva e
+   Risponde restano nel filtro del ponte, ma non si scelgono nell'interfaccia. L'elenco «Mai»
+   vale sempre.
+3. **Sblocco biometrico obbligatorio all'avvio.** L'app non mostra nulla e non si collega finché
+   Face ID, impronta o il codice del telefono non la sbloccano. Scelta mia, da confermare: lo
+   sblocco si chiede anche quando l'app torna in primo piano dopo più di 5 minuti in background.
+   Consenti nei permessi chiede sempre la biometria.
+4. **Flutter** con il nucleo Rust condiviso, come raccomandato.
+5. **iPhone e Android insieme**, perché Flutter dà un'interfaccia sola. La scrittura nel terminale
+   è nell'MVP, perché il controllo è completo.
+6. **Relay** (l'utente non ha scelto): si parte con i relay pubblici di n0. Nelle impostazioni del
+   Mac c'è un campo per l'indirizzo di un `iroh-relay` proprio.
 
 ## Fonti (verificate il 20 dicembre 2026)
 
