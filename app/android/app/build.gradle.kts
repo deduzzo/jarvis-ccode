@@ -42,10 +42,25 @@ android {
         versionName = flutter.versionName
     }
 
+    // La chiave definitiva per il Play Store sta fuori dal repository; la password arriva solo
+    // dall'ambiente (strumenti/pacchetto-play.sh la prende dal portachiavi). Senza: firma di debug.
+    val chiave = file(System.getenv("JARVIS_FIRMA_CHIAVE") ?: "${System.getProperty("user.home")}/.jarvis-ccode-firma/jarvis-ccode-upload.jks")
+    val password = System.getenv("JARVIS_FIRMA_PASSWORD")
+    val firmaVera = chiave.exists() && !password.isNullOrEmpty()
+    signingConfigs {
+        if (firmaVera) {
+            create("play") {
+                storeFile = chiave
+                storePassword = password
+                keyAlias = "upload"
+                keyPassword = password
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // La firma vera la mette l'utente con la sua chiave; qui solo quella di debug.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (firmaVera) signingConfigs.getByName("play") else signingConfigs.getByName("debug")
         }
     }
 }
