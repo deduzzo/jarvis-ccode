@@ -72,7 +72,14 @@ fn archivio(dove: &Dove) -> Arc<dyn Archivio> {
     }
 }
 
+/// Aspetta Ctrl-C (Windows, dove non ci sono segnali Unix).
+#[cfg(not(unix))]
+async fn fine() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 /// Aspetta SIGTERM o SIGINT.
+#[cfg(unix)]
 async fn fine() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate()).expect("segnale");
