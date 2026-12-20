@@ -28,6 +28,32 @@ pub struct Dispositivo {
     pub livello: Livello,
     /// Secondi dall'epoca Unix.
     pub abbinato: u64,
+    /// Dove e come mandargli le notifiche, se le ha chieste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<RegistroPush>,
+}
+
+/// Le notifiche di un telefono: piattaforma, token del sistema e chiave per cifrarle.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistroPush {
+    pub piattaforma: crate::postino::Piattaforma,
+    pub token: String,
+    /// 32 byte in esadecimale, generati dal telefono.
+    pub chiave: String,
+}
+
+/// Mai token e chiave nelle stampe.
+impl std::fmt::Debug for RegistroPush {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RegistroPush({:?})", self.piattaforma)
+    }
+}
+
+impl RegistroPush {
+    /// La chiave delle notifiche in byte.
+    pub fn chiave(&self) -> Option<[u8; 32]> {
+        hex::decode(&self.chiave).ok()?.try_into().ok()
+    }
 }
 
 pub trait Archivio: Send + Sync {
@@ -42,6 +68,11 @@ pub trait Archivio: Send + Sync {
     fn aggiungi(&self, d: Dispositivo) -> Result<(), String>;
     /// Toglie il dispositivo; `false` se non c'era.
     fn revoca(&self, chiave: &str) -> Result<bool, String>;
+    /// Registra (o dimentica, con `None`) le notifiche del dispositivo; `false` se non c'è.
+    fn registra_push(&self, chiave: &str, p: Option<RegistroPush>) -> Result<bool, String>;
+    /// Le credenziali push (JSON), se salvate.
+    fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String>;
+    fn salva_credenziali_push(&self, dati: &[u8]) -> Result<(), String>;
 }
 
 /// Perché un'aggiunta non è riuscita.
@@ -63,6 +94,8 @@ pub trait Voci: Send + Sync {
 
 pub const VOCE_CHIAVE: &str = "chiave";
 pub const VOCE_ELENCO: &str = "dispositivi";
+/// Le credenziali APNs e FCM dell'utente.
+pub const VOCE_PUSH: &str = "push";
 /// Etichetta di dominio della chiave del sigillo.
 const DOMINIO_SIGILLO: &[u8] = b"jarvis-ccode/dispositivi";
 
@@ -225,6 +258,25 @@ impl<V: Voci> Archivio for Sigillato<V> {
         self.salva(&v)?;
         Ok(true)
     }
+    fn registra_push(&self, chiave: &str, p: Option<RegistroPush>) -> Result<bool, String> {
+        let _g = self.tieni();
+        let mut v = self.elenco()?;
+        let Some(d) = v.iter_mut().find(|d| d.chiave == chiave) else { return Ok(false) };
+        if d.push == p {
+            return Ok(true);
+        }
+        d.push = p;
+        self.salva(&v)?;
+        Ok(true)
+    }
+    fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String> {
+        let _g = self.tieni();
+        self.voci.leggi(VOCE_PUSH)
+    }
+    fn salva_credenziali_push(&self, dati: &[u8]) -> Result<(), String> {
+        let _g = self.tieni();
+        self.da_capo_voce(VOCE_PUSH, dati)
+    }
 }
 
 /// Voci in memoria, per le prove: non toccano il portachiavi. I cloni condividono le voci.
@@ -386,7 +438,7 @@ mod mac {
 
         /// Solo per la prova manuale: toglie le voci del servizio.
         pub fn cancella_tutto(&self) {
-            for voce in [super::VOCE_CHIAVE, super::VOCE_ELENCO] {
+            for voce in [super::VOCE_CHIAVE, super::VOCE_ELENCO, super::VOCE_PUSH] {
                 let _ = self.voci().cancella(voce);
             }
         }
@@ -398,7 +450,34 @@ mod tests {
     use super::*;
 
     fn disp(chiave: &str, nome: &str) -> Dispositivo {
-        Dispositivo { chiave: chiave.into(), nome: nome.into(), livello: Livello::Completo, abbinato: 1 }
+        Dispositivo { chiave: chiave.into(), nome: nome.into(), livello: Livello::Completo, abbinato: 1, push: None }
+    }
+
+    #[test]
+    fn notifiche_registrate_e_dimenticate() {
+        let m = Memoria::default();
+        m.aggiungi(disp("k1", "iPhone")).unwrap();
+        let p = RegistroPush { piattaforma: crate::postino::Piattaforma::Apns, token: "tok".into(), chiave: "ab".repeat(32) };
+        assert!(m.registra_push("k1", Some(p.clone())).unwrap());
+        assert!(!m.registra_push("altro", Some(p.clone())).unwrap());
+        assert_eq!(m.dispositivi()[0].push, Some(p.clone()));
+        assert_eq!(p.chiave(), Some([0xab; 32]));
+        assert!(!format!("{:?}", m.dispositivi()).contains("tok"));
+        assert!(m.registra_push("k1", None).unwrap());
+        assert_eq!(m.dispositivi()[0].push, None);
+        // La revoca toglie anche le notifiche: il dispositivo non c'è più.
+        m.registra_push("k1", Some(p)).unwrap();
+        m.revoca("k1").unwrap();
+        assert!(m.dispositivi().is_empty());
+    }
+
+    #[test]
+    fn credenziali_nel_archivio() {
+        let m = Memoria::default();
+        assert_eq!(m.credenziali_push().unwrap(), None);
+        m.salva_credenziali_push(b"{}").unwrap();
+        m.salva_credenziali_push(b"{\"a\":1}").unwrap();
+        assert_eq!(m.credenziali_push().unwrap().as_deref(), Some(&b"{\"a\":1}"[..]));
     }
 
     #[test]

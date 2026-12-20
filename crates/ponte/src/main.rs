@@ -1,5 +1,6 @@
 //! jarvis-ponte --dati CARTELLA [--relay nessuno|pubblico|URL]
-//!              [--portachiavi-di-sviluppo | --archivio-di-prova]
+//!              [--portachiavi-di-sviluppo | --archivio-di-prova [--push-su-file CARTELLA]]
+//!              [--ritardo-notifiche SECONDI]
 //!              abbina | servi | custodito | dispositivi | revoca CHIAVE
 //!
 //! Il ponte fra il telefono e il custode. Nell'uso reale lo avvia il custode, dentro l'app
@@ -17,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USO: &str = "uso: jarvis-ponte --dati CARTELLA [--relay nessuno|pubblico|URL] [--portachiavi-di-sviluppo | --archivio-di-prova] abbina | servi | custodito | dispositivi | revoca CHIAVE";
+const USO: &str = "uso: jarvis-ponte --dati CARTELLA [--relay nessuno|pubblico|URL] [--portachiavi-di-sviluppo | --archivio-di-prova [--push-su-file CARTELLA]] [--ritardo-notifiche SECONDI] abbina | servi | custodito | dispositivi | revoca CHIAVE";
 
 #[derive(PartialEq)]
 enum Dove {
@@ -96,6 +97,8 @@ async fn main() {
     let mut relay = Relay::Pubblico;
     let mut dove = Dove::ProtezioneDati;
     let mut resto = Vec::new();
+    let mut su_file: Option<PathBuf> = None;
+    let mut ritardo = ponte::ponte::RITARDO_NOTIFICHE;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -110,10 +113,23 @@ async fn main() {
             }
             "--portachiavi-di-sviluppo" => dove = Dove::Sviluppo,
             "--archivio-di-prova" => dove = Dove::Prova,
+            "--push-su-file" => su_file = Some(args.next().map(PathBuf::from).unwrap_or_else(|| esci(USO))),
+            "--ritardo-notifiche" => {
+                ritardo = Duration::from_secs(args.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| esci(USO)));
+            }
             _ => resto.push(a),
         }
     }
     let Some(dati) = dati else { esci(USO) };
+    // Le notifiche su file sono solo per la prova completa, mai con il portachiavi vero.
+    let invio: Arc<dyn ponte::postino::Invio> = match su_file {
+        Some(d) if dove == Dove::Prova => Arc::new(ponte::postino::PostinoSuFile::nuovo(d)),
+        Some(_) => esci("--push-su-file vale solo con --archivio-di-prova"),
+        None => match ponte::postino::Postino::nuovo() {
+            Ok(p) => Arc::new(p),
+            Err(e) => esci(&format!("jarvis-ponte: {e}")),
+        },
+    };
     match resto.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["dispositivi"] => {
             for d in archivio(&dove).dispositivi() {
@@ -126,7 +142,7 @@ async fn main() {
             Err(e) => esci(&e),
         },
         ["custodito"] => {
-            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE, porta: None };
+            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE, porta: None, ritardo_notifiche: ritardo, invio: invio.clone() };
             let p = match Ponte::avvia(o, archivio(&dove)).await {
                 Ok(p) => p,
                 Err(e) => esci(&format!("jarvis-ponte: {e}")),
@@ -142,7 +158,7 @@ async fn main() {
             if !abbina && dove != Dove::ProtezioneDati {
                 eprintln!("Nota: con questo archivio nessun dispositivo è abbinato all'avvio.");
             }
-            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE, porta: None };
+            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE, porta: None, ritardo_notifiche: ritardo, invio: invio.clone() };
             let mut p = match Ponte::avvia(o, archivio(&dove)).await {
                 Ok(p) => p,
                 Err(e) => esci(&format!("jarvis-ponte: {e}")),

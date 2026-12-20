@@ -1,7 +1,10 @@
 //! Il ponte su iroh: accetta i telefoni, li abbina o li riconosce, e per ciascuno apre una
 //! connessione al custode come fa la finestra, filtrando le richieste e dosando gli schermi.
 
-use crate::archivio::{Archivio, Dispositivo};
+use crate::archivio::{Archivio, Dispositivo, RegistroPush};
+use crate::postino::{Credenziali, Destinazione, ErrorePush, Invio, Piattaforma};
+use crate::vedetta::Vedetta;
+use protocollo::notifica::{ContenutoNotifica, TipoNotifica};
 use crate::coda::{self, Mittente, Ricevente};
 use crate::dosatore::Dosatore;
 use crate::filtro::{Livello, ammessa, evento_al_telefono};
@@ -58,7 +61,14 @@ pub struct Opzioni {
     pub coda_byte: usize,
     /// Porta UDP fissa (solo IPv4); `None`: una qualsiasi, come nell'uso reale.
     pub porta: Option<u16>,
+    /// Dopo quanto un'attesa senza risposta diventa una notifica push (20 s nell'uso reale).
+    pub ritardo_notifiche: Duration,
+    /// Chi consegna le notifiche: il postino vero, quello su file della prova o un finto.
+    pub invio: Arc<dyn Invio>,
 }
+
+/// Il ritardo delle notifiche nell'uso reale: se rispondi dal Mac non suona.
+pub const RITARDO_NOTIFICHE: Duration = Duration::from_secs(20);
 
 /// Un abbinamento che aspetta la decisione dell'utente sul Mac.
 pub struct DaConfermare {
@@ -76,6 +86,8 @@ pub enum Avviso {
     Esito { abbinamento: u64, esito: String },
     /// Un telefono si è collegato o scollegato: l'elenco dei dispositivi è cambiato.
     Dispositivi,
+    /// Le notifiche push sono cambiate (credenziali o ultimo errore).
+    Push,
 }
 
 /// Quando e come si è collegato un telefono l'ultima volta, in questa accensione.
@@ -111,6 +123,9 @@ struct Condiviso {
     coda_byte: usize,
     /// La chiave pubblica del ponte, come nel QR.
     io: String,
+    invio: Arc<dyn Invio>,
+    /// L'ultimo errore d'invio delle notifiche (`None`: l'ultima è andata).
+    errore_push: Mutex<Option<String>>,
 }
 
 impl Condiviso {
@@ -127,6 +142,7 @@ pub struct Ponte {
     avvisi: Option<mpsc::UnboundedReceiver<Avviso>>,
     validita: Duration,
     ascolto: tokio::task::JoinHandle<()>,
+    vedetta: tokio::task::JoinHandle<()>,
 }
 
 fn blocca<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -181,7 +197,19 @@ impl Ponte {
             visti: Mutex::new(HashMap::new()),
             coda_byte: o.coda_byte,
             io: endpoint.id().to_string(),
+            invio: o.invio,
+            errore_push: Mutex::new(None),
         });
+        // Le credenziali salvate: illeggibili o mancanti, niente notifiche finché l'utente non le dà.
+        match c.archivio.credenziali_push() {
+            Ok(Some(b)) => match serde_json::from_slice::<Credenziali>(&b) {
+                Ok(cr) => c.invio.imposta(cr),
+                Err(_) => protocollo::guaio!("credenziali delle notifiche illeggibili: ignorate"),
+            },
+            Ok(None) => {}
+            Err(e) => protocollo::guaio!("credenziali delle notifiche: {e}"),
+        }
+        let vedetta = tokio::spawn(veglia(c.clone(), o.ritardo_notifiche));
         protocollo::nota!("ponte in ascolto come {} (relay {:?})", endpoint.id().fmt_short(), o.relay);
         let ascolto = tokio::spawn({
             let (endpoint, c) = (endpoint.clone(), c.clone());
@@ -191,7 +219,7 @@ impl Ponte {
                 }
             }
         });
-        Ok(Ponte { endpoint, c, relay: o.relay, conferme: Some(rx), avvisi: Some(rx_avvisi), validita: o.validita_invito, ascolto })
+        Ok(Ponte { endpoint, c, relay: o.relay, conferme: Some(rx), avvisi: Some(rx_avvisi), validita: o.validita_invito, ascolto, vedetta })
     }
 
     /// Un invito nuovo per il QR; quello di prima non vale più.
@@ -276,7 +304,43 @@ impl Ponte {
         esito
     }
 
+    /// Le notifiche: credenziali presenti (APNs, FCM) e l'ultimo errore d'invio.
+    pub fn stato_push(&self) -> (bool, bool, Option<String>) {
+        let (a, f) = self.c.invio.stato();
+        (a, f, blocca(&self.c.errore_push).clone())
+    }
+
+    /// Le credenziali nuove: controllate, salvate nel portachiavi e date al postino.
+    pub fn credenziali(&self, apns: Option<protocollo::CredenzialiApns>, fcm: Option<String>) -> Result<(), String> {
+        let attuali = match self.c.archivio.credenziali_push()? {
+            Some(b) => serde_json::from_slice::<Credenziali>(&b).unwrap_or_default(),
+            None => Credenziali::default(),
+        };
+        let nuove = attuali.con(apns, fcm)?;
+        let json = serde_json::to_vec(&nuove).map_err(|e| e.to_string())?;
+        self.c.archivio.salva_credenziali_push(&json)?;
+        self.c.invio.imposta(nuove);
+        *blocca(&self.c.errore_push) = None;
+        protocollo::nota!("credenziali delle notifiche salvate nel portachiavi");
+        Ok(())
+    }
+
+    /// Una notifica di prova a ogni telefono registrato, anche se collegato. Il numero di quelle
+    /// partite arriva con l'avviso `Push`.
+    pub fn prova_notifica(&self) {
+        let c = self.c.clone();
+        tokio::spawn(async move {
+            let cont = ContenutoNotifica::semplice(TipoNotifica::Prova, "Notifica di prova", "Le notifiche di Jarvis CCode arrivano su questo telefono.", 0, "", 0);
+            let n = notifica(&c, &cont, "prova", true).await;
+            if n == 0 && blocca(&c.errore_push).is_none() {
+                *blocca(&c.errore_push) = Some("nessun telefono ha chiesto le notifiche".into());
+            }
+            c.avvisa(Avviso::Push);
+        });
+    }
+
     pub async fn ferma(self) {
+        self.vedetta.abort();
         self.ascolto.abort();
         self.endpoint.close().await;
     }
@@ -371,7 +435,7 @@ async fn servi(c: Arc<Condiviso>, inc: Incoming) {
                 return;
             }
             // Decisione dell'utente: ogni telefono abbinato ha il controllo completo.
-            if let Err(e) = c.archivio.aggiungi(Dispositivo { chiave: chiave.clone(), nome, livello: Livello::Completo, abbinato: adesso() }) {
+            if let Err(e) = c.archivio.aggiungi(Dispositivo { chiave: chiave.clone(), nome, livello: Livello::Completo, abbinato: adesso(), push: None }) {
                 protocollo::guaio!("abbinamento non salvato: {e}");
                 esito("il Mac non è riuscito a salvare l'abbinamento");
                 return rifiuta(&conn, send, &breve, "il Mac non è riuscito a salvare l'abbinamento").await;
@@ -394,6 +458,140 @@ async fn servi(c: Arc<Condiviso>, inc: Incoming) {
     }
     lettore.limite(RIGA_MAX);
     sessione(c, conn, send, lettore, chiave, breve, livello).await;
+}
+
+/// Il token di un telefono: finisce nell'indirizzo di APNs, quindi solo caratteri innocui.
+fn token_valido(t: &str) -> bool {
+    !t.is_empty() && t.len() <= 4096 && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.'))
+}
+
+fn registra_notifiche(c: &Condiviso, chiave: &str, piattaforma: &str, token: &str, k: &str) -> Result<(), String> {
+    let piattaforma = Piattaforma::da_nome(piattaforma).ok_or("piattaforma delle notifiche sconosciuta")?;
+    if !token_valido(token) {
+        return Err("token delle notifiche non valido".into());
+    }
+    let r = RegistroPush { piattaforma, token: token.into(), chiave: k.to_ascii_lowercase() };
+    if r.chiave().is_none() {
+        return Err("chiave delle notifiche non valida".into());
+    }
+    match c.archivio.registra_push(chiave, Some(r)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("dispositivo non abbinato".into()),
+        Err(e) => {
+            protocollo::guaio!("notifiche non registrate: {e}");
+            Err("il Mac non è riuscito a salvare le notifiche".into())
+        }
+    }
+}
+
+/// Manda `cont` a ogni telefono che ha chiesto le notifiche; quelli collegati adesso (l'app è
+/// aperta e lo mostra già) solo se `anche_collegati`. Restituisce quante sono partite.
+async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, anche_collegati: bool) -> usize {
+    let collegati: std::collections::HashSet<String> = blocca(&c.collegati).iter().filter(|(_, v)| !v.is_empty()).map(|(k, _)| k.clone()).collect();
+    let mut partite = 0;
+    let mut errore = None;
+    for d in c.archivio.dispositivi() {
+        let Some(p) = d.push.clone() else { continue };
+        if !anche_collegati && collegati.contains(&d.chiave) {
+            continue;
+        }
+        let breve: String = d.chiave.chars().take(10).collect();
+        let Some(k) = p.chiave() else { continue };
+        let blob = match protocollo::notifica::cifra(&k, cont) {
+            Ok(b) => b,
+            Err(e) => {
+                protocollo::guaio!("notifica non cifrata: {e}");
+                continue;
+            }
+        };
+        let dest = Destinazione { piattaforma: p.piattaforma, token: p.token.clone() };
+        match c.invio.manda(&dest, &blob, collasso).await {
+            Ok(()) => {
+                partite += 1;
+                protocollo::nota!("telefono {breve}: notifica {collasso} mandata ({:?})", p.piattaforma);
+            }
+            Err(ErrorePush::TokenScaduto) => {
+                // Solo se nel frattempo il telefono non ne ha registrato uno nuovo.
+                let ancora = matches!(c.archivio.cerca(&d.chiave), Ok(Some(x)) if x.push.as_ref().map(|q| &q.token) == Some(&p.token));
+                if ancora {
+                    let _ = c.archivio.registra_push(&d.chiave, None);
+                }
+                protocollo::nota!("telefono {breve}: token delle notifiche scaduto, dimenticato");
+            }
+            Err(e) => {
+                protocollo::guaio!("telefono {breve}: notifica {collasso} non mandata ({e})");
+                errore = Some(e.to_string());
+            }
+        }
+    }
+    let cambiato = {
+        let mut g = blocca(&c.errore_push);
+        let nuovo = if partite > 0 || errore.is_some() { errore } else { g.clone() };
+        let cambiato = *g != nuovo;
+        *g = nuovo;
+        cambiato
+    };
+    if cambiato {
+        c.avvisa(Avviso::Push);
+    }
+    partite
+}
+
+/// La vedetta: una connessione al custode tutta sua, che guarda le attese e manda le notifiche
+/// ai telefoni non collegati. Se il custode cade riprova ogni mezzo secondo.
+async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
+    let sock = c.dati.join("custode.sock");
+    let mut v = Vedetta::nuova(ritardo);
+    let mut avvisato = false;
+    loop {
+        let s = match tokio::net::UnixStream::connect(&sock).await {
+            Ok(s) => s,
+            Err(e) => {
+                if !avvisato {
+                    protocollo::guaio!("vedetta delle notifiche: custode non raggiungibile ({e}), riprovo");
+                    avvisato = true;
+                }
+                tokio::time::sleep(RIPROVA_CUSTODE).await;
+                continue;
+            }
+        };
+        avvisato = false;
+        let (rd, mut wr) = s.into_split();
+        let mut rd = LettoreRighe::nuovo(rd, RIGA_MAX);
+        if wr.write_all(riga(&Richiesta::Iscriviti).as_bytes()).await.is_err() {
+            tokio::time::sleep(RIPROVA_CUSTODE).await;
+            continue;
+        }
+        v.azzera();
+        loop {
+            let prossima = v.prossima();
+            tokio::select! {
+                r = rd.riga() => match r {
+                    Ok(Some(l)) => {
+                        if let Ok(e) = serde_json::from_str::<Evento>(&l)
+                            && !protocollo::diario::frequente_evento(&e)
+                        {
+                            v.applica(&e, Instant::now());
+                        }
+                    }
+                    _ => break,
+                },
+                _ = async {
+                    match prossima {
+                        Some(t) => tokio::time::sleep_until(t.into()).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+            for (collasso, cont) in v.scadute(Instant::now()) {
+                let c = c.clone();
+                tokio::spawn(async move {
+                    notifica(&c, &cont, &collasso, false).await;
+                });
+            }
+        }
+        tokio::time::sleep(RIPROVA_CUSTODE).await;
+    }
 }
 
 /// Manda il rifiuto, lascia al telefono il tempo di leggerlo e chiude.
@@ -455,6 +653,19 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
                 Err(ErroreRiga::Flusso(_)) => break None,
                 Ok(Some(l)) => match serde_json::from_str::<Richiesta>(&l) {
                     Err(_) => break Some("richiesta non valida: collegamento chiuso"),
+                    // La registrazione delle notifiche resta qui: il custode non la vede mai.
+                    Ok(Richiesta::RegistraNotifiche { piattaforma, token, chiave: k }) => {
+                        let esito = registra_notifiche(&c, &chiave, &piattaforma, &token, &k);
+                        match &esito {
+                            Ok(()) => protocollo::nota!("telefono {breve}: notifiche registrate ({piattaforma})"),
+                            Err(m) => protocollo::nota!("telefono {breve}: registrazione delle notifiche rifiutata ({m})"),
+                        }
+                        if let Err(m) = esito
+                            && tx_tel.manda(errore(m)).is_err()
+                        {
+                            break Some(LENTO);
+                        }
+                    }
                     Ok(r) => {
                         let nome = op(&r);
                         let id = sessione_di(&r).map(|i| format!(" sessione {i}")).unwrap_or_default();
@@ -649,7 +860,11 @@ pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscit
     let mut attese: HashMap<u64, oneshot::Sender<bool>> = HashMap::new();
     let scade_s = p.validita.as_secs().min(u64::from(u32::MAX)) as u32;
     let mut manda = async |n: NotiziaPonte| uscita.write_all(riga(&n).as_bytes()).await.is_ok() && uscita.flush().await.is_ok();
-    if !manda(NotiziaPonte::Pronto).await {
+    let push = |p: &Ponte| {
+        let (apns, fcm, errore) = p.stato_push();
+        NotiziaPonte::StatoPush { apns, fcm, errore }
+    };
+    if !manda(NotiziaPonte::Pronto).await || !manda(push(&p)).await {
         return p.ferma().await;
     }
     loop {
@@ -678,7 +893,17 @@ pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscit
                         Ok(_) => Some(NotiziaPonte::Dispositivi { dispositivi: p.dispositivi() }),
                         Err(e) => Some(NotiziaPonte::Errore { messaggio: format!("revoca non salvata: {e}") }),
                     },
-                    Ok(ComandoPonte::Credenziali { .. } | ComandoPonte::ProvaNotifica) => Some(NotiziaPonte::Errore { messaggio: "notifiche push non ancora disponibili".into() }),
+                    Ok(ComandoPonte::Credenziali { apns, fcm }) => Some(match p.credenziali(apns, fcm) {
+                        Ok(()) => push(&p),
+                        Err(e) => {
+                            let (apns, fcm, _) = p.stato_push();
+                            NotiziaPonte::StatoPush { apns, fcm, errore: Some(e) }
+                        }
+                    }),
+                    Ok(ComandoPonte::ProvaNotifica) => {
+                        p.prova_notifica();
+                        None
+                    }
                 },
                 // Tubo chiuso o rotto: il custode non c'è più.
                 _ => break,
@@ -693,6 +918,7 @@ pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscit
                     Some(NotiziaPonte::AbbinamentoChiuso { abbinamento, esito })
                 }
                 Avviso::Dispositivi => Some(NotiziaPonte::Dispositivi { dispositivi: p.dispositivi() }),
+                Avviso::Push => Some(push(&p)),
             },
         };
         if let Some(n) = n
