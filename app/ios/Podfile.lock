@@ -1,0 +1,22 @@
+PODS:
+  - Flutter (1.0.0)
+  - telefono_frb (0.0.1):
+    - Flutter
+
+DEPENDENCIES:
+  - Flutter (from `Flutter`)
+  - telefono_frb (from `.symlinks/plugins/telefono_frb/ios`)
+
+EXTERNAL SOURCES:
+  Flutter:
+    :path: Flutter
+  telefono_frb:
+    :path: ".symlinks/plugins/telefono_frb/ios"
+
+SPEC CHECKSUMS:
+  Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
+  telefono_frb: cf1bea068d7f974b27f1d30836f6843b3ba0365f
+
+PODFILE CHECKSUM: ff3167e771968e161b18e7642f7893b496d38bfb
+
+COCOAPODS: 1.17.0

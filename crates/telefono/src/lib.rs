@@ -1,5 +1,9 @@
-//! Il nucleo del telefono: identità, abbinamento e canale verso il ponte del Mac. La Fase 1 lo
-//! collegherà all'app Flutter; qui lo usa `telefono-prova` dal terminale.
+//! Il nucleo del telefono: identità, abbinamento e canale verso il ponte del Mac. Dalla Fase 1
+//! è collegato all'app Flutter (modulo `api`); lo usa anche `telefono-prova` dal terminale.
+// Il ponte verso Dart, scritto da flutter_rust_bridge_codegen: non modificarlo a mano.
+#[allow(clippy::all, unexpected_cfgs, unused)]
+mod frb_generated;
+pub mod api;
 
 pub mod cliente;
 pub mod stato;

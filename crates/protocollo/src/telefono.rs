@@ -29,6 +29,7 @@ pub struct InvitoQr {
     /// Il nome del Mac, da mostrare.
     pub nome: String,
     /// Il relay è quello pubblico di n0: solo allora si usa la scoperta di n0 (`n0=1`).
+    #[serde(default)]
     pub n0: bool,
 }
 

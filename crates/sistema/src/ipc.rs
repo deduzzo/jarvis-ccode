@@ -63,7 +63,7 @@ mod imp {
     use super::Flusso;
     use std::os::fd::AsRawFd;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn pid_compagno(f: &Flusso) -> Option<i32> {
         let mut pid: libc::pid_t = 0;
         let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
@@ -74,7 +74,7 @@ mod imp {
         (r == 0).then_some(pid)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     pub fn pid_compagno(f: &Flusso) -> Option<i32> {
         // SAFETY: struttura semplice riempita dal kernel, lunghezza passata esplicitamente.
         let mut c: libc::ucred = unsafe { std::mem::zeroed() };
@@ -85,10 +85,10 @@ mod imp {
         (r == 0 && c.pid > 0).then_some(c.pid)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn buffer_invio(_f: &Flusso, _byte: usize) {}
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     pub fn buffer_invio(f: &Flusso, byte: usize) {
         let v = byte as libc::c_int;
         // SAFETY: setsockopt su un socket valido con un intero.
