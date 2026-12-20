@@ -73,6 +73,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::ProfiloPredefinito { .. }
         | R::MinutiPila { .. }
         | R::MinutiStandby { .. }
+        | R::SpegniServerMockup { .. }
         | R::SoglieAvvisi { .. }
         | R::ImpostazioniLocali { .. }
         | R::OreSicurezza { .. }
@@ -219,6 +220,8 @@ mod tests {
             R::ProfiloPredefinito { nome: s() },
             R::MinutiPila { minuti: 5 },
             R::MinutiStandby { minuti: 5 },
+            R::SpegniServerMockup { attivo: true },
+            R::SpegniServerMockup { attivo: false },
             R::SoglieAvvisi { contesto_pct: 85, minuti_bloccata: 10 },
             R::ImpostazioniLocali { indirizzo: "127.0.0.1:8888".into(), variabili: vec![] },
             R::OreSicurezza { ore: 1 },

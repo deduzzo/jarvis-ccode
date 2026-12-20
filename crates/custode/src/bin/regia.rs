@@ -164,7 +164,7 @@ fn mcp(ruolo: custode::mcp::Ruolo) {
                 avanzamento,
                 move |sid, segreto| Richiesta::Mockup { id: sid, segreto, varianti, domanda },
                 |e| match e {
-                    Evento::RispostaMockup { esito } => Some(esito),
+                    Evento::RispostaMockup { esito, nota } => Some(esito.map(|e| (e, nota))),
                     _ => None,
                 },
                 mcp::esito,
@@ -362,7 +362,7 @@ fn strumento(op: custode::comandi::Operazione) {
     };
     let esito = match esci_con(chiedi_fino(&socket, &r, tempo)) {
         Evento::EsitoStrumento { esito } => esito,
-        Evento::RispostaMockup { esito } => esito.map(|e| serde_json::to_value(e).unwrap_or_default()),
+        Evento::RispostaMockup { esito, nota } => esito.map(|e| custode::mcp::dati_mockup(&e, nota)),
         e => Err(format!("risposta inattesa: {}", serde_json::to_string(&e).unwrap_or_default())),
     };
     match esito {

@@ -1653,6 +1653,150 @@ fn mockup_aperto(c: &mut Cliente) -> protocollo::InfoMockup {
     }
 }
 
+/// La porta la sceglie il sistema. Il server la comunica solo quando è in ascolto.
+const SERVER_MOCKUP: &str = r#"
+import os, signal, socket, time
+if os.path.exists("ignora-term"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen()
+with open("porta", "w") as f:
+    print(s.getsockname()[1], file=f)
+time.sleep(60)
+"#;
+
+fn porta_server(d: &Path) -> u16 {
+    let fine = Instant::now() + S;
+    loop {
+        if let Some(porta) = std::fs::read_to_string(d.join("porta")).ok().and_then(|s| s.trim().parse().ok()) {
+            return porta;
+        }
+        assert!(Instant::now() < fine, "il server del mockup non è partito");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn decidi_server(d: &Path, c: &mut Cliente, id: u64, segreto: &str, porta: u16, esito: protocollo::EsitoMockup) -> Option<String> {
+    let b = protocollo::Variante { nome: "B".into(), url: format!("http://127.0.0.1:{porta}/") };
+    let filo = mostra(d, id, segreto, vec![variante("A"), b]);
+    let info = mockup_aperto(c);
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: esito.clone() });
+    match filo.join().unwrap() {
+        Some(Evento::RispostaMockup { esito: Ok(e), nota }) if e == esito => nota,
+        altro => panic!("risposta al mockup: {altro:?}"),
+    }
+}
+
+fn con_server_del_mockup(d: &Path) -> (Custode, Cliente, u64, String, u16) {
+    std::fs::write(d.join("server.py"), SERVER_MOCKUP).unwrap();
+    // Il custode chiude tutto il gruppo della shell anche se la prova fallisce.
+    let cu = avvia(d, "echo SEGRETO=$REGIA_SEGRETO; if test -f server.py; then python3 -I server.py; echo SERVER_USCITO; fi; exec cat");
+    let mut c = Cliente::nuovo(d);
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d);
+    let segreto = segreto_di(&mut c, id);
+    (cu, c, id, segreto, porta_server(d))
+}
+
+#[test]
+fn mockup_spegne_il_server_figlio_solo_all_approvazione() {
+    use protocollo::EsitoMockup::*;
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    for esito in [Modifica { variante: "B".into(), commento: "Più aria".into() }, Rimandato] {
+        assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+        std::net::TcpStream::connect(("127.0.0.1", porta)).expect("il server serve ancora");
+    }
+    let nota = decidi_server(d.path(), &mut c, id, &segreto, porta, Approvato { variante: "B".into() });
+    assert_eq!(nota, Some(format!("Server di sviluppo sulla porta {porta} fermato.")));
+    // La shell riprende dopo aver raccolto il figlio: non deve morire con lui.
+    aspetta_testo(&mut c, id, "SERVER_USCITO");
+    cu.ferma();
+}
+
+#[test]
+fn mockup_termina_il_figlio_che_ignora_sigterm_senza_ritardare_la_risposta() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("ignora-term"), "").unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    let inizio = Instant::now();
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_some());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("risposta prima di SIGKILL");
+    assert!(c.aspetta(Duration::from_secs(6), |e| testo(e).contains("SERVER_USCITO")).is_some());
+    assert!(inizio.elapsed() >= Duration::from_secs(3), "SIGKILL prematuro");
+    cu.ferma();
+}
+
+#[test]
+fn mockup_non_spegne_una_porta_usata_da_un_altra_sessione() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    let altra = apri_sotto(&mut c, d.path(), "altra");
+    let condivisa = protocollo::Variante { nome: "C".into(), url: format!("http://localhost:{porta}/altra") };
+    let filo = mostra(d.path(), altra, &segreto_di(&mut c, altra), vec![variante("A"), condivisa]);
+    let aperto = mockup_aperto(&mut c);
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("l'altro mockup usa ancora la porta");
+    c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    filo.join().unwrap();
+    cu.ferma();
+}
+
+#[test]
+fn mockup_non_spegne_il_server_se_disattivato() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    c.manda(&Richiesta::SpegniServerMockup { attivo: false });
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("spegnimento disattivato");
+    cu.ferma();
+}
+
+#[test]
+fn regia_mockup_stampa_la_nota_del_server() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    let mut regia = std::process::Command::new(env!("CARGO_BIN_EXE_regia"));
+    regia.args(["mockup", "--domanda", "Va bene?", &format!("A=http://localhost:{porta}/")])
+        .env("REGIA_SESSIONE", id.to_string())
+        .env("REGIA_SEGRETO", segreto)
+        .env("REGIA_SEGNALI", d.path().join("segnali.sock"));
+    let filo = std::thread::spawn(move || regia.output().unwrap());
+    let info = mockup_aperto(&mut c);
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    let risposta = filo.join().unwrap();
+    assert!(risposta.status.success(), "{risposta:?}");
+    let dati: serde_json::Value = serde_json::from_slice(&risposta.stdout).unwrap();
+    assert_eq!(dati["esito"], "approvato");
+    assert_eq!(dati["nota"], format!("Server di sviluppo sulla porta {porta} fermato."));
+    cu.ferma();
+}
+
+#[test]
+fn mockup_non_spegne_un_server_estraneo() {
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut server = Server(std::process::Command::new("python3").args(["-I", "-c", SERVER_MOCKUP]).current_dir(d.path()).spawn().unwrap());
+    let porta = porta_server(d.path());
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+    assert!(server.0.try_wait().unwrap().is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("il server estraneo resta in ascolto");
+    cu.ferma();
+}
+
 #[test]
 fn mockup_approvato() {
     let d = tempfile::tempdir().unwrap();
@@ -1663,7 +1807,7 @@ fn mockup_approvato() {
     c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
     assert_eq!(
         filo.join().unwrap(),
-        Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }) })
+        Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }), nota: None })
     );
     assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { risposto: true, .. })).is_some());
     cu.ferma();
@@ -1678,7 +1822,7 @@ fn mockup_con_modifica() {
     let esito = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria\x1b[2J\ntra i blocchi".into() };
     c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito });
     let atteso = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria[2J\ntra i blocchi".into() };
-    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(atteso) }));
+    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(atteso), nota: None }));
     cu.ferma();
 }
 
@@ -1704,10 +1848,12 @@ fn mockup_dalla_porta_segnali_non_si_risponde() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let info = mockup_aperto(&mut c);
     let mut h = segnali(d.path());
+    h.manda(&Richiesta::SpegniServerMockup { attivo: false });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
     h.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
     c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
-    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato) }));
+    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: None }));
     cu.ferma();
 }
 
@@ -1726,8 +1872,8 @@ fn due_sessioni_due_mockup() {
     assert_eq!((ia.id, ib.id), (a, b));
     c.manda(&Richiesta::RispondiMockup { mockup: ib.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
     c.manda(&Richiesta::RispondiMockup { mockup: ia.mockup, esito: protocollo::EsitoMockup::Rimandato });
-    assert_eq!(fb.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }) }));
-    assert_eq!(fa.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato) }));
+    assert_eq!(fb.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }), nota: None }));
+    assert_eq!(fa.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: None }));
     cu.ferma();
 }
 
@@ -1754,7 +1900,7 @@ fn url_non_ammesso_spiegato() {
     let (cu, _c, id, segreto) = con_una_sessione(d.path());
     let fuori = protocollo::Variante { nome: "A".into(), url: "https://example.com/".into() };
     match mostra(d.path(), id, &segreto, vec![fuori]).join().unwrap() {
-        Some(Evento::RispostaMockup { esito: Err(m) }) => assert!(m.contains("non locale"), "{m}"),
+        Some(Evento::RispostaMockup { esito: Err(m), .. }) => assert!(m.contains("non locale"), "{m}"),
         altro => panic!("{altro:?}"),
     }
     cu.ferma();
@@ -1772,7 +1918,7 @@ fn claude_con_il_server_mcp() {
 fn regia_mcp_dal_vero() {
     use std::io::{BufRead, Write};
     let d = tempfile::tempdir().unwrap();
-    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
     let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
         .arg("mcp")
         .env("REGIA_SESSIONE", id.to_string())
@@ -1798,7 +1944,7 @@ fn regia_mcp_dal_vero() {
     manda(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     assert_eq!(rx.recv_timeout(S).unwrap()["result"]["tools"][0]["name"], "mostra_mockup");
     manda(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mostra_mockup","_meta":{"progressToken":"t"},
-        "arguments":{"varianti":[{"nome":"A","url":"http://localhost:5173/"}],"domanda":"Va bene?"}}}));
+        "arguments":{"varianti":[{"nome":"A","url":format!("http://localhost:{porta}/")}],"domanda":"Va bene?"}}}));
     let info = mockup_aperto(&mut c);
     // Mentre aspetta, risponde ancora ai ping e manda l'avanzamento.
     manda(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"ping"}));
@@ -1816,6 +1962,9 @@ fn regia_mcp_dal_vero() {
         }
     };
     assert_eq!(r["result"]["structuredContent"]["esito"], "approvato");
+    let nota = format!("Server di sviluppo sulla porta {porta} fermato.");
+    assert_eq!(r["result"]["structuredContent"]["nota"], nota);
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains(&nota));
     drop(manda);
     // Claude chiude lo stdin: `regia mcp` finisce.
     drop(dentro);

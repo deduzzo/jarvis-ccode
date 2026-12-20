@@ -269,6 +269,8 @@ pub struct Condiviso {
     /// Mockup aperti e chi aspetta la loro risposta.
     pub mockup: Mutex<crate::mockup::Registro>,
     pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
+    /// Dopo l'approvazione, ferma il server locale della variante scelta.
+    pub spegni_server_mockup: AtomicBool,
     pub pila: Mutex<crate::pila::Pila>,
     /// L'ultima richiesta di primo piano del coordinatore (al più una ogni `strumenti::PRIMO_PIANO_OGNI`).
     pub ultimo_primo_piano: Mutex<Option<Instant>>,
@@ -2143,7 +2145,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         }
         Richiesta::Mockup { id, segreto, varianti, domanda } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
-            Some(Evento::RispostaMockup { esito: attendi_mockup(st, cliente, &s, &varianti, &domanda) })
+            Some(match attendi_mockup(st, cliente, &s, &varianti, &domanda) {
+                Ok((esito, nota)) => Evento::RispostaMockup { esito: Ok(esito), nota },
+                Err(m) => Evento::RispostaMockup { esito: Err(m), nota: None },
+            })
         }
         Richiesta::RispondiMockup { mockup, esito } => {
             let esito = crate::mockup::commento(esito);
@@ -2185,6 +2190,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::RispondiDomanda { richiesta, risposte } => {
             let risposte = risposte.iter().map(|r| crate::richieste::pulito(r)).collect();
             Some(risposta_dell_utente(st, richiesta, protocollo::Esito::Risposte { risposte }))
+        }
+        Richiesta::SpegniServerMockup { attivo } => {
+            st.spegni_server_mockup.store(attivo, Ordering::Release);
+            None
         }
         Richiesta::MinutiStandby { minuti } => {
             st.standby_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
@@ -2512,12 +2521,12 @@ fn chiusa_dall_altra_parte(f: &Flusso) -> bool {
 /// Mostra il mockup e aspetta l'utente, senza scadenza: finisce con la risposta, l'uscita della
 /// sessione o la chiamata interrotta (connessione chiusa). Mai una consegna senza risposta.
 fn attendi_mockup(
-    st: &Condiviso,
+    st: &Arc<Condiviso>,
     cliente: &Cliente,
     s: &Sessione,
     varianti: &[protocollo::Variante],
     domanda: &str,
-) -> Result<protocollo::EsitoMockup, String> {
+) -> Result<(protocollo::EsitoMockup, Option<String>), String> {
     let varianti = crate::mockup::controlla(varianti, &s.cartella)?;
     let (tx, rx) = std::sync::mpsc::channel();
     let n = {
@@ -2534,7 +2543,7 @@ fn attendi_mockup(
         if reg.di_sessione(s.id) {
             return Err("c'è già un mockup aperto per questa sessione".into());
         }
-        let info = reg.apri(s.id, domanda, varianti);
+        let info = reg.apri(s.id, domanda, varianti.clone());
         st.attese_mockup.lock().unwrap().insert(info.mockup, tx);
         let n = info.mockup;
         fatto(st, s.id, &format!("ha un mockup da vedere ({})", info.domanda));
@@ -2544,9 +2553,9 @@ fn attendi_mockup(
     let esito = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(e) => break Ok(e),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("la sessione è uscita".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("la sessione è uscita"),
             Err(_) if chiusa_dall_altra_parte(&cliente.flusso) || st.fine.load(Ordering::Acquire) => {
-                break Err("chiamata interrotta".into());
+                break Err("chiamata interrotta");
             }
             Err(_) => {}
         }
@@ -2555,7 +2564,14 @@ fn attendi_mockup(
     if st.mockup.lock().unwrap().chiudi(n) {
         st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
     }
-    esito
+    let esito = esito?;
+    let nota = match &esito {
+        protocollo::EsitoMockup::Approvato { variante } if st.spegni_server_mockup.load(Ordering::Acquire) => {
+            varianti.iter().find(|v| v.nome == *variante).and_then(|v| crate::server_sviluppo::spegni(st, s, &v.url))
+        }
+        _ => None,
+    };
+    Ok((esito, nota))
 }
 
 /// Risposta dalla finestra: vale la prima, entro la scadenza, del tipo giusto, finché qualcuno la

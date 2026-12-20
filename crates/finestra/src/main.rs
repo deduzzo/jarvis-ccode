@@ -1033,6 +1033,7 @@ impl Finestra {
                 self.ferma_inviata = None;
                 self.attiva_inviata = None;
                 self.coll.manda(Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
+                self.coll.manda(Richiesta::SpegniServerMockup { attivo: self.imp.spegni_server_mockup });
                 self.coll.manda(Richiesta::Cartelle { radici: self.imp.radici() });
                 self.coll.manda(Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
                 self.coll.manda(Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });

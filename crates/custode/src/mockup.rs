@@ -156,6 +156,11 @@ impl Registro {
     pub fn info(&self) -> Vec<InfoMockup> {
         self.aperti.values().cloned().collect()
     }
+
+    /// Gli indirizzi di tutte le varianti ancora aperte, anche dopo un riavvio.
+    pub fn indirizzi(&self) -> impl Iterator<Item = &str> {
+        self.aperti.values().flat_map(|m| m.varianti.iter().map(|v| v.url.as_str()))
+    }
 }
 
 #[cfg(test)]

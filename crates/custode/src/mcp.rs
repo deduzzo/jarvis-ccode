@@ -160,19 +160,31 @@ pub fn azione_come(riga: &str, ruolo: Ruolo) -> Azione {
     }
 }
 
+/// Lo stesso JSON per `regia mockup` e per i dati strutturati di MCP.
+pub fn dati_mockup(esito: &EsitoMockup, nota: Option<String>) -> Value {
+    let mut dati = json!(esito);
+    if let Some(nota) = nota {
+        dati["nota"] = nota.into();
+    }
+    dati
+}
+
 /// La risposta a `tools/call` con l'esito, o con l'errore spiegato.
-pub fn esito(id: Value, e: Result<EsitoMockup, String>) -> Value {
+pub fn esito(id: Value, e: Result<(EsitoMockup, Option<String>), String>) -> Value {
     let (testo, strutturato, errore) = match e {
-        Ok(EsitoMockup::Approvato { variante }) => {
-            (format!("L'utente ha approvato la variante «{variante}»."), json!({ "esito": "approvato", "variante": variante }), false)
-        }
-        Ok(EsitoMockup::Modifica { variante, commento }) => (
-            format!("L'utente chiede una modifica alla variante «{variante}»:\n{commento}\nApplica la modifica e mostra di nuovo il mockup."),
-            json!({ "esito": "modifica", "variante": variante, "commento": commento }),
-            false,
-        ),
-        Ok(EsitoMockup::Rimandato) => {
-            ("L'utente ha rimandato la decisione: prosegui senza aspettarla.".to_string(), json!({ "esito": "rimandato" }), false)
+        Ok((esito, nota)) => {
+            let mut testo = match &esito {
+                EsitoMockup::Approvato { variante } => format!("L'utente ha approvato la variante «{variante}»."),
+                EsitoMockup::Modifica { variante, commento } => {
+                    format!("L'utente chiede una modifica alla variante «{variante}»:\n{commento}\nApplica la modifica e mostra di nuovo il mockup.")
+                }
+                EsitoMockup::Rimandato => "L'utente ha rimandato la decisione: prosegui senza aspettarla.".to_string(),
+            };
+            if let Some(nota) = &nota {
+                testo.push(' ');
+                testo.push_str(nota);
+            }
+            (testo, dati_mockup(&esito, nota), false)
         }
         Err(m) => (format!("Mockup non mostrato: {m}"), json!({ "errore": m }), true),
     };
@@ -273,8 +285,20 @@ mod tests {
     }
 
     #[test]
+    fn nota_del_server_nel_testo_e_nei_dati() {
+        let approvato = EsitoMockup::Approvato { variante: "B".into() };
+        let nota = "Server di sviluppo sulla porta 5173 fermato.";
+        let v = esito(json!(7), Ok((approvato.clone(), Some(nota.into()))));
+        let testo = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(testo.contains("«B»") && testo.contains(nota), "{testo}");
+        assert_eq!(v["result"]["structuredContent"], json!({"esito":"approvato", "variante":"B", "nota":nota}));
+        let v = esito(json!(8), Ok((approvato, None)));
+        assert!(v["result"]["structuredContent"].get("nota").is_none());
+    }
+
+    #[test]
     fn esito_in_testo() {
-        let v = esito(json!(7), Ok(EsitoMockup::Modifica { variante: "A".into(), commento: "più aria".into() }));
+        let v = esito(json!(7), Ok((EsitoMockup::Modifica { variante: "A".into(), commento: "più aria".into() }, None)));
         assert_eq!(v["id"], 7);
         assert_eq!(v["result"]["isError"], false);
         let t = v["result"]["content"][0]["text"].as_str().unwrap();

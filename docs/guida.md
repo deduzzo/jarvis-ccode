@@ -52,6 +52,8 @@ Con **⌘+clic** su ciò che compare in un terminale:
 
 Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. La pagina si apre nella vista web sopra il mosaico, con le varianti affiancate. Scegli, approva, chiedi una modifica o rimanda: la risposta torna alla sessione, che aspetta. Le pagine non locali chiedono conferma prima di aprirsi.
 
+Su macOS e Linux, **Approva** spegne il server locale della variante scelta se la sessione lo ha avviato e nessun altro mockup aperto usa la stessa porta. Se vuoi tenerlo acceso, disattiva **Spegni il server del mockup dopo la decisione** in **Impostazioni → Generali**.
+
 ## Sessioni
 
 - **Nuova sessione (⌘N)**: scegli una cartella e parte Claude Code lì dentro.

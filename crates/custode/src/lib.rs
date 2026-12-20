@@ -5,6 +5,7 @@ pub mod hook;
 pub mod locale;
 pub mod profili;
 pub mod server;
+mod server_sviluppo;
 pub mod aperture;
 pub mod appesi;
 pub mod allarmi;
@@ -575,6 +576,7 @@ impl Custode {
             attese: Default::default(),
             mockup: Default::default(),
             attese_mockup: Default::default(),
+            spegni_server_mockup: AtomicBool::new(true),
             pila: Mutex::new(Default::default()),
             con_appesi: Default::default(),
             ultimo_primo_piano: Default::default(),

@@ -102,6 +102,8 @@ pub enum Richiesta {
     RispondiDomanda { richiesta: u64, risposte: Vec<String> },
     /// Dalla finestra: minuti nella pila prima dello standby (1–1440).
     MinutiStandby { minuti: u32 },
+    /// Dalla finestra (solo porta comandi): se spegnere il server del mockup dopo l'approvazione.
+    SpegniServerMockup { attivo: bool },
     /// Dalla finestra: riporta nel mosaico una sessione della pila.
     Riprendi { id: u64 },
     /// Dalla finestra: la sessione in primo piano (non va nella pila).
@@ -698,7 +700,12 @@ pub enum Evento {
     Domanda { domanda: u64, id: u64, progetto: String, cartella: PathBuf, motivo: String },
     DomandaChiusa { domanda: u64 },
     /// A chi ha mandato `Mockup`: la risposta dell'utente, o perché non c'è.
-    RispostaMockup { esito: Result<EsitoMockup, String> },
+    RispostaMockup {
+        esito: Result<EsitoMockup, String>,
+        /// Avvisa la sessione se il custode ha fermato il server di sviluppo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nota: Option<String>,
+    },
     /// Una sessione mostra un mockup e aspetta.
     MockupAperto { info: InfoMockup },
     /// Mockup chiuso: `risposto` se l'utente ha risposto, altrimenti la chiamata è finita.
@@ -913,6 +920,7 @@ mod tests {
             Richiesta::Incolla { id: 1, testo: "a\nb".into() },
             Richiesta::Scorri { id: 1, righe: -3 },
             Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },
+            Richiesta::SpegniServerMockup { attivo: false },
             Richiesta::Telefono { attivo: true, relay: "https://r.example".into() },
             Richiesta::Abbina,
             Richiesta::AnnullaAbbinamento,
@@ -934,6 +942,10 @@ mod tests {
             Evento::Sessioni { sessioni: vec![info.clone()] },
             Evento::Aperta { info },
             Evento::Stato { id: 1, sintesi: Sintesi::InProduzione },
+            Evento::RispostaMockup {
+                esito: Ok(EsitoMockup::Approvato { variante: "A".into() }),
+                nota: Some("Server di sviluppo sulla porta 8080 fermato.".into()),
+            },
             Evento::Righe {
                 id: 1, cols: 80, righe: 24, cursore: Some((3, 4)), completo: false, app_cursore: true, scorrimento: 5,
                 linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true }] })],
@@ -967,6 +979,15 @@ mod tests {
             let j = serde_json::to_string(&e).unwrap();
             assert_eq!(serde_json::from_str::<Evento>(&j).unwrap(), e);
         }
+    }
+
+    #[test]
+    fn risposta_mockup_senza_nota_conserva_il_formato_precedente() {
+        let risposta = serde_json::json!({
+            "ev": "risposta_mockup", "esito": {"Ok": {"esito": "approvato", "variante": "A"}}
+        });
+        let evento: Evento = serde_json::from_value(risposta.clone()).unwrap();
+        assert_eq!(serde_json::to_value(evento).unwrap(), risposta);
     }
 
     #[test]
