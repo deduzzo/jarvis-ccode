@@ -335,12 +335,15 @@ impl Finestra {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().flex().child(self.riga_aggiornamento(cx)))
+                    .child(div().flex_none().flex().child(self.riga_aggiornamento(cx)))
+                    // Il testo prende l'altezza che resta: senza, in colonna, non ne avrebbe.
                     .child(
-                        gpui_component::text::TextView::markdown("novita", crate::novita::da_mostrare(crate::novita::CHANGELOG))
-                            .selectable(true)
-                            .scrollable(true)
-                            .size_full(),
+                        div().flex_1().min_h_0().child(
+                            gpui_component::text::TextView::markdown("novita", crate::novita::da_mostrare(crate::novita::CHANGELOG))
+                                .selectable(true)
+                                .scrollable(true)
+                                .size_full(),
+                        ),
                     )
                     .into_any_element(),
             ),

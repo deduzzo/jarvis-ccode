@@ -78,11 +78,29 @@ impl Default for Impostazioni {
     }
 }
 
+/// Un percorso sotto la casa si scrive con `~`, come nelle impostazioni.
+pub fn con_tilde(p: &std::path::Path, casa: &std::path::Path) -> String {
+    match p.strip_prefix(casa) {
+        Ok(r) if r.as_os_str().is_empty() => "~".into(),
+        Ok(r) => format!("~/{}", r.display()),
+        Err(_) => p.display().to_string(),
+    }
+}
+
 fn entro(v: f32, (min, max): (f32, f32), altrimenti: f32) -> f32 {
     if v.is_finite() { v.clamp(min, max) } else { altrimenti }
 }
 
 impl Impostazioni {
+    /// La cartella dei progetti come si legge in alto: la prima, più quante altre ce ne sono.
+    pub fn etichetta_cartelle(&self) -> String {
+        match self.cartelle.as_slice() {
+            [] => "Scegli la cartella dei progetti".into(),
+            [una] => una.clone(),
+            [prima, altre @ ..] => format!("{prima} +{}", altre.len()),
+        }
+    }
+
     /// Le cartelle dei progetti come percorsi assoluti.
     pub fn radici(&self) -> Vec<PathBuf> {
         let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -269,6 +287,20 @@ mod prove {
         assert_eq!((imp.fattore, imp.minima, imp.fissa, imp.carattere), (2.5, 6., 28., None));
         assert!(imp.automatica, "i campi mancanti prendono il predefinito");
         std::fs::remove_dir_all(&cartella).unwrap();
+    }
+
+    #[test]
+    fn cartella_dei_progetti_in_alto() {
+        let casa = std::path::Path::new("/Users/prova");
+        let imp = Impostazioni { cartelle: vec!["~/dev".into()], ..auto() };
+        assert_eq!(imp.etichetta_cartelle(), "~/dev");
+        let imp = Impostazioni { cartelle: vec!["~/dev".into(), "/Volumes/Lavoro".into()], ..auto() };
+        assert_eq!(imp.etichetta_cartelle(), "~/dev +1");
+        let imp = Impostazioni { cartelle: vec![], ..auto() };
+        assert_eq!(imp.etichetta_cartelle(), "Scegli la cartella dei progetti");
+        assert_eq!(con_tilde(std::path::Path::new("/Users/prova/dev/x"), casa), "~/dev/x");
+        assert_eq!(con_tilde(casa, casa), "~");
+        assert_eq!(con_tilde(std::path::Path::new("/Volumes/Lavoro"), casa), "/Volumes/Lavoro");
     }
 
     #[test]

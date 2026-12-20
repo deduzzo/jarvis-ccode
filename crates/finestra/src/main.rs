@@ -414,6 +414,32 @@ impl Finestra {
         true
     }
 
+    /// Sceglie la cartella dei progetti (Finder), la salva e la manda al custode.
+    fn scegli_cartella_progetti(&mut self, cx: &mut Context<Self>) {
+        let scelta = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Usa come cartella dei progetti".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut scelte))) = scelta.await
+                && let Some(cartella) = scelte.pop()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    let casa = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                    this.imp.cartelle = vec![impostazioni::con_tilde(&cartella, &casa)];
+                    if let Err(e) = this.imp.salva(&impostazioni::percorso()) {
+                        protocollo::guaio!("impostazioni non salvate: {e}");
+                    }
+                    this.coll.manda(Richiesta::Cartelle { radici: this.imp.radici() });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// La barra in alto: ricerca e pila; con la ricerca aperta, i risultati sotto.
     fn barra(&self, vw: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let aperta = self.ricerca.is_some();
@@ -448,6 +474,26 @@ impl Finestra {
             .border_color(rgb(if aperta { 0x5ee0d0 } else { 0x294366 }))
             .font_family(".SystemUIFont")
             .text_size(px(13.))
+            // La cartella dei progetti, sempre in vista: un clic la cambia.
+            .child(
+                div()
+                    .flex_none()
+                    .id("cartella-progetti")
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(0xc8d3e6))
+                    .cursor_pointer()
+                    .child(format!("📁 {}", self.imp.etichetta_cartelle()))
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("Cartella dei progetti: qui Jarvis CCode cerca i progetti. Clic per cambiarla".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.scegli_cartella_progetti(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
             .child(div().flex_1().overflow_hidden().child(campo).cursor_text().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -2036,6 +2082,14 @@ impl Render for Finestra {
                 if let Some(p) = self.pannello.as_mut() {
                     p.riga = pannello::voci(&self.imp).iter().position(|v| *v == Voce::Sicurezza).unwrap_or(0);
                 }
+            }
+        }
+        // Solo per le foto: apre le Novità (con il controllo degli aggiornamenti).
+        #[cfg(feature = "foto")]
+        if std::env::var("REGIA_PROVA_NOVITA").is_ok() {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.apri_novita(window, cx);
             }
         }
         // Solo per le foto: mostra la proposta di SoX.
