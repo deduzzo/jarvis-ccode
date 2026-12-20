@@ -1,5 +1,7 @@
 //! Messaggi fra custode, finestra e comando `regia`: una riga JSON per messaggio.
 
+#[cfg(feature = "tokio")]
+pub mod asincrono;
 pub mod diario;
 pub mod nome;
 pub mod stato;
