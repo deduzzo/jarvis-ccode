@@ -2724,3 +2724,28 @@ fn il_revisore_si_ferma_col_custode() {
     }
     assert!(!vivo, "il revisore è rimasto vivo");
 }
+
+/// Il coordinatore non apre da solo una sessione locale né scrive nelle sessioni normali: la
+/// sessione locale passa dal sì dell'utente, e `dai_direttiva` vale solo per le locali.
+#[test]
+fn sessione_locale_solo_con_il_si_dell_utente() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api"]);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (k, seg_k) = coordinatore(&mut c);
+    std::thread::sleep(Duration::from_millis(500));
+    let r = strumento(d.path(), k, &seg_k, "apri_sessione_locale", serde_json::json!({"progetto": "api", "modello": "unsloth/Prova-GGUF", "compito": "scrivi i test"})).unwrap();
+    assert!(r["domanda"].is_u64(), "{r}");
+    let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. } | Evento::Aperta { .. }));
+    assert!(matches!(&e, Some(Evento::Domanda { progetto, motivo, .. }) if progetto == "api" && motivo.contains("locale")), "{e:?}");
+    // Una sessione normale non riceve direttive.
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    let e = strumento(d.path(), k, &seg_k, "dai_direttiva", serde_json::json!({"id": s, "testo": "DIRETTIVA-NO"})).unwrap_err();
+    assert!(e.contains("solo per le sessioni locali"), "{e}");
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, s).contains("DIRETTIVA-NO"));
+    cu.ferma();
+}

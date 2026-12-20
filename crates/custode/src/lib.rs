@@ -3,6 +3,7 @@
 
 pub mod hook;
 pub mod locale;
+pub mod profili;
 pub mod server;
 pub mod aperture;
 pub mod appesi;

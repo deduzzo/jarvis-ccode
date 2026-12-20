@@ -97,6 +97,16 @@ pub struct Domanda {
     pub nome: String,
     pub cartella: std::path::PathBuf,
     pub motivo: String,
+    /// Una sessione locale o con un profilo, chiesta dal coordinatore: si apre così se l'utente dice sì.
+    pub locale: Option<RichiestaLocale>,
+}
+
+/// Che cosa aprire per una domanda del coordinatore su una sessione locale.
+#[derive(Clone, Debug)]
+pub struct RichiestaLocale {
+    pub modello: Option<String>,
+    pub profilo: Option<String>,
+    pub compito: Option<String>,
 }
 
 impl Domanda {
@@ -175,7 +185,7 @@ fn chiedi_apertura(st: &Condiviso, chi: u64, nome: &str, motivo: &str) -> protoc
             }
             let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
             let nome = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let d = Domanda { chi, quando: Instant::now(), nome, cartella, motivo: crate::aperture::motivo_pulito(motivo) };
+            let d = Domanda { chi, quando: Instant::now(), nome, cartella, motivo: crate::aperture::motivo_pulito(motivo), locale: None };
             st.ordina(Ordine::Tutti(d.evento(n)));
             domande.insert(n, d);
             E::Chiesta { domanda: n }
@@ -408,6 +418,11 @@ impl Condiviso {
     /// parametri di Jarvis CCode, lo carica ottimizzato (vedi `locale::ottimizza`); poi chiede
     /// l'ambiente a Unsloth, che non ricarica. Uno slot per ogni sessione locale di quel modello.
     pub fn prepara_locale(&self, l: &crate::locale::Locale) -> Result<Vec<(String, String)>, String> {
+        if l.fornitore == "endpoint" {
+            let nome = l.profilo.as_deref().unwrap_or_default();
+            let p = crate::profili::Profili::carica(&self.cfg.dati).trova(nome).ok_or_else(|| format!("il profilo «{nome}» non c'è più"))?;
+            return Ok(crate::profili::ambiente_endpoint(&p));
+        }
         let _uno = self.carico_locale.lock().unwrap();
         let amb = crate::locale::ambiente_unsloth(None).or_else(|_| crate::locale::ambiente_unsloth(Some(&l.modello)))?;
         let pronto = crate::locale::valore(&amb, "ANTHROPIC_MODEL").is_some_and(|m| m.split(':').next() == Some(l.modello.as_str()));
@@ -557,10 +572,28 @@ pub fn apri_dal_coordinatore(st: &Condiviso, chi: u64, nome: &str, sola: bool, m
     }
     let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
     let nome = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let d = Domanda { chi, quando: Instant::now(), nome, cartella: p, motivo: crate::aperture::motivo_pulito(motivo) };
+    let d = Domanda { chi, quando: Instant::now(), nome, cartella: p, motivo: crate::aperture::motivo_pulito(motivo), locale: None };
     st.ordina(Ordine::Tutti(d.evento(n)));
     domande.insert(n, d);
     Ok(serde_json::json!({ "domanda": n, "nota": "Chiesto all'utente: apre se dice sì." }))
+}
+
+/// `apri_sessione_locale` del coordinatore: chiede all'utente (in «Da fare»). Una sessione locale
+/// scrive codice e riceve direttive dal coordinatore: parte solo con il sì dell'utente.
+pub fn chiedi_apertura_locale(st: &Condiviso, chi: u64, cartella: std::path::PathBuf, r: RichiestaLocale) -> Result<serde_json::Value, String> {
+    let mut domande = st.domande.lock().unwrap();
+    if domande.len() >= DOMANDE_MAX || domande.values().filter(|d| d.chi == chi).count() >= DOMANDE_PER_SESSIONE {
+        return Err("troppe domande aperte per l'utente: aspetta le risposte".into());
+    }
+    let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
+    let nome = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let con = r.profilo.clone().or_else(|| r.modello.clone()).unwrap_or_default();
+    let compito = r.compito.as_deref().map(|c| format!(" Primo compito: {}", crate::schede::riga(c, 160))).unwrap_or_default();
+    let motivo = crate::aperture::motivo_pulito(&format!("Sessione locale con {con}, guidata dal coordinatore.{compito}"));
+    let d = Domanda { chi, quando: Instant::now(), nome, cartella, motivo, locale: Some(r) };
+    st.ordina(Ordine::Tutti(d.evento(n)));
+    domande.insert(n, d);
+    Ok(serde_json::json!({ "domanda": n, "nota": "Chiesto all'utente: la sessione si apre se dice sì, e il primo compito parte quando è pronta." }))
 }
 
 /// Le sessioni i cui container non si toccano: aperte (anche coordinatore e libere) e in standby.
@@ -798,9 +831,30 @@ pub fn apri_locale(st: &Condiviso, cartella: &Path, modello: &str, compito: Opti
     if modello.is_empty() || modello.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("nome del modello non valido".into());
     }
+    let l = crate::locale::Locale { fornitore: "unsloth".into(), modello: modello.to_string(), profilo: None };
+    apri_con_locale(st, cartella, l, compito)
+}
+
+/// Apre una sessione con un profilo salvato (Unsloth o Endpoint).
+pub fn apri_profilo(st: &Condiviso, cartella: &Path, nome: &str, compito: Option<String>) -> Result<u64, String> {
+    let p = crate::profili::Profili::carica(&st.cfg.dati).trova(nome).ok_or_else(|| format!("nessun profilo «{nome}»"))?;
+    let l = match &p.tipo {
+        crate::profili::Tipo::Unsloth { modello } => crate::locale::Locale { fornitore: "unsloth".into(), modello: modello.clone(), profilo: Some(p.nome.clone()) },
+        crate::profili::Tipo::Endpoint { modello, .. } => crate::locale::Locale { fornitore: "endpoint".into(), modello: modello.clone(), profilo: Some(p.nome.clone()) },
+        crate::profili::Tipo::Claude => return apri_in(st, cartella, None).map(|id| {
+            if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
+                st.compiti_iniziali.lock().unwrap().insert(id, c);
+            }
+            id
+        }),
+        crate::profili::Tipo::Codex => return Err("le sessioni Codex arrivano con l'adattatore Codex".into()),
+    };
+    apri_con_locale(st, cartella, l, compito)
+}
+
+fn apri_con_locale(st: &Condiviso, cartella: &Path, l: crate::locale::Locale, compito: Option<String>) -> Result<u64, String> {
     let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
     let uuid = uuid::Uuid::new_v4().to_string();
-    let l = crate::locale::Locale { fornitore: "unsloth".into(), modello: modello.to_string() };
     st.locali.lock().unwrap().insert(id, l);
     match st.apri_con(id, cartella, &uuid, false, Ruolo::Normale) {
         Ok(s) => {
@@ -1649,6 +1703,21 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             }
             // Sotto il lucchetto delle aperture, come le richieste delle sessioni: nel frattempo
             // qualcuno l'ha già aperto, niente doppione.
+            if let Some(r) = d.locale {
+                // Sessione locale confermata dall'utente: il caricamento può durare, in un filo suo.
+                let (st2, c) = (st.clone(), cliente.clone());
+                std::thread::spawn(move || {
+                    let esito = match (&r.profilo, &r.modello) {
+                        (Some(p), _) => apri_profilo(&st2, &d.cartella, p, r.compito.clone()),
+                        (None, Some(m)) => apri_locale(&st2, &d.cartella, m, r.compito.clone()),
+                        (None, None) => Err("niente da aprire".into()),
+                    };
+                    if let Err(e) = esito {
+                        c.manda(&errore(e));
+                    }
+                });
+                return None;
+            }
             let _aperture = st.aperture.lock().unwrap();
             if st.tutte().iter().any(|s| stessa_cartella(&s.cartella, &d.cartella)) {
                 return None;

@@ -372,7 +372,7 @@ impl Sessione {
             libera: self.libera,
             coordinatore: self.coordinatore,
             sola_lettura: self.sola_lettura,
-            locale: self.locale.as_ref().map(|l| l.modello.clone()),
+            locale: self.locale.as_ref().map(|l| l.etichetta()),
         }
     }
 

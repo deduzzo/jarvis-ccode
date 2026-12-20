@@ -14,7 +14,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Sessioni locali: Claude Code con un modello sul Mac, da Unsloth Studio (Sessione → Nuova sessione locale, ⇧⌘N). Il modello si carica ottimizzato (cache KV a 8 bit, uno slot per sessione, prompt ridotto), solo per quella sessione: la configurazione di Claude non cambia. La tessera è segnata «locale».
-- Il coordinatore elenca i modelli locali, apre sessioni locali con un primo compito e le guida: ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva.
+- Il coordinatore elenca i modelli locali e propone sessioni locali con un primo compito: si aprono solo con il tuo sì in «Da fare». Poi le guida: ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva.
+- Profili delle sessioni: oltre a Claude e Codex, profili salvati per modelli di Unsloth Studio o per un server con API compatibile con Anthropic (per esempio un'IA aziendale). Ogni profilo server ha anche un file di impostazioni di Claude Code usabile fuori dall'app.
 
 ## [v0.3.4] - 2026-12-20 01:50
 

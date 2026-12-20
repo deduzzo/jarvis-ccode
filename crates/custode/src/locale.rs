@@ -21,8 +21,22 @@ pub const ARGOMENTI_CLAUDE: [&str; 2] = ["--exclude-dynamic-system-prompt-sectio
 /// Il modello di una sessione locale, salvato con la sessione: la ripresa riparte con lo stesso.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Locale {
+    /// `unsloth` (modello di Unsloth Studio) o `endpoint` (profilo salvato con un server).
     pub fornitore: String,
     pub modello: String,
+    /// Il profilo salvato da cui viene (per `endpoint`: le coordinate stanno lì).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profilo: Option<String>,
+}
+
+impl Locale {
+    /// Il nome da mostrare nella tessera: il profilo, o il modello senza percorso.
+    pub fn etichetta(&self) -> String {
+        match &self.profilo {
+            Some(p) => p.clone(),
+            None => self.modello.rsplit('/').next().unwrap_or(&self.modello).trim_end_matches("-GGUF").to_string(),
+        }
+    }
 }
 
 /// Un modello disponibile nel fornitore.

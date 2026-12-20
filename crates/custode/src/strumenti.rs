@@ -168,8 +168,8 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
                 _ => return Err(format!("più progetti «{nome}»: usa un nome più preciso")),
             };
             let compito = testo(a, "compito").map(|t| t.chars().filter(|c| *c == '\n' || !c.is_control()).take(PROPOSTA_MAX).collect::<String>());
-            let id = crate::server::apri_locale(st, &cartella, modello, compito)?;
-            Ok(json!({ "id": id, "locale": modello, "nota": "Aperta: il primo compito parte appena la sessione è pronta. Ogni sua fine turno ti arriva subito." }))
+            let r = crate::server::RichiestaLocale { modello: Some(modello.to_string()), profilo: testo(a, "profilo").map(str::to_string), compito };
+            crate::server::chiedi_apertura_locale(st, chi.id, cartella, r)
         }
         "dai_direttiva" => {
             let id = numero(a, "id")?;
