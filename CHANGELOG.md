@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.4] - 2026-12-20 17:14
+
 ### Correzioni
 
 - Le descrizioni dei progetti (ricerca ⌘K e configurazione iniziale) non mostrano più Markdown grezzo dei README: niente `**`, badge, tag HTML; dei link resta il testo.
