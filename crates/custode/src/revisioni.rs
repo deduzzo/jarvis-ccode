@@ -374,8 +374,22 @@ fn verifica_rapporto(rapporto: &Path, riuscito: bool) -> Result<String, String> 
         return Ok(testo);
     }
     let err = leggi(&rapporto.with_extension("errori"));
-    let ultima = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("nessun rapporto");
-    Err(crate::schede::riga(ultima, 200))
+    Err(motivo_errore(&err))
+}
+
+fn motivo_errore(err: &str) -> String {
+    let versione_node = |riga: &str| {
+        riga.strip_prefix("Node.js v").is_some_and(|v| {
+            v.split('.').count() == 3 && v.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    // Node stampa lo stack e la versione dopo il messaggio che spiega il fallimento.
+    let mut righe = err.lines().rev().map(str::trim).skip_while(|r| r.is_empty() || versione_node(r)).peekable();
+    let ultima = righe.peek().copied().unwrap_or("nessun rapporto");
+    let motivo = righe.take(40).find(|r| {
+        r.contains("Error:") || ["Error", "TypeError", "RangeError", "SyntaxError"].iter().any(|prefisso| r.starts_with(prefisso))
+    });
+    crate::schede::riga(motivo.unwrap_or(ultima), 200)
 }
 
 /// La prima riga utile del rapporto, per la tessera e l'avviso.
@@ -952,6 +966,28 @@ pub fn head(cartella: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn motivo_errore_node_prima_dello_stack_e_della_versione() {
+        let errore = r"Error: EPERM: operation not permitted, lstat 'C:\'";
+        let err = [
+            "node:fs:2719", "    throw err;", "    ^", "", errore,
+            "    at Object.realpathSync (node:fs:2719:29)", "    at main (codex.js:8:3) {",
+            "  code: 'EPERM'", "}", "", "Node.js v22.24.0", "",
+        ].join("\r\n");
+        assert_eq!(motivo_errore(&err), errore);
+    }
+
+    #[test]
+    fn motivo_errore_preferisce_ultimo_errore_recente_o_ultima_riga_utile() {
+        for riga in ["TypeError [ERR_INVALID_ARG_TYPE]", "RangeError", "SyntaxError", "causa: ReferenceError: x"] {
+            assert_eq!(motivo_errore(&format!("Error: prima\n  {riga}\n    at main")), riga);
+        }
+        let err = format!("Error: vecchio\n{}fine\n\nNode.js v22.24.0\n  ", "passo\n".repeat(40));
+        assert_eq!(motivo_errore(&err), "fine");
+        assert_eq!(motivo_errore("\nNode.js v22.24.0\n"), "nessun rapporto");
+        assert_eq!(motivo_errore(&"è".repeat(201)), "è".repeat(200));
+    }
+
     /// Il limite di 30 minuti: allo scadere si ferma il gruppo intero, anche i figli del revisore.
     #[cfg(unix)]
     #[test]
@@ -1228,10 +1264,12 @@ import { spawnSync } from 'node:child_process';
 const [chiave, privato, shim] = PERCORSI;
 const arg = nome => process.argv[process.argv.indexOf(nome) + 1];
 const progetto = arg('-C'), rapporto = arg('-o');
-const esiti = [path.dirname(rapporto), process.execPath, fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
+// argv0 conserva il percorso passato dalla gabbia. execPath può espandere i nomi 8.3.
+const esiti = [path.dirname(rapporto), process.argv0, fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
 esiti.push(fs.readFileSync(new URL('../../codex-win32-x64/prova.txt', import.meta.url), 'utf8'));
 if (process.env.TEMP !== esiti[0] || process.env.TMP !== esiti[0]) throw Error('cartella temporanea diversa');
-if (path.normalize(process.env.PATH.split(path.delimiter)[0]) !== path.dirname(process.execPath)) throw Error('Node non è in testa al PATH');
+const normalizza = p => path.normalize(p).toLowerCase();
+if (normalizza(process.env.PATH.split(path.delimiter)[0]) !== normalizza(path.dirname(process.argv0))) throw Error('Node non è in testa al PATH');
 fs.writeFileSync(path.join(process.env.CODEX_HOME, 'lavoro.txt'), esiti[0]);
 function prova(nome, operazione) {
     try { esiti.push(nome + ' consentita: ' + operazione()); }
@@ -1268,7 +1306,13 @@ if (process.argv.at(-1) === 'fallisci') {
                 Instant::now() + Duration::from_secs(60), &AtomicBool::new(false), &vivi,
             )
         };
-        avvia(&casa, "rivedi", &rapporto).unwrap();
+        let rivedi = |profilo: &Path, destinazione: &Path| {
+            avvia(profilo, "rivedi", destinazione).unwrap_or_else(|e| {
+                println!("Revisione fallita nella gabbia: {e}");
+                panic!("{e}");
+            });
+        };
+        rivedi(&casa, &rapporto);
         assert!(vivi.lock().unwrap().is_empty());
         let testo = fs::read_to_string(&rapporto).unwrap();
         let lavoro = Path::new(testo.lines().next().unwrap());
@@ -1295,7 +1339,7 @@ if (process.argv.at(-1) === 'fallisci') {
 
         // Con un altro profilo finto la stessa installazione npm è esterna alla casa.
         let esterno = d.path().join("3.md");
-        avvia(&d.path().join("altro profilo"), "rivedi", &esterno).unwrap();
+        rivedi(&d.path().join("altro profilo"), &esterno);
         let testo = fs::read_to_string(esterno).unwrap();
         let lavoro = Path::new(testo.lines().next().unwrap());
         let node = npm.join("node.exe");
