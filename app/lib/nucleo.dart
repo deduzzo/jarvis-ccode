@@ -1,12 +1,22 @@
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show ExternalLibrary;
+
 import 'src/rust/api.dart' as rust;
+import 'src/rust/frb_generated.dart' show RustLib;
 import 'src/rust/api.dart' show InvitoApp, NotiziaApp, PassoAbbinamento, TastoApp;
 
 export 'src/rust/api.dart'
     show InvitoApp, NotiziaApp, NotiziaApp_Collegamento, NotiziaApp_Sessioni, NotiziaApp_Attese, NotiziaApp_Schermo, NotiziaApp_Avviso, PassoAbbinamento, PassoAbbinamento_Codice, PassoAbbinamento_Fatto, PassoAbbinamento_Errore, TastoApp;
 export 'src/rust/cliente.dart' show StatoCollegamento;
 export 'src/rust/stato.dart';
+
+/// Carica il nucleo in Rust. Su iOS sta dentro il framework del pod `telefono_frb` (cargokit
+/// lo collega lì), non in un `telefono.framework` come si aspetterebbe flutter_rust_bridge.
+Future<void> caricaNucleo() => RustLib.init(
+      externalLibrary: Platform.isIOS ? ExternalLibrary.open('telefono_frb.framework/telefono_frb') : null,
+    );
 
 /// Il nucleo in Rust visto dall'app: un'interfaccia, così le prove usano un nucleo finto.
 abstract class Nucleo {

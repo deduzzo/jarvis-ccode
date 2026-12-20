@@ -1,0 +1,125 @@
+// La prova completa sul simulatore o sull'emulatore, con il nucleo vero, il portachiavi vero e
+// la biometria vera. La guida `strumenti/prova-completa.sh`: legge le righe «PROVA:…» stampate
+// qui per fare le foto e per sbloccare (Face ID o PIN) al momento giusto.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:jarvis_ccode/custodia.dart';
+import 'package:jarvis_ccode/main.dart';
+import 'package:jarvis_ccode/nucleo.dart';
+import 'package:jarvis_ccode/sblocco.dart';
+import 'package:jarvis_ccode/terminale_pittore.dart';
+import 'package:jarvis_ccode/tema.dart';
+
+const url = String.fromEnvironment('URL');
+const cartella = String.fromEnvironment('CARTELLA');
+
+Future<void> aspetta(WidgetTester t, Finder f, {int secondi = 60, String? cosa}) async {
+  final fine = DateTime.now().add(Duration(seconds: secondi));
+  while (DateTime.now().isBefore(fine)) {
+    await t.pump(const Duration(milliseconds: 250));
+    if (f.evaluate().isNotEmpty) return;
+  }
+  fail('non arriva: ${cosa ?? f}');
+}
+
+Future<void> pausa(WidgetTester t, int ms) async {
+  final fine = DateTime.now().add(Duration(milliseconds: ms));
+  while (DateTime.now().isBefore(fine)) {
+    await t.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Future<void> foto(WidgetTester t, String nome) async {
+  await pausa(t, 800);
+  // ignore: avoid_print
+  print('PROVA:foto:$nome');
+  await pausa(t, 2500);
+}
+
+void sblocca() {
+  // ignore: avoid_print
+  print('PROVA:sblocca');
+}
+
+List<String> righeDelTerminale(WidgetTester t) {
+  final p = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is PittoreTerminale);
+  if (p.evaluate().isEmpty) return const [];
+  return (t.widget<CustomPaint>(p).painter! as PittoreTerminale).schermo.linee.map((l) => l.testo).toList();
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('prova completa', (t) async {
+    expect(url, startsWith('jarvisccode://abbina'), reason: 'passa --dart-define=URL=…');
+    await caricaNucleo();
+    // Si parte da zero: nessun Mac salvato da una prova precedente.
+    await CustodiaPortachiavi().dimentica();
+    await t.pumpWidget(JarvisApp(
+      nucleo: NucleoRust(),
+      custodia: CustodiaPortachiavi(),
+      biometria: BiometriaVera(),
+      link: const Stream.empty(),
+      fotocamera: false,
+    ));
+    await pausa(t, 1500);
+    await foto(t, '01-sblocco');
+    sblocca();
+    await aspetta(t, find.widgetWithText(TextField, 'Indirizzo di abbinamento'), cosa: 'lo sblocco');
+
+    await t.enterText(find.widgetWithText(TextField, 'Indirizzo di abbinamento'), url);
+    await t.pump();
+    await aspetta(t, find.textContaining('Mac: '));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await foto(t, '02-abbina');
+    await t.tap(find.text('Abbina'));
+    await aspetta(t, find.text('Confermalo sul Mac'), cosa: 'il codice');
+    await foto(t, '03-codice');
+
+    await aspetta(t, find.textContaining('Collegato'), secondi: 60, cosa: 'il collegamento');
+    await pausa(t, 1500);
+    await foto(t, '04-collegato');
+
+    await t.tap(find.byTooltip('Nuova sessione'));
+    await pausa(t, 600);
+    await t.enterText(find.widgetWithText(TextField, 'Cartella sul Mac'), cartella);
+    await t.tap(find.text('Apri'));
+    final nome = cartella.split('/').where((x) => x.isNotEmpty).last;
+    await aspetta(t, find.text(nome), cosa: 'la sessione nuova');
+    await pausa(t, 1500);
+    await foto(t, '05-sessione');
+
+    await t.tap(find.text(nome));
+    await aspetta(t, find.byWidgetPredicate((w) => w is CustomPaint && w.painter is PittoreTerminale), cosa: 'lo schermo');
+    await t.tap(find.byType(TextField));
+    await t.enterText(find.byType(TextField), 'echo ciao');
+    await t.tap(find.text('Invia'));
+    final fine = DateTime.now().add(const Duration(seconds: 20));
+    while (!righeDelTerminale(t).any((r) => r.trim() == 'ciao')) {
+      if (DateTime.now().isAfter(fine)) fail('«ciao» non compare: ${righeDelTerminale(t)}');
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    await foto(t, '06-terminale');
+
+    await t.pageBack();
+    await aspetta(t, find.widgetWithText(PulsanteNeon, 'Consenti'), cosa: 'il permesso');
+    await pausa(t, 1000);
+    await foto(t, '07-permesso');
+    await t.tap(find.text('Consenti'));
+    await pausa(t, 1000);
+    await foto(t, '08-conferma');
+    sblocca();
+    final via = DateTime.now().add(const Duration(seconds: 30));
+    while (find.text('Consenti').evaluate().isNotEmpty) {
+      if (DateTime.now().isAfter(via)) fail('il permesso non si chiude');
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    await pausa(t, 1000);
+    await foto(t, '09-consentito');
+    // ignore: avoid_print
+    print('PROVA:fine');
+  }, timeout: const Timeout(Duration(minutes: 6)));
+}

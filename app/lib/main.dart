@@ -11,7 +11,6 @@ import 'nucleo.dart';
 import 'sblocco.dart';
 import 'schermate/abbina.dart';
 import 'schermate/sessioni.dart';
-import 'src/rust/frb_generated.dart';
 import 'tema.dart';
 
 /// I link `jarvisccode://abbina` valgono solo nelle build di prova (simulatore, emulatore,
@@ -21,7 +20,7 @@ const linkDiProva = kDebugMode || bool.fromEnvironment('JARVIS_LINK_DI_PROVA');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await RustLib.init();
+  await caricaNucleo();
   runApp(JarvisApp(
     nucleo: NucleoRust(),
     custodia: CustodiaPortachiavi(),

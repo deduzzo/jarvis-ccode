@@ -104,7 +104,9 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
                 child: DecoratedBox(
-                  decoration: BoxDecoration(color: Colori.fondo, border: Border.all(color: Colori.bordo), borderRadius: BorderRadius.circular(16)),
+                  // Il bordo sopra lo schermo disegnato, altrimenti il fondo del terminale lo copre.
+                  position: DecorationPosition.foreground,
+                  decoration: BoxDecoration(border: Border.all(color: Colori.bordo), borderRadius: BorderRadius.circular(16)),
                   child: AnimatedSwitcher(
                     duration: durata,
                     child: mio == null

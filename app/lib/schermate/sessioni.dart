@@ -121,6 +121,8 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
         onPressed: _nuovaSessione,
         backgroundColor: Colors.transparent,
         elevation: 0,
+        highlightElevation: 0,
+        shape: const CircleBorder(),
         child: Ink(
           width: 56,
           height: 56,

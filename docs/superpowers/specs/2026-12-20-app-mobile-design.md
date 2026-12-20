@@ -552,6 +552,38 @@ Per una sessione da guardare, sul Mac: `printf '{"op":"apri","cartella":"%s"}\n'
 Annotare qui collegamento, percorso (diretto/relay al collegamento e dopo), mediana e massimo.
 Alla fine fermare ponte e custode di prova (Ctrl-C, `kill %1`) e cancellare `$T` e `/tmp/tel`.
 
+## Prova della Fase 1 (20 dicembre 2026)
+
+Prova completa automatica, `app/strumenti/prova-completa.sh ios|android`: custode di prova in
+una cartella temporanea (`--dati`, archivio `Memoria`, relay disattivato), il suo ponte, e l'app
+vera sul simulatore iOS (iPhone 16 Pro, iOS 18.6, simulatore dedicato «Jarvis CCode prova») e
+sull'emulatore Android (AVD dedicato `Jarvis_CCode_prova`, Android 16, arm64). Il lato Mac lo fa
+`app/strumenti/banco_mac.py` sulle prese del custode di prova: accende il telefono, chiede
+l'indirizzo di abbinamento, conferma il codice, e quando nel terminale compare `ciao` apre un
+permesso finto (Bash `touch prova-dal-telefono.txt`) come farebbe l'hook.
+
+Passi riusciti su **entrambi**:
+
+1. sblocco all'avvio con la biometria vera del sistema (Face ID del simulatore; su Android il PIN
+   del dispositivo, perché l'emulatore senza GUI non offre un'impronta da toccare);
+2. abbinamento incollando l'indirizzo, codice uguale ai due lati, «Collegato · diretto»;
+3. nuova sessione da una cartella, terminale, `echo ciao` + Invio, `ciao` disegnato dall'app;
+4. permesso in «Aspettano te», Consenti, biometria di nuovo, e l'hook riceve
+   `{"esito": "consenti"}`.
+
+Foto: `docs/immagini/telefono/ios-01…09-*.png` e `android-02…09-*.png`. Su Android lo sblocco
+di sistema vieta le schermate (FLAG_SECURE): le foto 01 e 08 sarebbero nere e non ci sono.
+
+Note per chi la ripete: su iOS `flutter test` reinstalla l'app e così perde il permesso di Face
+ID (che il simulatore chiede con un avviso non toccabile da una prova); lo script costruisce la
+prova come app, scrive il permesso nel database privacy del simulatore dedicato e legge le stampe
+dal registro di sistema.
+
+Che cosa **non** è provato e resta a mano: firma con l'account Apple e la chiave Android
+dell'utente, installazione sui telefoni veri, QR inquadrato con la fotocamera vera, prova da
+un'altra rete (vedi sopra), riconnessione dopo un cambio di rete reale, ritorno dopo più di 5
+minuti in sottofondo su un telefono vero.
+
 ## Rischi
 
 - **Potenza del livello Completo**: chi ha il telefono sbloccato e la biometria ha in mano il Mac.

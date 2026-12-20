@@ -24,3 +24,10 @@ flutter build apk --debug --target-platform android-arm64
 
 Il simulatore iOS è solo arm64 (`ARCHS[sdk=iphonesimulator*] = arm64`): il `lipo` di Xcode 27
 non accetta più architetture insieme nel controllo di Flutter 3.35.
+
+## Prova completa
+
+`strumenti/prova-completa.sh ios` o `android` (dalla radice del repository): custode e ponte di
+prova in `/tmp/jarvis-prova.*`, app vera su un simulatore o un emulatore dedicato creati per la
+prova, foto in `docs/immagini/telefono/`. Non tocca il custode, i dati o il portachiavi
+dell'utente. Su iOS usa Face ID del simulatore, su Android il PIN 1234 dell'emulatore.
