@@ -36,6 +36,15 @@ class Collegamento extends ChangeNotifier {
   /// Attese appena arrivate: banner e vibrazione.
   Stream<Attesa> get nuoveAttese => _nuove.stream;
 
+  /// Dove mandare le notifiche: si passa al nucleo a ogni avvio (il nucleo la ripete a ogni
+  /// ricollegamento).
+  ({String piattaforma, String token, List<int> chiave})? _notifiche;
+
+  void registraNotifiche(String piattaforma, String token, List<int> chiave) {
+    _notifiche = (piattaforma: piattaforma, token: token, chiave: chiave);
+    if (_flusso != null) nucleo.registraNotifiche(piattaforma, token, chiave);
+  }
+
   /// Acceso (anche se il nucleo deve ancora rispondere).
   bool get attivo => _attivo;
   bool _attivo = false;
@@ -67,6 +76,8 @@ class Collegamento extends ChangeNotifier {
         if (giro != _giro || stato == StatoCollegamento.revocato) return;
         _interrotto('Collegamento chiuso');
       });
+      final n = _notifiche;
+      if (n != null) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
     });
     notifyListeners();
   }

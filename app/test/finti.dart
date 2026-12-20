@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/dettatura.dart';
+import 'package:jarvis_ccode/notifiche.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 
@@ -187,4 +188,34 @@ class DettaturaFinta implements Dettatura {
     _suTesto?.call(testo, finale);
     if (finale) _suTesto = null;
   }
+}
+
+class NotificheFinte implements Notifiche {
+  Uint8List? k;
+  bool permesso = true;
+  int richiestePermesso = 0;
+  int pulite = 0;
+  RispostaNotifica? primo;
+  final tocchi = StreamController<RispostaNotifica>.broadcast();
+
+  @override
+  Future<bool> chiediPermesso() async {
+    richiestePermesso++;
+    return permesso;
+  }
+
+  @override
+  Future<({String piattaforma, String token})?> token() async => (piattaforma: 'apns', token: 'tok');
+  @override
+  Future<String?> problema() async => null;
+  @override
+  Future<void> salvaChiave(Uint8List x) async => k = x;
+  @override
+  Future<Uint8List?> chiave() async => k;
+  @override
+  Stream<RispostaNotifica> get risposte => tocchi.stream;
+  @override
+  Future<RispostaNotifica?> iniziale() async => primo;
+  @override
+  Future<void> pulisci() async => pulite++;
 }

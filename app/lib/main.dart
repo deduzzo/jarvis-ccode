@@ -8,9 +8,11 @@ import 'package:flutter/material.dart';
 import 'collegamento.dart';
 import 'custodia.dart';
 import 'dettatura.dart';
+import 'notifiche.dart';
 import 'nucleo.dart';
 import 'sblocco.dart';
 import 'schermate/abbina.dart';
+import 'schermate/notifica.dart';
 import 'schermate/sessioni.dart';
 import 'tema.dart';
 
@@ -27,6 +29,7 @@ Future<void> main() async {
     custodia: CustodiaPortachiavi(),
     biometria: BiometriaVera(),
     dettatura: DettaturaVera(),
+    notifiche: NotificheNative(),
     link: linkDiProva ? AppLinks().uriLinkStream.map((u) => u.toString()) : const Stream.empty(),
   ));
 }
@@ -43,6 +46,7 @@ class JarvisApp extends StatefulWidget {
     this.accettaLink = linkDiProva,
     this.adesso = DateTime.now,
     this.dettatura,
+    this.notifiche = const NotificheAssenti(),
   });
 
   final Nucleo nucleo;
@@ -64,6 +68,9 @@ class JarvisApp extends StatefulWidget {
   /// La dettatura per i campi: `null` la nasconde (prove).
   final Dettatura? dettatura;
 
+  /// Le notifiche del sistema (le prove ne usano di finte).
+  final Notifiche notifiche;
+
   @override
   State<JarvisApp> createState() => _JarvisAppState();
 }
@@ -82,6 +89,12 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   bool _abbinaAltro = false;
   String? _erroreAvvio;
   Timer? _orologio;
+  final _messaggi = GlobalKey<ScaffoldMessengerState>();
+  StreamSubscription<RispostaNotifica>? _tocchi;
+
+  /// Un tocco su una notifica arrivato prima dello sblocco: si gestisce dopo.
+  RispostaNotifica? _sospesa;
+  bool _inizialeLetta = false;
 
   @override
   void initState() {
@@ -89,6 +102,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     // Anche in primo piano: cinque minuti senza tocchi e si richiude.
     _orologio = Timer.periodic(const Duration(seconds: 15), (_) => sblocco.controlla(widget.adesso()));
+    _tocchi = widget.notifiche.risposte.listen(_inArrivo);
     sblocco.addListener(_sbloccoCambiato);
     _link = widget.link.listen((u) {
       if (widget.accettaLink && u.startsWith('jarvisccode://abbina')) setState(() => _linkInArrivo = u);
@@ -100,6 +114,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _orologio?.cancel();
+    _tocchi?.cancel();
     _link?.cancel();
     sblocco.removeListener(_sbloccoCambiato);
     collegamento.dispose();
@@ -139,6 +154,95 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       _pronto = true;
     });
     if (mac != null && !collegamento.attivo) collegamento.avvia(s, mac);
+    if (mac != null) await _preparaNotifiche();
+    if (!_inizialeLetta) {
+      _inizialeLetta = true;
+      _sospesa ??= await widget.notifiche.iniziale();
+    }
+    final r = _sospesa;
+    _sospesa = null;
+    if (r != null && mac != null) {
+      await _gestisci(r);
+    } else {
+      await widget.notifiche.pulisci();
+    }
+  }
+
+  /// Chiave (creata al primo giro), permesso e token: il Mac li riceve a ogni collegamento. Le
+  /// notifiche sono un di più: se qualcosa manca l'app funziona lo stesso.
+  Future<void> _preparaNotifiche() async {
+    try {
+      var k = await widget.notifiche.chiave();
+      if (k == null || k.length != 32) {
+        k = widget.nucleo.nuovaChiaveNotifiche();
+        await widget.notifiche.salvaChiave(k);
+      }
+      if (!await widget.notifiche.chiediPermesso()) return;
+      final t = await widget.notifiche.token();
+      if (t != null) collegamento.registraNotifiche(t.piattaforma, t.token, k);
+    } catch (_) {
+      // Portachiavi o servizio di notifiche non disponibili: niente notifiche.
+    }
+  }
+
+  void _inArrivo(RispostaNotifica r) {
+    if (!sblocco.aperto || !_pronto || _mac == null) {
+      _sospesa = r;
+      return;
+    }
+    _gestisci(r);
+  }
+
+  void _avvisa(String testo) => _messaggi.currentState?.showSnackBar(SnackBar(content: Text(testo)));
+
+  /// Un tocco su una notifica, ad app sbloccata: si decifra con la chiave del telefono e si
+  /// porta l'utente dove serve. Consenti passa sempre dalla lettura e dalla biometria.
+  Future<void> _gestisci(RispostaNotifica r) async {
+    NotificaApp n;
+    try {
+      final k = await widget.notifiche.chiave();
+      if (k == null) throw Exception('chiave mancante');
+      n = widget.nucleo.apriNotifica(k, r.blob);
+    } catch (_) {
+      _avvisa('Notifica illeggibile: apri le attese dall\'elenco');
+      return;
+    }
+    await widget.notifiche.pulisci();
+    if (!mounted) return;
+    final nav = _navigatore.currentState;
+    final permesso = n.tipo == 'permesso';
+    if (r.azione == 'consenti' && permesso && n.consentibile) {
+      nav?.popUntil((r) => r.isFirst);
+      nav?.push(MaterialPageRoute<void>(
+        builder: (_) => SchermataNotifica(notifica: n, nucleo: widget.nucleo, collegamento: collegamento, sblocco: sblocco),
+      ));
+    } else if (r.azione == 'nega' && permesso) {
+      nav?.popUntil((r) => r.isFirst);
+      _quandoCollegato(() {
+        widget.nucleo.nega(n.numero);
+        _avvisa('Negato: ${n.titolo}');
+      });
+    } else {
+      // Apri: l'elenco mostra già ciò che aspetta te.
+      nav?.popUntil((r) => r.isFirst);
+    }
+  }
+
+  /// Esegue `fai` appena il Mac è collegato (al più un minuto di attesa).
+  void _quandoCollegato(VoidCallback fai) {
+    if (collegamento.stato == StatoCollegamento.collegato) return fai();
+    late final VoidCallback ascolta;
+    final scadenza = Timer(const Duration(minutes: 1), () {
+      collegamento.removeListener(ascolta);
+      _avvisa('Il Mac non risponde: riprova dall\'elenco');
+    });
+    ascolta = () {
+      if (collegamento.stato != StatoCollegamento.collegato) return;
+      scadenza.cancel();
+      collegamento.removeListener(ascolta);
+      fai();
+    };
+    collegamento.addListener(ascolta);
   }
 
   void _sbloccoCambiato() {
@@ -166,7 +270,11 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
         } else if (_daSfondo && sblocco.aperto) {
           sblocco.tocco(ora);
           final (s, mac) = (_segreto, _mac);
-          if (s != null && mac != null && !collegamento.attivo) collegamento.avvia(s, mac);
+          if (s != null && mac != null && !collegamento.attivo) {
+            collegamento.avvia(s, mac);
+            _preparaNotifiche();
+          }
+          widget.notifiche.pulisci();
         }
         _daSfondo = false;
       case AppLifecycleState.inactive:
@@ -184,6 +292,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     });
     await collegamento.ferma();
     collegamento.avvia(_segreto!, mac);
+    await _preparaNotifiche();
   }
 
   Future<void> _dimentica() async {
@@ -249,6 +358,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       debugShowCheckedModeBanner: false,
       theme: tema(),
       navigatorKey: _navigatore,
+      scaffoldMessengerKey: _messaggi,
       builder: (context, child) => Stack(children: [
         // Ogni tocco rimanda la chiusura per inattività.
         Listener(behavior: HitTestBehavior.translucent, onPointerDown: (_) => sblocco.tocco(widget.adesso()), child: child!),
