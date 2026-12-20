@@ -85,7 +85,7 @@ fn avvia(dati: &Path, finto: &Path) -> Custode {
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
-        ponte: AvvioPonte { programma: finto.to_path_buf(), argomenti: vec!["--archivio-di-prova".into()] },
+        ponte: AvvioPonte { programma: finto.to_path_buf(), argomenti: vec!["--archivio-di-prova".into()], ambiente: vec![] },
     })
     .expect("avvio")
 }

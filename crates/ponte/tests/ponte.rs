@@ -645,7 +645,13 @@ impl Finestra {
 async fn custode_accende_il_ponte_vero() {
     let dir = tempfile::tempdir().unwrap();
     let dati = dir.path().to_path_buf();
-    let avvio = custode::AvvioPonte { programma: env!("CARGO_BIN_EXE_jarvis-ponte").into(), argomenti: vec!["--archivio-di-prova".into(), "--relay".into(), "nessuno".into()] };
+    // Il diario del ponte vero nella cartella della prova, mai in quella dell'utente.
+    let diari = dati.join("diari");
+    let avvio = custode::AvvioPonte {
+        programma: env!("CARGO_BIN_EXE_jarvis-ponte").into(),
+        argomenti: vec!["--archivio-di-prova".into(), "--relay".into(), "nessuno".into()],
+        ambiente: vec![("REGIA_DIARI".into(), diari.display().to_string())],
+    };
     let d2 = dati.clone();
     let mut cu = Guardia(Some(
         tokio::task::spawn_blocking(move || {
@@ -673,6 +679,7 @@ async fn custode_accende_il_ponte_vero() {
     f.manda(&Richiesta::Iscriviti).await;
     f.manda(&Richiesta::Telefono { attivo: true, relay: String::new() }).await;
     f.aspetta(|e| matches!(e, Evento::StatoTelefono { acceso: true, .. })).await;
+    assert!(diari.join("ponte.log").exists(), "il diario del ponte va in REGIA_DIARI");
     f.manda(&Richiesta::Abbina).await;
     let Evento::QrAbbinamento { url, scade_s } = f.aspetta(|e| matches!(e, Evento::QrAbbinamento { .. })).await else { unreachable!() };
     assert_eq!(scade_s, 300);
@@ -782,7 +789,19 @@ async fn cliente_si_riconnette() {
     // Il ponte si spegne e si riaccende (stesso archivio, stessa porta).
     p.ferma().await;
     assert!(notizia(&mut rx, Duration::from_secs(40), |n| matches!(n, Notizia::Collegamento { stato: SC::Riconnessione, .. })).await.is_some(), "riconnessione");
-    let p = Ponte::avvia(opzioni(dir.path(), Some(porta)), archivio.clone()).await.unwrap();
+    // La porta può restare occupata un attimo dopo `ferma`: si riprova per qualche secondo.
+    let mut tentativi = 0;
+    let p = loop {
+        match Ponte::avvia(opzioni(dir.path(), Some(porta)), archivio.clone()).await {
+            Ok(p) => break p,
+            Err(e) if tentativi < 50 => {
+                tentativi += 1;
+                eprintln!("ponte non riparte ancora: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("il ponte non riparte sulla stessa porta: {e}"),
+        }
+    };
     assert!(notizia(&mut rx, Duration::from_secs(30), |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some(), "ricollegato");
     // Lo schermo guardato torna da solo.
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some(), "schermo riaperto");

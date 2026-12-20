@@ -24,6 +24,8 @@ pub struct AvvioPonte {
     pub programma: PathBuf,
     /// Argomenti in più, dopo `--relay` (le prove: `--archivio-di-prova`, `--relay nessuno`).
     pub argomenti: Vec<String>,
+    /// Variabili d'ambiente in più (le prove: `REGIA_DIARI` in una cartella temporanea).
+    pub ambiente: Vec<(String, String)>,
 }
 
 impl Default for AvvioPonte {
@@ -33,7 +35,7 @@ impl Default for AvvioPonte {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("jarvis-ponte")))
             .unwrap_or_else(|| PathBuf::from("jarvis-ponte"));
-        AvvioPonte { programma, argomenti: Vec::new() }
+        AvvioPonte { programma, argomenti: Vec::new(), ambiente: Vec::new() }
     }
 }
 
@@ -212,6 +214,7 @@ impl Telefono {
             let mut cmd = Command::new(&self.avvio.programma);
             cmd.arg("--dati").arg(&self.dati).arg("--relay").arg(if relay.is_empty() { "pubblico" } else { relay.as_str() });
             cmd.args(&self.avvio.argomenti).arg("custodito");
+            cmd.envs(self.avvio.ambiente.iter().map(|(k, v)| (k, v)));
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
             let pronto = match cmd.spawn() {
                 Err(e) => {

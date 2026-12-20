@@ -19,7 +19,9 @@ adb="$sdk/platform-tools/adb"
 mkdir -p "$foto"
 
 T=$(mktemp -d /tmp/jarvis-prova.XXXXXX)
-mkdir -p "$T/dati" "$T/out" "$T/progetto/jarvis-demo"
+mkdir -p "$T/dati" "$T/out" "$T/diari" "$T/progetto/jarvis-demo"
+# I diari del custode e del ponte di prova restano qui, mai in quelli dell'utente.
+export REGIA_DIARI="$T/diari"
 echo "cartella di prova: $T"
 pid_custode=""
 pid_banco=""
