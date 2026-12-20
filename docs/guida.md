@@ -105,9 +105,9 @@ La prima volta per ogni progetto e revisore **conferma tu**, dalla tessera: il c
 
 **Su Windows** ogni revisione di Codex parte in un AppContainer separato. Codex può leggere il progetto, i programmi e i pacchetti che gli servono e le cartelle di sistema accessibili alle app. Il resto del profilo, comprese le chiavi SSH e le cartelle degli altri progetti, resta escluso. Codex può collegarsi a Internet, ma non alla rete locale né a `localhost`. GLM richiede uno script Bash e su Windows non è disponibile. Di conseguenza non sono disponibili le revisioni di sicurezza.
 
-Codex scrive il rapporto in una cartella temporanea. Se la revisione riesce, Jarvis CCode copia il rapporto nei propri dati. **Anche la cartella di Codex è scrivibile** (`CODEX_HOME`, di norma `%USERPROFILE%\.codex`), perché Codex deve poter aggiornare i dati di accesso e i token.
+Codex scrive il rapporto in una cartella di lavoro. Se la revisione riesce, Jarvis CCode copia il rapporto nei propri dati. Per i file temporanei Windows assegna a Codex una cartella separata nell'AppContainer (`TEMP` e `TMP`), che viene eliminata insieme al profilo del container alla fine della revisione. **Anche la cartella di Codex è scrivibile** (`CODEX_HOME`, di norma `%USERPROFILE%\.codex`), perché Codex deve poter aggiornare i dati di accesso e i token.
 
-Jarvis CCode aggiunge i permessi necessari all'avvio e li toglie alla fine, anche in caso di errore, poi elimina la cartella temporanea. Nei progetti molto grandi il primo avvio può essere più lento perché Windows propaga i permessi (ACL) a tutti i file.
+Jarvis CCode aggiunge i permessi necessari all'avvio e li toglie alla fine, anche in caso di errore, poi elimina la cartella di lavoro. Nei progetti molto grandi il primo avvio può essere più lento perché Windows propaga i permessi (ACL) a tutti i file.
 
 ## Voce e dettatura
 

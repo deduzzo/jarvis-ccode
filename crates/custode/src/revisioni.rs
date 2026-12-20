@@ -259,7 +259,8 @@ pub fn lancia(
             |f| f.prova().map(|codice| codice.map(|c| c == 0)),
             |f| f.ferma(),
         )?;
-        // Prima i processi e gli handle, poi le ACL, per ultima la cartella temporanea.
+        // Chiusi i processi e gli handle, la gabbia revoca le ACL ed elimina il profilo
+        // con i suoi temporanei. La cartella di lavoro resta fino alla copia del rapporto.
         drop((uscita, errori, gabbia));
         let testo = verifica_rapporto(&provvisorio, riuscito)?;
         std::fs::write(rapporto, testo).map_err(|e| format!("copia del rapporto: {e}"))
@@ -361,7 +362,7 @@ fn sorveglia<F>(
 
 fn verifica_rapporto(rapporto: &Path, riuscito: bool) -> Result<String, String> {
     let leggi = |p: &Path| {
-        // Nella cartella temporanea il revisore può sostituire i file. Il custode
+        // Nella cartella di lavoro il revisore può sostituire i file. Il custode
         // non deve seguire un collegamento verso il resto del profilo.
         #[cfg(windows)]
         if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
@@ -792,8 +793,9 @@ fn radice_pacchetto(script: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Windows ignora le maiuscole nei nomi delle variabili. PATH e le due cartelle
-/// temporanee vengono sempre dal custode, indipendentemente da come sono scritti.
+/// Il custode imposta PATH, TEMP e TMP senza distinguere maiuscole e minuscole.
+/// All'avvio Windows sostituisce TEMP e TMP con la cartella dei temporanei
+/// dell'AppContainer e reindirizza anche LOCALAPPDATA al profilo del container.
 #[cfg(any(windows, test))]
 fn ambiente_revisore_windows(tutto: impl Iterator<Item = (String, String)>, path: String, lavoro: &Path) -> Vec<(String, String)> {
     const AMMESSE: &[&str] = &[
@@ -1257,18 +1259,25 @@ mod tests {
         fs::copy(node, npm.join("node.exe")).unwrap();
         let shim = npm.join("codex.cmd");
         fs::write(&shim, "@SETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n").unwrap();
-        let percorsi = serde_json::to_string(&[chiave.as_path(), privato.as_ref(), shim.as_path()]).unwrap();
+        let percorsi = serde_json::to_string(&[chiave.as_path(), privato.as_ref(), shim.as_path(), &std::env::temp_dir()]).unwrap();
         let js = r#"import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-const [chiave, privato, shim] = PERCORSI;
+const [chiave, privato, shim, tempUtente] = PERCORSI;
 const arg = nome => process.argv[process.argv.indexOf(nome) + 1];
 const progetto = arg('-C'), rapporto = arg('-o');
 // argv0 conserva il percorso passato dalla gabbia. execPath può espandere i nomi 8.3.
 const esiti = [path.dirname(rapporto), process.argv0, fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
 esiti.push(fs.readFileSync(new URL('../../codex-win32-x64/prova.txt', import.meta.url), 'utf8'));
-if (process.env.TEMP !== esiti[0] || process.env.TMP !== esiti[0]) throw Error('cartella temporanea diversa');
-const normalizza = p => path.normalize(p).toLowerCase();
+const normalizza = p => path.resolve(p).toLowerCase();
+for (const nome of ['TEMP', 'TMP']) {
+    const dir = process.env[nome];
+    if (!dir || normalizza(dir) === normalizza(tempUtente) || !/\\Packages\\[^\\]+\\AC(?:\\|$)/i.test(dir)) {
+        throw Error(nome + ' fuori dall’AppContainer: ' + dir);
+    }
+}
+fs.writeFileSync(path.join(process.env.TEMP, 'prova.txt'), 'temporaneo');
+esiti.push('TEMP=' + process.env.TEMP);
 if (normalizza(process.env.PATH.split(path.delimiter)[0]) !== normalizza(path.dirname(process.argv0))) throw Error('Node non è in testa al PATH');
 fs.writeFileSync(path.join(process.env.CODEX_HOME, 'lavoro.txt'), esiti[0]);
 function prova(nome, operazione) {
@@ -1311,10 +1320,19 @@ if (process.argv.at(-1) === 'fallisci') {
                 println!("Revisione fallita nella gabbia: {e}");
                 panic!("{e}");
             });
+            let testo = fs::read_to_string(destinazione).unwrap();
+            let temp = Path::new(testo.lines().find_map(|r| r.strip_prefix("TEMP=")).expect("TEMP assente dal rapporto"));
+            assert!(temp.is_absolute(), "{testo}");
+            // Windows può completare la cancellazione del profilo dopo la revisione.
+            let fine = Instant::now() + Duration::from_secs(5);
+            while !matches!(temp.try_exists(), Ok(false)) && Instant::now() < fine {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!temp.try_exists().unwrap(), "cartella dell'AppContainer ancora presente: {}", temp.display());
+            testo
         };
-        rivedi(&casa, &rapporto);
+        let testo = rivedi(&casa, &rapporto);
         assert!(vivi.lock().unwrap().is_empty());
-        let testo = fs::read_to_string(&rapporto).unwrap();
         let lavoro = Path::new(testo.lines().next().unwrap());
         assert_eq!(Path::new(testo.lines().nth(1).unwrap()), npm.join("node.exe"));
         assert!(lavoro.is_absolute() && !lavoro.try_exists().unwrap(), "{testo}");
@@ -1339,8 +1357,7 @@ if (process.argv.at(-1) === 'fallisci') {
 
         // Con un altro profilo finto la stessa installazione npm è esterna alla casa.
         let esterno = d.path().join("3.md");
-        rivedi(&d.path().join("altro profilo"), &esterno);
-        let testo = fs::read_to_string(esterno).unwrap();
+        let testo = rivedi(&d.path().join("altro profilo"), &esterno);
         let lavoro = Path::new(testo.lines().next().unwrap());
         let node = npm.join("node.exe");
         let atteso = if sistema::gabbia::leggibile_da_tutti_i_pacchetti(&node).unwrap() { node } else { lavoro.join("node/node.exe") };
