@@ -1,5 +1,5 @@
-//! Le funzioni che l'app Flutter chiama, attraverso flutter_rust_bridge. Un solo collegamento
-//! per processo; le notizie arrivano a Dart come flusso.
+//! Le funzioni che l'app Flutter chiama, attraverso flutter_rust_bridge. Un cliente per Mac,
+//! ciascuno con il proprio flusso di notizie verso Dart.
 
 use crate::cliente::{Cliente, Notizia};
 use crate::tasti::Tasto;
@@ -25,11 +25,6 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 fn abbinamento() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
     static A: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
     A.get_or_init(|| Mutex::new(None))
-}
-
-fn cliente() -> &'static Mutex<Option<Cliente>> {
-    static C: OnceLock<Mutex<Option<Cliente>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(None))
 }
 
 #[frb(init)]
@@ -167,59 +162,6 @@ impl From<Notizia> for NotiziaApp {
     }
 }
 
-/// Si collega al Mac salvato e resta collegato (riconnessione automatica) fino a `scollega`.
-pub fn collega(segreto: Vec<u8>, mac: String, notizie: StreamSink<NotiziaApp>) -> anyhow::Result<()> {
-    let id = identita(&segreto)?;
-    let q: InvitoQr = serde_json::from_str(&mac).map_err(|_| anyhow::anyhow!("Mac salvato illeggibile: abbina di nuovo"))?;
-    let nuovo = Cliente::avvia(runtime().handle(), id, q, move |n| {
-        let _ = notizie.add(NotiziaApp::from(n));
-    });
-    let vecchio = cliente().lock().unwrap_or_else(|e| e.into_inner()).replace(nuovo);
-    if let Some(v) = vecchio {
-        runtime().spawn(v.ferma());
-    }
-    Ok(())
-}
-
-/// Chiude il collegamento (l'app va in background o si dimentica il Mac).
-pub fn scollega() {
-    if let Some(v) = cliente().lock().unwrap_or_else(|e| e.into_inner()).take() {
-        runtime().spawn(v.ferma());
-    }
-}
-
-fn con(f: impl FnOnce(&Cliente)) {
-    if let Some(c) = cliente().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        f(c);
-    }
-}
-
-fn manda(r: Richiesta) {
-    con(|c| c.manda(r));
-}
-
-/// Apre una sessione di Claude nella cartella del Mac.
-#[frb(sync)]
-pub fn apri(cartella: String) {
-    manda(Richiesta::Apri { cartella: cartella.into() });
-}
-
-#[frb(sync)]
-pub fn guarda(id: u64) {
-    con(|c| c.guarda(id));
-}
-
-#[frb(sync)]
-pub fn smetti() {
-    con(|c| c.smetti());
-}
-
-/// Testo nel terminale, come un incolla: il custode toglie i caratteri di controllo.
-#[frb(sync)]
-pub fn scrivi(id: u64, testo: String) {
-    manda(Richiesta::Incolla { id, testo });
-}
-
 /// Un tasto speciale, per l'interfaccia (con nomi semplici in Dart).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TastoApp {
@@ -250,116 +192,10 @@ impl From<TastoApp> for Tasto {
     }
 }
 
-#[frb(sync)]
-pub fn tasto(id: u64, t: TastoApp) {
-    con(|c| c.tasto(id, t.into()));
-}
-
-#[frb(sync)]
-pub fn consenti(richiesta: u64, sessione: u64, strumento: String, dettaglio: String) {
-    let impronta = protocollo::impronta_permesso(sessione, &strumento, &dettaglio);
-    manda(Richiesta::ConsentiLetto { richiesta, impronta });
-}
-
-#[frb(sync)]
-pub fn nega(richiesta: u64) {
-    manda(Richiesta::RispondiPermesso { richiesta, consenti: false });
-}
-
-/// La richiesta torna al terminale, senza decisione.
-#[frb(sync)]
-pub fn lascia(richiesta: u64) {
-    manda(Richiesta::Lascia { richiesta });
-}
-
-#[frb(sync)]
-pub fn rispondi_domanda(richiesta: u64, risposte: Vec<String>) {
-    manda(Richiesta::RispondiDomanda { richiesta, risposte });
-}
-
-#[frb(sync)]
-pub fn invia_proposta(proposta: u64) {
-    manda(Richiesta::InviaProposta { proposta });
-}
-
-#[frb(sync)]
-pub fn scarta_proposta(proposta: u64) {
-    manda(Richiesta::ScartaProposta { proposta });
-}
-
-#[frb(sync)]
-pub fn rispondi_apertura(domanda: u64, si: bool) {
-    manda(Richiesta::Rispondi { domanda, si });
-}
-
-#[frb(sync)]
-pub fn conferma_revisione(revisione: u64, si: bool) {
-    manda(Richiesta::ConfermaRevisione { revisione, si });
-}
-
-#[frb(sync)]
-pub fn conferma_discussione(discussione: u64, si: bool) {
-    manda(Richiesta::ConfermaDiscussione { discussione, si });
-}
-
-/// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
-/// ricollegamento si rimanda da sola.
-#[frb(sync)]
-pub fn tieni_ferma(id: u64, ferma: bool) {
-    con(|c| c.tieni_ferma(id, ferma));
-}
-
-/// Cerca fra i progetti del Mac (come ⌘K): risponde `NotiziaApp::Progetti`.
-#[frb(sync)]
-pub fn cerca(testo: String) {
-    manda(Richiesta::Cerca { testo });
-}
-
-/// Chiede profili e modelli locali: risponde `NotiziaApp::Profili`.
-#[frb(sync)]
-pub fn chiedi_profili() {
-    manda(Richiesta::ModelliLocali);
-}
-
-#[frb(sync)]
-pub fn apri_profilo(cartella: String, profilo: String) {
-    manda(Richiesta::ApriProfilo { cartella: cartella.into(), profilo });
-}
-
-#[frb(sync)]
-pub fn apri_locale(cartella: String, modello: String) {
-    manda(Richiesta::ApriLocale { cartella: cartella.into(), modello, compito: None });
-}
-
-/// Riporta una sessione dalla pila o dallo standby.
-#[frb(sync)]
-pub fn riprendi(id: u64) {
-    manda(Richiesta::Riprendi { id });
-}
-
-/// `modo`: `claude`, `codex` o `nessuno` (spento).
-#[frb(sync)]
-pub fn scegli_coordinatore(modo: String, voce: bool) {
-    let modo = match modo.as_str() {
-        "claude" => protocollo::ModoCoordinatore::Claude,
-        "codex" => protocollo::ModoCoordinatore::Codex,
-        _ => protocollo::ModoCoordinatore::Nessuno,
-    };
-    manda(Richiesta::ScegliCoordinatore { modo, voce });
-}
-
 /// Una chiave nuova per cifrare le notifiche: 32 byte da tenere nel portachiavi.
 #[frb(sync)]
 pub fn nuova_chiave_notifiche() -> Vec<u8> {
     protocollo::notifica::nuova_chiave().to_vec()
-}
-
-/// Dove mandare le notifiche (`apns` o `fcm`) e con che chiave cifrarle: si manda al Mac adesso
-/// e a ogni collegamento.
-#[frb(sync)]
-pub fn registra_notifiche(piattaforma: String, token: String, chiave: Vec<u8>) {
-    let chiave = chiave.iter().map(|b| format!("{b:02x}")).collect::<String>().into();
-    con(|c| c.notifiche(Richiesta::RegistraNotifiche { piattaforma, token, chiave }));
 }
 
 /// Il contenuto di una notifica, decifrato.
@@ -383,54 +219,6 @@ pub fn apri_notifica(chiave: Vec<u8>, blob: String) -> anyhow::Result<NotificaAp
     let c = protocollo::notifica::decifra(&chiave, &blob).map_err(|e| anyhow::anyhow!("{e}"))?;
     let tipo = serde_json::to_value(c.tipo).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     Ok(NotificaApp { tipo, titolo: c.titolo, testo: c.testo, sessione: c.sessione, nome: c.nome, numero: c.numero, strumento: c.strumento, dettaglio: c.dettaglio, consentibile: c.consentibile })
-}
-
-/// Le ultime voci della conversazione del coordinatore `id`: risponde `NotiziaApp::Risposte`.
-#[frb(sync)]
-pub fn ultime_risposte(id: u64) {
-    manda(Richiesta::UltimeRisposte { id });
-}
-
-/// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
-#[frb(sync)]
-pub fn rapporto(revisione: u64) {
-    manda(Richiesta::Rapporto { revisione });
-}
-
-/// La risposta dell'utente a un mockup: `approvato` o `modifica` (con `commento`) per una
-/// variante, oppure `rimandato`.
-#[frb(sync)]
-pub fn rispondi_mockup(mockup: u64, esito: String, variante: String, commento: String) {
-    let esito = match esito.as_str() {
-        "approvato" => protocollo::EsitoMockup::Approvato { variante },
-        "modifica" => protocollo::EsitoMockup::Modifica { variante, commento },
-        _ => protocollo::EsitoMockup::Rimandato,
-    };
-    manda(Richiesta::RispondiMockup { mockup, esito, foto: None });
-}
-
-fn server_mockup() -> &'static Mutex<Option<crate::mockup::ServerMockup>> {
-    static S: OnceLock<Mutex<Option<crate::mockup::ServerMockup>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(None))
-}
-
-/// Apre la variante `variante` del mockup `mockup` per la vista web: l'indirizzo da caricare
-/// (un server su 127.0.0.1 con un biscotto casuale; le pagine arrivano dal ponte). Ne resta
-/// aperta una alla volta.
-pub fn apri_mockup(mockup: u64, variante: u32) -> anyhow::Result<String> {
-    let mut slot = None;
-    con(|c| slot = Some(c.slot()));
-    let slot = slot.ok_or_else(|| anyhow::anyhow!("Non collegato al Mac"))?;
-    let srv = runtime().block_on(crate::mockup::ServerMockup::avvia(slot, mockup, variante)).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let url = srv.indirizzo();
-    *server_mockup().lock().unwrap_or_else(|e| e.into_inner()) = Some(srv);
-    Ok(url)
-}
-
-/// Chiude il server del mockup (la vista web si chiude).
-#[frb(sync)]
-pub fn chiudi_mockup() {
-    server_mockup().lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 /// Il Mac salvato con un relay scelto sul telefono (un `iroh-relay` proprio). Vuoto: nessun
@@ -471,21 +259,303 @@ pub fn nodo_del_mac(mac: String) -> anyhow::Result<String> {
     Ok(q.nodo)
 }
 
-/// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde
-/// `NotiziaApp::Anteprime`.
-#[frb(sync)]
-pub fn anteprime() {
-    manda(Richiesta::Anteprime);
+/// Un oggetto di Dart possiede un solo cliente. Nessun comando cerca un Mac «corrente».
+#[frb(opaque)]
+#[derive(Default)]
+pub struct ClienteApp {
+    cliente: Option<Cliente>,
+    server_mockup: Option<crate::mockup::ServerMockup>,
 }
 
-#[frb(sync)]
-pub fn scorri(id: u64, righe: i32) {
-    manda(Richiesta::Scorri { id, righe });
+impl ClienteApp {
+    #[frb(sync)]
+    pub fn nuovo() -> Self {
+        Self::default()
+    }
+
+    /// Avvia solo il compito, senza aspettare la rete. Al ritorno il cliente può già
+    /// ricevere comandi, in particolare la chiave delle notifiche del suo Mac.
+    #[frb(sync)]
+    pub fn collega(&mut self, segreto: Vec<u8>, mac: String, notizie: StreamSink<NotiziaApp>) -> anyhow::Result<()> {
+        self.scollega();
+        let id = identita(&segreto)?;
+        let q: InvitoQr = serde_json::from_str(&mac).map_err(|_| anyhow::anyhow!("Mac salvato illeggibile: abbina di nuovo"))?;
+        self.cliente = Some(Cliente::avvia(runtime().handle(), id, q, move |n| {
+            let _ = notizie.add(NotiziaApp::from(n));
+        }));
+        Ok(())
+    }
+
+    /// Chiude solo il collegamento e la vista web di questo Mac.
+    #[frb(sync)]
+    pub fn scollega(&mut self) {
+        self.chiudi_mockup();
+        if let Some(v) = self.cliente.take() {
+            runtime().spawn(v.ferma());
+        }
+    }
+
+    fn con(&self, f: impl FnOnce(&Cliente)) {
+        if let Some(c) = &self.cliente {
+            f(c);
+        }
+    }
+
+    fn manda(&self, r: Richiesta) {
+        self.con(|c| c.manda(r));
+    }
+
+    /// Apre una sessione di Claude nella cartella del Mac.
+    #[frb(sync)]
+    pub fn apri(&self, cartella: String) {
+        self.manda(Richiesta::Apri { cartella: cartella.into() });
+    }
+
+    #[frb(sync)]
+    pub fn guarda(&self, id: u64) {
+        self.con(|c| c.guarda(id));
+    }
+
+    #[frb(sync)]
+    pub fn smetti(&self) {
+        self.con(|c| c.smetti());
+    }
+
+    /// Testo nel terminale, come un incolla: il custode toglie i caratteri di controllo.
+    #[frb(sync)]
+    pub fn scrivi(&self, id: u64, testo: String) {
+        self.manda(Richiesta::Incolla { id, testo });
+    }
+
+    #[frb(sync)]
+    pub fn tasto(&self, id: u64, t: TastoApp) {
+        self.con(|c| c.tasto(id, t.into()));
+    }
+
+    #[frb(sync)]
+    pub fn consenti(&self, richiesta: u64, sessione: u64, strumento: String, dettaglio: String) {
+        let impronta = protocollo::impronta_permesso(sessione, &strumento, &dettaglio);
+        self.manda(Richiesta::ConsentiLetto { richiesta, impronta });
+    }
+
+    #[frb(sync)]
+    pub fn nega(&self, richiesta: u64) {
+        self.manda(Richiesta::RispondiPermesso { richiesta, consenti: false });
+    }
+
+    /// La richiesta torna al terminale, senza decisione.
+    #[frb(sync)]
+    pub fn lascia(&self, richiesta: u64) {
+        self.manda(Richiesta::Lascia { richiesta });
+    }
+
+    #[frb(sync)]
+    pub fn rispondi_domanda(&self, richiesta: u64, risposte: Vec<String>) {
+        self.manda(Richiesta::RispondiDomanda { richiesta, risposte });
+    }
+
+    #[frb(sync)]
+    pub fn invia_proposta(&self, proposta: u64) {
+        self.manda(Richiesta::InviaProposta { proposta });
+    }
+
+    #[frb(sync)]
+    pub fn scarta_proposta(&self, proposta: u64) {
+        self.manda(Richiesta::ScartaProposta { proposta });
+    }
+
+    #[frb(sync)]
+    pub fn rispondi_apertura(&self, domanda: u64, si: bool) {
+        self.manda(Richiesta::Rispondi { domanda, si });
+    }
+
+    #[frb(sync)]
+    pub fn conferma_revisione(&self, revisione: u64, si: bool) {
+        self.manda(Richiesta::ConfermaRevisione { revisione, si });
+    }
+
+    #[frb(sync)]
+    pub fn conferma_discussione(&self, discussione: u64, si: bool) {
+        self.manda(Richiesta::ConfermaDiscussione { discussione, si });
+    }
+
+    /// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
+    /// ricollegamento si rimanda da sola.
+    #[frb(sync)]
+    pub fn tieni_ferma(&self, id: u64, ferma: bool) {
+        self.con(|c| c.tieni_ferma(id, ferma));
+    }
+
+    /// Cerca fra i progetti del Mac (come ⌘K): risponde `NotiziaApp::Progetti`.
+    #[frb(sync)]
+    pub fn cerca(&self, testo: String) {
+        self.manda(Richiesta::Cerca { testo });
+    }
+
+    /// Chiede profili e modelli locali: risponde `NotiziaApp::Profili`.
+    #[frb(sync)]
+    pub fn chiedi_profili(&self) {
+        self.manda(Richiesta::ModelliLocali);
+    }
+
+    #[frb(sync)]
+    pub fn apri_profilo(&self, cartella: String, profilo: String) {
+        self.manda(Richiesta::ApriProfilo { cartella: cartella.into(), profilo });
+    }
+
+    #[frb(sync)]
+    pub fn apri_locale(&self, cartella: String, modello: String) {
+        self.manda(Richiesta::ApriLocale { cartella: cartella.into(), modello, compito: None });
+    }
+
+    /// Riporta una sessione dalla pila o dallo standby.
+    #[frb(sync)]
+    pub fn riprendi(&self, id: u64) {
+        self.manda(Richiesta::Riprendi { id });
+    }
+
+    /// `modo`: `claude`, `codex` o `nessuno` (spento).
+    #[frb(sync)]
+    pub fn scegli_coordinatore(&self, modo: String, voce: bool) {
+        let modo = match modo.as_str() {
+            "claude" => protocollo::ModoCoordinatore::Claude,
+            "codex" => protocollo::ModoCoordinatore::Codex,
+            _ => protocollo::ModoCoordinatore::Nessuno,
+        };
+        self.manda(Richiesta::ScegliCoordinatore { modo, voce });
+    }
+
+    /// Dove mandare le notifiche (`apns` o `fcm`) e con che chiave cifrarle: si manda al Mac adesso
+    /// e a ogni collegamento.
+    #[frb(sync)]
+    pub fn registra_notifiche(&self, piattaforma: String, token: String, chiave: Vec<u8>) {
+        let chiave = chiave.iter().map(|b| format!("{b:02x}")).collect::<String>().into();
+        self.con(|c| c.notifiche(Richiesta::RegistraNotifiche { piattaforma, token, chiave }));
+    }
+
+    /// Le ultime voci della conversazione del coordinatore `id`: risponde `NotiziaApp::Risposte`.
+    #[frb(sync)]
+    pub fn ultime_risposte(&self, id: u64) {
+        self.manda(Richiesta::UltimeRisposte { id });
+    }
+
+    /// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
+    #[frb(sync)]
+    pub fn rapporto(&self, revisione: u64) {
+        self.manda(Richiesta::Rapporto { revisione });
+    }
+
+    /// La risposta dell'utente a un mockup: `approvato` o `modifica` (con `commento`) per una
+    /// variante, oppure `rimandato`.
+    #[frb(sync)]
+    pub fn rispondi_mockup(&self, mockup: u64, esito: String, variante: String, commento: String) {
+        let esito = match esito.as_str() {
+            "approvato" => protocollo::EsitoMockup::Approvato { variante },
+            "modifica" => protocollo::EsitoMockup::Modifica { variante, commento },
+            _ => protocollo::EsitoMockup::Rimandato,
+        };
+        self.manda(Richiesta::RispondiMockup { mockup, esito, foto: None });
+    }
+
+    /// Apre la variante `variante` del mockup `mockup` per la vista web: l'indirizzo da caricare
+    /// (un server su 127.0.0.1 con un biscotto casuale; le pagine arrivano dal ponte). Ne resta
+    /// aperta una alla volta per Mac.
+    pub fn apri_mockup(&mut self, mockup: u64, variante: u32) -> anyhow::Result<String> {
+        let slot = self.cliente.as_ref().map(Cliente::slot).ok_or_else(|| anyhow::anyhow!("Non collegato al Mac"))?;
+        let srv = runtime().block_on(crate::mockup::ServerMockup::avvia(slot, mockup, variante)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let url = srv.indirizzo();
+        self.server_mockup = Some(srv);
+        Ok(url)
+    }
+
+    /// Chiude il server del mockup (la vista web si chiude).
+    #[frb(sync)]
+    pub fn chiudi_mockup(&mut self) {
+        self.server_mockup = None;
+    }
+
+    /// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde
+    /// `NotiziaApp::Anteprime`.
+    #[frb(sync)]
+    pub fn anteprime(&self) {
+        self.manda(Richiesta::Anteprime);
+    }
+
+    #[frb(sync)]
+    pub fn scorri(&self, id: u64, righe: i32) {
+        self.manda(Richiesta::Scorri { id, righe });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iroh::Endpoint;
+    use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+    use protocollo::asincrono::LettoreRighe;
+    use protocollo::telefono::{ALPN, Accoglienza, Saluto};
+    use std::time::Duration;
+
+    /// Un ponte di prova su loopback. Mantiene aperti entrambi i versi del canale.
+    struct Mac {
+        _ep: Endpoint,
+        conn: Connection,
+        _invio: SendStream,
+        righe: LettoreRighe<RecvStream>,
+    }
+
+    impl Mac {
+        async fn ricevi(&mut self) -> Richiesta {
+            let r = self.righe.riga().await.unwrap().unwrap();
+            serde_json::from_str(&r).unwrap()
+        }
+
+        async fn collega(id: &Identita, k: u8) -> (ClienteApp, Self) {
+            let ep = Endpoint::builder(presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .clear_ip_transports().bind_addr("127.0.0.1:0").unwrap()
+                .alpns(vec![ALPN.to_vec()]).bind().await.unwrap();
+            let ind = ep.bound_sockets().iter().map(ToString::to_string).collect();
+            let q = InvitoQr { v: 1, nodo: ep.id().to_string(), relay: None, ind, invito: String::new(), nome: "Mac".into(), n0: false };
+            let mut app = ClienteApp::nuovo();
+            app.cliente = Some(Cliente::avvia(runtime().handle(), id.clone(), q, |_| {}));
+            let conn = ep.accept().await.unwrap().await.unwrap();
+            let (mut invio, recv) = conn.accept_bi().await.unwrap();
+            let mut righe = LettoreRighe::nuovo(recv, protocollo::RIGA_MAX);
+            let saluto = righe.riga().await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Saluto>(&saluto).unwrap(), Saluto::Ciao);
+            // Come alla riapertura dell'app, la registrazione può arrivare prima del benvenuto.
+            app.registra_notifiche("apns".into(), "telefono".into(), vec![k; 32]);
+            let risposta = Accoglienza::Benvenuto { nome_mac: "Mac".into(), relay: None, n0: false };
+            invio.write_all((serde_json::to_string(&risposta).unwrap() + "\n").as_bytes()).await.unwrap();
+            let mut mac = Self { _ep: ep, conn, _invio: invio, righe };
+            assert_eq!(mac.ricevi().await, Richiesta::Iscriviti);
+            assert_eq!(mac.ricevi().await, Richiesta::RegistraNotifiche {
+                piattaforma: "apns".into(), token: "telefono".into(), chiave: format!("{k:02x}").repeat(32).into(),
+            });
+            (app, mac)
+        }
+    }
+
+    #[test]
+    fn due_mac_stesso_id_chiavi_e_comandi_separati() {
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(12), async {
+                let id = Identita::nuova();
+                let ((mut a, mut primo), (mut b, mut secondo)) = tokio::join!(Mac::collega(&id, 1), Mac::collega(&id, 2));
+                a.scrivi(7, "uno".into());
+                b.scrivi(7, "due".into());
+                assert_eq!(primo.ricevi().await, Richiesta::Incolla { id: 7, testo: "uno".into() });
+                assert_eq!(secondo.ricevi().await, Richiesta::Incolla { id: 7, testo: "due".into() });
+                a.scollega();
+                primo.conn.closed().await;
+                b.guarda(7);
+                assert_eq!(secondo.ricevi().await, Richiesta::Schermo { id: 7 });
+                b.scollega();
+                secondo.conn.closed().await;
+            }).await.unwrap();
+        });
+    }
 
     #[test]
     fn invito_leggibile() {

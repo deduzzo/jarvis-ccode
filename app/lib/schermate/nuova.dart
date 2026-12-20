@@ -5,14 +5,14 @@ import 'package:flutter/material.dart';
 import '../collegamento.dart';
 import '../nucleo.dart';
 import '../tema.dart';
+import 'mac.dart';
 
 /// Una sessione nuova: si sceglie il profilo (★ il predefinito del Mac), si cerca il progetto
 /// come con ⌘K oppure si scrive una cartella. Un progetto già aperto porta alla sua sessione:
 /// la pagina si chiude restituendo il suo id.
 class SchermataNuova extends StatefulWidget {
-  const SchermataNuova({super.key, required this.nucleo, required this.collegamento});
+  const SchermataNuova({super.key, required this.collegamento});
 
-  final Nucleo nucleo;
   final Collegamento collegamento;
 
   @override
@@ -29,8 +29,8 @@ class _SchermataNuovaState extends State<SchermataNuova> {
   void initState() {
     super.initState();
     widget.collegamento.progetti = null;
-    widget.nucleo.chiediProfili();
-    widget.nucleo.cerca('');
+    widget.collegamento.nucleo.chiediProfili();
+    widget.collegamento.nucleo.cerca('');
   }
 
   @override
@@ -43,7 +43,7 @@ class _SchermataNuovaState extends State<SchermataNuova> {
 
   void _scrive(String t) {
     _attesa?.cancel();
-    _attesa = Timer(const Duration(milliseconds: 250), () => widget.nucleo.cerca(t.trim()));
+    _attesa = Timer(const Duration(milliseconds: 250), () => widget.collegamento.nucleo.cerca(t.trim()));
   }
 
   String? _scelto(ProfiliApp? p) {
@@ -60,9 +60,9 @@ class _SchermataNuovaState extends State<SchermataNuova> {
     final profilo = _scelto(widget.collegamento.profili);
     // Un Mac senza profili (o che non ha ancora risposto) apre Claude come prima.
     if (profilo == null) {
-      widget.nucleo.apri(c);
+      widget.collegamento.nucleo.apri(c);
     } else {
-      widget.nucleo.apriProfilo(c, profilo);
+      widget.collegamento.nucleo.apriProfilo(c, profilo);
     }
     Navigator.of(context).pop();
   }
@@ -71,7 +71,7 @@ class _SchermataNuovaState extends State<SchermataNuova> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colori.fondo,
-      appBar: AppBar(title: const Text('Nuova sessione', style: TextStyle(fontWeight: FontWeight.w700))),
+      appBar: AppBar(title: TitoloMac(widget.collegamento, 'Nuova sessione')),
       body: Sfondo(
         child: SafeArea(
           top: false,

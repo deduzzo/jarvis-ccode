@@ -42,11 +42,17 @@ struct ContenutoNotifica: Decodable {
 
   /// Le chiavi salvate sono una per Mac abbinato, una dopo l'altra (32 byte ciascuna): la
   /// notifica si apre con quella del Mac che l'ha mandata.
-  static func apriConUna(_ blob: String, chiavi: Data) -> ContenutoNotifica? {
+  static func apriConUna(_ blob: String, chiavi: Data) -> (notifica: ContenutoNotifica, gruppo: String)? {
     guard !chiavi.isEmpty, chiavi.count % 32 == 0 else { return nil }
     for i in 0..<(chiavi.count / 32) {
       let k = chiavi.subdata(in: (chiavi.startIndex + i * 32)..<(chiavi.startIndex + i * 32 + 32))
-      if let n = apri(blob, chiave: k, silenzioso: true) { return n }
+      if let n = apri(blob, chiave: k, silenzioso: true) {
+        // Il gruppo locale dipende sia dal Mac sia dalla sessione e resta uguale
+        // se cambia l'ordine dei Mac nel portachiavi.
+        let sotto = HMAC<SHA256>.authenticationCode(for: Data("jarvis-ccode/gruppo-ios/1".utf8), using: SymmetricKey(data: k))
+        let gruppo = HMAC<SHA256>.authenticationCode(for: Data(String(n.sessione).utf8), using: SymmetricKey(data: Data(sotto)))
+        return (n, Data(gruppo).base64EncodedString())
+      }
     }
     registro.notice("notifica non decifrata con nessuna chiave")
     return nil
@@ -118,10 +124,10 @@ enum ChiaveNotifiche {
 func preparaNotifica(_ c: UNMutableNotificationContent) -> Bool {
   if let blob = c.userInfo["jc"] as? String,
      let chiave = ChiaveNotifiche.leggi(),
-     let n = ContenutoNotifica.apriConUna(blob, chiavi: chiave) {
+     let (n, gruppo) = ContenutoNotifica.apriConUna(blob, chiavi: chiave) {
     c.title = n.titolo
     c.body = n.testo
-    c.threadIdentifier = "jc-\(n.sessione)"
+    c.threadIdentifier = "jc-\(gruppo)"
     c.categoryIdentifier = n.categoria
     registro.notice("notifica decifrata")
     return true

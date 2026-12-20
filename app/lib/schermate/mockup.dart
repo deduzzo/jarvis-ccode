@@ -4,13 +4,13 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../collegamento.dart';
 import '../nucleo.dart';
 import '../tema.dart';
+import 'mac.dart';
 
 /// Un mockup aperto da una sessione: le varianti (ciascuna si guarda nella vista web, solo dagli
 /// indirizzi già approvati sul Mac) e la risposta: approva, chiedi una modifica o rimanda.
 class SchermataMockup extends StatefulWidget {
-  const SchermataMockup({super.key, required this.nucleo, required this.collegamento, required this.mockup, this.vista = true});
+  const SchermataMockup({super.key, required this.collegamento, required this.mockup, this.vista = true});
 
-  final Nucleo nucleo;
   final Collegamento collegamento;
   final MockupApp mockup;
 
@@ -38,7 +38,7 @@ class _SchermataMockupState extends State<SchermataMockup> {
 
   void _cambio() {
     // Risposto sul Mac o chiuso: si torna indietro.
-    if (!_aperto && mounted) Navigator.of(context).maybePop();
+    if (!_aperto && mounted && ModalRoute.isCurrentOf(context) == true) Navigator.of(context).maybePop();
   }
 
   Future<void> _apri(int v) async {
@@ -47,7 +47,7 @@ class _SchermataMockupState extends State<SchermataMockup> {
       _errore = null;
     });
     try {
-      final url = await widget.nucleo.apriMockup(widget.mockup.mockup, v);
+      final url = await widget.collegamento.nucleo.apriMockup(widget.mockup.mockup, v);
       if (!mounted || !widget.vista) return;
       final w = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -66,14 +66,14 @@ class _SchermataMockupState extends State<SchermataMockup> {
   @override
   void dispose() {
     widget.collegamento.removeListener(_cambio);
-    widget.nucleo.chiudiMockup();
+    widget.collegamento.nucleo.chiudiMockup();
     _commento.dispose();
     super.dispose();
   }
 
   void _rispondi(String esito) {
     final nome = widget.mockup.varianti.isEmpty ? '' : widget.mockup.varianti[_variante];
-    widget.nucleo.rispondiMockup(widget.mockup.mockup, esito, nome, _commento.text);
+    widget.collegamento.nucleo.rispondiMockup(widget.mockup.mockup, esito, nome, _commento.text);
     Navigator.of(context).maybePop();
   }
 
@@ -98,7 +98,7 @@ class _SchermataMockupState extends State<SchermataMockup> {
     final m = widget.mockup;
     return Scaffold(
       backgroundColor: Colori.fondo,
-      appBar: AppBar(title: Text('Mockup · ${m.sessione}', style: const TextStyle(fontWeight: FontWeight.w700))),
+      appBar: AppBar(title: TitoloMac(widget.collegamento, 'Mockup · ${m.sessione}')),
       body: SafeArea(
         top: false,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -136,11 +136,9 @@ class _SchermataMockupState extends State<SchermataMockup> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Row(children: [
+            child: Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center, spacing: 8, runSpacing: 8, children: [
               PulsanteVetro(testo: 'Rimanda', onPressed: () => _rispondi('rimandato')),
-              const SizedBox(width: 8),
               PulsanteVetro(testo: 'Modifica…', onPressed: m.varianti.isEmpty ? null : _modifica),
-              const Spacer(),
               PulsanteNeon(testo: 'Approva', icona: Icons.check_rounded, onPressed: m.varianti.isEmpty ? null : () => _rispondi('approvato')),
             ]),
           ),

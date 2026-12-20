@@ -13,10 +13,28 @@ import 'finti.dart';
 
 const _pausa = Duration(seconds: 2);
 
+/// Legge le notizie in ordine, anche quando il runner dei test è sotto carico.
+extension on StreamIterator<NotiziaApp> {
+  Future<T> prossima<T extends NotiziaApp>() async {
+    while (await moveNext()) {
+      final n = current;
+      if (n is T) return n;
+    }
+    fail('Collegamento chiuso prima di ricevere $T');
+  }
+}
+
+(NucleoProva, StreamIterator<NotiziaApp>) collegaProva() {
+  final n = NucleoProva(battito: null, pausa: const Duration(hours: 1));
+  final notizie = StreamIterator(n.collega(const [], 'prova'));
+  addTearDown(notizie.cancel);
+  return (n, notizie);
+}
+
 /// L'app sbloccata; con `custodia` vuota parte dalla schermata di abbinamento.
 Future<(BiometriaFinta, CustodiaFinta, NucleoFinto)> avvia(WidgetTester t, {CustodiaFinta? custodia, Duration? battito}) async {
   // Un telefono alto: l'elenco intero sta sullo schermo (ListView costruisce solo ciò che si vede).
-  t.view.physicalSize = const Size(2400, 6000);
+  t.view.physicalSize = const Size(2400, 9600);
   t.view.devicePixelRatio = 3;
   addTearDown(t.view.reset);
   final bio = BiometriaFinta();
@@ -31,12 +49,13 @@ Future<(BiometriaFinta, CustodiaFinta, NucleoFinto)> avvia(WidgetTester t, {Cust
     vistaWeb: false,
     riquadro: RiquadroFinto(),
     nucleoProva: () => NucleoProva(battito: battito, pausa: _pausa),
+    secondoNucleoProva: () => NucleoProva.secondo(battito: battito, pausa: _pausa),
   ));
   await t.pumpAndSettle();
   return (bio, cus, nuc);
 }
 
-/// Il Mac finto risponde dopo un attimo, come uno vero.
+/// I Mac finti rispondono dopo un attimo, come quelli veri.
 Future<void> collegato(WidgetTester t) async {
   await t.pumpAndSettle();
   await passi(t, 5);
@@ -65,8 +84,15 @@ Future<void> passi(WidgetTester t, int quanti) async {
   }
 }
 
-/// Lo stato mostrato sulla scheda della sessione `id`.
-Finder statoDi(int id, String stato) => find.descendant(of: find.byKey(ValueKey('s$id')), matching: find.text(stato));
+/// Lo stato mostrato sulla scheda della sessione `id` del Mac indicato.
+Finder statoDi(int id, String stato, {String nodo = 'mini'}) =>
+    find.descendant(of: find.byKey(ValueKey('$nodo:s$id')), matching: find.text(stato));
+
+Future<void> scegliMac(WidgetTester t, String nome) async {
+  expect(find.text('Su quale Mac?'), findsOneWidget);
+  await t.tap(find.descendant(of: find.byType(SimpleDialog), matching: find.text(nome)));
+  await t.pumpAndSettle();
+}
 
 /// Tutto ciò che, in Dart, aprirebbe una connessione: qui si annota e si rifiuta.
 class _ReteVietata extends IOOverrides {
@@ -108,29 +134,65 @@ void main() {
   testWidgets('dalla schermata di abbinamento la prova mostra le sessioni finte e uscendo non resta niente', (t) async {
     final (_, cus, nuc) = await avvia(t);
     expect(find.text('Abbina il Mac'), findsOneWidget);
-    expect(find.text('Un Mac finto con sessioni di esempio: niente si collega davvero.'), findsOneWidget);
+    expect(find.text('Due Mac finti con sessioni di esempio. Niente si collega davvero.'), findsOneWidget);
     await entra(t);
 
-    expect(find.text('Prova · Mac finto'), findsOneWidget);
-    for (final nome in ['negozio-web', 'api-prenotazioni', 'app-ricette', 'sito-studio']) {
+    expect(find.text('Prova · Due Mac finti'), findsOneWidget);
+    for (final nome in ['negozio-web', 'api-prenotazioni', 'app-ricette', 'sito-studio', 'diario-viaggi']) {
       expect(find.text(nome), findsWidgets, reason: nome);
     }
     expect(find.text('Aspettano te'), findsOneWidget);
     expect(find.text('negozio-web chiede il permesso: Bash'), findsOneWidget);
     expect(find.text('Mockup da scegliere'), findsOneWidget);
-    expect(find.textContaining('Memoria:'), findsOneWidget);
+    expect(find.text('Tutti'), findsOneWidget);
+    expect(find.text('Solo Mac mini'), findsOneWidget);
+    expect(find.text('Solo MacBook'), findsOneWidget);
+    expect(find.text('diario-viaggi ha una domanda'), findsOneWidget);
+    expect(find.textContaining('Memoria:'), findsNWidgets(2));
+    expect(find.text('Collegato'), findsNWidgets(2));
     expect(statoDi(2, 'Aspetta te'), findsOneWidget);
+    expect(statoDi(2, 'Aspetta te', nodo: 'book'), findsOneWidget);
     expect(statoDi(3, 'Al lavoro'), findsOneWidget);
     expect(statoDi(4, 'Pronta'), findsOneWidget);
-    expect(find.text('Collegato'), findsOneWidget);
+    final prima = t.getTopLeft(find.byKey(const ValueKey('mini:s2'))).dy;
+    final seconda = t.getTopLeft(find.byKey(const ValueKey('book:s2'))).dy;
+    expect(prima, lessThan(seconda));
+    expect(seconda, lessThan(t.getTopLeft(find.byKey(const ValueKey('mini:s3'))).dy));
 
     await menu(t, 'Esci dalla prova');
     expect(find.text('Abbina il Mac'), findsOneWidget);
-    expect(find.text('Prova · Mac finto'), findsNothing);
+    expect(find.text('Prova · Due Mac finti'), findsNothing);
     // Nessun Mac salvato, nessun abbinamento, il nucleo vero mai chiamato.
     expect(cus.macSalvato, isNull);
     expect(cus.elenco, isEmpty);
     expect(nuc.chiamate, isEmpty);
+  });
+
+  testWidgets('il filtro della prova è temporaneo e due richieste con gli stessi numeri restano indipendenti', (t) async {
+    final (_, custodia, _) = await avvia(t);
+    await entra(t);
+    await t.tap(find.text('Per città'));
+    await t.pumpAndSettle();
+    expect(statoDi(2, 'Al lavoro', nodo: 'book'), findsOneWidget);
+    expect(statoDi(2, 'Aspetta te'), findsOneWidget);
+    expect(find.text('Consenti'), findsOneWidget);
+    await t.tap(find.text('Solo MacBook'));
+    await t.pumpAndSettle();
+    expect(find.text('Consenti'), findsNothing);
+    expect(find.textContaining('Memoria:'), findsOneWidget);
+    expect(find.text('Collegato'), findsOneWidget);
+    expect(find.text('diario-viaggi'), findsOneWidget);
+    expect(find.text('negozio-web'), findsNothing);
+    expect(await custodia.filtro(), isNull);
+    await t.tap(find.text('Solo Mac mini'));
+    await t.pumpAndSettle();
+    expect(find.text('diario-viaggi'), findsNothing);
+    expect(find.text('Consenti'), findsOneWidget);
+    await t.tap(find.text('Tutti'));
+    await t.pump(_pausa * 2);
+    await t.pumpAndSettle();
+    expect(statoDi(2, 'Pronta', nodo: 'book'), findsOneWidget);
+    expect(statoDi(2, 'Aspetta te'), findsOneWidget);
   });
 
   testWidgets('Consenti chiede la biometria e manda avanti la sessione', (t) async {
@@ -162,37 +224,35 @@ void main() {
     expect(find.text('⏸ ferma da 12 min'), findsOneWidget);
     await t.enterText(find.byKey(const ValueKey('cerca-sessioni')), 'ricette');
     await t.pumpAndSettle();
-    expect(find.byKey(const ValueKey('s4')), findsOneWidget);
-    expect(find.byKey(const ValueKey('s2')), findsNothing);
+    expect(find.byKey(const ValueKey('mini:s4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mini:s2')), findsNothing);
+    expect(find.byKey(const ValueKey('book:s2')), findsNothing);
     await t.tap(find.byKey(const ValueKey('cerca-vuota')));
     await t.pumpAndSettle();
     await t.tap(find.byKey(const ValueKey('vista-mosaico')));
     await passi(t, 5);
     await t.pumpAndSettle();
-    for (final id in [1, 2, 3, 4]) {
-      expect(find.byKey(ValueKey('tessera-$id')), findsOneWidget, reason: 'tessera $id');
-      expect(find.byKey(ValueKey('anteprima-$id')), findsOneWidget, reason: 'anteprima $id');
+    for (final (nodo, id) in [('mini', 1), ('mini', 2), ('mini', 3), ('mini', 4), ('book', 1), ('book', 2)]) {
+      final tessera = find.byKey(ValueKey('$nodo:tessera-$id'));
+      expect(tessera, findsOneWidget);
+      expect(find.descendant(of: tessera, matching: find.byKey(ValueKey('anteprima-$id'))), findsOneWidget);
     }
-    expect(find.byKey(const ValueKey('tessera-5')), findsNothing, reason: 'lo standby resta nella sua sezione');
+    expect(find.byKey(const ValueKey('mini:tessera-5')), findsNothing, reason: 'lo standby resta nella sua sezione');
     expect(find.text('◔ 88%'), findsOneWidget);
-    await t.tap(find.byKey(const ValueKey('tessera-3')));
+    await t.tap(find.byKey(const ValueKey('mini:tessera-3')));
     await t.pumpAndSettle();
     expect(find.textContaining('api-prenotazioni'), findsWidgets);
   });
 
   test('le anteprime della prova sono le ultime righe di ogni sessione viva', () async {
-    final p = NucleoProva(battito: null, pausa: const Duration(hours: 1));
-    final notizie = <NotiziaApp>[];
-    final flusso = p.collega(const [], '').listen(notizie.add);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final (p, notizie) = collegaProva();
+    await notizie.prossima<NotiziaApp_Sessioni>();
     p.anteprime();
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    final a = notizie.whereType<NotiziaApp_Anteprime>().last.anteprime;
+    final a = (await notizie.prossima<NotiziaApp_Anteprime>()).anteprime;
     expect(a.map((x) => x.id.toInt()), [1, 2, 3, 4]);
     expect(a.every((x) => x.linee.length <= 12 && x.linee.isNotEmpty), isTrue);
     expect(a.every((x) => x.linee.last.testo.trim().isNotEmpty), isTrue, reason: 'niente righe vuote in fondo');
     expect(a.firstWhere((x) => x.id == BigInt.two).linee.map((l) => l.testo).join('\n'), contains('Vuoi procedere?'));
-    await flusso.cancel();
   });
 
   testWidgets('Nega toglie la richiesta e la sessione aspetta istruzioni', (t) async {
@@ -214,7 +274,7 @@ void main() {
 
     await menu(t, 'Prova senza Mac');
     await collegato(t);
-    expect(find.text('Prova · Mac finto'), findsOneWidget);
+    expect(find.text('Prova · Due Mac finti'), findsOneWidget);
     expect(nuc.chiamate.last, 'scollega', reason: 'il Mac vero si scollega durante la prova');
     final prima = nuc.chiamate.length;
 
@@ -226,11 +286,11 @@ void main() {
     await t.tap(find.text('Esci dalla prova'));
     await t.pumpAndSettle();
 
-    expect(find.text('Prova · Mac finto'), findsNothing);
-    // La chiusura del collegamento finto passa da un flusso vero: un attimo di tempo reale.
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    expect(find.text('Prova · Due Mac finti'), findsNothing);
+    // La cancellazione del flusso di prova completa il Future nella zona reale.
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
     await t.pumpAndSettle();
-    expect(nuc.chiamate.sublist(prima).first, 'collega($macProva)', reason: 'uscendo si ricollega il Mac vero');
+    expect(nuc.chiamate.skip(prima).firstOrNull, 'collega($macProva)', reason: 'uscendo si ricollega il Mac vero');
     expect(cus.macSalvato, macProva);
     expect(cus.elenco.map((m) => m.mac), elenco.map((m) => m.mac));
   });
@@ -241,6 +301,7 @@ void main() {
 
     await t.tap(find.byTooltip('Coordinatore'));
     await t.pumpAndSettle();
+    await scegliMac(t, 'Mac mini');
     expect(find.text('Come vanno le sessioni?'), findsOneWidget);
     await t.enterText(find.byType(TextField), 'ciao');
     await t.tap(find.text('Invia'));
@@ -253,13 +314,14 @@ void main() {
 
     await t.tap(find.byTooltip('Nuova sessione'));
     await t.pumpAndSettle();
+    await scegliMac(t, 'Mac mini');
     expect(find.text('★ Claude'), findsOneWidget);
     await t.tap(find.text('gestionale-magazzino'));
     await t.pumpAndSettle();
     await t.pump(_pausa);
     await t.pumpAndSettle();
     expect(find.text('gestionale-magazzino'), findsWidgets);
-    expect(find.text('Sessione aperta: gestionale-magazzino'), findsOneWidget);
+    expect(find.textContaining('Sessione aperta: gestionale-magazzino'), findsOneWidget);
     // Poco dopo fa una domanda, a cui si risponde dal telefono.
     await t.pump(_pausa * 2);
     await t.pumpAndSettle();
@@ -286,10 +348,37 @@ void main() {
     expect(find.textContaining('approvata «Elenco»'), findsOneWidget);
 
     await menu(t, 'Revisioni');
+    await scegliMac(t, 'Mac mini');
     expect(find.text('negozio-web'), findsWidgets);
     await t.tap(find.textContaining('quantità negative').first);
     await t.pumpAndSettle();
     expect(find.textContaining('abbassa il prezzo'), findsOneWidget);
+  });
+
+  testWidgets('con Solo MacBook i progetti e il rapporto arrivano dal portatile', (t) async {
+    await avvia(t);
+    await entra(t);
+    await t.tap(find.text('Solo MacBook'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Nuova sessione'));
+    await t.pumpAndSettle();
+    expect(find.text('Su quale Mac?'), findsNothing);
+    expect(find.text('atlante-sentieri'), findsOneWidget);
+    expect(find.text('negozio-web'), findsNothing);
+
+    // Il progetto già aperto porta alla sessione 2 di MacBook, non alla 2 del Mac mini.
+    await t.tap(find.text('diario-viaggi'));
+    await t.pumpAndSettle();
+    expect(find.text('Scrivi a diario-viaggi…'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+
+    // Entrambi i Mac hanno una revisione numero 3.
+    await menu(t, 'Revisioni');
+    await t.tap(find.textContaining('nessun duplicato'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('data e posizione originali'), findsOneWidget);
+    expect(find.textContaining('abbassa il prezzo'), findsNothing);
   });
 
   testWidgets('il terminale si aggiorna da solo e la prova non apre la rete', (t) async {
@@ -327,7 +416,7 @@ void main() {
     // Si scrive nel terminale: la sessione riceve e risponde.
     await t.pageBack();
     await passi(t, 5);
-    await t.tap(find.byKey(const ValueKey('s4')));
+    await t.tap(find.byKey(const ValueKey('mini:s4')));
     await passi(t, 5);
     await t.enterText(find.byType(TextField), 'rivedi i testi lunghi');
     await t.tap(find.text('Invia'));
@@ -346,49 +435,37 @@ void main() {
   });
 
   group('il Mac finto da solo', () {
-    /// Collega il nucleo finto e raccoglie le notizie; `ultime` dà l'ultima di ogni tipo.
-    Future<(NucleoProva, List<NotiziaApp>)> collega() async {
-      final n = NucleoProva(battito: null, pausa: const Duration(milliseconds: 5));
-      final notizie = <NotiziaApp>[];
-      final via = n.collega(const [], 'prova').listen(notizie.add);
-      addTearDown(via.cancel);
-      await Future<void>.delayed(const Duration(milliseconds: 400));
-      return (n, notizie);
-    }
-
-    List<SessioneApp> sessioni(List<NotiziaApp> l) => l.whereType<NotiziaApp_Sessioni>().last.sessioni;
-    List<Attesa> attese(List<NotiziaApp> l) => l.whereType<NotiziaApp_Attese>().last.attese;
-
     test('sessioni di Claude, Codex e Goose in stati diversi, e un permesso per npm test', () async {
-      final (_, l) = await collega();
-      final s = sessioni(l);
+      final (_, notizie) = collegaProva();
+      final s = (await notizie.prossima<NotiziaApp_Sessioni>()).sessioni;
       expect(s.map((x) => x.tipo).toSet(), containsAll(['claude', 'codex', 'goose', 'coordinatore']));
       expect(s.map((x) => x.sintesi).toSet(), containsAll(['aspetta_te', 'in_produzione', 'aspetta_prompt']));
-      final p = attese(l).whereType<Attesa_Permesso>().single;
+      final p = (await notizie.prossima<NotiziaApp_Attese>()).attese.whereType<Attesa_Permesso>().single;
       expect((p.strumento, p.dettaglio, p.completo), ('Bash', 'npm test', true));
-      expect(l.whereType<NotiziaApp_Mockup>().last.mockup.single.varianti, hasLength(2));
+      expect((await notizie.prossima<NotiziaApp_Mockup>()).mockup.single.varianti, hasLength(2));
     });
 
     test('consenti e nega cambiano lo stato della sessione', () async {
-      final (n, l) = await collega();
-      final p = attese(l).whereType<Attesa_Permesso>().single;
-      n.consenti(p);
-      await Future<void>.delayed(Duration.zero);
-      expect(attese(l), isNot(contains(p)));
-      expect(sessioni(l).firstWhere((s) => s.id == p.id).sintesi, 'in_produzione');
-
-      final (n2, l2) = await collega();
-      n2.nega(p.richiesta);
-      await Future<void>.delayed(Duration.zero);
-      expect(attese(l2).whereType<Attesa_Permesso>(), isEmpty);
-      expect(sessioni(l2).firstWhere((s) => s.id == p.id).sintesi, 'aspetta_prompt');
+      for (final consenti in [true, false]) {
+        final (n, notizie) = collegaProva();
+        final p = (await notizie.prossima<NotiziaApp_Attese>()).attese.whereType<Attesa_Permesso>().single;
+        if (consenti) {
+          n.consenti(p);
+        } else {
+          n.nega(p.richiesta);
+        }
+        expect((await notizie.prossima<NotiziaApp_Attese>()).attese.whereType<Attesa_Permesso>(), isEmpty);
+        final sessioni = (await notizie.prossima<NotiziaApp_Sessioni>()).sessioni;
+        expect(sessioni.firstWhere((s) => s.id == p.id).sintesi, consenti ? 'in_produzione' : 'aspetta_prompt');
+      }
     });
 
     test('aprire un progetto in standby lo riprende senza doppioni', () async {
-      final (n, l) = await collega();
+      final (n, notizie) = collegaProva();
+      await notizie.prossima<NotiziaApp_Sessioni>();
       n.apri('/Users/prova/progetti/sito-studio');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      final studio = sessioni(l).where((s) => s.nome == 'sito-studio').toList();
+      final sessioni = (await notizie.prossima<NotiziaApp_Sessioni>()).sessioni;
+      final studio = sessioni.where((s) => s.nome == 'sito-studio').toList();
       expect(studio, hasLength(1));
       expect(studio.single.inStandby, isFalse);
     });
@@ -406,11 +483,8 @@ void main() {
 
 void storicoProva() {
   test('nella prova lo storico del terminale si scorre e torna in fondo', () async {
-    final p = NucleoProva(battito: null, pausa: const Duration(hours: 1));
-    final notizie = <NotiziaApp>[];
-    final flusso = p.collega(const [], '').listen(notizie.add);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    final elenco = notizie.whereType<NotiziaApp_Sessioni>().last.sessioni;
+    final (p, notizie) = collegaProva();
+    final elenco = (await notizie.prossima<NotiziaApp_Sessioni>()).sessioni;
     final id = elenco.firstWhere((s) => s.id != BigInt.one && s.sintesi == 'aspetta_prompt' && !s.inStandby && !s.inPila).id;
     // Abbastanza righe da riempire più di uno schermo.
     for (var i = 0; i < 40; i++) {
@@ -418,10 +492,7 @@ void storicoProva() {
       p.tasto(id, TastoApp.invio);
     }
     p.guarda(id);
-    Future<SchermoApp> ultimo() async {
-      await Future<void>.delayed(Duration.zero);
-      return notizie.whereType<NotiziaApp_Schermo>().last.schermo!;
-    }
+    Future<SchermoApp> ultimo() async => (await notizie.prossima<NotiziaApp_Schermo>()).schermo!;
 
     String testo(LineaApp l) => l.testo;
     final dalVivo = await ultimo();
@@ -435,6 +506,5 @@ void storicoProva() {
     expect((await ultimo()).linee.first.testo, isNot(su.linee.first.testo));
     p.scorri(id, -100000);
     expect((await ultimo()).linee.map(testo), dalVivo.linee.map(testo));
-    await flusso.cancel();
   });
 }

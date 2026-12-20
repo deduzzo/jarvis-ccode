@@ -10,7 +10,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'stato.dart';
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `abbinamento`, `cliente`, `con`, `identita`, `manda`, `runtime`, `server_mockup`
+// These functions are ignored because they are not marked as `pub`: `abbinamento`, `con`, `identita`, `manda`, `runtime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 /// Una coppia di chiavi nuova per il telefono: 32 byte da tenere nel portachiavi.
@@ -41,155 +41,12 @@ void annullaAbbinamento() => RustLib.instance.api.crateApiAnnullaAbbinamento();
 /// `true` se un abbinamento è ancora in corso (per le prove).
 bool abbinamentoInCorso() => RustLib.instance.api.crateApiAbbinamentoInCorso();
 
-/// Si collega al Mac salvato e resta collegato (riconnessione automatica) fino a `scollega`.
-Stream<NotiziaApp> collega({required List<int> segreto, required String mac}) =>
-    RustLib.instance.api.crateApiCollega(segreto: segreto, mac: mac);
-
-/// Chiude il collegamento (l'app va in background o si dimentica il Mac).
-Future<void> scollega() => RustLib.instance.api.crateApiScollega();
-
-/// Apre una sessione di Claude nella cartella del Mac.
-void apri({required String cartella}) =>
-    RustLib.instance.api.crateApiApri(cartella: cartella);
-
-void guarda({required BigInt id}) =>
-    RustLib.instance.api.crateApiGuarda(id: id);
-
-void smetti() => RustLib.instance.api.crateApiSmetti();
-
-/// Testo nel terminale, come un incolla: il custode toglie i caratteri di controllo.
-void scrivi({required BigInt id, required String testo}) =>
-    RustLib.instance.api.crateApiScrivi(id: id, testo: testo);
-
-void tasto({required BigInt id, required TastoApp t}) =>
-    RustLib.instance.api.crateApiTasto(id: id, t: t);
-
-void consenti({
-  required BigInt richiesta,
-  required BigInt sessione,
-  required String strumento,
-  required String dettaglio,
-}) => RustLib.instance.api.crateApiConsenti(
-  richiesta: richiesta,
-  sessione: sessione,
-  strumento: strumento,
-  dettaglio: dettaglio,
-);
-
-void nega({required BigInt richiesta}) =>
-    RustLib.instance.api.crateApiNega(richiesta: richiesta);
-
-/// La richiesta torna al terminale, senza decisione.
-void lascia({required BigInt richiesta}) =>
-    RustLib.instance.api.crateApiLascia(richiesta: richiesta);
-
-void rispondiDomanda({
-  required BigInt richiesta,
-  required List<String> risposte,
-}) => RustLib.instance.api.crateApiRispondiDomanda(
-  richiesta: richiesta,
-  risposte: risposte,
-);
-
-void inviaProposta({required BigInt proposta}) =>
-    RustLib.instance.api.crateApiInviaProposta(proposta: proposta);
-
-void scartaProposta({required BigInt proposta}) =>
-    RustLib.instance.api.crateApiScartaProposta(proposta: proposta);
-
-void rispondiApertura({required BigInt domanda, required bool si}) =>
-    RustLib.instance.api.crateApiRispondiApertura(domanda: domanda, si: si);
-
-void confermaRevisione({required BigInt revisione, required bool si}) => RustLib
-    .instance
-    .api
-    .crateApiConfermaRevisione(revisione: revisione, si: si);
-
-void confermaDiscussione({required BigInt discussione, required bool si}) =>
-    RustLib.instance.api.crateApiConfermaDiscussione(
-      discussione: discussione,
-      si: si,
-    );
-
-/// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
-/// ricollegamento si rimanda da sola.
-void tieniFerma({required BigInt id, required bool ferma}) =>
-    RustLib.instance.api.crateApiTieniFerma(id: id, ferma: ferma);
-
-/// Cerca fra i progetti del Mac (come ⌘K): risponde `NotiziaApp::Progetti`.
-void cerca({required String testo}) =>
-    RustLib.instance.api.crateApiCerca(testo: testo);
-
-/// Chiede profili e modelli locali: risponde `NotiziaApp::Profili`.
-void chiediProfili() => RustLib.instance.api.crateApiChiediProfili();
-
-void apriProfilo({required String cartella, required String profilo}) => RustLib
-    .instance
-    .api
-    .crateApiApriProfilo(cartella: cartella, profilo: profilo);
-
-void apriLocale({required String cartella, required String modello}) => RustLib
-    .instance
-    .api
-    .crateApiApriLocale(cartella: cartella, modello: modello);
-
-/// Riporta una sessione dalla pila o dallo standby.
-void riprendi({required BigInt id}) =>
-    RustLib.instance.api.crateApiRiprendi(id: id);
-
-/// `modo`: `claude`, `codex` o `nessuno` (spento).
-void scegliCoordinatore({required String modo, required bool voce}) =>
-    RustLib.instance.api.crateApiScegliCoordinatore(modo: modo, voce: voce);
-
 /// Una chiave nuova per cifrare le notifiche: 32 byte da tenere nel portachiavi.
 Uint8List nuovaChiaveNotifiche() =>
     RustLib.instance.api.crateApiNuovaChiaveNotifiche();
 
-/// Dove mandare le notifiche (`apns` o `fcm`) e con che chiave cifrarle: si manda al Mac adesso
-/// e a ogni collegamento.
-void registraNotifiche({
-  required String piattaforma,
-  required String token,
-  required List<int> chiave,
-}) => RustLib.instance.api.crateApiRegistraNotifiche(
-  piattaforma: piattaforma,
-  token: token,
-  chiave: chiave,
-);
-
 NotificaApp apriNotifica({required List<int> chiave, required String blob}) =>
     RustLib.instance.api.crateApiApriNotifica(chiave: chiave, blob: blob);
-
-/// Le ultime voci della conversazione del coordinatore `id`: risponde `NotiziaApp::Risposte`.
-void ultimeRisposte({required BigInt id}) =>
-    RustLib.instance.api.crateApiUltimeRisposte(id: id);
-
-/// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
-void rapporto({required BigInt revisione}) =>
-    RustLib.instance.api.crateApiRapporto(revisione: revisione);
-
-/// La risposta dell'utente a un mockup: `approvato` o `modifica` (con `commento`) per una
-/// variante, oppure `rimandato`.
-void rispondiMockup({
-  required BigInt mockup,
-  required String esito,
-  required String variante,
-  required String commento,
-}) => RustLib.instance.api.crateApiRispondiMockup(
-  mockup: mockup,
-  esito: esito,
-  variante: variante,
-  commento: commento,
-);
-
-/// Apre la variante `variante` del mockup `mockup` per la vista web: l'indirizzo da caricare
-/// (un server su 127.0.0.1 con un biscotto casuale; le pagine arrivano dal ponte). Ne resta
-/// aperta una alla volta.
-Future<String> apriMockup({required BigInt mockup, required int variante}) =>
-    RustLib.instance.api.crateApiApriMockup(mockup: mockup, variante: variante);
-
-/// Chiude il server del mockup (la vista web si chiude).
-void chiudiMockup() => RustLib.instance.api.crateApiChiudiMockup();
 
 /// Il Mac salvato con un relay scelto sul telefono (un `iroh-relay` proprio). Vuoto: nessun
 /// cambio. Il relay proprio spegne la scoperta di n0, come sul Mac.
@@ -208,12 +65,116 @@ InvitoApp nomeDelMac({required String mac}) =>
 String nodoDelMac({required String mac}) =>
     RustLib.instance.api.crateApiNodoDelMac(mac: mac);
 
-/// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde
-/// `NotiziaApp::Anteprime`.
-void anteprime() => RustLib.instance.api.crateApiAnteprime();
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<ClienteApp>>
+abstract class ClienteApp implements RustOpaqueInterface {
+  /// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde
+  /// `NotiziaApp::Anteprime`.
+  void anteprime();
 
-void scorri({required BigInt id, required int righe}) =>
-    RustLib.instance.api.crateApiScorri(id: id, righe: righe);
+  /// Apre una sessione di Claude nella cartella del Mac.
+  void apri({required String cartella});
+
+  void apriLocale({required String cartella, required String modello});
+
+  /// Apre la variante `variante` del mockup `mockup` per la vista web: l'indirizzo da caricare
+  /// (un server su 127.0.0.1 con un biscotto casuale; le pagine arrivano dal ponte). Ne resta
+  /// aperta una alla volta per Mac.
+  Future<String> apriMockup({required BigInt mockup, required int variante});
+
+  void apriProfilo({required String cartella, required String profilo});
+
+  /// Cerca fra i progetti del Mac (come ⌘K): risponde `NotiziaApp::Progetti`.
+  void cerca({required String testo});
+
+  /// Chiede profili e modelli locali: risponde `NotiziaApp::Profili`.
+  void chiediProfili();
+
+  /// Chiude il server del mockup (la vista web si chiude).
+  void chiudiMockup();
+
+  /// Avvia solo il compito, senza aspettare la rete. Al ritorno il cliente può già
+  /// ricevere comandi, in particolare la chiave delle notifiche del suo Mac.
+  Stream<NotiziaApp> collega({required List<int> segreto, required String mac});
+
+  void confermaDiscussione({required BigInt discussione, required bool si});
+
+  void confermaRevisione({required BigInt revisione, required bool si});
+
+  void consenti({
+    required BigInt richiesta,
+    required BigInt sessione,
+    required String strumento,
+    required String dettaglio,
+  });
+
+  static Future<ClienteApp> default_() =>
+      RustLib.instance.api.crateApiClienteAppDefault();
+
+  void guarda({required BigInt id});
+
+  void inviaProposta({required BigInt proposta});
+
+  /// La richiesta torna al terminale, senza decisione.
+  void lascia({required BigInt richiesta});
+
+  void nega({required BigInt richiesta});
+
+  static ClienteApp nuovo() => RustLib.instance.api.crateApiClienteAppNuovo();
+
+  /// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
+  void rapporto({required BigInt revisione});
+
+  /// Dove mandare le notifiche (`apns` o `fcm`) e con che chiave cifrarle: si manda al Mac adesso
+  /// e a ogni collegamento.
+  void registraNotifiche({
+    required String piattaforma,
+    required String token,
+    required List<int> chiave,
+  });
+
+  /// Riporta una sessione dalla pila o dallo standby.
+  void riprendi({required BigInt id});
+
+  void rispondiApertura({required BigInt domanda, required bool si});
+
+  void rispondiDomanda({
+    required BigInt richiesta,
+    required List<String> risposte,
+  });
+
+  /// La risposta dell'utente a un mockup: `approvato` o `modifica` (con `commento`) per una
+  /// variante, oppure `rimandato`.
+  void rispondiMockup({
+    required BigInt mockup,
+    required String esito,
+    required String variante,
+    required String commento,
+  });
+
+  void scartaProposta({required BigInt proposta});
+
+  /// `modo`: `claude`, `codex` o `nessuno` (spento).
+  void scegliCoordinatore({required String modo, required bool voce});
+
+  /// Chiude solo il collegamento e la vista web di questo Mac.
+  void scollega();
+
+  void scorri({required BigInt id, required int righe});
+
+  /// Testo nel terminale, come un incolla: il custode toglie i caratteri di controllo.
+  void scrivi({required BigInt id, required String testo});
+
+  void smetti();
+
+  void tasto({required BigInt id, required TastoApp t});
+
+  /// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
+  /// ricollegamento si rimanda da sola.
+  void tieniFerma({required BigInt id, required bool ferma});
+
+  /// Le ultime voci della conversazione del coordinatore `id`: risponde `NotiziaApp::Risposte`.
+  void ultimeRisposte({required BigInt id});
+}
 
 /// Che cosa c'è in un indirizzo di abbinamento, da mostrare prima di abbinare.
 class InvitoApp {

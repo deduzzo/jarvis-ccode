@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../collegamento.dart';
 import '../nucleo.dart';
 import '../tema.dart';
+import 'mac.dart';
 
 (Color, String) statoRevisione(String s) => switch (s) {
       'da_confermare' => (Colori.ambra, 'Da confermare'),
@@ -15,16 +16,15 @@ import '../tema.dart';
 
 /// Le revisioni del Mac, le più recenti prima; un tocco su una pronta apre il rapporto.
 class SchermataRevisioni extends StatelessWidget {
-  const SchermataRevisioni({super.key, required this.nucleo, required this.collegamento});
+  const SchermataRevisioni({super.key, required this.collegamento});
 
-  final Nucleo nucleo;
   final Collegamento collegamento;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colori.fondo,
-      appBar: AppBar(title: const Text('Revisioni', style: TextStyle(fontWeight: FontWeight.w700))),
+      appBar: AppBar(title: TitoloMac(collegamento, 'Revisioni')),
       body: ListenableBuilder(
         listenable: collegamento,
         builder: (context, _) {
@@ -43,7 +43,7 @@ class SchermataRevisioni extends StatelessWidget {
                 key: ValueKey('rev-${v.revisione}'),
                 onTap: v.stato == 'pronta'
                     ? () => Navigator.of(context).push(MaterialPageRoute<void>(
-                          builder: (_) => SchermataRapporto(nucleo: nucleo, collegamento: collegamento, revisione: v),
+                          builder: (_) => SchermataRapporto(collegamento: collegamento, revisione: v),
                         ))
                     : null,
                 child: Vetro(
@@ -73,9 +73,8 @@ class SchermataRevisioni extends StatelessWidget {
 
 /// Il rapporto di una revisione pronta, in sola lettura.
 class SchermataRapporto extends StatefulWidget {
-  const SchermataRapporto({super.key, required this.nucleo, required this.collegamento, required this.revisione});
+  const SchermataRapporto({super.key, required this.collegamento, required this.revisione});
 
-  final Nucleo nucleo;
   final Collegamento collegamento;
   final RevisioneApp revisione;
 
@@ -87,14 +86,14 @@ class _SchermataRapportoState extends State<SchermataRapporto> {
   @override
   void initState() {
     super.initState();
-    widget.nucleo.rapporto(widget.revisione.revisione);
+    widget.collegamento.nucleo.rapporto(widget.revisione.revisione);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colori.fondo,
-      appBar: AppBar(title: Text('Rapporto · ${widget.revisione.progetto}', style: const TextStyle(fontWeight: FontWeight.w700))),
+      appBar: AppBar(title: TitoloMac(widget.collegamento, 'Rapporto · ${widget.revisione.progetto}')),
       body: ListenableBuilder(
         listenable: widget.collegamento,
         builder: (context, _) {

@@ -224,7 +224,7 @@ spec). **Nessuna prova su un telefono vero.**
 | Abbinamento: QR, invito monouso di 5 minuti, codice di 6 cifre confermato sul Mac | Fatto e provato | `protocollo/src/telefono.rs`, `ponte/src/ponte.rs:238-446` | `invito_monouso_e_scaduto`, `abbinamento_rifiutato`, `conferma_dopo_la_partenza`; prova completa |
 | Nome del telefono senza caratteri invisibili | Fatto e provato | `protocollo/src/telefono.rs:160` | `nome_del_telefono_ripulito` |
 | QR letto con la fotocamera | Fatto, non provato | `app/lib/schermate/abbina.dart` | Fotocamera vera su telefono vero |
-| Chiavi del telefono solo sul dispositivo, senza backup | Fatto, non provato | `app/lib/custodia.dart:63-66` | `identita_e_chiave`; ripristino da backup su telefono vero |
+| Chiavi del telefono solo sul dispositivo, senza backup | Fatto, non provato | `app/lib/custodia.dart` | `identita_e_chiave`, ripristino da backup su telefono vero |
 | Biometria all'avvio, dopo 5 minuti in sfondo o senza tocchi | Fatto e provato (automatico) | `app/lib/sblocco.dart` | `sblocco_test`, `app_test`; Face ID e impronta veri a mano |
 | «Consenti» con biometria, solo per il comando letto | Fatto e provato | `ponte/src/filtro.rs`, `custode/src/server.rs:1889` | `consenti_letto_vale_solo_per_il_contenuto_letto`; prova completa |
 | Domande, proposte, aperture, revisioni, discussioni dal telefono | Fatto e provato | `app/lib/schermate/attese.dart` | Test Flutter; `proposta_e_apertura_e_revisione_e_discussione` |
@@ -255,12 +255,14 @@ spec). **Nessuna prova su un telefono vero.**
 | Notifiche di uscita con errore e di coordinatore fermo | Fatto e provato contro server finti | `ponte/src/notifica.rs`, `custode/src/server.rs` (a5f0236) | `uscita_con_errore_annunciata`, `uscita_con_errore_dopo_il_ritardo`, `coordinatore_fermo_e_ripartito`, `uscita_e_coordinatore_fermo`; invio vero come le altre notifiche |
 | Allarmi di contesto alto e sessione bloccata nell'app | Fatto e provato (automatico) | `app/lib/`, `telefono/src/stato.rs` (14165a0) | `allarmi_della_sessione`; prova sull'emulatore (125b5f1). Le soglie sono quelle del Mac: l'app mostra ciò che arriva con `Evento::Attenzione` |
 | Credenziali push nel portachiavi del Mac, «Notifica di prova» | Fatto e provato | `ponte/src/ponte.rs:326-357` | `credenziali_dal_custode_nel_portachiavi`, `prova_notifica_a_tutti` |
-| Più Mac nello stesso telefono | Fatto e provato (automatico) | `app/lib/custodia.dart:80-95` | `piu_mac_test`; due Mac veri a mano |
-| Riquadro «Ti aspettano» e Live Activity | Fatto, non provato | `app/ios/Riquadro/`, `WidgetAttese.kt` | Test Flutter sul contenuto; schermata Home vera |
+| Collegamenti simultanei e indipendenti a più Mac | Fatto e provato in locale | `telefono/src/api/mod.rs`, `telefono/src/lib.rs`, `app/lib/mac_abbinati.dart` | `due_mac_stesso_id_chiavi_e_comandi_separati` con due ponti iroh su loopback, `piu_mac_test.dart` con un Mac irraggiungibile. Restano da provare due Mac fisici e i relay esterni |
+| Vista unica, filtro persistente e azioni per Mac e sessione | Fatto e provato (automatico) | `app/lib/schermate/sessioni.dart`, `custodia.dart` | `piu_mac_test.dart` e `prova_test.dart` con gli stessi numeri di sessione, richiesta e revisione su due Mac |
+| Notifiche aperte sul Mac di origine anche con un filtro | Provato in parte | `mac_abbinati.dart`, `main.dart`, `Condivisa.swift`, `NotificheCifrate.kt` | `piu_mac_test.dart` con notifiche simulate e `testGruppoPerMacESessione` per il raggruppamento iOS. Manca la consegna APNs e FCM su dispositivo |
+| Riquadro «Ti aspettano» e Live Activity | Provato in parte | `app/lib/mac_abbinati.dart`, `app/ios/Riquadro/`, `WidgetAttese.kt` | Test Flutter sul totale delle attese anche con filtro e dopo la rimozione di un Mac. Manca la prova sulla schermata Home vera |
 | Relay del Mac seguito dal telefono | Fatto e provato (automatico) | `telefono/src/cliente.rs:181-187` | Test Flutter e Rust |
 | Ora dell'ultimo evento ricevuto | Fatto e provato (automatico) | `app/lib/` | `quanto fa l'ultimo evento`, `ora dell'ultimo evento nella barra, anche da scollegati` (test Flutter) |
 | Firma e installazione su telefoni veri | **Parziale** | `app/strumenti/pacchetto-play.sh` | Servono account Apple e Google e i telefoni |
-| «Prova senza Mac» (0.5.5) | Fatto e provato (automatico) | `app/lib/prova.dart`, `main.dart:92` | `prova_test.dart` (11 test), `prova_senza_mac_test.dart` su simulatore; nessuna foto né resoconto |
+| «Prova senza Mac» con Mac mini e MacBook finti | Fatto e provato (automatico) | `app/lib/prova.dart`, `main.dart` | `prova_test.dart` con entrambi i Mac. Aggiornate le prove d'integrazione per la vista unita e i filtri |
 | PIN invece dell'impronta su Android non scollega (0.5.2) | Fatto e provato | — | Prova completa, passo 14 |
 
 ## Windows e Linux

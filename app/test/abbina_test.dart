@@ -97,7 +97,7 @@ void main() {
     await t.tap(find.text('Abbina'));
     await t.pumpAndSettle();
     expect(find.text('Abbinare un altro Mac?'), findsOneWidget);
-    expect(find.text('Attuale: Mac di casa'), findsOneWidget);
+    expect(find.text('Già abbinato a Mac di casa'), findsOneWidget);
     expect(find.text('chiave 0123456789…'), findsOneWidget);
     expect(find.text('Nuovo: Mac di prova'), findsOneWidget);
     expect(find.text('chiave abc…'), findsOneWidget);

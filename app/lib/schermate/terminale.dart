@@ -7,13 +7,13 @@ import '../dettatura.dart';
 import '../nucleo.dart';
 import '../schermo.dart';
 import '../tema.dart';
+import 'mac.dart';
 
 /// Lo schermo di una sessione, con il campo per scrivere e i tasti che la tastiera non ha.
 class SchermataTerminale extends StatefulWidget {
-  const SchermataTerminale({super.key, required this.id, required this.nucleo, required this.collegamento, this.dettatura});
+  const SchermataTerminale({super.key, required this.id, required this.collegamento, this.dettatura});
 
   final BigInt id;
-  final Nucleo nucleo;
   final Collegamento collegamento;
   final Dettatura? dettatura;
 
@@ -26,6 +26,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   final _fuoco = FocusNode();
   bool _fermata = false;
   bool _uscita = false;
+  bool _daRiaprire = false;
 
   /// Quante righe indietro nello storico si sta guardando (0: in fondo, dal vivo).
   int _indietro = 0;
@@ -37,7 +38,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   @override
   void initState() {
     super.initState();
-    widget.nucleo.guarda(widget.id);
+    widget.collegamento.guarda(this, widget.id);
     widget.collegamento.addListener(_cambio);
     // Mentre scrivi, il coordinatore non scrive nella stessa sessione.
     _fuoco.addListener(() => _ferma(_fuoco.hasFocus));
@@ -46,15 +47,21 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   void _ferma(bool f) {
     if (f == _fermata) return;
     _fermata = f;
-    widget.nucleo.tieniFerma(widget.id, f);
+    widget.collegamento.nucleo.tieniFerma(widget.id, f);
   }
 
   void _cambio() {
     final c = widget.collegamento;
+    if (!c.attivo && c.stato == null && !c.sessioniArrivate) _daRiaprire = true;
+    if (_daRiaprire && c.sessioniArrivate && c.sessione(widget.id) != null && ModalRoute.isCurrentOf(context) == true) {
+      _daRiaprire = false;
+      c.guarda(this, widget.id);
+      if (_fermata) c.nucleo.tieniFerma(widget.id, true);
+    }
     if (!_uscita && c.sessioniArrivate && c.sessione(widget.id) == null) {
       // La sessione si è chiusa: si torna all'elenco, dove arriva l'avviso.
       _uscita = true;
-      Navigator.of(context).maybePop();
+      if (ModalRoute.isCurrentOf(context) == true) Navigator.of(context).maybePop();
       return;
     }
     setState(() {});
@@ -77,7 +84,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
     _manda = null;
     final n = _daMandare;
     _daMandare = 0;
-    if (n != 0) widget.nucleo.scorri(widget.id, n);
+    if (n != 0) widget.collegamento.nucleo.scorri(widget.id, n);
   }
 
   /// Torna allo schermo dal vivo.
@@ -93,7 +100,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
     _manda?.cancel();
     widget.collegamento.removeListener(_cambio);
     _ferma(false);
-    widget.nucleo.smetti();
+    widget.collegamento.smetti(this);
     _fuoco.dispose();
     _testo.dispose();
     super.dispose();
@@ -102,14 +109,14 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   void _invia() {
     _inFondo();
     final t = _testo.text;
-    if (t.isNotEmpty) widget.nucleo.scrivi(widget.id, t);
-    widget.nucleo.tasto(widget.id, TastoApp.invio);
+    if (t.isNotEmpty) widget.collegamento.nucleo.scrivi(widget.id, t);
+    widget.collegamento.nucleo.tasto(widget.id, TastoApp.invio);
     _testo.clear();
   }
 
   void _tasto(TastoApp t) {
     _inFondo();
-    widget.nucleo.tasto(widget.id, t);
+    widget.collegamento.nucleo.tasto(widget.id, t);
   }
 
   @override
@@ -128,7 +135,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
       ('⌃C', () => _tasto(TastoApp.ctrlC)),
       ('/', () {
         _inFondo();
-        widget.nucleo.scrivi(widget.id, '/');
+        widget.collegamento.nucleo.scrivi(widget.id, '/');
       }),
       ('Invio', () => _tasto(TastoApp.invio)),
     ];
@@ -136,8 +143,9 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
       backgroundColor: Colori.fondo,
       appBar: AppBar(
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (widget.collegamento.nomeMac != null) EtichettaMac(widget.collegamento),
           Text(s?.nome ?? 'Sessione', style: const TextStyle(fontWeight: FontWeight.w700)),
-          if (s != null && s.attivita.isNotEmpty)
+          if (widget.collegamento.nomeMac == null && s != null && s.attivita.isNotEmpty)
             Text(s.attivita, style: const TextStyle(fontSize: 12, color: Colori.tenue), overflow: TextOverflow.ellipsis),
         ]),
       ),

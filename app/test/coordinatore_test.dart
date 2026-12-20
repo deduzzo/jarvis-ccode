@@ -11,7 +11,7 @@ Future<(NucleoFinto, Collegamento, DettaturaFinta)> mostra(WidgetTester t, {BigI
   final c = Collegamento(nuc);
   final voce = DettaturaFinta();
   c.applica(NotiziaApp.coordinatore(coordinatore: CoordinatoreApp(modo: id == null ? 'nessuno' : 'claude', voce: false, id: id)));
-  await t.pumpWidget(MaterialApp(home: SchermataCoordinatore(nucleo: nuc, collegamento: c, dettatura: voce)));
+  await t.pumpWidget(MaterialApp(home: SchermataCoordinatore(collegamento: c, dettatura: voce)));
   await t.pumpAndSettle();
   return (nuc, c, voce);
 }

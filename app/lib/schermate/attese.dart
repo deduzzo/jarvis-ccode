@@ -4,13 +4,14 @@ import '../collegamento.dart';
 import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
+import 'mac.dart';
 
 /// Una cosa che aspetta l'utente, con i pulsanti per rispondere.
 class SchedaAttesa extends StatefulWidget {
-  const SchedaAttesa({super.key, required this.attesa, required this.nucleo, required this.sblocco});
+  const SchedaAttesa({super.key, required this.attesa, required this.collegamento, required this.sblocco});
 
   final Attesa attesa;
-  final Nucleo nucleo;
+  final Collegamento collegamento;
   final Sblocco sblocco;
 
   @override
@@ -31,7 +32,7 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
     if (firmaAttesa(vecchia.attesa) != firmaAttesa(widget.attesa)) _lettoTutto = false;
   }
 
-  Nucleo get n => widget.nucleo;
+  Nucleo get n => widget.collegamento.nucleo;
 
   /// Consenti chiede sempre la biometria, anche ad app sbloccata.
   Future<void> _consenti(Attesa_Permesso letto) async {
@@ -41,7 +42,8 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
     setState(() => _occupata = true);
     try {
       final motivo = 'Consenti $strumento in $sessione, ${migliaia(dettaglio.characters.length)} caratteri';
-      final si = await widget.sblocco.conferma(motivo);
+      final nome = widget.collegamento.nomeMac;
+      final si = await widget.sblocco.conferma(nome == null ? motivo : '$nome · $motivo');
       // Si consente solo ciò che il motivo descriveva: se nel frattempo è cambiato, niente.
       if (si && mounted && firmaAttesa(widget.attesa) == firma && _lettoTutto) n.consenti(letto);
     } finally {
@@ -59,6 +61,7 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
     return Vetro(
       bordo: Colori.ambra.withValues(alpha: 0.45),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (widget.collegamento.nomeMac != null) EtichettaMac(widget.collegamento),
         Row(children: [
           Icon(_icona(a), color: Colori.ambra, size: 20),
           const SizedBox(width: 8),

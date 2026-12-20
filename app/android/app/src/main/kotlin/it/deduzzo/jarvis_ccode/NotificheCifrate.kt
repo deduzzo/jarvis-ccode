@@ -101,13 +101,16 @@ object NotificheCifrate {
         return null
     }
 
-    private fun azione(ctx: Context, azione: String, blob: String, codice: Int): PendingIntent {
+    private fun azione(ctx: Context, azione: String, blob: String, collasso: String): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java).apply {
+            // Android ignora gli extra quando confronta due PendingIntent. Usiamo
+            // l'intero identificatore opaco del Mac e dell'attesa per ogni pulsante.
+            action = "${ctx.packageName}.$azione.$collasso"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_AZIONE, azione)
             putExtra(EXTRA_BLOB, blob)
         }
-        return PendingIntent.getActivity(ctx, codice, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return PendingIntent.getActivity(ctx, 0, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     /**
@@ -118,7 +121,6 @@ object NotificheCifrate {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel(CANALE, "Aspettano te", NotificationManager.IMPORTANCE_HIGH))
         val n = chiave(ctx)?.let { apriConUna(blob, it) }
-        val id = collasso.hashCode()
         val b = Notification.Builder(ctx, CANALE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(n?.optString("titolo")?.takeIf { it.isNotEmpty() } ?: "Jarvis CCode")
@@ -127,12 +129,12 @@ object NotificheCifrate {
             .setAutoCancel(true)
             .addExtras(android.os.Bundle().apply { putString("jc", blob) })
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(azione(ctx, "apri", blob, id * 4))
+            .setContentIntent(azione(ctx, "apri", blob, collasso))
         if (n?.optString("tipo") == "permesso") {
             if (n.optBoolean("consentibile")) {
-                b.addAction(Notification.Action.Builder(null, "Consenti…", azione(ctx, "consenti", blob, id * 4 + 1)).build())
+                b.addAction(Notification.Action.Builder(null, "Consenti…", azione(ctx, "consenti", blob, collasso)).build())
             }
-            b.addAction(Notification.Action.Builder(null, "Nega", azione(ctx, "nega", blob, id * 4 + 2)).build())
+            b.addAction(Notification.Action.Builder(null, "Nega", azione(ctx, "nega", blob, collasso)).build())
         }
         try {
             nm.notify(collasso, 1, b.build())

@@ -1,5 +1,5 @@
 // «Prova senza Mac» sul simulatore o sull'emulatore, con la vista web vera: il mockup della prova
-// è una pagina `data:` e deve aprirsi anche in WKWebView (iOS). Il Mac finto non usa la rete.
+// è una pagina `data:` e deve aprirsi anche in WKWebView (iOS). I Mac finti non usano la rete.
 // Le righe «PROVA:foto:…» servono a chi guida la prova per fare le foto al momento giusto.
 
 import 'package:flutter_test/flutter_test.dart';
@@ -34,7 +34,7 @@ void foto(String nome) {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('la prova apre il mockup nella vista web vera', (t) async {
+  testWidgets('la prova filtra i Mac e apre il mockup nella vista web vera', (t) async {
     await t.pumpWidget(JarvisApp(
       nucleo: NucleoFinto(),
       custodia: CustodiaFinta(),
@@ -46,9 +46,23 @@ void main() {
     ));
     await aspetta(t, find.text('Prova senza Mac'));
     await t.tap(find.text('Prova senza Mac'));
-    await aspetta(t, find.text('Come mostro la ricetta sul telefono?'));
+    final ricetta = find.text('Come mostro la ricetta sul telefono?');
+    final fotoViaggio = find.text('Come raggruppo le foto?');
+    await aspetta(t, ricetta);
     await pausa(t, 6000);
-    await t.tap(find.text('Come mostro la ricetta sul telefono?'));
+    final book = find.text('Solo MacBook');
+    await t.ensureVisible(book);
+    await t.tap(book);
+    await pausa(t, 800);
+    expect(ricetta, findsNothing);
+    expect(fotoViaggio, findsOneWidget);
+    final mini = find.text('Solo Mac mini');
+    await t.ensureVisible(mini);
+    await t.tap(mini);
+    await pausa(t, 800);
+    expect(fotoViaggio, findsNothing);
+    await t.ensureVisible(ricetta);
+    await t.tap(ricetta);
     await aspetta(t, find.byType(WebViewWidget));
     await pausa(t, 4000);
     foto('mockup-schede');

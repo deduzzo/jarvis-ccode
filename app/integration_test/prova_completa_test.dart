@@ -100,12 +100,15 @@ void main() {
   testWidgets(semanticsEnabled: false, 'prova completa', (t) async {
     expect(url, startsWith('jarvisccode://abbina'), reason: 'passa --dart-define=URL=…');
     await caricaNucleo();
-    // Si parte da zero: nessun Mac salvato da una prova precedente.
-    await CustodiaPortachiavi().dimentica();
+    // Il simulatore dedicato può conservare gli abbinamenti e il filtro della prova precedente.
+    final custodia = CustodiaPortachiavi();
+    await custodia.dimentica();
+    await custodia.salvaMacs(const []);
+    await custodia.salvaFiltro(null);
     final notifiche = NotificheDellaProva();
     await t.pumpWidget(JarvisApp(
       nucleo: NucleoRust(),
-      custodia: CustodiaPortachiavi(),
+      custodia: custodia,
       biometria: BiometriaVera(),
       link: const Stream.empty(),
       fotocamera: false,

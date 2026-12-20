@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Sul telefono vedi insieme le sessioni, le richieste e gli allarmi di tutti i Mac abbinati. Puoi filtrare per Mac senza scollegare gli altri e provare la vista con due Mac finti.
 - Anche su Windows puoi chiedere a Codex di rivedere il progetto in sola lettura, in un ambiente isolato dalle tue chiavi SSH e dagli altri progetti.
 - Con un clic sull’icona ⤢ o un doppio clic sulla barra del titolo porti una tessera in primo piano e puoi scriverci subito. Le altre restano visibili e si colorano quando aspettano te. Fai clic su ⤡ per tornare al mosaico o su ⤢ per ingrandire un’altra tessera.
 - Nel terminale puoi selezionare una parola con un doppio clic.
@@ -25,6 +26,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Miglioramenti
 
 - La tessera che hai ingrandito resta in primo piano anche se scrivi altrove. Per sospenderla, riportala prima al mosaico con ⤡.
+
+### Miglioramenti
+
+- Il telefono ricorda il filtro scelto, apre le notifiche sul Mac di origine e mostra nel riquadro e nella Live Activity il totale delle attese.
+- Sui telefoni stretti i pulsanti dei mockup, le opzioni del coordinatore e i messaggi di abbinamento vanno a capo quando serve.
 
 ### Correzioni
 

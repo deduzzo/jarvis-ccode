@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -12,24 +13,35 @@ import '../tema.dart';
 import '../terminale_pittore.dart';
 import 'attese.dart';
 import 'coordinatore.dart';
+import 'mac.dart';
 import 'mockup.dart';
 import 'nuova.dart';
 import 'revisioni.dart';
 import 'terminale.dart';
 
-/// Le sessioni del Mac, con in cima ciò che aspetta te.
+/// Identità e dati viaggiano insieme anche dopo una ricerca o un riordino.
+typedef SessioneMac = (Collegamento, SessioneApp);
+
+List<SessioneMac> unisciSessioni(List<Collegamento> mac, String ricerca) {
+  final trovate = [
+    for (final c in mac)
+      for (final s in filtraSessioni(c.sessioni, ricerca)) (c, s),
+  ];
+  // A parità di urgenza resta l'ordine dei Mac e, dentro ciascun Mac, quello del nucleo.
+  return [...trovate.where((x) => x.$2.sintesi == 'aspetta_te'), ...trovate.where((x) => x.$2.sintesi != 'aspetta_te')];
+}
+
 class SchermataSessioni extends StatefulWidget {
   const SchermataSessioni({
     super.key,
-    required this.nucleo,
-    required this.collegamento,
+    required this.collegamenti,
+    required this.onFiltro,
+    this.filtro,
     required this.sblocco,
     required this.onDimentica,
     required this.onAbbinaAltro,
     this.onRelay,
-    this.relay = '',
-    this.altri = const [],
-    this.onPassaA,
+    this.relay,
     this.dettatura,
     this.lettore,
     this.vistaWeb = true,
@@ -37,27 +49,19 @@ class SchermataSessioni extends StatefulWidget {
     this.onEsciDallaProva,
   });
 
-  final Nucleo nucleo;
+  final List<Collegamento> collegamenti;
+  final String? filtro;
+  final ValueChanged<String?> onFiltro;
   final Dettatura? dettatura;
   final Lettore? lettore;
-  final Collegamento collegamento;
-
-  /// Cambia il relay del Mac salvato: restituisce l'errore, se c'è.
-  final Future<String?> Function(String relay)? onRelay;
-
-  /// Il relay del Mac salvato (vuoto: quello del Mac).
-  final String relay;
-
-  /// Gli altri Mac abbinati: si passa a uno di loro dal menu.
-  final List<({String nome, String mac})> altri;
-  final Future<void> Function(String mac)? onPassaA;
+  final Future<String?> Function(Collegamento, String)? onRelay;
+  final String Function(Collegamento)? relay;
 
   /// Le prove la spengono: niente vista web nei test.
   final bool vistaWeb;
   final Sblocco sblocco;
 
-  /// Dimentica il Mac e torna all'abbinamento.
-  final Future<void> Function() onDimentica;
+  final Future<void> Function(Collegamento) onDimentica;
 
   /// Apre lo scanner per abbinare un altro Mac (con conferma e biometria).
   final VoidCallback onAbbinaAltro;
@@ -90,19 +94,46 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
   @override
   void initState() {
     super.initState();
-    _iscrizioni.add(widget.collegamento.avvisi.listen((a) {
-      if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(a)));
-    }));
-    // Un'attesa nuova: banner dall'alto e vibrazione (solo ad app aperta, niente push).
-    _iscrizioni.add(widget.collegamento.nuoveAttese.listen((a) {
-      if (!mounted) return;
-      HapticFeedback.mediumImpact();
-      _via?.cancel();
-      setState(() => _banner = titoloAttesa(a));
-      _via = Timer(const Duration(seconds: 4), () {
-        if (mounted) setState(() => _banner = null);
-      });
-    }));
+    _ascolta();
+  }
+
+  List<Collegamento> get _visibili => widget.collegamenti.where(_visibile).toList();
+  bool _visibile(Collegamento c) => widget.filtro == null || widget.filtro == c.nodo;
+
+  @override
+  void didUpdateWidget(SchermataSessioni oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.collegamenti, widget.collegamenti)) _ascolta();
+    if (oldWidget.filtro != widget.filtro) {
+      _banner = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _chiediAnteprime());
+    }
+  }
+
+  void _ascolta() {
+    for (final i in _iscrizioni) {
+      i.cancel();
+    }
+    _iscrizioni.clear();
+    for (final c in widget.collegamenti) {
+      String descrivi(String testo) => c.nomeMac == null ? testo : '${c.nomeMac} · $testo';
+      _iscrizioni.add(
+        c.avvisi.listen((a) {
+          if (mounted && _visibile(c)) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(descrivi(a))));
+        }),
+      );
+      _iscrizioni.add(
+        c.nuoveAttese.listen((a) {
+          if (!mounted || !_visibile(c)) return;
+          HapticFeedback.mediumImpact();
+          _via?.cancel();
+          setState(() => _banner = descrivi(titoloAttesa(a)));
+          _via = Timer(const Duration(seconds: 4), () {
+            if (mounted) setState(() => _banner = null);
+          });
+        }),
+      );
+    }
   }
 
   @override
@@ -130,67 +161,101 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
   /// Solo se si vede: con il terminale aperto sopra, o scollegati, non si chiede niente.
   void _chiediAnteprime() {
     if (!mounted || !_mosaico) return;
-    if (widget.collegamento.stato != StatoCollegamento.collegato) return;
     if (ModalRoute.of(context)?.isCurrent == false) return;
-    widget.nucleo.anteprime();
-  }
-
-  void _apriTerminale(SessioneApp s) {
-    if (s.inStandby) {
-      widget.nucleo.riprendi(s.id);
-      return;
+    for (final c in _visibili) {
+      if (c.stato == StatoCollegamento.collegato) c.nucleo.anteprime();
     }
-    if (s.tipo == 'coordinatore') {
-      _apriCoordinatore();
-      return;
-    }
-    _vaiAlTerminale(s.id);
   }
 
-  void _vaiAlTerminale(BigInt id) {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => SchermataTerminale(id: id, nucleo: widget.nucleo, collegamento: widget.collegamento, dettatura: widget.dettatura),
-    ));
+  Future<void> _scegliMac(ValueChanged<Collegamento> azione) async {
+    final mac = _visibili;
+    if (mac.length == 1) return azione(mac.single);
+    final scelto = await showDialog<Collegamento>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Su quale Mac?'),
+        children: [
+          for (final c in mac)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, c),
+              child: Row(
+                children: [
+                  Icon(Icons.computer_rounded, color: coloreMac(c)),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(c.nomeMac!)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (mounted && scelto != null && widget.collegamenti.contains(scelto)) azione(scelto);
   }
 
-  void _apriCoordinatore() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => SchermataCoordinatore(nucleo: widget.nucleo, collegamento: widget.collegamento, dettatura: widget.dettatura, lettore: widget.lettore),
-    ));
+  void _apriTerminale(Collegamento c, SessioneApp s) {
+    if (s.inStandby) return c.nucleo.riprendi(s.id);
+    if (s.tipo == 'coordinatore') return _apriCoordinatore(c);
+    _vaiAlTerminale(c, s.id);
   }
 
-  void _apriRevisioni() {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => SchermataRevisioni(nucleo: widget.nucleo, collegamento: widget.collegamento),
-    ));
+  void _vaiAlTerminale(Collegamento c, BigInt id) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SchermataTerminale(id: id, collegamento: c, dettatura: widget.dettatura),
+      ),
+    );
   }
 
-  void _apriMockup(MockupApp m) {
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => SchermataMockup(nucleo: widget.nucleo, collegamento: widget.collegamento, mockup: m, vista: widget.vistaWeb),
-    ));
+  void _apriCoordinatore(Collegamento c) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SchermataCoordinatore(collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore),
+      ),
+    );
   }
 
-  Future<void> _relay() async {
-    final testo = TextEditingController(text: widget.relay);
+  void _apriRevisioni(Collegamento c) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SchermataRevisioni(collegamento: c),
+      ),
+    );
+  }
+
+  void _apriMockup(Collegamento c, MockupApp m) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SchermataMockup(collegamento: c, mockup: m, vista: widget.vistaWeb),
+      ),
+    );
+  }
+
+  Future<void> _relay(Collegamento c) async {
+    final attuale = widget.relay?.call(c) ?? '';
+    final testo = TextEditingController(text: attuale);
     final nuovo = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF141926),
-        title: const Text('Relay'),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text(
+        title: TitoloMac(c, 'Relay'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
               'Il relay del Mac (un iroh-relay tuo, https://…). Il telefono lo segue da solo quando il Mac lo cambia: scrivilo qui solo se il Mac ha cambiato relay mentre il telefono non riusciva a collegarsi.',
-              style: TextStyle(color: Colori.tenue, fontSize: 13)),
-          const SizedBox(height: 12),
-          TextField(
-            key: const ValueKey('campo-relay'),
-            controller: testo,
-            autocorrect: false,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(hintText: 'https://relay.esempio.it'),
-          ),
-        ]),
+              style: TextStyle(color: Colori.tenue, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('campo-relay'),
+              controller: testo,
+              autocorrect: false,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(hintText: 'https://relay.esempio.it'),
+            ),
+          ],
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annulla')),
           TextButton(onPressed: () => Navigator.pop(ctx, testo.text.trim()), child: const Text('Salva')),
@@ -198,220 +263,250 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
       ),
     );
     testo.dispose();
-    if (nuovo == null || nuovo == widget.relay) return;
-    final errore = await widget.onRelay?.call(nuovo);
+    if (nuovo == null || nuovo == attuale) return;
+    final errore = await widget.onRelay?.call(c, nuovo);
     if (mounted && errore != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(errore)));
   }
 
-  Future<void> _nuovaSessione() async {
-    final aperta = await Navigator.of(context).push<BigInt>(MaterialPageRoute<BigInt>(
-      builder: (_) => SchermataNuova(nucleo: widget.nucleo, collegamento: widget.collegamento),
-    ));
+  Future<void> _nuovaSessione(Collegamento c) async {
+    final aperta = await Navigator.of(context).push<BigInt>(
+      MaterialPageRoute<BigInt>(
+        builder: (_) => SchermataNuova(collegamento: c),
+      ),
+    );
     // Un progetto già aperto: dritti alla sua sessione.
-    if (aperta != null && mounted) _vaiAlTerminale(aperta);
+    if (aperta != null && mounted) _vaiAlTerminale(c, aperta);
   }
 
-  Future<void> _dimentica() async {
+  Future<void> _dimentica(Collegamento c) async {
     final si = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF141926),
-        title: const Text('Dimenticare il Mac?'),
+        title: Text('Dimenticare ${c.nomeMac ?? "il Mac"}?'),
         content: const Text('Per collegarti di nuovo dovrai abbinare il telefono dal Mac.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annulla')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Dimentica', style: TextStyle(color: Colori.rosso))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Dimentica', style: TextStyle(color: Colori.rosso)),
+          ),
         ],
       ),
     );
-    if (si == true) await widget.onDimentica();
+    if (mounted && si == true) await widget.onDimentica(c);
   }
+
+  Widget _schedaMockup(Collegamento c, MockupApp m) => Padding(
+    key: ValueKey(c.chiave('mockup-${m.mockup}')),
+    padding: const EdgeInsets.only(bottom: 12),
+    child: GestureDetector(
+      onTap: () => _apriMockup(c, m),
+      child: Vetro(
+        bordo: Colori.viola.withValues(alpha: 0.5),
+        child: Row(
+          children: [
+            const Icon(Icons.web_rounded, color: Colori.viola),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (c.nomeMac != null) EtichettaMac(c),
+                  Text(m.sessione, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(
+                    m.domanda,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colori.tenue),
+                  ),
+                ],
+              ),
+            ),
+            Text('${m.varianti.length} varianti', style: const TextStyle(color: Colori.tenue, fontSize: 12)),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _scheda(Collegamento c, SessioneApp s) => Padding(
+    key: ValueKey(c.chiave('s${s.id}')),
+    padding: const EdgeInsets.only(bottom: 12),
+    child: SchedaSessione(
+      collegamento: c,
+      sessione: s,
+      onTap: () => _apriTerminale(c, s),
+      onRiprendi: s.inPila || s.inStandby ? () => c.nucleo.riprendi(s.id) : null,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      floatingActionButton: PulsanteNuovo(onPressed: _nuovaSessione),
+      floatingActionButton: PulsanteNuovo(onPressed: () => _scegliMac(_nuovaSessione)),
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: widget.collegamento,
+          listenable: Listenable.merge(_visibili),
           builder: (context, _) {
-            final c = widget.collegamento;
-            return Stack(children: [
-              ListView(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
-                children: [
-                  Row(children: [
-                    const Expanded(child: TestoNeon('Jarvis CCode', stile: TextStyle(fontSize: 28, fontWeight: FontWeight.w800))),
-                    IconButton(tooltip: 'Coordinatore', onPressed: _apriCoordinatore, icon: const Icon(Icons.hub_rounded)),
-                    PopupMenuButton<String>(
-                      icon: const Icon(Icons.more_vert_rounded),
-                      color: const Color(0xFF141926),
-                      onSelected: (v) => switch (v) {
-                        'revisioni' => _apriRevisioni(),
-                        'relay' => _relay(),
-                        'altro' => widget.onAbbinaAltro(),
-                        'dimentica' => _dimentica(),
-                        'prova' => widget.onProva?.call(),
-                        'esci-prova' => widget.onEsciDallaProva?.call(),
-                        _ => widget.onPassaA?.call(v.substring(4)),
-                      },
-                      itemBuilder: (_) => widget.onEsciDallaProva != null
-                          ? const [
-                              PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
-                              PopupMenuItem(value: 'esci-prova', child: Text('Esci dalla prova')),
-                            ]
-                          : [
-                              for (final a in widget.altri) PopupMenuItem(value: 'mac:${a.mac}', child: Text('Passa a ${a.nome}')),
-                              const PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
-                              if (widget.onRelay != null) const PopupMenuItem(value: 'relay', child: Text('Relay')),
-                              const PopupMenuItem(value: 'altro', child: Text('Abbina un altro Mac')),
-                              const PopupMenuItem(value: 'dimentica', child: Text('Dimentica il Mac')),
-                              if (widget.onProva != null) const PopupMenuItem(value: 'prova', child: Text('Prova senza Mac')),
-                            ],
+            final mac = _visibili;
+            final trovate = unisciSessioni(mac, _cerca.text);
+            final vive = trovate.where((x) => !x.$2.inStandby).toList();
+            final standby = trovate.where((x) => x.$2.inStandby).toList();
+            final vuoto = mac.every((c) => c.sessioni.isEmpty);
+            return Stack(
+              children: [
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: TestoNeon('Jarvis CCode', stile: TextStyle(fontSize: 28, fontWeight: FontWeight.w800)),
+                        ),
+                        IconButton(tooltip: 'Coordinatore', onPressed: () => _scegliMac(_apriCoordinatore), icon: const Icon(Icons.hub_rounded)),
+                        PopupMenuButton<String>(
+                          icon: const Icon(Icons.more_vert_rounded),
+                          color: const Color(0xFF141926),
+                          onSelected: (v) => switch (v) {
+                            'revisioni' => _scegliMac(_apriRevisioni),
+                            'relay' => _scegliMac(_relay),
+                            'altro' => widget.onAbbinaAltro(),
+                            'dimentica' => _scegliMac(_dimentica),
+                            'prova' => widget.onProva?.call(),
+                            'esci-prova' => widget.onEsciDallaProva?.call(),
+                            _ => null,
+                          },
+                          itemBuilder: (_) => widget.onEsciDallaProva != null
+                              ? const [
+                                  PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
+                                  PopupMenuItem(value: 'esci-prova', child: Text('Esci dalla prova')),
+                                ]
+                              : [
+                                  const PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
+                                  if (widget.onRelay != null) const PopupMenuItem(value: 'relay', child: Text('Relay')),
+                                  const PopupMenuItem(value: 'altro', child: Text('Abbina un altro Mac')),
+                                  const PopupMenuItem(value: 'dimentica', child: Text('Dimentica il Mac')),
+                                  if (widget.onProva != null) const PopupMenuItem(value: 'prova', child: Text('Prova senza Mac')),
+                                ],
+                        ),
+                      ],
                     ),
-                  ]),
-                  const SizedBox(height: 12),
-                  BarraCollegamento(collegamento: c, onAbbinaDiNuovo: widget.onDimentica),
-                  if (c.risorse != null && c.stato == StatoCollegamento.collegato) ...[
-                    const SizedBox(height: 8),
-                    BarraRisorse(risorse: c.risorse!),
-                  ],
-                  AnimatedSize(
-                    duration: durata,
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment.topCenter,
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                      if (c.mockup.isNotEmpty) ...[
-                        const SizedBox(height: 24),
-                        const _Titolo('Mockup da scegliere'),
-                        for (final m in c.mockup)
-                          Padding(
-                            key: ValueKey('mockup-${m.mockup}'),
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: GestureDetector(
-                              onTap: () => _apriMockup(m),
-                              child: Vetro(
-                                bordo: Colori.viola.withValues(alpha: 0.5),
-                                child: Row(children: [
-                                  const Icon(Icons.web_rounded, color: Colori.viola),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                      Text(m.sessione, style: const TextStyle(fontWeight: FontWeight.w700)),
-                                      Text(m.domanda, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colori.tenue)),
-                                    ]),
-                                  ),
-                                  Text('${m.varianti.length} varianti', style: const TextStyle(color: Colori.tenue, fontSize: 12)),
-                                ]),
-                              ),
-                            ),
-                          ),
-                      ],
-                      if (c.attese.isNotEmpty) ...[
-                        const SizedBox(height: 24),
-                        const _Titolo('Aspettano te'),
-                        for (final a in c.attese)
-                          Padding(
-                            key: ValueKey(chiaveAttesa(a)),
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: SchedaAttesa(attesa: a, nucleo: widget.nucleo, sblocco: widget.sblocco),
-                          ),
-                      ],
-                    ]),
-                  ),
-                  const SizedBox(height: 24),
-                  Row(children: [
-                    const Expanded(child: _Titolo('Sessioni')),
-                    _SceltaVista(mosaico: _mosaico, onScegli: _scegliVista),
-                  ]),
-                  if (c.sessioni.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 32),
-                      child: Text(
-                        c.stato == StatoCollegamento.collegato ? 'Nessuna sessione aperta sul Mac' : 'Le sessioni arrivano appena il Mac risponde',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colori.tenue),
+                    if (widget.collegamenti.length > 1) _Filtri(mac: widget.collegamenti, filtro: widget.filtro, onFiltro: widget.onFiltro),
+                    for (final c in mac) ...[
+                      const SizedBox(height: 8),
+                      BarraCollegamento(key: ValueKey(c.nodo), collegamento: c, onAbbinaDiNuovo: widget.onAbbinaAltro),
+                    ],
+                    AnimatedSize(
+                      duration: durata,
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (mac.any((c) => c.mockup.isNotEmpty)) ...[
+                            const SizedBox(height: 24),
+                            const _Titolo('Mockup da scegliere'),
+                            for (final c in mac)
+                              for (final m in c.mockup)
+                                _schedaMockup(c, m),
+                          ],
+                          if (mac.any((c) => c.attese.isNotEmpty)) ...[
+                            const SizedBox(height: 24),
+                            const _Titolo('Aspettano te'),
+                            for (final c in mac)
+                              for (final a in c.attese)
+                                Padding(
+                                  key: ValueKey(c.chiave(chiaveAttesa(a))),
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: SchedaAttesa(attesa: a, collegamento: c, sblocco: widget.sblocco),
+                                ),
+                          ],
+                        ],
                       ),
-                    )
-                  else ...[
-                    CampoCerca(controller: _cerca, onChanged: (_) => setState(() {})),
-                    const SizedBox(height: 12),
-                  ],
-                  ...(() {
-                    final trovate = filtraSessioni(c.sessioni, _cerca.text);
-                    final vive = trovate.where((s) => !s.inStandby).toList();
-                    if (c.sessioni.isNotEmpty && trovate.isEmpty) {
-                      return [
+                    ),
+                    for (final c in mac)
+                      if (c.stato == StatoCollegamento.collegato && (c.risorse != null || c.coordinatore != null))
+                        _StatoMac(c, onTap: () => _apriCoordinatore(c)),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        const Expanded(child: _Titolo('Sessioni')),
+                        _SceltaVista(mosaico: _mosaico, onScegli: _scegliVista),
+                      ],
+                    ),
+                    if (vuoto)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 32),
+                        child: Text(
+                          mac.every((c) => c.stato == StatoCollegamento.collegato) ? 'Nessuna sessione aperta' : 'Le sessioni arrivano appena il Mac risponde',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colori.tenue),
+                        ),
+                      )
+                    else ...[
+                      CampoCerca(controller: _cerca, onChanged: (_) => setState(() {})),
+                      const SizedBox(height: 12),
+                      if (trovate.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 24),
-                          child: Text('Nessuna sessione per «${_cerca.text.trim()}»',
-                              key: const ValueKey('nessuna-trovata'), textAlign: TextAlign.center, style: const TextStyle(color: Colori.tenue)),
+                          child: Text(
+                            'Nessuna sessione per «${_cerca.text.trim()}»',
+                            key: const ValueKey('nessuna-trovata'),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colori.tenue),
+                          ),
+                        )
+                      else
+                        AnimatedSwitcher(
+                          duration: durata,
+                          transitionBuilder: passaggio,
+                          child: _mosaico
+                              ? GrigliaMosaico(key: const ValueKey('mosaico'), sessioni: vive, onTap: _apriTerminale)
+                              : Column(
+                                  key: const ValueKey('elenco'),
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [for (final (c, s) in vive) _scheda(c, s)],
+                                ),
                         ),
-                      ];
-                    }
-                    return [
-                      AnimatedSwitcher(
-                        duration: durata,
-                        transitionBuilder: passaggio,
-                        child: _mosaico
-                            ? GrigliaMosaico(
-                                key: const ValueKey('mosaico'),
-                                sessioni: vive,
-                                anteprime: c.anteprime,
-                                onTap: _apriTerminale,
-                              )
-                            : Column(key: const ValueKey('elenco'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                                for (final s in vive)
-                                  Padding(
-                                    key: ValueKey('s${s.id}'),
-                                    padding: const EdgeInsets.only(bottom: 12),
-                                    child: SchedaSessione(sessione: s, onTap: () => _apriTerminale(s), onRiprendi: s.inPila ? () => widget.nucleo.riprendi(s.id) : null),
-                                  ),
-                              ]),
-                      ),
-                    ];
-                  })(),
-                  if (filtraSessioni(c.sessioni, _cerca.text).any((s) => s.inStandby)) ...[
-                    const SizedBox(height: 12),
-                    const _Titolo('In standby'),
-                    for (final s in filtraSessioni(c.sessioni, _cerca.text).where((s) => s.inStandby))
-                      Padding(
-                        key: ValueKey('s${s.id}'),
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: SchedaSessione(sessione: s, onTap: () => _apriTerminale(s), onRiprendi: () => widget.nucleo.riprendi(s.id)),
-                      ),
+                    ],
+                    if (standby.isNotEmpty) ...[const SizedBox(height: 12), const _Titolo('In standby'), for (final (c, s) in standby) _scheda(c, s)],
                   ],
-                ],
-              ),
-              // Il banner di un'attesa nuova scende dall'alto.
-              Positioned(
-                left: 12,
-                right: 12,
-                top: 8,
-                child: IgnorePointer(
-                  ignoring: _banner == null,
-                  child: AnimatedSlide(
-                    duration: durata,
-                    curve: Curves.easeOutCubic,
-                    offset: _banner == null ? const Offset(0, -1.6) : Offset.zero,
-                    child: AnimatedOpacity(
+                ),
+                // Il banner di un'attesa nuova scende dall'alto.
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  top: 8,
+                  child: IgnorePointer(
+                    ignoring: true,
+                    child: AnimatedSlide(
                       duration: durata,
-                      opacity: _banner == null ? 0 : 1,
-                      child: Vetro(
-                        bordo: Colori.ambra.withValues(alpha: 0.6),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        child: Row(children: [
-                          const Icon(Icons.notifications_active_rounded, color: Colori.ambra),
-                          const SizedBox(width: 10),
-                          Expanded(child: Text(_banner ?? '', style: const TextStyle(fontWeight: FontWeight.w600))),
-                        ]),
+                      curve: Curves.easeOutCubic,
+                      offset: _banner == null ? const Offset(0, -1.6) : Offset.zero,
+                      child: AnimatedOpacity(
+                        duration: durata,
+                        opacity: _banner == null ? 0 : 1,
+                        child: Vetro(
+                          bordo: Colori.ambra.withValues(alpha: 0.6),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.notifications_active_rounded, color: Colori.ambra),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(_banner ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ]);
+              ],
+            );
           },
         ),
       ),
@@ -463,56 +558,158 @@ class _Titolo extends StatelessWidget {
       );
 }
 
+class _Filtri extends StatelessWidget {
+  const _Filtri({required this.mac, required this.filtro, required this.onFiltro});
+
+  final List<Collegamento> mac;
+  final String? filtro;
+  final ValueChanged<String?> onFiltro;
+
+  Widget _scelta(Collegamento? c) {
+    final colore = c == null ? Colori.testo : coloreMac(c);
+    final selezionato = filtro == c?.nodo;
+    return ChoiceChip(
+      label: Text(c == null ? 'Tutti' : 'Solo ${c.nomeMac}'),
+      labelStyle: TextStyle(color: colore, fontWeight: FontWeight.w600, fontSize: 13),
+      showCheckmark: false,
+      selected: selezionato,
+      selectedColor: colore.withValues(alpha: 0.18),
+      backgroundColor: Colori.vetro,
+      side: BorderSide(color: selezionato ? colore : Colori.bordo),
+      onSelected: (_) => onFiltro(c?.nodo),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Row(spacing: 8, children: [_scelta(null), for (final c in mac) _scelta(c)]),
+  );
+}
+
+/// Risorse e stato del coordinatore appartengono allo stesso Mac.
+class _StatoMac extends StatelessWidget {
+  const _StatoMac(this.c, {required this.onTap});
+
+  final Collegamento c;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final coord = c.coordinatore;
+    final modo = switch (coord?.modo) {
+      'claude' => 'Claude',
+      'codex' => 'Codex',
+      _ => 'spento',
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Vetro(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (c.nomeMac != null) EtichettaMac(c),
+            if (coord != null)
+              InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.hub_rounded, size: 16, color: Colori.tenue),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text('Coordinatore · $modo${coord.voce ? " · voce" : ""}', style: const TextStyle(fontSize: 13))),
+                      const Icon(Icons.chevron_right_rounded, size: 16, color: Colori.tenue),
+                    ],
+                  ),
+                ),
+              ),
+            if (c.risorse != null) BarraRisorse(risorse: c.risorse!),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Lo stato del collegamento con il Mac.
 class BarraCollegamento extends StatelessWidget {
   const BarraCollegamento({super.key, required this.collegamento, required this.onAbbinaDiNuovo});
 
   final Collegamento collegamento;
-  final Future<void> Function() onAbbinaDiNuovo;
+  final VoidCallback onAbbinaDiNuovo;
 
   @override
   Widget build(BuildContext context) {
     final c = collegamento;
     final (colore, testo) = switch (c.stato) {
       StatoCollegamento.collegato => (
-          Colori.verde,
-          switch (c.diretto) {
-            true => 'Collegato · diretto',
-            false => 'Collegato · relay',
-            null => 'Collegato',
-          }
-        ),
+        Colori.verde,
+        switch (c.diretto) {
+          true => 'Collegato · diretto',
+          false => 'Collegato · relay',
+          null => 'Collegato',
+        },
+      ),
       StatoCollegamento.collegamento => (Colori.azzurro, 'Collegamento…'),
       StatoCollegamento.riconnessione => (Colori.ambra, 'Riconnessione…'),
       StatoCollegamento.revocato => (Colori.rosso, 'Revocato: abbina di nuovo'),
       null => (Colori.tenue, 'Non collegato'),
     };
     final revocato = c.stato == StatoCollegamento.revocato;
+    final compatto = c.nomeMac != null;
+    final collegato = c.stato == StatoCollegamento.collegato;
+    final stato = !compatto
+        ? testo
+        : switch (c.stato) {
+            StatoCollegamento.collegato => 'Collegato',
+            StatoCollegamento.riconnessione || null => 'Non raggiungibile',
+            _ => testo,
+          };
     return Vetro(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: AnimatedSwitcher(
-        duration: durata,
-        transitionBuilder: passaggio,
-        child: Row(key: ValueKey(testo), children: [
-          Container(
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: colore, boxShadow: [BoxShadow(color: colore.withValues(alpha: 0.7), blurRadius: 8)]),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (compatto) ...[Flexible(flex: 2, child: EtichettaMac(c)), const SizedBox(width: 8)],
+              Icon(collegato ? Icons.circle : Icons.circle_outlined, size: 10, color: colore, semanticLabel: testo),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 5,
+                child: Wrap(
+                  spacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      stato,
+                      style: TextStyle(fontSize: compatto ? 12 : 14, fontWeight: FontWeight.w600),
+                    ),
+                    if (c.ultimoEvento != null) UltimoEvento(collegamento: c),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(testo, style: const TextStyle(fontWeight: FontWeight.w600)),
-              if (c.errore != null)
-                Text(c.errore!, style: const TextStyle(color: Colori.ambra, fontSize: 12), maxLines: 3, overflow: TextOverflow.ellipsis)
-              else if (c.messaggio.isNotEmpty && c.stato != StatoCollegamento.collegato)
-                Text(c.messaggio, style: const TextStyle(color: Colori.tenue, fontSize: 12), maxLines: 2, overflow: TextOverflow.ellipsis),
-              if (c.ultimoEvento != null) UltimoEvento(collegamento: c),
-            ]),
-          ),
-          if (revocato) PulsanteVetro(testo: 'Abbina di nuovo', onPressed: () => onAbbinaDiNuovo()),
+          if (c.errore != null)
+            Text(
+              c.errore!,
+              style: const TextStyle(color: Colori.ambra, fontSize: 12),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            )
+          else if (!compatto && c.messaggio.isNotEmpty && !collegato)
+            Text(
+              c.messaggio,
+              style: const TextStyle(color: Colori.tenue, fontSize: 12),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          if (revocato) PulsanteVetro(testo: 'Abbina di nuovo', onPressed: onAbbinaDiNuovo),
           if (!revocato && c.errore != null) PulsanteVetro(testo: 'Riprova', onPressed: c.riprova),
-        ]),
+        ],
       ),
     );
   }
@@ -579,17 +776,23 @@ class BarraRisorse extends StatelessWidget {
     final r = risorse;
     final libera = r.liberaPct.clamp(0, 100) / 100;
     final colore = r.liberaPct < 10 ? Colori.rosso : (r.liberaPct < 25 ? Colori.ambra : Colori.verde);
-    return Vetro(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Icon(Icons.memory_rounded, size: 16, color: Colori.tenue),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text('Memoria: ${r.liberaPct}% libera di ${r.memoriaGb} GB',
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-          ),
-        ]),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.memory_rounded, size: 16, color: Colori.tenue),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Memoria: ${r.liberaPct}% libera di ${r.memoriaGb} GB',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 2),
         Text('Sessioni ${r.sessioniMb} MB · MCP ${r.mcpMb} MB', style: const TextStyle(color: Colori.tenue, fontSize: 12)),
         const SizedBox(height: 6),
@@ -601,23 +804,24 @@ class BarraRisorse extends StatelessWidget {
             builder: (_, v, _) => LinearProgressIndicator(value: v, minHeight: 5, color: colore, backgroundColor: Colori.vetro),
           ),
         ),
-      ]),
+      ],
     );
   }
 }
 
 (Color, String) _sintesi(String s) => switch (s) {
-      'aspetta_te' => (Colori.ambra, 'Aspetta te'),
-      'aspetta_prompt' => (Colori.azzurro, 'Pronta'),
-      'in_produzione' => (Colori.verde, 'Al lavoro'),
-      'standby' => (Colori.tenue, 'Standby'),
-      _ => (Colori.tenue, 'Sconosciuto'),
-    };
+  'aspetta_te' => (Colori.ambra, 'Aspetta te'),
+  'aspetta_prompt' => (Colori.azzurro, 'Pronta'),
+  'in_produzione' => (Colori.verde, 'Al lavoro'),
+  'standby' => (Colori.tenue, 'Standby'),
+  _ => (Colori.tenue, 'Sconosciuto'),
+};
 
 /// La scheda di una sessione nell'elenco.
 class SchedaSessione extends StatelessWidget {
-  const SchedaSessione({super.key, required this.sessione, required this.onTap, this.onRiprendi});
+  const SchedaSessione({super.key, required this.collegamento, required this.sessione, required this.onTap, this.onRiprendi});
 
+  final Collegamento collegamento;
   final SessioneApp sessione;
   final VoidCallback onTap;
 
@@ -632,51 +836,79 @@ class SchedaSessione extends StatelessWidget {
       onTap: onTap,
       child: Vetro(
         bordo: s.sintesi == 'aspetta_te' ? Colori.ambra.withValues(alpha: 0.5) : null,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: colore)),
-            const SizedBox(width: 8),
-            Expanded(child: Text(s.nome, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700), overflow: TextOverflow.ellipsis)),
-            _Etichetta(s.tipo, Colori.viola),
-            const SizedBox(width: 6),
-            _Etichetta(stato, colore),
-          ]),
-          if (haAllarmi(s)) ...[
-            const SizedBox(height: 8),
-            Allarmi(sessione: s),
-          ],
-          if (s.compito.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(s.compito, maxLines: 2, overflow: TextOverflow.ellipsis),
-          ],
-          if (s.attivita.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(s.attivita, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colori.tenue, fontSize: 13)),
-          ],
-          if (s.consiglio.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(s.consiglio, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colori.azzurro, fontSize: 13)),
-          ],
-          const SizedBox(height: 8),
-          Row(children: [
-            Expanded(child: Wrap(spacing: 6, runSpacing: 4, children: [for (final t in s.tag.take(4)) _Etichetta('#$t', Colori.tenue)])),
-            Text(
-              [
-                if (s.agenti > 0) '${s.agenti} agenti',
-                '${s.cpu.toStringAsFixed(0)}%',
-                '${s.memoriaMb} MB',
-                if (s.appesi > 0) '${s.appesi} appesi',
-                if (s.docker) 'docker',
-                if (s.inPila) 'in pila',
-              ].join(' · '),
-              style: const TextStyle(color: Colori.tenue, fontSize: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (collegamento.nomeMac != null) EtichettaMac(collegamento),
+            Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: colore),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    s.nome,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                _Etichetta(s.tipo, Colori.viola),
+                const SizedBox(width: 6),
+                _Etichetta(stato, colore),
+              ],
             ),
-          ]),
-          if (onRiprendi != null) ...[
-            const SizedBox(height: 10),
-            Align(alignment: Alignment.centerRight, child: PulsanteVetro(testo: 'Riprendi', onPressed: onRiprendi)),
+            if (haAllarmi(s)) ...[const SizedBox(height: 8), Allarmi(sessione: s)],
+            if (s.compito.isNotEmpty) ...[const SizedBox(height: 8), Text(s.compito, maxLines: 2, overflow: TextOverflow.ellipsis)],
+            if (s.attivita.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                s.attivita,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colori.tenue, fontSize: 13),
+              ),
+            ],
+            if (s.consiglio.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                s.consiglio,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colori.azzurro, fontSize: 13),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final t in s.tag.take(4)) _Etichetta('#$t', Colori.tenue),
+                Text(
+                  [
+                    if (s.agenti > 0) '${s.agenti} agenti',
+                    '${s.cpu.toStringAsFixed(0)}%',
+                    '${s.memoriaMb} MB',
+                    if (s.appesi > 0) '${s.appesi} appesi',
+                    if (s.docker) 'docker',
+                    if (s.inPila) 'in pila',
+                  ].join(' · '),
+                  style: const TextStyle(color: Colori.tenue, fontSize: 12),
+                ),
+              ],
+            ),
+            if (onRiprendi != null) ...[
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: PulsanteVetro(testo: 'Riprendi', onPressed: onRiprendi),
+              ),
+            ],
           ],
-        ]),
+        ),
       ),
     );
   }
@@ -828,35 +1060,37 @@ class Allarmi extends StatelessWidget {
 
 /// Il mosaico compatto: una griglia di anteprime degli schermi; un tocco apre il terminale.
 class GrigliaMosaico extends StatelessWidget {
-  const GrigliaMosaico({super.key, required this.sessioni, required this.anteprime, required this.onTap});
+  const GrigliaMosaico({super.key, required this.sessioni, required this.onTap});
 
-  final List<SessioneApp> sessioni;
-  final Map<BigInt, AnteprimaApp> anteprime;
-  final ValueChanged<SessioneApp> onTap;
+  final List<SessioneMac> sessioni;
+  final void Function(Collegamento, SessioneApp) onTap;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: (context, vincoli) {
-        final colonne = vincoli.maxWidth >= 640 ? 3 : 2;
-        return GridView.count(
-          crossAxisCount: colonne,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: 0.78,
-          children: [
-            for (final s in sessioni)
-              TesseraMosaico(key: ValueKey('tessera-${s.id}'), sessione: s, anteprima: anteprime[s.id], onTap: () => onTap(s)),
-          ],
-        );
-      });
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, vincoli) {
+      final colonne = vincoli.maxWidth >= 640 ? 3 : 2;
+      return GridView.count(
+        crossAxisCount: colonne,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: EdgeInsets.zero,
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 12,
+        childAspectRatio: 0.78,
+        children: [
+          for (final (c, s) in sessioni)
+            TesseraMosaico(key: ValueKey(c.chiave('tessera-${s.id}')), collegamento: c, sessione: s, anteprima: c.anteprime[s.id], onTap: () => onTap(c, s)),
+        ],
+      );
+    },
+  );
 }
 
 /// Una tessera del mosaico: stato, nome, allarmi e l'anteprima dello schermo.
 class TesseraMosaico extends StatelessWidget {
-  const TesseraMosaico({super.key, required this.sessione, required this.anteprima, required this.onTap});
+  const TesseraMosaico({super.key, required this.collegamento, required this.sessione, required this.anteprima, required this.onTap});
 
+  final Collegamento collegamento;
   final SessioneApp sessione;
   final AnteprimaApp? anteprima;
   final VoidCallback onTap;
@@ -875,6 +1109,7 @@ class TesseraMosaico extends StatelessWidget {
         raggio: 16,
         bordo: colore.withValues(alpha: s.sintesi == 'aspetta_te' ? 0.7 : 0.3),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (collegamento.nomeMac != null) EtichettaMac(collegamento),
           Row(children: [
             Container(
               width: 8,

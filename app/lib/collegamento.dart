@@ -7,9 +7,17 @@ import 'nucleo.dart';
 
 /// Lo stato del collegamento con il Mac, come lo vede l'interfaccia.
 class Collegamento extends ChangeNotifier {
-  Collegamento(this.nucleo, {DateTime Function()? orologio}) : adesso = orologio ?? DateTime.now;
+  Collegamento(this.nucleo, {this.nodo = '', this.nomeMac, this.indice = 0, DateTime Function()? orologio}) : adesso = orologio ?? DateTime.now;
 
   final Nucleo nucleo;
+  final String nodo;
+
+  /// Presenti nella vista con più Mac, anche quando il filtro ne mostra uno solo.
+  String? nomeMac;
+  int indice;
+
+  /// Gli identificativi del custode sono locali al suo Mac.
+  String chiave(String locale) => nodo.isEmpty ? locale : '$nodo:$locale';
 
   /// L'ora di adesso (le prove la decidono loro).
   final DateTime Function() adesso;
@@ -25,6 +33,7 @@ class Collegamento extends ChangeNotifier {
   List<SessioneApp> sessioni = const [];
   bool sessioniArrivate = false;
   List<Attesa> attese = const [];
+  bool atteseArrivate = false;
   SchermoApp? schermo;
   List<ProgettoApp>? progetti;
   ProfiliApp? profili;
@@ -85,9 +94,8 @@ class Collegamento extends ChangeNotifier {
   Future<void> _chiusura = Future.value();
 
   void avvia(List<int> segreto, String mac) {
+    if (nodo.isNotEmpty && nodoDi(mac) != nodo) throw ArgumentError('Mac diverso da quello del collegamento');
     final giro = ++_giro;
-    // Un altro Mac: l'ora dell'ultimo evento era di quello di prima.
-    if (_mac != null && nodoDi(_mac!) != nodoDi(mac)) ultimoEvento = null;
     _attivo = true;
     _segreto = segreto;
     _mac = mac;
@@ -98,15 +106,27 @@ class Collegamento extends ChangeNotifier {
     if (vecchio != null) _chiusura = _chiusura.then((_) => vecchio.cancel());
     _chiusura.then((_) {
       if (giro != _giro) return;
-      _flusso = nucleo.collega(segreto, mac).listen(applica, onError: (Object e) {
-        if (giro != _giro) return;
-        // Mai uno schermo vuoto: si dice che cosa è successo e si offre di riprovare.
-        _flusso?.cancel();
-        _interrotto('Collegamento interrotto: $e');
-      }, onDone: () {
-        if (giro != _giro || stato == StatoCollegamento.revocato) return;
-        _interrotto('Collegamento chiuso');
-      });
+      try {
+        _flusso = nucleo
+            .collega(segreto, mac)
+            .listen(
+              (n) {
+                if (giro == _giro) applica(n);
+              },
+              onError: (Object e) {
+                if (giro != _giro) return;
+                // Mai uno schermo vuoto: si dice che cosa è successo e si offre di riprovare.
+                _flusso?.cancel();
+                _interrotto('Collegamento interrotto: $e');
+              },
+              onDone: () {
+                if (giro != _giro || stato == StatoCollegamento.revocato) return;
+                _interrotto('Collegamento chiuso');
+              },
+            );
+      } catch (e) {
+        return _interrotto('Collegamento interrotto: $e');
+      }
       final n = _notifiche;
       // Solo nel giro corrente e solo per il Mac di quella chiave.
       if (n != null && giro == _giro && n.nodo == nodoDi(mac)) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
@@ -115,6 +135,7 @@ class Collegamento extends ChangeNotifier {
   }
 
   void _interrotto(String perche) {
+    _azzera();
     _flusso = null;
     _attivo = false;
     stato = null;
@@ -128,6 +149,39 @@ class Collegamento extends ChangeNotifier {
     if (s != null && m != null) avvia(s, m);
   }
 
+  void _azzera() {
+    sessioni = const [];
+    sessioniArrivate = false;
+    attese = const [];
+    atteseArrivate = false;
+    schermo = null;
+    mockup = const [];
+    revisioni = const [];
+    risorse = null;
+    coordinatore = null;
+    progetti = null;
+    profili = null;
+    voci = const [];
+    vociDi = null;
+    erroreVoci = null;
+    rapporti.clear();
+    anteprime = const {};
+  }
+
+  // Durante la transizione fra due pagine la vecchia può chiudersi dopo
+  // che la nuova ha già chiesto lo schermo dello stesso Mac.
+  Object? _pagina;
+  void guarda(Object pagina, BigInt id) {
+    _pagina = pagina;
+    nucleo.guarda(id);
+  }
+
+  void smetti(Object pagina) {
+    if (_pagina != pagina) return;
+    _pagina = null;
+    nucleo.smetti();
+  }
+
   Future<void> ferma() {
     ++_giro;
     _attivo = false;
@@ -135,14 +189,7 @@ class Collegamento extends ChangeNotifier {
     _flusso = null;
     stato = null;
     errore = null;
-    sessioni = const [];
-    sessioniArrivate = false;
-    attese = const [];
-    schermo = null;
-    mockup = const [];
-    revisioni = const [];
-    risorse = null;
-    anteprime = const {};
+    _azzera();
     notifyListeners();
     _chiusura = _chiusura.then((_) async {
       // Prima il nucleo: in sottofondo il sistema può sospendere l'app da un momento all'altro,
@@ -160,6 +207,16 @@ class Collegamento extends ChangeNotifier {
     if (n is! NotiziaApp_Collegamento || n.stato == StatoCollegamento.collegato) ultimoEvento = adesso();
     switch (n) {
       case NotiziaApp_Collegamento(:final stato, :final diretto, :final messaggio):
+        if (stato == StatoCollegamento.revocato) _azzera();
+        if (stato == StatoCollegamento.riconnessione) {
+          // Il nuovo custode può aver riutilizzato i numeri delle vecchie richieste.
+          sessioniArrivate = false;
+          atteseArrivate = false;
+          attese = const [];
+          mockup = const [];
+          rapporti.clear();
+          anteprime = const {};
+        }
         this.stato = stato;
         this.diretto = diretto;
         this.messaggio = messaggio;
@@ -172,6 +229,7 @@ class Collegamento extends ChangeNotifier {
           if (!prima.contains(chiaveAttesa(a))) _nuove.add(a);
         }
         this.attese = attese;
+        atteseArrivate = true;
       case NotiziaApp_Schermo(:final schermo):
         this.schermo = schermo;
       case NotiziaApp_Avviso(:final testo):
@@ -215,6 +273,8 @@ class Collegamento extends ChangeNotifier {
 
   @override
   void dispose() {
+    ++_giro;
+    if (_attivo) unawaited(nucleo.scollega());
     _flusso?.cancel();
     _avvisi.close();
     _nuove.close();
@@ -224,29 +284,29 @@ class Collegamento extends ChangeNotifier {
 
 /// Una chiave stabile per riconoscere un'attesa già vista.
 String chiaveAttesa(Attesa a) => switch (a) {
-      Attesa_Permesso(:final richiesta) => 'r$richiesta',
-      Attesa_Domanda(:final richiesta) => 'r$richiesta',
-      Attesa_Proposta(:final proposta) => 'p$proposta',
-      Attesa_Apertura(:final domanda) => 'a$domanda',
-      Attesa_Revisione(:final revisione) => 'v$revisione',
-      Attesa_Discussione(:final discussione) => 'd$discussione',
-    };
+  Attesa_Permesso(:final richiesta) => 'r$richiesta',
+  Attesa_Domanda(:final richiesta) => 'r$richiesta',
+  Attesa_Proposta(:final proposta) => 'p$proposta',
+  Attesa_Apertura(:final domanda) => 'a$domanda',
+  Attesa_Revisione(:final revisione) => 'v$revisione',
+  Attesa_Discussione(:final discussione) => 'd$discussione',
+};
 
 /// L'attesa con il suo contenuto: due attese con lo stesso numero ma un testo diverso (un custode
 /// riavviato riparte da 1) hanno firme diverse, e ciò che era stato letto non vale più.
 String firmaAttesa(Attesa a) => switch (a) {
-      Attesa_Permesso(:final sessione, :final strumento, :final dettaglio, :final completo) =>
-        '${chiaveAttesa(a)}\u0000$sessione\u0000$strumento\u0000$completo\u0000$dettaglio',
-      Attesa_Proposta(:final sessione, :final testo) => '${chiaveAttesa(a)}\u0000$sessione\u0000$testo',
-      _ => '${chiaveAttesa(a)}\u0000$a',
-    };
+  Attesa_Permesso(:final id, :final sessione, :final strumento, :final dettaglio, :final completo) =>
+    '${chiaveAttesa(a)}\u0000$id\u0000$sessione\u0000$strumento\u0000$completo\u0000$dettaglio',
+  Attesa_Proposta(:final id, :final sessione, :final testo) => '${chiaveAttesa(a)}\u0000$id\u0000$sessione\u0000$testo',
+  _ => '${chiaveAttesa(a)}\u0000$a',
+};
 
 /// Il titolo breve di un'attesa, per il banner.
 String titoloAttesa(Attesa a) => switch (a) {
-      Attesa_Permesso(:final sessione, :final strumento) => '$sessione chiede il permesso: $strumento',
-      Attesa_Domanda(:final sessione) => '$sessione ha una domanda',
-      Attesa_Proposta(:final sessione) => 'Proposta per $sessione',
-      Attesa_Apertura(:final progetto) => 'Aprire $progetto?',
-      Attesa_Revisione(:final progetto) => 'Revisione su $progetto',
-      Attesa_Discussione(:final progetto) => 'Discussione su $progetto',
-    };
+  Attesa_Permesso(:final sessione, :final strumento) => '$sessione chiede il permesso: $strumento',
+  Attesa_Domanda(:final sessione) => '$sessione ha una domanda',
+  Attesa_Proposta(:final sessione) => 'Proposta per $sessione',
+  Attesa_Apertura(:final progetto) => 'Aprire $progetto?',
+  Attesa_Revisione(:final progetto) => 'Revisione su $progetto',
+  Attesa_Discussione(:final progetto) => 'Discussione su $progetto',
+};

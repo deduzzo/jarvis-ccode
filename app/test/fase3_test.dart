@@ -18,7 +18,7 @@ Future<(NucleoFinto, Collegamento, DettaturaFinta, LettoreFinto)> coordinatore(W
   final lettore = LettoreFinto();
   c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
   c.applica(NotiziaApp.coordinatore(coordinatore: CoordinatoreApp(modo: 'claude', voce: false, id: BigInt.from(9))));
-  await t.pumpWidget(MaterialApp(home: SchermataCoordinatore(nucleo: nuc, collegamento: c, dettatura: voce, lettore: lettore)));
+  await t.pumpWidget(MaterialApp(home: SchermataCoordinatore(collegamento: c, dettatura: voce, lettore: lettore)));
   await t.pumpAndSettle();
   return (nuc, c, voce, lettore);
 }
@@ -117,7 +117,7 @@ void main() {
     RevisioneApp r(int n, String stato) => RevisioneApp(
         revisione: BigInt.from(n), id: BigInt.one, progetto: 'alfa', revisore: 'Codex', tipo: 'sicurezza', stato: stato, motivo: '', sintesi: stato == 'pronta' ? '2 problemi' : '');
     c.applica(NotiziaApp.revisioni(revisioni: [r(5, 'pronta'), r(4, 'in_corso')]));
-    await t.pumpWidget(MaterialApp(home: SchermataRevisioni(nucleo: nuc, collegamento: c)));
+    await t.pumpWidget(MaterialApp(home: SchermataRevisioni(collegamento: c)));
     await t.pumpAndSettle();
     expect(find.text('Pronta'), findsOneWidget);
     expect(find.text('In corso'), findsOneWidget);
@@ -140,7 +140,7 @@ void main() {
     c.applica(NotiziaApp.mockup(mockup: [m]));
     await t.pumpWidget(MaterialApp(home: Builder(
       builder: (ctx) => TextButton(
-        onPressed: () => Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => SchermataMockup(nucleo: nuc, collegamento: c, mockup: m, vista: false))),
+        onPressed: () => Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => SchermataMockup(collegamento: c, mockup: m, vista: false))),
         child: const Text('apri'),
       ),
     )));

@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1077668519;
+  int get rustContentHash => 401184464;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -80,6 +80,168 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
+  void crateApiClienteAppAnteprime({required ClienteApp that});
+
+  void crateApiClienteAppApri({
+    required ClienteApp that,
+    required String cartella,
+  });
+
+  void crateApiClienteAppApriLocale({
+    required ClienteApp that,
+    required String cartella,
+    required String modello,
+  });
+
+  Future<String> crateApiClienteAppApriMockup({
+    required ClienteApp that,
+    required BigInt mockup,
+    required int variante,
+  });
+
+  void crateApiClienteAppApriProfilo({
+    required ClienteApp that,
+    required String cartella,
+    required String profilo,
+  });
+
+  void crateApiClienteAppCerca({
+    required ClienteApp that,
+    required String testo,
+  });
+
+  void crateApiClienteAppChiediProfili({required ClienteApp that});
+
+  void crateApiClienteAppChiudiMockup({required ClienteApp that});
+
+  Stream<NotiziaApp> crateApiClienteAppCollega({
+    required ClienteApp that,
+    required List<int> segreto,
+    required String mac,
+  });
+
+  void crateApiClienteAppConfermaDiscussione({
+    required ClienteApp that,
+    required BigInt discussione,
+    required bool si,
+  });
+
+  void crateApiClienteAppConfermaRevisione({
+    required ClienteApp that,
+    required BigInt revisione,
+    required bool si,
+  });
+
+  void crateApiClienteAppConsenti({
+    required ClienteApp that,
+    required BigInt richiesta,
+    required BigInt sessione,
+    required String strumento,
+    required String dettaglio,
+  });
+
+  Future<ClienteApp> crateApiClienteAppDefault();
+
+  void crateApiClienteAppGuarda({required ClienteApp that, required BigInt id});
+
+  void crateApiClienteAppInviaProposta({
+    required ClienteApp that,
+    required BigInt proposta,
+  });
+
+  void crateApiClienteAppLascia({
+    required ClienteApp that,
+    required BigInt richiesta,
+  });
+
+  void crateApiClienteAppNega({
+    required ClienteApp that,
+    required BigInt richiesta,
+  });
+
+  ClienteApp crateApiClienteAppNuovo();
+
+  void crateApiClienteAppRapporto({
+    required ClienteApp that,
+    required BigInt revisione,
+  });
+
+  void crateApiClienteAppRegistraNotifiche({
+    required ClienteApp that,
+    required String piattaforma,
+    required String token,
+    required List<int> chiave,
+  });
+
+  void crateApiClienteAppRiprendi({
+    required ClienteApp that,
+    required BigInt id,
+  });
+
+  void crateApiClienteAppRispondiApertura({
+    required ClienteApp that,
+    required BigInt domanda,
+    required bool si,
+  });
+
+  void crateApiClienteAppRispondiDomanda({
+    required ClienteApp that,
+    required BigInt richiesta,
+    required List<String> risposte,
+  });
+
+  void crateApiClienteAppRispondiMockup({
+    required ClienteApp that,
+    required BigInt mockup,
+    required String esito,
+    required String variante,
+    required String commento,
+  });
+
+  void crateApiClienteAppScartaProposta({
+    required ClienteApp that,
+    required BigInt proposta,
+  });
+
+  void crateApiClienteAppScegliCoordinatore({
+    required ClienteApp that,
+    required String modo,
+    required bool voce,
+  });
+
+  void crateApiClienteAppScollega({required ClienteApp that});
+
+  void crateApiClienteAppScorri({
+    required ClienteApp that,
+    required BigInt id,
+    required int righe,
+  });
+
+  void crateApiClienteAppScrivi({
+    required ClienteApp that,
+    required BigInt id,
+    required String testo,
+  });
+
+  void crateApiClienteAppSmetti({required ClienteApp that});
+
+  void crateApiClienteAppTasto({
+    required ClienteApp that,
+    required BigInt id,
+    required TastoApp t,
+  });
+
+  void crateApiClienteAppTieniFerma({
+    required ClienteApp that,
+    required BigInt id,
+    required bool ferma,
+  });
+
+  void crateApiClienteAppUltimeRisposte({
+    required ClienteApp that,
+    required BigInt id,
+  });
+
   Stream<PassoAbbinamento> crateApiAbbina({
     required List<int> segreto,
     required String url,
@@ -90,64 +252,18 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiAnnullaAbbinamento();
 
-  void crateApiAnteprime();
-
-  void crateApiApri({required String cartella});
-
-  void crateApiApriLocale({required String cartella, required String modello});
-
-  Future<String> crateApiApriMockup({
-    required BigInt mockup,
-    required int variante,
-  });
-
   NotificaApp crateApiApriNotifica({
     required List<int> chiave,
     required String blob,
   });
 
-  void crateApiApriProfilo({required String cartella, required String profilo});
-
-  void crateApiCerca({required String testo});
-
   String crateApiChiavePubblica({required List<int> segreto});
-
-  void crateApiChiediProfili();
-
-  void crateApiChiudiMockup();
-
-  Stream<NotiziaApp> crateApiCollega({
-    required List<int> segreto,
-    required String mac,
-  });
-
-  void crateApiConfermaDiscussione({
-    required BigInt discussione,
-    required bool si,
-  });
-
-  void crateApiConfermaRevisione({required BigInt revisione, required bool si});
-
-  void crateApiConsenti({
-    required BigInt richiesta,
-    required BigInt sessione,
-    required String strumento,
-    required String dettaglio,
-  });
-
-  void crateApiGuarda({required BigInt id});
 
   String crateApiImpostaRelay({required String mac, required String relay});
 
   Future<void> crateApiInitApp();
 
-  void crateApiInviaProposta({required BigInt proposta});
-
-  void crateApiLascia({required BigInt richiesta});
-
   InvitoApp crateApiLeggiInvito({required String url});
-
-  void crateApiNega({required BigInt richiesta});
 
   String crateApiNodoDelMac({required String mac});
 
@@ -157,49 +273,15 @@ abstract class RustLibApi extends BaseApi {
 
   Uint8List crateApiNuovaIdentita();
 
-  void crateApiRapporto({required BigInt revisione});
-
-  void crateApiRegistraNotifiche({
-    required String piattaforma,
-    required String token,
-    required List<int> chiave,
-  });
-
   String crateApiRelayDelMac({required String mac});
 
-  void crateApiRiprendi({required BigInt id});
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_ClienteApp;
 
-  void crateApiRispondiApertura({required BigInt domanda, required bool si});
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_ClienteApp;
 
-  void crateApiRispondiDomanda({
-    required BigInt richiesta,
-    required List<String> risposte,
-  });
-
-  void crateApiRispondiMockup({
-    required BigInt mockup,
-    required String esito,
-    required String variante,
-    required String commento,
-  });
-
-  void crateApiScartaProposta({required BigInt proposta});
-
-  void crateApiScegliCoordinatore({required String modo, required bool voce});
-
-  Future<void> crateApiScollega();
-
-  void crateApiScorri({required BigInt id, required int righe});
-
-  void crateApiScrivi({required BigInt id, required String testo});
-
-  void crateApiSmetti();
-
-  void crateApiTasto({required BigInt id, required TastoApp t});
-
-  void crateApiTieniFerma({required BigInt id, required bool ferma});
-
-  void crateApiUltimeRisposte({required BigInt id});
+  CrossPlatformFinalizerArg get rust_arc_decrement_strong_count_ClienteAppPtr;
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -209,6 +291,1092 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required super.generalizedFrbRustBinding,
     required super.portManager,
   });
+
+  @override
+  void crateApiClienteAppAnteprime({required ClienteApp that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppAnteprimeConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppAnteprimeConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_anteprime",
+        argNames: ["that"],
+      );
+
+  @override
+  void crateApiClienteAppApri({
+    required ClienteApp that,
+    required String cartella,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_String(cartella, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppApriConstMeta,
+        argValues: [that, cartella],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppApriConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_apri",
+    argNames: ["that", "cartella"],
+  );
+
+  @override
+  void crateApiClienteAppApriLocale({
+    required ClienteApp that,
+    required String cartella,
+    required String modello,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_String(cartella, serializer);
+          sse_encode_String(modello, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppApriLocaleConstMeta,
+        argValues: [that, cartella, modello],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppApriLocaleConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_apri_locale",
+        argNames: ["that", "cartella", "modello"],
+      );
+
+  @override
+  Future<String> crateApiClienteAppApriMockup({
+    required ClienteApp that,
+    required BigInt mockup,
+    required int variante,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(mockup, serializer);
+          sse_encode_u_32(variante, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiClienteAppApriMockupConstMeta,
+        argValues: [that, mockup, variante],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppApriMockupConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_apri_mockup",
+        argNames: ["that", "mockup", "variante"],
+      );
+
+  @override
+  void crateApiClienteAppApriProfilo({
+    required ClienteApp that,
+    required String cartella,
+    required String profilo,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_String(cartella, serializer);
+          sse_encode_String(profilo, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppApriProfiloConstMeta,
+        argValues: [that, cartella, profilo],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppApriProfiloConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_apri_profilo",
+        argNames: ["that", "cartella", "profilo"],
+      );
+
+  @override
+  void crateApiClienteAppCerca({
+    required ClienteApp that,
+    required String testo,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_String(testo, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppCercaConstMeta,
+        argValues: [that, testo],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppCercaConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_cerca",
+    argNames: ["that", "testo"],
+  );
+
+  @override
+  void crateApiClienteAppChiediProfili({required ClienteApp that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppChiediProfiliConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppChiediProfiliConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_chiedi_profili",
+        argNames: ["that"],
+      );
+
+  @override
+  void crateApiClienteAppChiudiMockup({required ClienteApp that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppChiudiMockupConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppChiudiMockupConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_chiudi_mockup",
+        argNames: ["that"],
+      );
+
+  @override
+  Stream<NotiziaApp> crateApiClienteAppCollega({
+    required ClienteApp that,
+    required List<int> segreto,
+    required String mac,
+  }) {
+    final notizie = RustStreamSink<NotiziaApp>();
+    handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_list_prim_u_8_loose(segreto, serializer);
+          sse_encode_String(mac, serializer);
+          sse_encode_StreamSink_notizia_app_Sse(notizie, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiClienteAppCollegaConstMeta,
+        argValues: [that, segreto, mac, notizie],
+        apiImpl: this,
+      ),
+    );
+    return notizie.stream;
+  }
+
+  TaskConstMeta get kCrateApiClienteAppCollegaConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_collega",
+    argNames: ["that", "segreto", "mac", "notizie"],
+  );
+
+  @override
+  void crateApiClienteAppConfermaDiscussione({
+    required ClienteApp that,
+    required BigInt discussione,
+    required bool si,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(discussione, serializer);
+          sse_encode_bool(si, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppConfermaDiscussioneConstMeta,
+        argValues: [that, discussione, si],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppConfermaDiscussioneConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_conferma_discussione",
+        argNames: ["that", "discussione", "si"],
+      );
+
+  @override
+  void crateApiClienteAppConfermaRevisione({
+    required ClienteApp that,
+    required BigInt revisione,
+    required bool si,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(revisione, serializer);
+          sse_encode_bool(si, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppConfermaRevisioneConstMeta,
+        argValues: [that, revisione, si],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppConfermaRevisioneConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_conferma_revisione",
+        argNames: ["that", "revisione", "si"],
+      );
+
+  @override
+  void crateApiClienteAppConsenti({
+    required ClienteApp that,
+    required BigInt richiesta,
+    required BigInt sessione,
+    required String strumento,
+    required String dettaglio,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(richiesta, serializer);
+          sse_encode_u_64(sessione, serializer);
+          sse_encode_String(strumento, serializer);
+          sse_encode_String(dettaglio, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppConsentiConstMeta,
+        argValues: [that, richiesta, sessione, strumento, dettaglio],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppConsentiConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_consenti",
+    argNames: ["that", "richiesta", "sessione", "strumento", "dettaglio"],
+  );
+
+  @override
+  Future<ClienteApp> crateApiClienteAppDefault() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 13,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppDefaultConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppDefaultConstMeta =>
+      const TaskConstMeta(debugName: "ClienteApp_default", argNames: []);
+
+  @override
+  void crateApiClienteAppGuarda({
+    required ClienteApp that,
+    required BigInt id,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(id, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppGuardaConstMeta,
+        argValues: [that, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppGuardaConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_guarda",
+    argNames: ["that", "id"],
+  );
+
+  @override
+  void crateApiClienteAppInviaProposta({
+    required ClienteApp that,
+    required BigInt proposta,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(proposta, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppInviaPropostaConstMeta,
+        argValues: [that, proposta],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppInviaPropostaConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_invia_proposta",
+        argNames: ["that", "proposta"],
+      );
+
+  @override
+  void crateApiClienteAppLascia({
+    required ClienteApp that,
+    required BigInt richiesta,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(richiesta, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppLasciaConstMeta,
+        argValues: [that, richiesta],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppLasciaConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_lascia",
+    argNames: ["that", "richiesta"],
+  );
+
+  @override
+  void crateApiClienteAppNega({
+    required ClienteApp that,
+    required BigInt richiesta,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(richiesta, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppNegaConstMeta,
+        argValues: [that, richiesta],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppNegaConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_nega",
+    argNames: ["that", "richiesta"],
+  );
+
+  @override
+  ClienteApp crateApiClienteAppNuovo() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppNuovoConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppNuovoConstMeta =>
+      const TaskConstMeta(debugName: "ClienteApp_nuovo", argNames: []);
+
+  @override
+  void crateApiClienteAppRapporto({
+    required ClienteApp that,
+    required BigInt revisione,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(revisione, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppRapportoConstMeta,
+        argValues: [that, revisione],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppRapportoConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_rapporto",
+    argNames: ["that", "revisione"],
+  );
+
+  @override
+  void crateApiClienteAppRegistraNotifiche({
+    required ClienteApp that,
+    required String piattaforma,
+    required String token,
+    required List<int> chiave,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_String(piattaforma, serializer);
+          sse_encode_String(token, serializer);
+          sse_encode_list_prim_u_8_loose(chiave, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppRegistraNotificheConstMeta,
+        argValues: [that, piattaforma, token, chiave],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppRegistraNotificheConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_registra_notifiche",
+        argNames: ["that", "piattaforma", "token", "chiave"],
+      );
+
+  @override
+  void crateApiClienteAppRiprendi({
+    required ClienteApp that,
+    required BigInt id,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(id, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppRiprendiConstMeta,
+        argValues: [that, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppRiprendiConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_riprendi",
+    argNames: ["that", "id"],
+  );
+
+  @override
+  void crateApiClienteAppRispondiApertura({
+    required ClienteApp that,
+    required BigInt domanda,
+    required bool si,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(domanda, serializer);
+          sse_encode_bool(si, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppRispondiAperturaConstMeta,
+        argValues: [that, domanda, si],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppRispondiAperturaConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_rispondi_apertura",
+        argNames: ["that", "domanda", "si"],
+      );
+
+  @override
+  void crateApiClienteAppRispondiDomanda({
+    required ClienteApp that,
+    required BigInt richiesta,
+    required List<String> risposte,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(richiesta, serializer);
+          sse_encode_list_String(risposte, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppRispondiDomandaConstMeta,
+        argValues: [that, richiesta, risposte],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppRispondiDomandaConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_rispondi_domanda",
+        argNames: ["that", "richiesta", "risposte"],
+      );
+
+  @override
+  void crateApiClienteAppRispondiMockup({
+    required ClienteApp that,
+    required BigInt mockup,
+    required String esito,
+    required String variante,
+    required String commento,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(mockup, serializer);
+          sse_encode_String(esito, serializer);
+          sse_encode_String(variante, serializer);
+          sse_encode_String(commento, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppRispondiMockupConstMeta,
+        argValues: [that, mockup, esito, variante, commento],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppRispondiMockupConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_rispondi_mockup",
+        argNames: ["that", "mockup", "esito", "variante", "commento"],
+      );
+
+  @override
+  void crateApiClienteAppScartaProposta({
+    required ClienteApp that,
+    required BigInt proposta,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(proposta, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppScartaPropostaConstMeta,
+        argValues: [that, proposta],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppScartaPropostaConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_scarta_proposta",
+        argNames: ["that", "proposta"],
+      );
+
+  @override
+  void crateApiClienteAppScegliCoordinatore({
+    required ClienteApp that,
+    required String modo,
+    required bool voce,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_String(modo, serializer);
+          sse_encode_bool(voce, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppScegliCoordinatoreConstMeta,
+        argValues: [that, modo, voce],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppScegliCoordinatoreConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_scegli_coordinatore",
+        argNames: ["that", "modo", "voce"],
+      );
+
+  @override
+  void crateApiClienteAppScollega({required ClienteApp that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppScollegaConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppScollegaConstMeta =>
+      const TaskConstMeta(debugName: "ClienteApp_scollega", argNames: ["that"]);
+
+  @override
+  void crateApiClienteAppScorri({
+    required ClienteApp that,
+    required BigInt id,
+    required int righe,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(id, serializer);
+          sse_encode_i_32(righe, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppScorriConstMeta,
+        argValues: [that, id, righe],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppScorriConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_scorri",
+    argNames: ["that", "id", "righe"],
+  );
+
+  @override
+  void crateApiClienteAppScrivi({
+    required ClienteApp that,
+    required BigInt id,
+    required String testo,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(id, serializer);
+          sse_encode_String(testo, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppScriviConstMeta,
+        argValues: [that, id, testo],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppScriviConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_scrivi",
+    argNames: ["that", "id", "testo"],
+  );
+
+  @override
+  void crateApiClienteAppSmetti({required ClienteApp that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppSmettiConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppSmettiConstMeta =>
+      const TaskConstMeta(debugName: "ClienteApp_smetti", argNames: ["that"]);
+
+  @override
+  void crateApiClienteAppTasto({
+    required ClienteApp that,
+    required BigInt id,
+    required TastoApp t,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(id, serializer);
+          sse_encode_tasto_app(t, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppTastoConstMeta,
+        argValues: [that, id, t],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppTastoConstMeta => const TaskConstMeta(
+    debugName: "ClienteApp_tasto",
+    argNames: ["that", "id", "t"],
+  );
+
+  @override
+  void crateApiClienteAppTieniFerma({
+    required ClienteApp that,
+    required BigInt id,
+    required bool ferma,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(id, serializer);
+          sse_encode_bool(ferma, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppTieniFermaConstMeta,
+        argValues: [that, id, ferma],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppTieniFermaConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_tieni_ferma",
+        argNames: ["that", "id", "ferma"],
+      );
+
+  @override
+  void crateApiClienteAppUltimeRisposte({
+    required ClienteApp that,
+    required BigInt id,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+            that,
+            serializer,
+          );
+          sse_encode_u_64(id, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClienteAppUltimeRisposteConstMeta,
+        argValues: [that, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClienteAppUltimeRisposteConstMeta =>
+      const TaskConstMeta(
+        debugName: "ClienteApp_ultime_risposte",
+        argNames: ["that", "id"],
+      );
 
   @override
   Stream<PassoAbbinamento> crateApiAbbina({
@@ -229,7 +1397,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 1,
+              funcId: 34,
               port: port_,
             );
           },
@@ -257,7 +1425,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -279,7 +1447,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -296,111 +1464,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "annulla_abbinamento", argNames: []);
 
   @override
-  void crateApiAnteprime() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiAnteprimeConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiAnteprimeConstMeta =>
-      const TaskConstMeta(debugName: "anteprime", argNames: []);
-
-  @override
-  void crateApiApri({required String cartella}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(cartella, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiApriConstMeta,
-        argValues: [cartella],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiApriConstMeta =>
-      const TaskConstMeta(debugName: "apri", argNames: ["cartella"]);
-
-  @override
-  void crateApiApriLocale({required String cartella, required String modello}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(cartella, serializer);
-          sse_encode_String(modello, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiApriLocaleConstMeta,
-        argValues: [cartella, modello],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiApriLocaleConstMeta => const TaskConstMeta(
-    debugName: "apri_locale",
-    argNames: ["cartella", "modello"],
-  );
-
-  @override
-  Future<String> crateApiApriMockup({
-    required BigInt mockup,
-    required int variante,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(mockup, serializer);
-          sse_encode_u_32(variante, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 7,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_AnyhowException,
-        ),
-        constMeta: kCrateApiApriMockupConstMeta,
-        argValues: [mockup, variante],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiApriMockupConstMeta => const TaskConstMeta(
-    debugName: "apri_mockup",
-    argNames: ["mockup", "variante"],
-  );
-
-  @override
   NotificaApp crateApiApriNotifica({
     required List<int> chiave,
     required String blob,
@@ -411,7 +1474,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_prim_u_8_loose(chiave, serializer);
           sse_encode_String(blob, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_notifica_app,
@@ -430,65 +1493,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  void crateApiApriProfilo({
-    required String cartella,
-    required String profilo,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(cartella, serializer);
-          sse_encode_String(profilo, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiApriProfiloConstMeta,
-        argValues: [cartella, profilo],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiApriProfiloConstMeta => const TaskConstMeta(
-    debugName: "apri_profilo",
-    argNames: ["cartella", "profilo"],
-  );
-
-  @override
-  void crateApiCerca({required String testo}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(testo, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiCercaConstMeta,
-        argValues: [testo],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiCercaConstMeta =>
-      const TaskConstMeta(debugName: "cerca", argNames: ["testo"]);
-
-  @override
   String crateApiChiavePubblica({required List<int> segreto}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_prim_u_8_loose(segreto, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -505,204 +1516,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "chiave_pubblica", argNames: ["segreto"]);
 
   @override
-  void crateApiChiediProfili() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiChiediProfiliConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiChiediProfiliConstMeta =>
-      const TaskConstMeta(debugName: "chiedi_profili", argNames: []);
-
-  @override
-  void crateApiChiudiMockup() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiChiudiMockupConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiChiudiMockupConstMeta =>
-      const TaskConstMeta(debugName: "chiudi_mockup", argNames: []);
-
-  @override
-  Stream<NotiziaApp> crateApiCollega({
-    required List<int> segreto,
-    required String mac,
-  }) {
-    final notizie = RustStreamSink<NotiziaApp>();
-    unawaited(
-      handler.executeNormal(
-        NormalTask(
-          callFfi: (port_) {
-            final serializer = SseSerializer(generalizedFrbRustBinding);
-            sse_encode_list_prim_u_8_loose(segreto, serializer);
-            sse_encode_String(mac, serializer);
-            sse_encode_StreamSink_notizia_app_Sse(notizie, serializer);
-            pdeCallFfi(
-              generalizedFrbRustBinding,
-              serializer,
-              funcId: 14,
-              port: port_,
-            );
-          },
-          codec: SseCodec(
-            decodeSuccessData: sse_decode_unit,
-            decodeErrorData: sse_decode_AnyhowException,
-          ),
-          constMeta: kCrateApiCollegaConstMeta,
-          argValues: [segreto, mac, notizie],
-          apiImpl: this,
-        ),
-      ),
-    );
-    return notizie.stream;
-  }
-
-  TaskConstMeta get kCrateApiCollegaConstMeta => const TaskConstMeta(
-    debugName: "collega",
-    argNames: ["segreto", "mac", "notizie"],
-  );
-
-  @override
-  void crateApiConfermaDiscussione({
-    required BigInt discussione,
-    required bool si,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(discussione, serializer);
-          sse_encode_bool(si, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiConfermaDiscussioneConstMeta,
-        argValues: [discussione, si],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiConfermaDiscussioneConstMeta =>
-      const TaskConstMeta(
-        debugName: "conferma_discussione",
-        argNames: ["discussione", "si"],
-      );
-
-  @override
-  void crateApiConfermaRevisione({
-    required BigInt revisione,
-    required bool si,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(revisione, serializer);
-          sse_encode_bool(si, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiConfermaRevisioneConstMeta,
-        argValues: [revisione, si],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiConfermaRevisioneConstMeta => const TaskConstMeta(
-    debugName: "conferma_revisione",
-    argNames: ["revisione", "si"],
-  );
-
-  @override
-  void crateApiConsenti({
-    required BigInt richiesta,
-    required BigInt sessione,
-    required String strumento,
-    required String dettaglio,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(richiesta, serializer);
-          sse_encode_u_64(sessione, serializer);
-          sse_encode_String(strumento, serializer);
-          sse_encode_String(dettaglio, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiConsentiConstMeta,
-        argValues: [richiesta, sessione, strumento, dettaglio],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiConsentiConstMeta => const TaskConstMeta(
-    debugName: "consenti",
-    argNames: ["richiesta", "sessione", "strumento", "dettaglio"],
-  );
-
-  @override
-  void crateApiGuarda({required BigInt id}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiGuardaConstMeta,
-        argValues: [id],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiGuardaConstMeta =>
-      const TaskConstMeta(debugName: "guarda", argNames: ["id"]);
-
-  @override
   String crateApiImpostaRelay({required String mac, required String relay}) {
     return handler.executeSync(
       SyncTask(
@@ -710,7 +1523,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(mac, serializer);
           sse_encode_String(relay, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -737,7 +1550,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 40,
             port: port_,
           );
         },
@@ -756,59 +1569,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "init_app", argNames: []);
 
   @override
-  void crateApiInviaProposta({required BigInt proposta}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(proposta, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiInviaPropostaConstMeta,
-        argValues: [proposta],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiInviaPropostaConstMeta =>
-      const TaskConstMeta(debugName: "invia_proposta", argNames: ["proposta"]);
-
-  @override
-  void crateApiLascia({required BigInt richiesta}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(richiesta, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiLasciaConstMeta,
-        argValues: [richiesta],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiLasciaConstMeta =>
-      const TaskConstMeta(debugName: "lascia", argNames: ["richiesta"]);
-
-  @override
   InvitoApp crateApiLeggiInvito({required String url}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(url, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_invito_app,
@@ -825,36 +1592,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "leggi_invito", argNames: ["url"]);
 
   @override
-  void crateApiNega({required BigInt richiesta}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(richiesta, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiNegaConstMeta,
-        argValues: [richiesta],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiNegaConstMeta =>
-      const TaskConstMeta(debugName: "nega", argNames: ["richiesta"]);
-
-  @override
   String crateApiNodoDelMac({required String mac}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(mac, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -877,7 +1621,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(mac, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_invito_app,
@@ -899,7 +1643,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
@@ -921,7 +1665,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
@@ -938,67 +1682,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "nuova_identita", argNames: []);
 
   @override
-  void crateApiRapporto({required BigInt revisione}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(revisione, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiRapportoConstMeta,
-        argValues: [revisione],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiRapportoConstMeta =>
-      const TaskConstMeta(debugName: "rapporto", argNames: ["revisione"]);
-
-  @override
-  void crateApiRegistraNotifiche({
-    required String piattaforma,
-    required String token,
-    required List<int> chiave,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(piattaforma, serializer);
-          sse_encode_String(token, serializer);
-          sse_encode_list_prim_u_8_loose(chiave, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiRegistraNotificheConstMeta,
-        argValues: [piattaforma, token, chiave],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiRegistraNotificheConstMeta => const TaskConstMeta(
-    debugName: "registra_notifiche",
-    argNames: ["piattaforma", "token", "chiave"],
-  );
-
-  @override
   String crateApiRelayDelMac({required String mac}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(mac, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1014,338 +1704,54 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiRelayDelMacConstMeta =>
       const TaskConstMeta(debugName: "relay_del_mac", argNames: ["mac"]);
 
-  @override
-  void crateApiRiprendi({required BigInt id}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiRiprendiConstMeta,
-        argValues: [id],
-        apiImpl: this,
-      ),
-    );
-  }
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_ClienteApp => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp;
 
-  TaskConstMeta get kCrateApiRiprendiConstMeta =>
-      const TaskConstMeta(debugName: "riprendi", argNames: ["id"]);
-
-  @override
-  void crateApiRispondiApertura({required BigInt domanda, required bool si}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(domanda, serializer);
-          sse_encode_bool(si, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiRispondiAperturaConstMeta,
-        argValues: [domanda, si],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiRispondiAperturaConstMeta => const TaskConstMeta(
-    debugName: "rispondi_apertura",
-    argNames: ["domanda", "si"],
-  );
-
-  @override
-  void crateApiRispondiDomanda({
-    required BigInt richiesta,
-    required List<String> risposte,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(richiesta, serializer);
-          sse_encode_list_String(risposte, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiRispondiDomandaConstMeta,
-        argValues: [richiesta, risposte],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiRispondiDomandaConstMeta => const TaskConstMeta(
-    debugName: "rispondi_domanda",
-    argNames: ["richiesta", "risposte"],
-  );
-
-  @override
-  void crateApiRispondiMockup({
-    required BigInt mockup,
-    required String esito,
-    required String variante,
-    required String commento,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(mockup, serializer);
-          sse_encode_String(esito, serializer);
-          sse_encode_String(variante, serializer);
-          sse_encode_String(commento, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiRispondiMockupConstMeta,
-        argValues: [mockup, esito, variante, commento],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiRispondiMockupConstMeta => const TaskConstMeta(
-    debugName: "rispondi_mockup",
-    argNames: ["mockup", "esito", "variante", "commento"],
-  );
-
-  @override
-  void crateApiScartaProposta({required BigInt proposta}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(proposta, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiScartaPropostaConstMeta,
-        argValues: [proposta],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiScartaPropostaConstMeta =>
-      const TaskConstMeta(debugName: "scarta_proposta", argNames: ["proposta"]);
-
-  @override
-  void crateApiScegliCoordinatore({required String modo, required bool voce}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(modo, serializer);
-          sse_encode_bool(voce, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiScegliCoordinatoreConstMeta,
-        argValues: [modo, voce],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiScegliCoordinatoreConstMeta => const TaskConstMeta(
-    debugName: "scegli_coordinatore",
-    argNames: ["modo", "voce"],
-  );
-
-  @override
-  Future<void> crateApiScollega() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 38,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiScollegaConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiScollegaConstMeta =>
-      const TaskConstMeta(debugName: "scollega", argNames: []);
-
-  @override
-  void crateApiScorri({required BigInt id, required int righe}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(id, serializer);
-          sse_encode_i_32(righe, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiScorriConstMeta,
-        argValues: [id, righe],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiScorriConstMeta =>
-      const TaskConstMeta(debugName: "scorri", argNames: ["id", "righe"]);
-
-  @override
-  void crateApiScrivi({required BigInt id, required String testo}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(id, serializer);
-          sse_encode_String(testo, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiScriviConstMeta,
-        argValues: [id, testo],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiScriviConstMeta =>
-      const TaskConstMeta(debugName: "scrivi", argNames: ["id", "testo"]);
-
-  @override
-  void crateApiSmetti() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiSmettiConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSmettiConstMeta =>
-      const TaskConstMeta(debugName: "smetti", argNames: []);
-
-  @override
-  void crateApiTasto({required BigInt id, required TastoApp t}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(id, serializer);
-          sse_encode_tasto_app(t, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiTastoConstMeta,
-        argValues: [id, t],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiTastoConstMeta =>
-      const TaskConstMeta(debugName: "tasto", argNames: ["id", "t"]);
-
-  @override
-  void crateApiTieniFerma({required BigInt id, required bool ferma}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(id, serializer);
-          sse_encode_bool(ferma, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiTieniFermaConstMeta,
-        argValues: [id, ferma],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiTieniFermaConstMeta =>
-      const TaskConstMeta(debugName: "tieni_ferma", argNames: ["id", "ferma"]);
-
-  @override
-  void crateApiUltimeRisposte({required BigInt id}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiUltimeRisposteConstMeta,
-        argValues: [id],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiUltimeRisposteConstMeta =>
-      const TaskConstMeta(debugName: "ultime_risposte", argNames: ["id"]);
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_ClienteApp => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp;
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return AnyhowException(raw as String);
+  }
+
+  @protected
+  ClienteApp
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  ClienteApp
+  dco_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  ClienteApp
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  ClienteApp
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalDcoDecode(raw as List<dynamic>);
   }
 
   @protected
@@ -1996,6 +2402,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BigInt dco_decode_usize(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeU64(raw);
+  }
+
+  @protected
   VoceApp dco_decode_voce_app(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -2012,6 +2424,54 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_String(deserializer);
     return AnyhowException(inner);
+  }
+
+  @protected
+  ClienteApp
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  ClienteApp
+  sse_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  ClienteApp
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  ClienteApp
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return ClienteAppImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
   }
 
   @protected
@@ -2849,6 +3309,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BigInt sse_decode_usize(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getBigUint64();
+  }
+
+  @protected
   VoceApp sse_decode_voce_app(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_ruolo = sse_decode_String(deserializer);
@@ -2863,6 +3329,58 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    ClienteApp self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as ClienteAppImpl).frbInternalSseEncode(move: true),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    ClienteApp self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as ClienteAppImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    ClienteApp self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as ClienteAppImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerClienteApp(
+    ClienteApp self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as ClienteAppImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
   }
 
   @protected
@@ -3604,9 +4122,219 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_usize(BigInt self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putBigUint64(self);
+  }
+
+  @protected
   void sse_encode_voce_app(VoceApp self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.ruolo, serializer);
     sse_encode_String(self.testo, serializer);
   }
+}
+
+@sealed
+class ClienteAppImpl extends RustOpaque implements ClienteApp {
+  // Not to be used by end users
+  ClienteAppImpl.frbInternalDcoDecode(List<dynamic> wire)
+    : super.frbInternalDcoDecode(wire, _kStaticData);
+
+  // Not to be used by end users
+  ClienteAppImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
+    : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
+
+  static final _kStaticData = RustArcStaticData(
+    rustArcIncrementStrongCount:
+        RustLib.instance.api.rust_arc_increment_strong_count_ClienteApp,
+    rustArcDecrementStrongCount:
+        RustLib.instance.api.rust_arc_decrement_strong_count_ClienteApp,
+    rustArcDecrementStrongCountPtr:
+        RustLib.instance.api.rust_arc_decrement_strong_count_ClienteAppPtr,
+  );
+
+  /// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde
+  /// `NotiziaApp::Anteprime`.
+  void anteprime() =>
+      RustLib.instance.api.crateApiClienteAppAnteprime(that: this);
+
+  /// Apre una sessione di Claude nella cartella del Mac.
+  void apri({required String cartella}) => RustLib.instance.api
+      .crateApiClienteAppApri(that: this, cartella: cartella);
+
+  void apriLocale({required String cartella, required String modello}) =>
+      RustLib.instance.api.crateApiClienteAppApriLocale(
+        that: this,
+        cartella: cartella,
+        modello: modello,
+      );
+
+  /// Apre la variante `variante` del mockup `mockup` per la vista web: l'indirizzo da caricare
+  /// (un server su 127.0.0.1 con un biscotto casuale; le pagine arrivano dal ponte). Ne resta
+  /// aperta una alla volta per Mac.
+  Future<String> apriMockup({required BigInt mockup, required int variante}) =>
+      RustLib.instance.api.crateApiClienteAppApriMockup(
+        that: this,
+        mockup: mockup,
+        variante: variante,
+      );
+
+  void apriProfilo({required String cartella, required String profilo}) =>
+      RustLib.instance.api.crateApiClienteAppApriProfilo(
+        that: this,
+        cartella: cartella,
+        profilo: profilo,
+      );
+
+  /// Cerca fra i progetti del Mac (come ⌘K): risponde `NotiziaApp::Progetti`.
+  void cerca({required String testo}) =>
+      RustLib.instance.api.crateApiClienteAppCerca(that: this, testo: testo);
+
+  /// Chiede profili e modelli locali: risponde `NotiziaApp::Profili`.
+  void chiediProfili() =>
+      RustLib.instance.api.crateApiClienteAppChiediProfili(that: this);
+
+  /// Chiude il server del mockup (la vista web si chiude).
+  void chiudiMockup() =>
+      RustLib.instance.api.crateApiClienteAppChiudiMockup(that: this);
+
+  /// Avvia solo il compito, senza aspettare la rete. Al ritorno il cliente può già
+  /// ricevere comandi, in particolare la chiave delle notifiche del suo Mac.
+  Stream<NotiziaApp> collega({
+    required List<int> segreto,
+    required String mac,
+  }) => RustLib.instance.api.crateApiClienteAppCollega(
+    that: this,
+    segreto: segreto,
+    mac: mac,
+  );
+
+  void confermaDiscussione({required BigInt discussione, required bool si}) =>
+      RustLib.instance.api.crateApiClienteAppConfermaDiscussione(
+        that: this,
+        discussione: discussione,
+        si: si,
+      );
+
+  void confermaRevisione({required BigInt revisione, required bool si}) =>
+      RustLib.instance.api.crateApiClienteAppConfermaRevisione(
+        that: this,
+        revisione: revisione,
+        si: si,
+      );
+
+  void consenti({
+    required BigInt richiesta,
+    required BigInt sessione,
+    required String strumento,
+    required String dettaglio,
+  }) => RustLib.instance.api.crateApiClienteAppConsenti(
+    that: this,
+    richiesta: richiesta,
+    sessione: sessione,
+    strumento: strumento,
+    dettaglio: dettaglio,
+  );
+
+  void guarda({required BigInt id}) =>
+      RustLib.instance.api.crateApiClienteAppGuarda(that: this, id: id);
+
+  void inviaProposta({required BigInt proposta}) => RustLib.instance.api
+      .crateApiClienteAppInviaProposta(that: this, proposta: proposta);
+
+  /// La richiesta torna al terminale, senza decisione.
+  void lascia({required BigInt richiesta}) => RustLib.instance.api
+      .crateApiClienteAppLascia(that: this, richiesta: richiesta);
+
+  void nega({required BigInt richiesta}) => RustLib.instance.api
+      .crateApiClienteAppNega(that: this, richiesta: richiesta);
+
+  /// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
+  void rapporto({required BigInt revisione}) => RustLib.instance.api
+      .crateApiClienteAppRapporto(that: this, revisione: revisione);
+
+  /// Dove mandare le notifiche (`apns` o `fcm`) e con che chiave cifrarle: si manda al Mac adesso
+  /// e a ogni collegamento.
+  void registraNotifiche({
+    required String piattaforma,
+    required String token,
+    required List<int> chiave,
+  }) => RustLib.instance.api.crateApiClienteAppRegistraNotifiche(
+    that: this,
+    piattaforma: piattaforma,
+    token: token,
+    chiave: chiave,
+  );
+
+  /// Riporta una sessione dalla pila o dallo standby.
+  void riprendi({required BigInt id}) =>
+      RustLib.instance.api.crateApiClienteAppRiprendi(that: this, id: id);
+
+  void rispondiApertura({required BigInt domanda, required bool si}) => RustLib
+      .instance
+      .api
+      .crateApiClienteAppRispondiApertura(that: this, domanda: domanda, si: si);
+
+  void rispondiDomanda({
+    required BigInt richiesta,
+    required List<String> risposte,
+  }) => RustLib.instance.api.crateApiClienteAppRispondiDomanda(
+    that: this,
+    richiesta: richiesta,
+    risposte: risposte,
+  );
+
+  /// La risposta dell'utente a un mockup: `approvato` o `modifica` (con `commento`) per una
+  /// variante, oppure `rimandato`.
+  void rispondiMockup({
+    required BigInt mockup,
+    required String esito,
+    required String variante,
+    required String commento,
+  }) => RustLib.instance.api.crateApiClienteAppRispondiMockup(
+    that: this,
+    mockup: mockup,
+    esito: esito,
+    variante: variante,
+    commento: commento,
+  );
+
+  void scartaProposta({required BigInt proposta}) => RustLib.instance.api
+      .crateApiClienteAppScartaProposta(that: this, proposta: proposta);
+
+  /// `modo`: `claude`, `codex` o `nessuno` (spento).
+  void scegliCoordinatore({required String modo, required bool voce}) => RustLib
+      .instance
+      .api
+      .crateApiClienteAppScegliCoordinatore(that: this, modo: modo, voce: voce);
+
+  /// Chiude solo il collegamento e la vista web di questo Mac.
+  void scollega() =>
+      RustLib.instance.api.crateApiClienteAppScollega(that: this);
+
+  void scorri({required BigInt id, required int righe}) => RustLib.instance.api
+      .crateApiClienteAppScorri(that: this, id: id, righe: righe);
+
+  /// Testo nel terminale, come un incolla: il custode toglie i caratteri di controllo.
+  void scrivi({required BigInt id, required String testo}) => RustLib
+      .instance
+      .api
+      .crateApiClienteAppScrivi(that: this, id: id, testo: testo);
+
+  void smetti() => RustLib.instance.api.crateApiClienteAppSmetti(that: this);
+
+  void tasto({required BigInt id, required TastoApp t}) =>
+      RustLib.instance.api.crateApiClienteAppTasto(that: this, id: id, t: t);
+
+  /// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
+  /// ricollegamento si rimanda da sola.
+  void tieniFerma({required BigInt id, required bool ferma}) => RustLib
+      .instance
+      .api
+      .crateApiClienteAppTieniFerma(that: this, id: id, ferma: ferma);
+
+  /// Le ultime voci della conversazione del coordinatore `id`: risponde `NotiziaApp::Risposte`.
+  void ultimeRisposte({required BigInt id}) =>
+      RustLib.instance.api.crateApiClienteAppUltimeRisposte(that: this, id: id);
 }

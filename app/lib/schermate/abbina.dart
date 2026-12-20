@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -46,23 +45,11 @@ class SchermataAbbina extends StatefulWidget {
   /// Già abbinato a un Mac: si può tornare indietro.
   final VoidCallback? onAnnulla;
 
-  /// «Prova senza Mac»: l'app con un Mac finto, senza abbinare niente.
+  /// «Prova senza Mac»: l'app con due Mac finti, senza abbinare niente.
   final VoidCallback? onProva;
 
   @override
   State<SchermataAbbina> createState() => _SchermataAbbinaState();
-}
-
-/// Nome e inizio della chiave del Mac salvato.
-({String nome, String chiave}) macSalvato(String json) {
-  try {
-    final m = jsonDecode(json) as Map<String, dynamic>;
-    final nodo = (m['nodo'] as String?) ?? '';
-    final nome = (m['nome'] as String?) ?? '';
-    return (nome: nome.isEmpty ? 'Mac' : nome, chiave: nodo.length > 10 ? nodo.substring(0, 10) : nodo);
-  } catch (_) {
-    return (nome: 'Mac', chiave: '?');
-  }
 }
 
 String codiceLeggibile(String c) => c.length == 6 ? '${c.substring(0, 3)} ${c.substring(3)}' : c;
@@ -142,10 +129,10 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
         backgroundColor: const Color(0xFF141926),
         title: const Text('Abbinare un altro Mac?'),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Il telefono resta abbinato anche al Mac di adesso: passi dall\'uno all\'altro dal menu. Controlla la chiave sul Mac.',
+          const Text('Vedrai insieme le sessioni dei Mac abbinati. Controlla la chiave sul nuovo Mac.',
               style: TextStyle(color: Colori.tenue)),
           const SizedBox(height: 16),
-          Text('Attuale: ${attuale.nome}'),
+          Text('Già abbinato a ${attuale.nome}'),
           Text('chiave ${attuale.chiave}…', style: const TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Menlo'], color: Colori.tenue)),
           const SizedBox(height: 10),
           Text('Nuovo: ${nuovo.nome}', style: const TextStyle(color: Colori.ambra)),
@@ -238,11 +225,11 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
             'Sul Mac apri Impostazioni → Telefono → Abbina un telefono, poi inquadra il QR o incolla l\'indirizzo.',
             style: TextStyle(color: Colori.tenue, height: 1.4),
           ),
-          if (widget.macAttuale != null) ...[
-            const SizedBox(height: 12),
+          if (widget.macAttuale != null) ...const [
+            SizedBox(height: 12),
             Text(
-              'Abbinato ora a ${macSalvato(widget.macAttuale!).nome}: un Mac nuovo si aggiunge.',
-              style: const TextStyle(color: Colori.ambra, fontSize: 13),
+              'Aggiungi il nuovo Mac mantenendo gli abbinamenti esistenti.',
+              style: TextStyle(color: Colori.ambra, fontSize: 13),
             ),
           ],
           if (widget.onProva != null && _fase == _Fase.pronto) ...[
@@ -323,13 +310,13 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
         return const Row(key: ValueKey('conferma'), mainAxisAlignment: MainAxisAlignment.center, children: [
           Icon(Icons.verified_user_outlined, color: Colori.ambra),
           SizedBox(width: 8),
-          Text('Conferma l\'abbinamento…', style: TextStyle(color: Colori.ambra)),
+          Flexible(child: Text('Conferma l\'abbinamento…', style: TextStyle(color: Colori.ambra))),
         ]);
       case _Fase.inAttesa:
         return const Row(key: ValueKey('attesa'), mainAxisAlignment: MainAxisAlignment.center, children: [
           Icon(Icons.hourglass_top_rounded, color: Colori.tenue),
           SizedBox(width: 8),
-          Text('Collegamento al Mac…', style: TextStyle(color: Colori.tenue)),
+          Flexible(child: Text('Collegamento al Mac…', style: TextStyle(color: Colori.tenue))),
         ]);
       case _Fase.codice:
         return Vetro(
@@ -377,7 +364,7 @@ class _ProvaSenzaMac extends StatelessWidget {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('Prova senza Mac', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                   SizedBox(height: 2),
-                  Text('Un Mac finto con sessioni di esempio: niente si collega davvero.',
+                  Text('Due Mac finti con sessioni di esempio. Niente si collega davvero.',
                       style: TextStyle(color: Colori.tenue, fontSize: 13, height: 1.3)),
                 ]),
               ),

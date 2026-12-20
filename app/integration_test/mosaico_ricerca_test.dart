@@ -48,9 +48,12 @@ void main() {
     await aspetta(t, find.text('Prova senza Mac'));
     await t.tap(find.text('Prova senza Mac'));
     // In cima ci sono le richieste che aspettano: il campo di ricerca è più in basso.
-    await aspetta(t, find.text('Consenti'));
+    await aspetta(t, find.text('Tutti'));
     // Il banner dell'attesa appena arrivata se ne va da solo.
     await pausa(t, 5000);
+    expect(find.text('Solo Mac mini'), findsOneWidget);
+    expect(find.text('Solo MacBook'), findsOneWidget);
+    await foto(t, 'mac-insieme');
     await t.scrollUntilVisible(find.byKey(const ValueKey('cerca-sessioni')), 200, scrollable: find.byType(Scrollable).first);
     await pausa(t, 800);
     await foto(t, 'cerca-e-interruttore');
@@ -61,20 +64,29 @@ void main() {
     await t.enterText(find.byKey(const ValueKey('cerca-sessioni')), 'api');
     await t.testTextInput.receiveAction(TextInputAction.search);
     await pausa(t, 1200);
-    expect(find.byKey(const ValueKey('s2')), findsNothing);
+    expect(find.byKey(const ValueKey('mini:s2')), findsNothing);
+    expect(find.byKey(const ValueKey('book:s2')), findsNothing);
+    expect(find.byKey(const ValueKey('mini:s3')), findsOneWidget);
     await foto(t, 'ricerca');
     await t.tap(find.byKey(const ValueKey('cerca-vuota')));
     await pausa(t, 600);
     await t.scrollUntilVisible(find.byKey(const ValueKey('vista-mosaico')), -200, scrollable: find.byType(Scrollable).first);
     await t.tap(find.byKey(const ValueKey('vista-mosaico')));
-    await aspetta(t, find.byKey(const ValueKey('anteprima-3')));
-    await t.scrollUntilVisible(find.byKey(const ValueKey('tessera-2')), 300, scrollable: find.byType(Scrollable).first);
+    final mini = find.byKey(const ValueKey('mini:tessera-2'));
+    final book = find.byKey(const ValueKey('book:tessera-2'));
+    await t.scrollUntilVisible(mini, 300, scrollable: find.byType(Scrollable).first);
+    for (final tessera in [mini, book]) {
+      await aspetta(t, find.descendant(of: tessera, matching: find.byKey(const ValueKey('anteprima-2'))));
+    }
     await pausa(t, 1500);
     await foto(t, 'mosaico');
-    await t.scrollUntilVisible(find.byKey(const ValueKey('tessera-4')), 300, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.byKey(const ValueKey('mini:tessera-4')), 300, scrollable: find.byType(Scrollable).first);
     await pausa(t, 800);
     await foto(t, 'mosaico-sotto');
-    await t.tap(find.byKey(const ValueKey('tessera-3')));
+    final api = find.byKey(const ValueKey('mini:tessera-3'));
+    await t.ensureVisible(api);
+    await t.tap(api);
+    await aspetta(t, find.text('api-prenotazioni'));
     await pausa(t, 2500);
     await foto(t, 'terminale-dal-mosaico');
   });

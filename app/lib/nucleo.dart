@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show ExternalLibrary;
 
+import 'custodia.dart' show nodoDi;
 import 'src/rust/api.dart' as rust;
 import 'src/rust/frb_generated.dart' show RustLib;
 import 'src/rust/stato.dart' show Attesa_Permesso;
@@ -44,6 +45,9 @@ Future<void> caricaNucleo() => RustLib.init(
 
 /// Il nucleo in Rust visto dall'app: un'interfaccia, così le prove usano un nucleo finto.
 abstract class Nucleo {
+  /// Un cliente indipendente, riservato al Mac con questa chiave pubblica.
+  Nucleo perMac(String nodo);
+
   Uint8List nuovaIdentita();
   String chiavePubblica(List<int> segreto);
 
@@ -121,6 +125,15 @@ abstract class Nucleo {
 }
 
 class NucleoRust implements Nucleo {
+  NucleoRust() : _nodo = null;
+  NucleoRust._(this._nodo);
+
+  final String? _nodo;
+  late final _cliente = rust.ClienteApp.nuovo();
+
+  @override
+  Nucleo perMac(String nodo) => NucleoRust._(nodo);
+
   @override
   Uint8List nuovaIdentita() => rust.nuovaIdentita();
   @override
@@ -133,68 +146,78 @@ class NucleoRust implements Nucleo {
   @override
   void annullaAbbinamento() => rust.annullaAbbinamento();
   @override
-  Stream<NotiziaApp> collega(List<int> segreto, String mac) => rust.collega(segreto: segreto, mac: mac);
+  Stream<NotiziaApp> collega(List<int> segreto, String mac) {
+    if (_nodo != null && nodoDi(mac) != _nodo) {
+      return Stream.error(StateError('Il Mac non corrisponde al collegamento'));
+    }
+    try {
+      return _cliente.collega(segreto: segreto, mac: mac);
+    } catch (e, stack) {
+      return Stream.error(e, stack);
+    }
+  }
+
   @override
-  Future<void> scollega() => rust.scollega();
+  Future<void> scollega() async => _cliente.scollega();
   @override
-  void apri(String cartella) => rust.apri(cartella: cartella);
+  void apri(String cartella) => _cliente.apri(cartella: cartella);
   @override
-  void guarda(BigInt id) => rust.guarda(id: id);
+  void guarda(BigInt id) => _cliente.guarda(id: id);
   @override
-  void smetti() => rust.smetti();
+  void smetti() => _cliente.smetti();
   @override
-  void scrivi(BigInt id, String testo) => rust.scrivi(id: id, testo: testo);
+  void scrivi(BigInt id, String testo) => _cliente.scrivi(id: id, testo: testo);
   @override
-  void tasto(BigInt id, TastoApp t) => rust.tasto(id: id, t: t);
+  void tasto(BigInt id, TastoApp t) => _cliente.tasto(id: id, t: t);
   @override
   void consenti(Attesa_Permesso letto) =>
-      rust.consenti(richiesta: letto.richiesta, sessione: letto.id, strumento: letto.strumento, dettaglio: letto.dettaglio);
+      _cliente.consenti(richiesta: letto.richiesta, sessione: letto.id, strumento: letto.strumento, dettaglio: letto.dettaglio);
   @override
-  void nega(BigInt richiesta) => rust.nega(richiesta: richiesta);
+  void nega(BigInt richiesta) => _cliente.nega(richiesta: richiesta);
   @override
-  void lascia(BigInt richiesta) => rust.lascia(richiesta: richiesta);
+  void lascia(BigInt richiesta) => _cliente.lascia(richiesta: richiesta);
   @override
   void rispondiDomanda(BigInt richiesta, List<String> risposte) =>
-      rust.rispondiDomanda(richiesta: richiesta, risposte: risposte);
+      _cliente.rispondiDomanda(richiesta: richiesta, risposte: risposte);
   @override
-  void inviaProposta(BigInt proposta) => rust.inviaProposta(proposta: proposta);
+  void inviaProposta(BigInt proposta) => _cliente.inviaProposta(proposta: proposta);
   @override
-  void scartaProposta(BigInt proposta) => rust.scartaProposta(proposta: proposta);
+  void scartaProposta(BigInt proposta) => _cliente.scartaProposta(proposta: proposta);
   @override
-  void rispondiApertura(BigInt domanda, bool si) => rust.rispondiApertura(domanda: domanda, si: si);
+  void rispondiApertura(BigInt domanda, bool si) => _cliente.rispondiApertura(domanda: domanda, si: si);
   @override
-  void confermaRevisione(BigInt revisione, bool si) => rust.confermaRevisione(revisione: revisione, si: si);
+  void confermaRevisione(BigInt revisione, bool si) => _cliente.confermaRevisione(revisione: revisione, si: si);
   @override
-  void confermaDiscussione(BigInt discussione, bool si) => rust.confermaDiscussione(discussione: discussione, si: si);
+  void confermaDiscussione(BigInt discussione, bool si) => _cliente.confermaDiscussione(discussione: discussione, si: si);
   @override
-  void tieniFerma(BigInt id, bool ferma) => rust.tieniFerma(id: id, ferma: ferma);
+  void tieniFerma(BigInt id, bool ferma) => _cliente.tieniFerma(id: id, ferma: ferma);
   @override
-  void scorri(BigInt id, int righe) => rust.scorri(id: id, righe: righe);
+  void scorri(BigInt id, int righe) => _cliente.scorri(id: id, righe: righe);
   @override
-  void anteprime() => rust.anteprime();
+  void anteprime() => _cliente.anteprime();
   @override
-  void cerca(String testo) => rust.cerca(testo: testo);
+  void cerca(String testo) => _cliente.cerca(testo: testo);
   @override
-  void chiediProfili() => rust.chiediProfili();
+  void chiediProfili() => _cliente.chiediProfili();
   @override
-  void apriProfilo(String cartella, String profilo) => rust.apriProfilo(cartella: cartella, profilo: profilo);
+  void apriProfilo(String cartella, String profilo) => _cliente.apriProfilo(cartella: cartella, profilo: profilo);
   @override
-  void apriLocale(String cartella, String modello) => rust.apriLocale(cartella: cartella, modello: modello);
+  void apriLocale(String cartella, String modello) => _cliente.apriLocale(cartella: cartella, modello: modello);
   @override
-  void riprendi(BigInt id) => rust.riprendi(id: id);
+  void riprendi(BigInt id) => _cliente.riprendi(id: id);
   @override
-  void scegliCoordinatore(String modo, bool voce) => rust.scegliCoordinatore(modo: modo, voce: voce);
+  void scegliCoordinatore(String modo, bool voce) => _cliente.scegliCoordinatore(modo: modo, voce: voce);
   @override
-  void ultimeRisposte(BigInt id) => rust.ultimeRisposte(id: id);
+  void ultimeRisposte(BigInt id) => _cliente.ultimeRisposte(id: id);
   @override
-  void rapporto(BigInt revisione) => rust.rapporto(revisione: revisione);
+  void rapporto(BigInt revisione) => _cliente.rapporto(revisione: revisione);
   @override
   void rispondiMockup(BigInt mockup, String esito, String variante, String commento) =>
-      rust.rispondiMockup(mockup: mockup, esito: esito, variante: variante, commento: commento);
+      _cliente.rispondiMockup(mockup: mockup, esito: esito, variante: variante, commento: commento);
   @override
-  Future<String> apriMockup(BigInt mockup, int variante) => rust.apriMockup(mockup: mockup, variante: variante);
+  Future<String> apriMockup(BigInt mockup, int variante) => _cliente.apriMockup(mockup: mockup, variante: variante);
   @override
-  void chiudiMockup() => rust.chiudiMockup();
+  void chiudiMockup() => _cliente.chiudiMockup();
   @override
   String impostaRelay(String mac, String relay) => rust.impostaRelay(mac: mac, relay: relay);
   @override
@@ -203,7 +226,7 @@ class NucleoRust implements Nucleo {
   Uint8List nuovaChiaveNotifiche() => rust.nuovaChiaveNotifiche();
   @override
   void registraNotifiche(String piattaforma, String token, List<int> chiave) =>
-      rust.registraNotifiche(piattaforma: piattaforma, token: token, chiave: chiave);
+      _cliente.registraNotifiche(piattaforma: piattaforma, token: token, chiave: chiave);
   @override
   NotificaApp apriNotifica(List<int> chiave, String blob) => rust.apriNotifica(chiave: chiave, blob: blob);
 }

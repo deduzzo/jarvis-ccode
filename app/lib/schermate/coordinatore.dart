@@ -8,6 +8,7 @@ import '../lettore.dart';
 import '../nucleo.dart';
 import '../schermo.dart';
 import '../tema.dart';
+import 'mac.dart';
 
 /// Il coordinatore come una chat: le bolle lette dalla sua conversazione (o il suo schermo), il
 /// campo per scrivergli (anche a voce) e il modo (spento, Claude, Codex). Le risposte si possono
@@ -15,9 +16,8 @@ import '../tema.dart';
 /// manda dopo tre secondi, mostrandola e lasciando il tempo di annullarla. Solo testo: il
 /// coordinatore non approva permessi, e la voce nemmeno.
 class SchermataCoordinatore extends StatefulWidget {
-  const SchermataCoordinatore({super.key, required this.nucleo, required this.collegamento, this.dettatura, this.lettore});
+  const SchermataCoordinatore({super.key, required this.collegamento, this.dettatura, this.lettore});
 
-  final Nucleo nucleo;
   final Collegamento collegamento;
   final Dettatura? dettatura;
   final Lettore? lettore;
@@ -70,7 +70,7 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
 
   void _chiedi() {
     final id = _id;
-    if (id != null && widget.collegamento.stato == StatoCollegamento.collegato) widget.nucleo.ultimeRisposte(id);
+    if (id != null && widget.collegamento.stato == StatoCollegamento.collegato) widget.collegamento.nucleo.ultimeRisposte(id);
   }
 
   void _cambio() {
@@ -79,10 +79,10 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
       _guardato = id;
       _primaLettura = true;
       if (id != null) {
-        widget.nucleo.guarda(id);
-        widget.nucleo.ultimeRisposte(id);
+        widget.collegamento.guarda(this, id);
+        widget.collegamento.nucleo.ultimeRisposte(id);
       } else {
-        widget.nucleo.smetti();
+        widget.collegamento.smetti(this);
       }
     }
     _nuoveRisposte();
@@ -207,7 +207,7 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
     _dopo?.cancel();
     widget.lettore?.ferma();
     if (_maniLibere) widget.dettatura?.ferma();
-    if (_guardato != null) widget.nucleo.smetti();
+    if (_guardato != null) widget.collegamento.smetti(this);
     _testo.dispose();
     super.dispose();
   }
@@ -218,8 +218,8 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
     _contoTimer?.cancel();
     _mancano = null;
     final t = _testo.text;
-    if (t.isNotEmpty) widget.nucleo.scrivi(id, t);
-    widget.nucleo.tasto(id, TastoApp.invio);
+    if (t.isNotEmpty) widget.collegamento.nucleo.scrivi(id, t);
+    widget.collegamento.nucleo.tasto(id, TastoApp.invio);
     _testo.clear();
     setState(() {});
     // La risposta arriva fra poco: si rilegge prima del giro.
@@ -238,7 +238,7 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
     return Scaffold(
       backgroundColor: Colori.fondo,
       appBar: AppBar(
-        title: const Text('Coordinatore', style: TextStyle(fontWeight: FontWeight.w700)),
+        title: TitoloMac(widget.collegamento, 'Coordinatore'),
         actions: [
           IconButton(
             tooltip: _bolle ? 'Mostra lo schermo' : 'Mostra la chat',
@@ -261,7 +261,7 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
         child: Column(children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: Row(children: [
+            child: Wrap(children: [
               for (final (valore, etichetta) in const [('nessuno', 'Spento'), ('claude', 'Claude'), ('codex', 'Codex')])
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -269,13 +269,12 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
                     key: ValueKey('modo-$valore'),
                     label: Text(etichetta),
                     selected: modo == valore,
-                    onSelected: (_) => widget.nucleo.scegliCoordinatore(valore, voce),
+                    onSelected: (_) => widget.collegamento.nucleo.scegliCoordinatore(valore, voce),
                     selectedColor: Colori.viola.withValues(alpha: 0.35),
                     backgroundColor: Colori.vetro,
                     side: const BorderSide(color: Colori.bordo),
                   ),
                 ),
-              const Spacer(),
               if (widget.dettatura != null && widget.lettore != null && id != null)
                 FilterChip(
                   key: const ValueKey('mani-libere'),

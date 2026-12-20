@@ -5,15 +5,21 @@ import 'dart:typed_data';
 
 import 'nucleo.dart';
 
-/// «Prova senza Mac»: un Mac finto, tutto in memoria. Risponde agli stessi messaggi del nucleo
+/// «Prova senza Mac»: un'istanza per ogni Mac finto, tutta in memoria. Risponde agli stessi messaggi del nucleo
 /// vero con sessioni di esempio, così l'app si prova per intero senza abbinare niente.
 ///
 /// Non apre connessioni, non usa iroh, non registra notifiche e non tocca il portachiavi: chi lo
 /// usa (l'app) gli dà un suo `Collegamento`, separato da quello del Mac vero.
 class NucleoProva implements Nucleo {
-  NucleoProva({this.battito = const Duration(seconds: 2), this.pausa = const Duration(milliseconds: 1200)}) {
+  NucleoProva({this.battito = const Duration(seconds: 2), this.pausa = const Duration(milliseconds: 1200)}) : _portatile = false {
     _semina();
   }
+
+  NucleoProva.secondo({this.battito = const Duration(seconds: 2), this.pausa = const Duration(milliseconds: 1200)}) : _portatile = true {
+    _seminaPortatile();
+  }
+
+  final bool _portatile;
 
   /// Ogni quanto le sessioni al lavoro vanno avanti da sole; `null`: mai (prove).
   final Duration? battito;
@@ -114,7 +120,7 @@ class NucleoProva implements Nucleo {
 
   void _mandaRisorse() {
     final mb = _sessioni.where((s) => !s.standby).fold<int>(0, (a, s) => a + s.memoriaMb);
-    _manda(NotiziaApp.risorse(risorse: RisorseApp(memoriaGb: 32, liberaPct: 41 - (_giri % 5), sessioniMb: mb, mcpMb: 640)));
+    _manda(NotiziaApp.risorse(risorse: RisorseApp(memoriaGb: _portatile ? 16 : 32, liberaPct: (_portatile ? 68 : 41) - (_giri % 5), sessioniMb: mb, mcpMb: 640)));
   }
 
   void _mandaSchermo() {
@@ -434,7 +440,10 @@ class NucleoProva implements Nucleo {
   }
 
   @override
-  void rapporto(BigInt revisione) => _manda(NotiziaApp.rapporto(revisione: revisione, testo: _rapporti[revisione.toInt()] ?? _rapportoVuoto));
+  void rapporto(BigInt revisione) {
+    final rapporti = _portatile ? _rapportiPortatile : _rapporti;
+    _manda(NotiziaApp.rapporto(revisione: revisione, testo: rapporti[revisione.toInt()] ?? _rapportoVuoto));
+  }
 
   // ───────────────────────── il coordinatore ─────────────────────────
 
@@ -475,7 +484,7 @@ class NucleoProva implements Nucleo {
     if (d.contains('ciao') || d.contains('buongiorno')) {
       return 'Ciao! Sono il coordinatore finto della prova: chiedimi come vanno le sessioni, oppure di fermarne una.';
     }
-    if (d.contains('come va') || d.contains('stato') || d.contains('sessioni')) return _riepilogo();
+    if (_portatile || d.contains('come va') || d.contains('stato') || d.contains('sessioni')) return _riepilogo();
     if (d.contains('ferma') || d.contains('stop') || d.contains('basta')) {
       return 'Fatto: ho chiesto ad api-prenotazioni di fermarsi dopo i test e di scrivermi un riepilogo. Te lo passo appena arriva.';
     }
@@ -525,7 +534,7 @@ class NucleoProva implements Nucleo {
   void cerca(String testo) {
     final t = testo.trim().toLowerCase();
     _manda(NotiziaApp.progetti(progetti: [
-      for (final (nome, descrizione) in _progetti)
+      for (final (nome, descrizione) in _portatile ? _progettiPortatile : _progetti)
         if (t.isEmpty || nome.contains(t) || descrizione.toLowerCase().contains(t))
           ProgettoApp(nome: nome, cartella: '$_cartellaProgetti/$nome', descrizione: descrizione, sessione: _apertaIn(nome)),
     ]));
@@ -654,6 +663,8 @@ class NucleoProva implements Nucleo {
   // ───────────────────────── ciò che la prova non fa ─────────────────────────
 
   @override
+  Nucleo perMac(String nodo) => throw UnsupportedError('Ogni Mac finto ha già il suo nucleo');
+  @override
   Uint8List nuovaIdentita() => Uint8List(32);
   @override
   String chiavePubblica(List<int> segreto) => '';
@@ -677,7 +688,7 @@ class NucleoProva implements Nucleo {
 
   // ───────────────────────── il contenuto di esempio ─────────────────────────
 
-  void _semina() {
+  void _seminaCoordinatore(String riepilogo) {
     final coord = _Sessione(
       id: _coordinatore,
       nome: 'Coordinatore',
@@ -687,18 +698,58 @@ class NucleoProva implements Nucleo {
       attivita: 'Tiene d\'occhio le sessioni',
       tag: const ['regia'],
       memoriaMb: 290,
-      linee: _intestazione('claude', 'coordinatore'),
+      linee: _intestazione(_modo, 'coordinatore'),
     );
-    _voci.addAll(const [
-      VoceApp(ruolo: 'utente', testo: 'Come vanno le sessioni?'),
-      VoceApp(
-          ruolo: 'coordinatore',
-          testo: 'negozio-web aspetta il tuo permesso per eseguire i test; api-prenotazioni sta spostando le query su SQLx; '
-              'app-ricette ha finito le traduzioni e ti ha preparato un mockup da scegliere.'),
+    _voci.addAll([
+      const VoceApp(ruolo: 'utente', testo: 'Come vanno le sessioni?'),
+      VoceApp(ruolo: 'coordinatore', testo: riepilogo),
     ]);
     for (final v in _voci) {
       coord.linee.addAll(_aCapo('${v.ruolo == 'utente' ? '>' : '●'} ${v.testo}', v.ruolo == 'utente' ? 15 : null));
     }
+    _sessioni.add(coord);
+  }
+
+  /// La sessione 2 e la richiesta 101 esistono anche sul Mac mini, con contenuti diversi.
+  void _seminaPortatile() {
+    _modo = 'codex';
+    _seminaCoordinatore('diario-viaggi ha importato le foto. Aspetta che tu scelga come raggrupparle.');
+    const domanda = 'Come raggruppo le foto?';
+    final diario = _Sessione(
+      id: BigInt.two,
+      nome: 'diario-viaggi',
+      tipo: 'claude',
+      sintesi: 'aspetta_te',
+      compito: 'Organizza le foto del viaggio in Sicilia',
+      attivita: 'Aspetta la tua scelta per gli album',
+      tag: const ['swift', 'foto'],
+      memoriaMb: 360,
+      linee: [
+        ..._intestazione('claude', 'diario-viaggi'),
+        semplice(''),
+        semplice('> Crea gli album del viaggio in Sicilia'),
+        semplice('● Ho importato 82 foto. $domanda'),
+      ],
+    );
+    _sessioni.add(diario);
+    _attese.add(Attesa.domanda(richiesta: BigInt.from(101), id: diario.id, sessione: diario.nome, domande: const [
+      DomandaApp(testo: domanda, intestazione: 'Album', opzioni: ['Per data', 'Per città'], multipla: false),
+    ]));
+    _revisioni.add(RevisioneApp(
+      revisione: BigInt.from(3),
+      id: diario.id,
+      progetto: diario.nome,
+      revisore: 'Codex',
+      tipo: 'strumenti',
+      stato: 'pronta',
+      motivo: 'Controllo delle foto importate',
+      sintesi: '82 foto importate, nessun duplicato.',
+    ));
+  }
+
+  void _semina() {
+    _seminaCoordinatore('negozio-web aspetta il tuo permesso per eseguire i test. api-prenotazioni sta spostando le query su SQLx. '
+        'app-ricette ha finito le traduzioni e ti ha preparato un mockup da scegliere.');
 
     final negozio = _Sessione(
       id: BigInt.two,
@@ -803,7 +854,7 @@ class NucleoProva implements Nucleo {
       linee: _intestazione('claude', 'sito-studio'),
     );
 
-    _sessioni.addAll([coord, negozio, api, ricette, studio]);
+    _sessioni.addAll([negozio, api, ricette, studio]);
     _attese.addAll([
       Attesa.permesso(richiesta: BigInt.from(101), id: negozio.id, sessione: negozio.nome, strumento: 'Bash', dettaglio: 'npm test', completo: true),
       Attesa.revisione(revisione: BigInt.from(5), progetto: 'app-ricette', revisore: 'GLM', motivo: 'Controllo dei testi tradotti.'),
@@ -851,6 +902,11 @@ class NucleoProva implements Nucleo {
 
   static const _cartellaProgetti = '/Users/prova/progetti';
 
+  static const _progettiPortatile = [
+    ('diario-viaggi', 'Album e mappe dei viaggi in Swift'),
+    ('atlante-sentieri', 'Una guida ai percorsi di montagna'),
+  ];
+
   static const _progetti = [
     ('negozio-web', 'Negozio online in React con carrello e pagamenti'),
     ('api-prenotazioni', 'API in Rust per le prenotazioni di un ristorante'),
@@ -862,6 +918,10 @@ class NucleoProva implements Nucleo {
   ];
 
   static const _rapportoVuoto = 'Il rapporto non è ancora pronto.';
+
+  static const _rapportiPortatile = {
+    3: 'Revisione di diario-viaggi (Codex)\n\nLe 82 foto importate sono tutte diverse. Ogni foto conserva data e posizione originali.',
+  };
 
   static const _rapporti = {
     3: 'Revisione avversariale di negozio-web (Codex)\n\n'

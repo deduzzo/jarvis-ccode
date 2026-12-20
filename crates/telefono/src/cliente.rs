@@ -134,16 +134,20 @@ async fn ciclo_dentro(id: Identita, mut mac: InvitoQr, mut rx: mpsc::UnboundedRe
             diretto: None,
             messaggio: messaggio.clone(),
         });
-        let esito = tokio::select! {
-            r = collega(&id, &mac) => r,
-            c = rx.recv() => match c {
-                None | Some(Comando::Ferma) => return,
-                Some(c) => {
-                    // Fuori linea: si ricordano quale schermo aprire, le ferme e le notifiche.
-                    fuori_linea(&mut stato, &mut notifiche, c, &uscita);
-                    continue;
+        // La registrazione delle notifiche e le richieste del mosaico non devono
+        // far ripartire da zero un collegamento lento.
+        let esito = {
+            let apertura = collega(&id, &mac);
+            tokio::pin!(apertura);
+            loop {
+                tokio::select! {
+                    r = &mut apertura => break r,
+                    c = rx.recv() => match c {
+                        None | Some(Comando::Ferma) => return,
+                        Some(c) => fuori_linea(&mut stato, &mut notifiche, c, &uscita),
+                    },
                 }
-            },
+            }
         };
         primo = false;
         let mut canale = match esito {

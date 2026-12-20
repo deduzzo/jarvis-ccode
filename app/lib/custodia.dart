@@ -36,6 +36,18 @@ String nodoDi(String mac) {
   }
 }
 
+/// Nome e inizio della chiave del Mac salvato.
+({String nome, String chiave}) macSalvato(String json) {
+  try {
+    final m = jsonDecode(json) as Map<String, dynamic>;
+    final nodo = (m['nodo'] as String?) ?? '';
+    final nome = (m['nome'] as String?) ?? '';
+    return (nome: nome.isEmpty ? 'Mac' : nome, chiave: nodo.length > 10 ? nodo.substring(0, 10) : nodo);
+  } catch (_) {
+    return (nome: 'Mac', chiave: '?');
+  }
+}
+
 /// Dove l'app tiene l'identità del telefono e il Mac abbinato.
 abstract class Custodia {
   Future<Uint8List?> segreto();
@@ -51,6 +63,10 @@ abstract class Custodia {
   /// Tutti i Mac abbinati, ciascuno con la sua chiave delle notifiche.
   Future<List<MacSalvato>> macs();
   Future<void> salvaMacs(List<MacSalvato> m);
+
+  /// Il nodo da mostrare, oppure null per «Tutti».
+  Future<String?> filtro();
+  Future<void> salvaFiltro(String? nodo);
 }
 
 /// Il portachiavi del telefono: su iOS solo su questo dispositivo e mai in iCloud, su Android
@@ -59,6 +75,7 @@ class CustodiaPortachiavi implements Custodia {
   static const _segreto = 'identita';
   static const _mac = 'mac';
   static const _macs = 'macs';
+  static const _filtro = 'filtroMac';
 
   final _p = const FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device, synchronizable: false),
@@ -93,4 +110,10 @@ class CustodiaPortachiavi implements Custodia {
 
   @override
   Future<void> salvaMacs(List<MacSalvato> m) => _p.write(key: _macs, value: jsonEncode([for (final x in m) x.json()]));
+
+  @override
+  Future<String?> filtro() => _p.read(key: _filtro);
+
+  @override
+  Future<void> salvaFiltro(String? nodo) => _p.write(key: _filtro, value: nodo);
 }

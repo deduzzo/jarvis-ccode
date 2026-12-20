@@ -60,6 +60,12 @@ class CustodiaFinta implements Custodia {
   @override
   Future<void> dimentica() async => macSalvato = null;
 
+  String? scelto;
+  @override
+  Future<String?> filtro() async => scelto;
+  @override
+  Future<void> salvaFiltro(String? nodo) async => scelto = nodo;
+
   List<MacSalvato> elenco = [];
   @override
   Future<List<MacSalvato>> macs() async => List.of(elenco);
@@ -69,6 +75,10 @@ class CustodiaFinta implements Custodia {
 
 /// Un nucleo che registra le chiamate e lascia alle prove i flussi.
 class NucleoFinto implements Nucleo {
+  final clienti = <String, NucleoFinto>{};
+  @override
+  NucleoFinto perMac(String nodo) => clienti.putIfAbsent(nodo, () => clienti.isEmpty ? this : NucleoFinto());
+
   final chiamate = <String>[];
   final passi = StreamController<PassoAbbinamento>.broadcast();
   final notizie = StreamController<NotiziaApp>.broadcast();

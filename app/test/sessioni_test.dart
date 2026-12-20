@@ -29,7 +29,7 @@ Future<(NucleoFinto, Collegamento, BiometriaFinta)> mostra(WidgetTester t) async
   c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
   c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa', sintesi: 'aspetta_te'), sessioneProva(2, 'beta')]));
   await t.pumpWidget(MaterialApp(
-    home: Scaffold(body: SchermataSessioni(nucleo: nuc, collegamento: c, sblocco: s, onDimentica: () async {}, onAbbinaAltro: () {})),
+    home: Scaffold(body: SchermataSessioni(collegamenti: [c], onFiltro: (_) {}, sblocco: s, onDimentica: (_) async {}, onAbbinaAltro: () {})),
   ));
   await t.pumpAndSettle();
   return (nuc, c, bio);

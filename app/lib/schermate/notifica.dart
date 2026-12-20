@@ -6,16 +6,16 @@ import '../collegamento.dart';
 import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
+import 'mac.dart';
 import 'attese.dart';
 
 /// Il permesso arrivato con una notifica e toccato su «Consenti»: si mostra il comando decifrato
 /// per intero, da leggere fino in fondo; Consenti chiede la biometria e manda l'impronta di
 /// questo contenuto, che il Mac confronta con il suo. I pulsanti si accendono a Mac collegato.
 class SchermataNotifica extends StatefulWidget {
-  const SchermataNotifica({super.key, required this.notifica, required this.nucleo, required this.collegamento, required this.sblocco});
+  const SchermataNotifica({super.key, required this.notifica, required this.collegamento, required this.sblocco});
 
   final NotificaApp notifica;
-  final Nucleo nucleo;
   final Collegamento collegamento;
   final Sblocco sblocco;
 
@@ -88,7 +88,7 @@ class _SchermataNotificaState extends State<SchermataNotifica> {
     _chiusa = true;
     _attendi?.cancel();
     if (avviso != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(avviso)));
-    Navigator.of(context).maybePop();
+    if (ModalRoute.isCurrentOf(context) == true) Navigator.of(context).maybePop();
   }
 
   @override
@@ -96,7 +96,7 @@ class _SchermataNotificaState extends State<SchermataNotifica> {
     final collegato = widget.collegamento.stato == StatoCollegamento.collegato;
     return Scaffold(
       backgroundColor: Colori.fondo,
-      appBar: AppBar(title: Text(widget.notifica.titolo, overflow: TextOverflow.ellipsis)),
+      appBar: AppBar(title: TitoloMac(widget.collegamento, widget.notifica.titolo)),
       body: Sfondo(
         child: SafeArea(
           top: false,
@@ -119,7 +119,7 @@ class _SchermataNotificaState extends State<SchermataNotifica> {
               opacity: collegato ? 1 : 0.5,
               child: IgnorePointer(
                 ignoring: !collegato,
-                child: SchedaAttesa(attesa: _attesa, nucleo: widget.nucleo, sblocco: widget.sblocco),
+                child: SchedaAttesa(attesa: _attesa, collegamento: widget.collegamento, sblocco: widget.sblocco),
               ),
             ),
           ]),

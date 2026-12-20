@@ -3,99 +3,320 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jarvis_ccode/collegamento.dart';
 import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/main.dart';
 import 'package:jarvis_ccode/notifiche.dart';
+import 'package:jarvis_ccode/nucleo.dart';
+import 'package:jarvis_ccode/schermate/sessioni.dart';
+import 'package:jarvis_ccode/schermate/terminale.dart';
 
 import 'finti.dart';
-import 'notifiche_test.dart' show permesso;
+import 'notifiche_test.dart' show attesaVera, collegato, permesso;
 
 const macUfficio = '{"v":1,"nodo":"fedcba9876543210","relay":null,"ind":[],"invito":"","nome":"Mac ufficio","n0":false}';
+final casa = MacSalvato(macProva, Uint8List.fromList(List.filled(32, 1)));
+final ufficio = MacSalvato(macUfficio, Uint8List.fromList(List.filled(32, 2)));
+
+class Banco {
+  final custodia = CustodiaFinta(macSalvato: macProva)..elenco = [casa, ufficio];
+  final notifiche = NotificheFinte();
+  final riquadro = RiquadroFinto();
+  final nucleo = NucleoFinto();
+
+  NucleoFinto get a => nucleo.clienti[casa.nodo]!;
+  NucleoFinto get b => nucleo.clienti[ufficio.nodo]!;
+
+  Future<void> avvia(WidgetTester t) async {
+    t.view.physicalSize = const Size(780, 3600);
+    t.view.devicePixelRatio = 2;
+    addTearDown(t.view.reset);
+    nucleo.notificheFinte['ufficio'] = permesso();
+    nucleo.chiaviFinte['ufficio'] = ufficio.chiave!;
+    await t.pumpWidget(
+      JarvisApp(
+        nucleo: nucleo,
+        custodia: custodia,
+        biometria: BiometriaFinta(),
+        link: const Stream.empty(),
+        fotocamera: false,
+        vistaWeb: false,
+        notifiche: notifiche,
+        riquadro: riquadro,
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  void sessioni() {
+    collegato(a);
+    collegato(b);
+    a.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'cucina', contestoPct: 90)]));
+    b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda', sintesi: 'aspetta_te', bloccataMin: 8)]));
+  }
+}
+
+Future<void> tocca(WidgetTester t, Finder f) async {
+  await t.ensureVisible(f);
+  await t.pumpAndSettle();
+  await t.tap(f);
+  await t.pumpAndSettle();
+}
 
 void main() {
-  testWidgets('più Mac: chiavi separate, notifica dell\'altro Mac porta a lui, dimentica passa all\'altro', (t) async {
-    final nuc = NucleoFinto();
-    final notif = NotificheFinte();
-    final bio = BiometriaFinta();
-    final casa = Uint8List.fromList(List.filled(32, 1));
-    final ufficio = Uint8List.fromList(List.filled(32, 2));
-    // Dalla Fase 2: un Mac salvato e la sua chiave solo nel nativo; l'ufficio già nell'elenco.
-    notif.k = casa;
-    final cus = CustodiaFinta(macSalvato: macProva)..elenco = [MacSalvato(macUfficio, ufficio)];
-    nuc.notificheFinte['blob-ufficio'] = permesso(consentibile: false);
-    nuc.chiaviFinte['blob-ufficio'] = ufficio;
-    await t.pumpWidget(JarvisApp(nucleo: nuc, custodia: cus, biometria: bio, link: const Stream.empty(), fotocamera: false, notifiche: notif));
-    await t.pumpAndSettle();
-    // La chiave di prima resta del Mac di casa; il nativo le ha tutte e due.
-    expect(cus.elenco.map((m) => m.nodo), ['fedcba9876543210', '0123456789abcdef']);
-    expect(cus.elenco[1].chiave, casa);
-    expect(notif.k, [...ufficio, ...casa]);
-    expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac di casa'));
-    // Dal menu si passa all'altro: da qui il telefono registra solo la chiave dell'ufficio.
-    nuc.chiaviRegistrate.clear();
-    await t.tap(find.byType(PopupMenuButton<String>));
-    await t.pumpAndSettle();
-    expect(find.text('Passa a Mac ufficio'), findsOneWidget);
-    await t.tap(find.text('Passa a Mac ufficio'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await t.pumpAndSettle();
-    expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac ufficio'));
-    expect(cus.macSalvato, macUfficio);
-    expect(nuc.chiaviRegistrate, isNotEmpty);
-    expect(nuc.chiaviRegistrate, everyElement(2), reason: 'la chiave di casa non va mai all\'ufficio');
-    // Torna a casa; una notifica dell'ufficio si apre con la sua chiave e riporta all'ufficio.
-    await t.tap(find.byType(PopupMenuButton<String>));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Passa a Mac di casa'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await t.pumpAndSettle();
-    notif.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'blob-ufficio'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await t.pumpAndSettle();
-    expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac ufficio'));
-    expect(find.textContaining('illeggibile'), findsNothing);
-    // Dimentica l'ufficio: resta casa, e la chiave dell'ufficio sparisce anche dal nativo.
-    await t.tap(find.byType(PopupMenuButton<String>));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Dimentica il Mac'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Dimentica'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await t.pumpAndSettle();
-    expect(cus.elenco.map((m) => m.nodo), ['0123456789abcdef']);
-    expect(notif.k, casa);
-    expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac di casa'));
-    notif.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'blob-ufficio'));
-    await t.pumpAndSettle();
-    expect(find.textContaining('illeggibile'), findsOneWidget, reason: 'il Mac dimenticato non si legge più');
+  test('unione per urgenza e per Mac, con ricerca e id uguali', () {
+    final a = Collegamento(NucleoFinto(), nodo: casa.nodo);
+    final b = Collegamento(NucleoFinto(), nodo: ufficio.nodo);
+    a.sessioni = [sessioneProva(1, 'api'), sessioneProva(2, 'altro', sintesi: 'aspetta_te')];
+    b.sessioni = [sessioneProva(1, 'api', sintesi: 'aspetta_te'), sessioneProva(2, 'altro')];
+    expect(unisciSessioni([a, b], ''), [(a, a.sessioni.last), (b, b.sessioni.first), (a, a.sessioni.first), (b, b.sessioni.last)]);
+    expect(unisciSessioni([a, b], 'API'), [(b, b.sessioni.first), (a, a.sessioni.first)]);
   });
 
-  testWidgets('cambio di Mac mentre si prepara la chiave: la chiave vecchia non va al Mac nuovo', (t) async {
-    final nuc = NucleoFinto();
-    final notif = NotificheFinte()..tokenSospeso = Completer<void>();
-    final casa = Uint8List.fromList(List.filled(32, 1));
-    final ufficio = Uint8List.fromList(List.filled(32, 2));
-    final cus = CustodiaFinta(macSalvato: macProva)..elenco = [MacSalvato(macProva, casa), MacSalvato(macUfficio, ufficio)];
-    await t.pumpWidget(JarvisApp(nucleo: nuc, custodia: cus, biometria: BiometriaFinta(), link: const Stream.empty(), fotocamera: false, notifiche: notif));
+  testWidgets('il filtro resta al riavvio e non interrompe nessun collegamento', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    p.sessioni();
     await t.pumpAndSettle();
-    // La preparazione per casa è ferma sul token: intanto si passa all'ufficio.
-    expect(nuc.chiaviRegistrate, isEmpty);
-    await t.tap(find.byType(PopupMenuButton<String>));
+    expect(p.a.chiamate, contains('collega($macProva)'));
+    expect(p.b.chiamate, contains('collega($macUfficio)'));
+    expect(find.text('Collegato'), findsNWidgets(2));
+    expect(find.text('◔ contesto al 90%'), findsOneWidget);
+    expect(find.text('⏸ ferma da 8 min'), findsOneWidget);
+    expect(t.getTopLeft(find.text('agenda')).dy, lessThan(t.getTopLeft(find.text('cucina')).dy));
+    await tocca(t, find.text('Solo Mac ufficio'));
+    expect(await p.custodia.filtro(), ufficio.nodo);
+    expect(find.text('cucina'), findsNothing);
+    expect(find.text('agenda'), findsOneWidget);
+    expect(p.a.chiamate, isNot(contains('scollega')));
+    expect(p.b.chiamate, isNot(contains('scollega')));
+    await t.pumpWidget(const SizedBox());
+    await p.avvia(t);
+    p.sessioni();
     await t.pumpAndSettle();
-    await t.tap(find.text('Passa a Mac ufficio'));
+    expect(find.text('cucina'), findsNothing);
+    expect(find.text('agenda'), findsOneWidget);
+    await tocca(t, find.byKey(const ValueKey('vista-mosaico')));
+    expect(p.a.chiamate, isNot(contains('anteprime')));
+    expect(p.b.chiamate, contains('anteprime'));
+    await tocca(t, find.text('Tutti'));
+    expect(p.custodia.scelto, isNull);
+    expect(p.a.chiamate, contains('anteprime'));
+    await tocca(t, find.byKey(ValueKey('${ufficio.nodo}:tessera-1')));
+    expect(p.b.chiamate, contains('guarda(1)'));
+    await t.enterText(find.byType(TextField), 'solo in ufficio');
+    await t.tap(find.text('Invia'));
+    await t.pump();
+    expect(p.b.chiamate, containsAllInOrder(['scrivi(1,solo in ufficio)', 'tasto(1,invio)']));
+    expect(p.a.chiamate.where((x) => x.startsWith('scrivi') || x.startsWith('guarda') || x.startsWith('tasto')), isEmpty);
+  });
+
+  testWidgets('un Mac non raggiungibile non blocca l’altro o la scelta per una nuova sessione', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    p.a.notizie.add(const NotiziaApp.collegamento(stato: StatoCollegamento.riconnessione, messaggio: 'spento'));
+    collegato(p.b);
+    await t.pumpAndSettle();
+    expect(find.text('Non raggiungibile'), findsOneWidget);
+    expect(find.text('alfa'), findsOneWidget);
+    await tocca(t, find.byTooltip('Nuova sessione'));
+    await tocca(t, find.descendant(of: find.byType(SimpleDialog), matching: find.text('Mac ufficio')));
+    await t.enterText(find.widgetWithText(TextField, 'Cartella sul Mac'), '/progetto');
+    await tocca(t, find.text('Apri'));
+    expect(p.b.chiamate, containsAllInOrder(['profili', 'cerca()', 'apri(/progetto)']));
+    expect(p.a.chiamate, isNot(contains('cerca()')));
+    await tocca(t, find.byType(PopupMenuButton<String>));
+    expect(find.textContaining('Passa a'), findsNothing);
+  });
+
+  testWidgets('le risposte e il riquadro distinguono permessi identici, anche con un filtro', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    collegato(p.a, attese: [attesaVera]);
+    collegato(p.b, attese: [attesaVera]);
+    await t.pumpAndSettle();
+    expect(p.riquadro.numeri.last, 2);
+    final seconda = find.byKey(ValueKey('${ufficio.nodo}:r7'));
+    await tocca(t, find.descendant(of: seconda, matching: find.text('Consenti')));
+    expect(p.b.chiamate, contains('consenti(7)'));
+    expect(p.a.chiamate, isNot(contains('consenti(7)')));
+    await tocca(t, find.text('Solo Mac di casa'));
+    expect(p.riquadro.numeri.last, 2);
+    p.b.notizie.add(const NotiziaApp.attese(attese: []));
+    await t.pumpAndSettle();
+    expect(p.riquadro.numeri.last, 1);
+    await tocca(t, find.text('Nega'));
+    expect(p.a.chiamate, contains('nega(7)'));
+    expect(p.b.chiamate, isNot(contains('nega(7)')));
+  });
+
+  testWidgets('una notifica iniziale attende la sessione del Mac che l’ha cifrata', (t) async {
+    final p = Banco();
+    p.custodia.scelto = casa.nodo;
+    p.notifiche.primo = const RispostaNotifica(azione: 'apri', blob: 'ufficio');
+    await p.avvia(t);
+    collegato(p.a);
+    await t.pumpAndSettle();
+    expect(find.byType(SchermataTerminale), findsNothing);
+    collegato(p.b);
+    await t.pumpAndSettle();
+    expect(find.byType(SchermataTerminale), findsOneWidget);
+    expect(find.text('Mac ufficio'), findsOneWidget);
+    expect(p.b.chiamate, contains('guarda(1)'));
+    expect(p.a.chiamate, isNot(contains('guarda(1)')));
+    expect(p.custodia.scelto, casa.nodo);
+  });
+
+  testWidgets('notifica con numero uguale su due Mac, consenti e nega vanno all’ufficio', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    collegato(p.a, attese: [attesaVera]);
+    collegato(p.b, attese: [attesaVera]);
+    await t.pumpAndSettle();
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'consenti', blob: 'ufficio'));
+    await t.pumpAndSettle();
+    await tocca(t, find.text('Consenti'));
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'nega', blob: 'ufficio'));
+    await t.pumpAndSettle();
+    expect(p.b.chiamate, containsAllInOrder(['consenti(7)', 'nega(7)']));
+    expect(p.a.chiamate, isNot(contains('nega(7)')));
+    expect(p.a.chiamate, isNot(contains('consenti(7)')));
+  });
+
+  testWidgets('migrazione, token tardivo, dimentica un solo Mac e rimuove la sua chiave', (t) async {
+    final p = Banco();
+    p.notifiche.k = casa.chiave;
+    p.custodia.elenco = [ufficio];
+    p.notifiche.tokenSospeso = Completer<void>();
+    await p.avvia(t);
+    expect(p.custodia.elenco.last.chiave, casa.chiave);
+    expect(p.notifiche.k, [...ufficio.chiave!, ...casa.chiave!]);
+    expect(p.a.chiaviRegistrate, isEmpty);
+    await tocca(t, find.text('Solo Mac ufficio'));
+    p.notifiche.tokenSospeso!.complete();
+    await t.pumpAndSettle();
+    expect(p.a.chiaviRegistrate, [1]);
+    expect(p.b.chiaviRegistrate, [2]);
+    collegato(p.a, attese: [attesaVera]);
+    collegato(p.b, attese: [attesaVera]);
+    await t.pumpAndSettle();
+    await tocca(t, find.byType(PopupMenuButton<String>));
+    await tocca(t, find.text('Dimentica il Mac'));
+    await tocca(t, find.text('Dimentica'));
+    expect(p.notifiche.k, casa.chiave);
+    expect(p.custodia.elenco.single.nodo, casa.nodo);
+    expect(p.custodia.scelto, isNull);
+    expect(p.riquadro.numeri.last, 1);
+    expect(p.a.chiamate, isNot(contains('scollega')));
+    expect(p.b.chiamate, contains('scollega'));
+    expect(find.text('Tutti'), findsNothing);
+    expect(find.text('Mac di casa'), findsNothing);
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'ufficio'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('illeggibile'), findsOneWidget);
+  });
+
+  testWidgets('due cambi di relay simultanei restano ognuno nel suo abbinamento', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    p.a.notizie.add(NotiziaApp.relay(mac: macProva.replaceFirst('null', '"https://casa"')));
+    p.b.notizie.add(NotiziaApp.relay(mac: macUfficio.replaceFirst('null', '"https://ufficio"')));
+    p.b.notizie.add(NotiziaApp.relay(mac: macProva.replaceFirst('null', '"https://sbagliato"')));
+    await t.pumpAndSettle();
+    expect(p.custodia.elenco.first.mac, contains('https://casa'));
+    expect(p.custodia.elenco.last.mac, contains('https://ufficio'));
+    expect(p.custodia.elenco.first.chiave, casa.chiave);
+    expect(p.custodia.elenco.last.chiave, ufficio.chiave);
+  });
+
+  testWidgets('Nega da sfondo aspetta il ritorno e non usa il permesso precedente', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    collegato(p.a, attese: [attesaVera]);
+    collegato(p.b, attese: [attesaVera]);
+    await t.pumpAndSettle();
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pump();
+    expect(p.a.chiamate, contains('scollega'));
+    expect(p.b.chiamate, contains('scollega'));
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'nega', blob: 'ufficio'));
+    await t.pump();
+    for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
     await t.pumpAndSettle();
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await t.pumpAndSettle();
-    notif.tokenSospeso!.complete();
+    collegato(p.a, attese: [attesaVera]);
+    collegato(p.b);
     await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    expect(p.a.chiamate, isNot(contains('nega(7)')));
+    expect(p.b.chiamate, isNot(contains('nega(7)')));
+    p.b.notizie.add(NotiziaApp.attese(attese: [attesaVera]));
     await t.pumpAndSettle();
-    expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac ufficio'));
-    expect(nuc.chiaviRegistrate, isNotEmpty);
-    expect(nuc.chiaviRegistrate, everyElement(2), reason: 'mai la chiave di casa al Mac dell\'ufficio');
+    expect(p.b.chiamate, contains('nega(7)'));
+    for (final n in [p.a, p.b]) {
+      expect(n.chiamate.where((x) => x.startsWith('collega(')), hasLength(2));
+    }
+  });
+
+  testWidgets('la chiusura del vecchio terminale non spegne quello aperto dalla notifica', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    p.sessioni();
+    await t.pumpAndSettle();
+    await tocca(t, find.text('agenda'));
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'ufficio'));
+    await t.pumpAndSettle();
+    expect(find.byType(SchermataTerminale), findsOneWidget);
+    expect(p.b.chiamate.last, 'guarda(1)');
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(p.b.chiamate.last, 'smetti');
+  });
+
+  testWidgets('il mockup 4 del secondo Mac si apre e si approva solo lì', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    t.view.physicalSize = const Size(640, 2800);
+    p.sessioni();
+    for (final (n, nome) in [(p.a, 'cucina'), (p.b, 'agenda')]) {
+      n.notizie.add(NotiziaApp.mockup(mockup: [
+        MockupApp(mockup: BigInt.from(4), id: BigInt.one, sessione: nome, domanda: 'Quale stile per $nome?', varianti: const ['A', 'B']),
+      ]));
+    }
+    await t.pumpAndSettle();
+    expect(p.riquadro.numeri.last, 2);
+    await tocca(t, find.text('Quale stile per agenda?'));
+    await tocca(t, find.byKey(const ValueKey('variante-1')));
+    await tocca(t, find.text('Approva'));
+    expect(p.b.chiamate, containsAllInOrder(['apriMockup(4,0)', 'apriMockup(4,1)', 'mockup(4,approvato,B,)', 'chiudiMockup']));
+    expect(p.a.chiamate.where((x) => x.toLowerCase().contains('mockup')), isEmpty);
+  });
+
+  testWidgets('aggiungendo un Mac il primo resta attivo e riceve solo la sua chiave', (t) async {
+    final p = Banco();
+    p.custodia.elenco = [casa];
+    await p.avvia(t);
+    collegato(p.a);
+    await t.pumpAndSettle();
+    expect(find.text('Tutti'), findsNothing);
+    await tocca(t, find.byType(PopupMenuButton<String>));
+    await tocca(t, find.text('Abbina un altro Mac'));
+    await t.enterText(find.widgetWithText(TextField, 'Indirizzo di abbinamento'), urlProva);
+    await t.pumpAndSettle();
+    await tocca(t, find.text('Abbina'));
+    await tocca(t, find.widgetWithText(TextButton, 'Abbina'));
+    p.nucleo.passi.add(const PassoAbbinamento.fatto(mac: macUfficio));
+    await t.pumpAndSettle();
+    expect(find.text('Tutti'), findsOneWidget);
+    expect(find.text('alfa'), findsOneWidget);
+    expect(p.a.chiamate.where((x) => x.startsWith('collega(')), hasLength(1));
+    expect(p.a.chiamate, isNot(contains('scollega')));
+    expect(p.a.chiaviRegistrate, everyElement(1));
+    expect(p.b.chiaviRegistrate, [7]);
+    expect(p.b.chiamate, contains('collega($macUfficio)'));
   });
 }

@@ -180,6 +180,20 @@ Jarvis CCode aggiunge i permessi necessari all'avvio e li toglie alla fine, anch
 
 Le cartelle dei progetti (dove cerca ⌘K) sono nel file delle impostazioni, campo `cartelle`. Il valore predefinito è `~/dev`.
 
+## Telefono
+
+Sul Mac apri **Impostazioni → Telefono → Abbina un telefono**. Sblocca l'app sul telefono, inquadra il QR e controlla che il codice di sei cifre coincida prima di confermare sul Mac. Per aggiungere un altro computer scegli **Abbina un altro Mac** dal menu dell'app e ripeti i passaggi sul nuovo Mac.
+
+Con l'app aperta, il telefono si collega a tutti i Mac abbinati. Una riga per Mac indica lo stato e l'ora dell'ultimo aggiornamento. Se uno è irraggiungibile, il telefono riprova mentre puoi continuare a usare gli altri.
+
+- **Tutti** mostra nella stessa schermata permessi, domande, mockup, stato dei coordinatori e sessioni con i rispettivi allarmi. Le sessioni che aspettano te vengono prima, raggruppate per Mac. Il nome colorato indica da dove arriva ogni voce.
+- **Solo Mac mini**, per esempio, limita l'elenco, la ricerca e il mosaico a quel Mac. L'app ricorda il filtro al prossimo avvio. Con un solo Mac i filtri e le etichette spariscono.
+- Tocca una sessione per aprirne il terminale o un coordinatore per scrivergli. Le risposte vanno al Mac della scheda. Per **+**, **Revisioni**, il pulsante **Coordinatore**, **Relay** e **Dimentica il Mac**, con **Tutti** scegli su quale Mac agire. Con un filtro l'app usa il Mac selezionato.
+
+In sottofondo i collegamenti si chiudono e puoi ricevere notifiche se le hai configurate sui Mac. Una notifica con una sessione apre quella del Mac che l'ha inviata, anche se il filtro la nasconde. Per **Consenti** devi leggere il comando e confermare con la biometria o il codice del telefono. Il riquadro e la Live Activity mostrano l'ultimo totale noto delle attese di tutti i Mac, indipendentemente dal filtro.
+
+Per esplorare la schermata scegli **Prova senza Mac** all'abbinamento o dal menu. Puoi provare i filtri con un Mac mini e un MacBook finti. Durante la prova i Mac reali rimangono scollegati. **Esci** ripristina i collegamenti e il filtro che avevi scelto.
+
 ## Docker
 
 Il pulsante **Docker** elenca le risorse lasciate dalle sessioni chiuse: container, reti, immagini e volumi con l'etichetta di Jarvis CCode. Le rimuove con la tua conferma. I volumi avvisano che i dati si perdono. La cache di build è solo mostrata. Le risorse senza etichetta e i Docker remoti non vengono mai toccati.

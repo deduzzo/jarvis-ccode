@@ -208,17 +208,30 @@ import ActivityKit
 /// La Live Activity «3 sessioni ti aspettano»: parte quando qualcosa aspetta, si aggiorna finché
 /// l'app è aperta e finisce quando non aspetta più niente.
 @available(iOS 16.2, *)
+@MainActor
 enum AttivitaLive {
+  private static var inCorso: Task<Void, Never>?
+
   static func aggiorna(_ n: Int) {
+    // Due Mac possono cambiare il totale quasi insieme. La chiusura per zero
+    // attese deve finire prima che si decida se aprire una nuova attività.
+    let precedente = inCorso
+    inCorso = Task {
+      await precedente?.value
+      await mostra(n)
+    }
+  }
+
+  private static func mostra(_ n: Int) async {
     let stato = AtteseAttivita.ContentState(numero: n, ora: Date())
     let contenuto = ActivityContent(state: stato, staleDate: nil)
     let attive = Activity<AtteseAttivita>.activities
     if n == 0 {
-      for a in attive { Task { await a.end(contenuto, dismissalPolicy: .immediate) } }
+      for a in attive { await a.end(contenuto, dismissalPolicy: .immediate) }
       return
     }
     if let a = attive.first {
-      Task { await a.update(contenuto) }
+      await a.update(contenuto)
       return
     }
     guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }

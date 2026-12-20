@@ -24,7 +24,7 @@ Future<(NucleoFinto, Collegamento, List<BigInt?>)> mostra(WidgetTester t) async 
       builder: (ctx) => Scaffold(
         body: Center(
           child: TextButton(
-            onPressed: () async => esiti.add(await Navigator.of(ctx).push<BigInt>(MaterialPageRoute(builder: (_) => SchermataNuova(nucleo: nuc, collegamento: c)))),
+            onPressed: () async => esiti.add(await Navigator.of(ctx).push<BigInt>(MaterialPageRoute(builder: (_) => SchermataNuova(collegamento: c)))),
             child: const Text('vai'),
           ),
         ),

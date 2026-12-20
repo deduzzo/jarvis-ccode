@@ -28,7 +28,7 @@ Future<(NucleoFinto, Collegamento)> apri(WidgetTester t) async {
       builder: (ctx) => Scaffold(
         body: Center(
           child: TextButton(
-            onPressed: () => Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => SchermataTerminale(id: BigInt.one, nucleo: nuc, collegamento: c))),
+            onPressed: () => Navigator.of(ctx).push(MaterialPageRoute<void>(builder: (_) => SchermataTerminale(id: BigInt.one, collegamento: c))),
             child: const Text('apri'),
           ),
         ),
