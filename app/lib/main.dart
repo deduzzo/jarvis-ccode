@@ -10,6 +10,7 @@ import 'custodia.dart';
 import 'dettatura.dart';
 import 'lettore.dart';
 import 'notifiche.dart';
+import 'prova.dart';
 import 'riquadro.dart';
 import 'nucleo.dart';
 import 'sblocco.dart';
@@ -54,6 +55,7 @@ class JarvisApp extends StatefulWidget {
     this.vistaWeb = true,
     this.notifiche = const NotificheAssenti(),
     this.riquadro = const RiquadroAssente(),
+    this.nucleoProva = NucleoProva.new,
   });
 
   final Nucleo nucleo;
@@ -87,6 +89,9 @@ class JarvisApp extends StatefulWidget {
   /// Il widget della schermata Home e la Live Activity: solo il numero delle attese.
   final Riquadro riquadro;
 
+  /// Il Mac finto di «Prova senza Mac»: uno nuovo a ogni ingresso (le prove lo tengono fermo).
+  final Nucleo Function() nucleoProva;
+
   @override
   State<JarvisApp> createState() => _JarvisAppState();
 }
@@ -111,6 +116,10 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   Timer? _orologio;
   final _messaggi = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<RispostaNotifica>? _tocchi;
+
+  /// «Prova senza Mac»: il Mac finto con il suo collegamento, del tutto separati da quelli veri.
+  /// Niente di ciò che succede qui passa dal portachiavi, dalle notifiche o dal riquadro.
+  ({Nucleo nucleo, Collegamento collegamento})? _prova;
 
   /// Un tocco su una notifica arrivato prima dello sblocco: si gestisce dopo.
   RispostaNotifica? _sospesa;
@@ -140,6 +149,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     _link?.cancel();
     sblocco.removeListener(_sbloccoCambiato);
     collegamento.dispose();
+    _prova?.collegamento.dispose();
     super.dispose();
   }
 
@@ -176,8 +186,9 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       _mac = mac;
       _pronto = true;
     });
-    if (mac != null && !collegamento.attivo) collegamento.avvia(s, mac);
-    if (mac != null) await _preparaNotifiche();
+    // Durante la prova il Mac vero resta scollegato: riparte quando si esce.
+    if (mac != null && !collegamento.attivo && _prova == null) collegamento.avvia(s, mac);
+    if (mac != null && _prova == null) await _preparaNotifiche();
     if (!_inizialeLetta) {
       _inizialeLetta = true;
       _sospesa ??= await widget.notifiche.iniziale();
@@ -272,6 +283,8 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   /// Un tocco su una notifica, ad app sbloccata: si decifra con la chiave del telefono e si
   /// porta l'utente dove serve. Consenti passa sempre dalla lettura e dalla biometria.
   Future<void> _gestisci(RispostaNotifica r) async {
+    // Una notifica è di un Mac vero: si esce dalla prova prima di guardarla.
+    if (_prova != null) await _esciDallaProva();
     // Si apre con la chiave del Mac che l'ha mandata: così si sa anche di quale Mac è.
     NotificaApp? n;
     MacSalvato? da;
@@ -408,7 +421,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
         } else if (_daSfondo && sblocco.aperto) {
           sblocco.tocco(ora);
           final (s, mac) = (_segreto, _mac);
-          if (s != null && mac != null && !collegamento.attivo) {
+          if (s != null && mac != null && !collegamento.attivo && _prova == null) {
             collegamento.avvia(s, mac);
             _preparaNotifiche();
           }
@@ -523,6 +536,36 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     }
   }
 
+  /// Entra nella prova: il Mac vero (se c'è) si scollega e nulla si salva.
+  void _entraNellaProva() {
+    if (_prova != null) return;
+    // Non si aspetta la chiusura: il nuovo avvio del Mac vero, all'uscita, si mette in coda.
+    if (collegamento.attivo) unawaited(collegamento.ferma());
+    final n = widget.nucleoProva();
+    final c = Collegamento(n);
+    // Nessun segreto e nessun Mac salvato: il nucleo finto non li guarda.
+    c.avvia(const [], 'prova');
+    _navigatore.currentState?.popUntil((r) => r.isFirst);
+    setState(() {
+      _prova = (nucleo: n, collegamento: c);
+      _abbinaAltro = false;
+    });
+  }
+
+  /// Esce dalla prova: il Mac finto si spegne e, se c'è un Mac abbinato, si ricollega quello.
+  Future<void> _esciDallaProva() async {
+    final p = _prova;
+    if (p == null) return;
+    _navigatore.currentState?.popUntil((r) => r.isFirst);
+    setState(() => _prova = null);
+    unawaited(p.collegamento.ferma());
+    final (s, mac) = (_segreto, _mac);
+    if (s != null && mac != null && sblocco.aperto && !collegamento.attivo && mounted) {
+      collegamento.avvia(s, mac);
+      await _preparaNotifiche();
+    }
+  }
+
   /// Gli altri Mac abbinati, per il menu: nome e Mac salvato.
   List<({String nome, String mac})> _altri() => [
         for (final m in _macs)
@@ -557,6 +600,21 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       );
     }
     if (!_pronto) return const SizedBox.shrink(key: ValueKey('attesa'));
+    final prova = _prova;
+    if (prova != null) {
+      return SchermataSessioni(
+        key: const ValueKey('prova'),
+        nucleo: prova.nucleo,
+        collegamento: prova.collegamento,
+        sblocco: sblocco,
+        onDimentica: _esciDallaProva,
+        onAbbinaAltro: _esciDallaProva,
+        onEsciDallaProva: _esciDallaProva,
+        dettatura: widget.dettatura,
+        lettore: widget.lettore,
+        vistaWeb: widget.vistaWeb,
+      );
+    }
     if (_mac == null || _linkInArrivo != null || _abbinaAltro) {
       return SchermataAbbina(
         key: ValueKey('abbina-$_linkInArrivo'),
@@ -568,6 +626,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
         iniziale: _linkInArrivo,
         fotocamera: widget.fotocamera,
         onAbbinato: _abbinato,
+        onProva: _entraNellaProva,
         onAnnulla: _mac == null
             ? null
             : () => setState(() {
@@ -587,6 +646,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       relay: _relayMostrato(),
       altri: _altri(),
       onPassaA: _passaA,
+      onProva: _entraNellaProva,
       dettatura: widget.dettatura,
       lettore: widget.lettore,
       vistaWeb: widget.vistaWeb,
@@ -602,8 +662,19 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       navigatorKey: _navigatore,
       scaffoldMessengerKey: _messaggi,
       builder: (context, child) => Stack(children: [
-        // Ogni tocco rimanda la chiusura per inattività.
-        Listener(behavior: HitTestBehavior.translucent, onPointerDown: (_) => sblocco.tocco(widget.adesso()), child: child!),
+        // La striscia della prova sta sopra ogni pagina, senza coprirne niente; la struttura
+        // resta la stessa con o senza, così il navigatore non riparte.
+        Column(children: [
+          EtichettaProva(visibile: _prova != null, onEsci: _esciDallaProva),
+          Expanded(
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: _prova != null,
+              // Ogni tocco rimanda la chiusura per inattività.
+              child: Listener(behavior: HitTestBehavior.translucent, onPointerDown: (_) => sblocco.tocco(widget.adesso()), child: child!),
+            ),
+          ),
+        ]),
         // Sopra il navigatore: copre anche le pagine e le finestre aperte.
         if (!sblocco.aperto)
           Positioned.fill(
@@ -623,6 +694,45 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       home: Scaffold(
         body: Sfondo(
           child: AnimatedSwitcher(duration: durata, transitionBuilder: passaggio, child: _corpo()),
+        ),
+      ),
+    );
+  }
+}
+
+/// «Prova · Mac finto»: sempre in vista durante la prova, con il modo per uscire.
+class EtichettaProva extends StatelessWidget {
+  const EtichettaProva({super.key, required this.visibile, required this.onEsci});
+
+  final bool visibile;
+  final VoidCallback onEsci;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!visibile) return const SizedBox(width: double.infinity);
+    return Material(
+      color: const Color(0xFF2A2210),
+      child: Container(
+        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
+        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: Colori.ambra.withValues(alpha: 0.5)))),
+        child: SizedBox(
+          height: 34,
+          child: Row(children: [
+            const SizedBox(width: 14),
+            const Icon(Icons.science_rounded, color: Colori.ambra, size: 18),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text('Prova · Mac finto', style: TextStyle(color: Colori.ambra, fontWeight: FontWeight.w700, fontSize: 13)),
+            ),
+            InkWell(
+              key: const ValueKey('esci-prova'),
+              onTap: onEsci,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Text('Esci', style: TextStyle(color: Colori.ambra, fontSize: 13)),
+              ),
+            ),
+          ]),
         ),
       ),
     );

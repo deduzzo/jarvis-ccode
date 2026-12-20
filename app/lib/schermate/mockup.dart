@@ -152,6 +152,9 @@ class _SchermataMockupState extends State<SchermataMockup> {
 
 /// Stesso schema, host e porta del server locale del mockup (niente utente, niente altre porte).
 bool stessaOrigine(String url, String server) {
+  // La prova senza Mac dà la pagina già scritta (`data:`): si apre quella e nient'altro. Il
+  // nucleo vero dà sempre un indirizzo http, dove questa regola non entra.
+  if (server.startsWith('data:')) return url == server;
   final a = Uri.tryParse(url), b = Uri.tryParse(server);
   if (a == null || b == null) return false;
   return a.scheme == 'http' && a.scheme == b.scheme && a.host == b.host && a.port == b.port && a.userInfo.isEmpty;

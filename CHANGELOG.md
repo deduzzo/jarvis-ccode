@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Telefono: «Prova senza Mac» mostra tutta l'app con un Mac finto e sessioni di esempio (terminali, un permesso da consentire o negare, il coordinatore che risponde, un mockup, le revisioni, una sessione nuova), senza collegarsi a niente e senza salvare nulla. Si trova nella schermata di abbinamento e, con un Mac già abbinato, nel menu; una striscia «Prova · Mac finto» resta sempre in vista con «Esci».
+
 ### Correzioni
 
 - Le descrizioni dei progetti (ricerca ⌘K e configurazione iniziale) non mostrano più Markdown grezzo dei README: niente `**`, badge, tag HTML; dei link resta il testo.
