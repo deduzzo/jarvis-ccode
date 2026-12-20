@@ -13,6 +13,22 @@ pub fn apri_nel_browser(indirizzo: &str) -> bool {
     apribile(indirizzo) && imp::apri(indirizzo.trim())
 }
 
+/// Una pagina locale (`.html`, `.htm`, `.svg`) che esiste, da aprire nel browser: quella di un
+/// mockup fuori dal Mac, dove la vista web dentro la finestra non c'è. Chi chiama ha già
+/// controllato che stia nella cartella della sessione. Un programma o un altro file non si apre mai.
+pub fn pagina_locale_apribile(file: &std::path::Path) -> bool {
+    file.is_absolute()
+        && file.is_file()
+        && file.extension().and_then(|e| e.to_str()).is_some_and(|e| ["html", "htm", "svg"].contains(&e.to_ascii_lowercase().as_str()))
+        && !file.to_string_lossy().chars().any(char::is_control)
+}
+
+/// Apre nel browser predefinito una pagina locale (vedi [`pagina_locale_apribile`]).
+#[cfg(not(target_os = "macos"))]
+pub fn apri_pagina_locale(file: &std::path::Path) -> bool {
+    pagina_locale_apribile(file) && imp::apri(&file.display().to_string())
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use objc2::{class, msg_send, runtime::AnyObject};
@@ -83,5 +99,18 @@ mod tests {
         assert!(!super::apribile("C:\\Windows\\System32\\calc.exe"));
         assert!(!super::apribile("https://a.it/\n--x"));
         assert!(!super::apri_nel_browser("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn solo_pagine_locali() {
+        let d = std::env::temp_dir().join(format!("regia-link-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for (nome, ok) in [("a.html", true), ("b.HTM", true), ("c.svg", true), ("d.exe", false), ("e.sh", false), ("f", false)] {
+            std::fs::write(d.join(nome), "x").unwrap();
+            assert_eq!(super::pagina_locale_apribile(&d.join(nome)), ok, "{nome}");
+        }
+        assert!(!super::pagina_locale_apribile(&d.join("manca.html")));
+        assert!(!super::pagina_locale_apribile(std::path::Path::new("a.html")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

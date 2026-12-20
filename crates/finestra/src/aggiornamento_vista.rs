@@ -221,11 +221,17 @@ impl Finestra {
                 .bg(rgb(0x1f5f57))
                 .text_color(rgb(0xd8fff6))
                 .cursor_pointer()
-                .child(format!("Jarvis CCode {} disponibile · Aggiorna", r.versione))
+                .child(format!("Jarvis CCode {} disponibile · {}", r.versione, if aggiornamenti::AUTOMATICO { "Aggiorna" } else { "Scarica" }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
-                        this.scarica_aggiornamento(r.clone(), cx);
+                        if aggiornamenti::AUTOMATICO {
+                            this.scarica_aggiornamento(r.clone(), cx);
+                        } else if !sistema::link::apri_nel_browser(&r.pagina) {
+                            // Linux e Windows: la pagina della release, da cui si scarica il pacchetto.
+                            this.aggiornamento = Some(Stato::Errore(format!("non riesco ad aprire il browser: scarica la {} da {}", r.versione, r.pagina)));
+                            cx.notify();
+                        }
                         cx.stop_propagation();
                     }),
                 ),

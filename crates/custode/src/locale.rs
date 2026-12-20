@@ -196,11 +196,13 @@ fn a_pezzi(mut s: &str) -> String {
 /// L'ambiente per Claude Code da Unsloth (`unsloth start claude --no-launch`), dalla shell di
 /// login dell'utente per trovare `unsloth` nel suo PATH. Con `modello` Unsloth lo carica se serve.
 pub fn ambiente_unsloth(modello: Option<&str>) -> Result<Vec<(String, String)>, String> {
-    let mut c = std::process::Command::new("/bin/zsh");
-    c.args(["-ilc", "exec unsloth start claude --no-launch \"$@\"", "zsh"]);
+    let mut argomenti = vec!["start".to_string(), "claude".to_string(), "--no-launch".to_string()];
     if let Some(m) = modello {
-        c.args(["--model", m]);
+        argomenti.extend(["--model".to_string(), m.to_string()]);
     }
+    let (shell, argomenti) = sistema::programmi::nella_shell_di_login("unsloth", argomenti).map_err(|e| format!("unsloth: {e}"))?;
+    let mut c = std::process::Command::new(shell);
+    c.args(argomenti);
     let out = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("unsloth: {e}"))?;
     let amb = analizza_ambiente(&String::from_utf8_lossy(&out.stdout));
     if valore(&amb, "ANTHROPIC_BASE_URL").is_none() || valore(&amb, "ANTHROPIC_AUTH_TOKEN").is_none() {

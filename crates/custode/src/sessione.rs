@@ -340,6 +340,13 @@ fn shell(programma: String, argomenti: Vec<String>) -> tty::Shell {
     tty::Shell::new(programma, argomenti)
 }
 
+/// `programma` avviato dalla shell di login dell'utente (`$SHELL`, o zsh, bash, sh), che lo
+/// trova col suo PATH; su Windows dal suo percorso, mai attraverso `cmd.exe`.
+fn dalla_shell(programma: &str, argomenti: Vec<String>) -> std::io::Result<tty::Shell> {
+    let (shell, v) = sistema::programmi::nella_shell_di_login(programma, argomenti)?;
+    Ok(self::shell(shell.display().to_string(), v))
+}
+
 fn nome_di(cartella: &Path) -> String {
     cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| cartella.display().to_string())
 }
@@ -420,11 +427,7 @@ impl Sessione {
             match a.comando {
                 Comando::Shell(c) => shell("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "goose".to_string()], argomenti].concat()),
                 Comando::Programma(p) => shell(p.display().to_string(), argomenti),
-                _ => {
-                    let mut v = vec!["-ilc".to_string(), "exec goose \"$@\"".to_string(), "zsh".to_string()];
-                    v.extend(argomenti);
-                    shell("/bin/zsh".into(), v)
-                }
+                _ => dalla_shell("goose", argomenti)?,
             }
         } else if a.codex {
             let argomenti = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, a.ruolo == Ruolo::SolaLettura, a.riprendi.then_some(a.uuid));
@@ -433,23 +436,13 @@ impl Sessione {
                 Comando::Shell(c) => shell("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "codex".to_string()], argomenti].concat()),
                 // Il programma di prova riceve gli argomenti di Codex.
                 Comando::Programma(p) => shell(p.display().to_string(), argomenti),
-                _ => {
-                    let mut v = vec!["-ilc".to_string(), "exec codex \"$@\"".to_string(), "zsh".to_string()];
-                    v.extend(argomenti);
-                    shell("/bin/zsh".into(), v)
-                }
+                _ => dalla_shell("codex", argomenti)?,
             }
         } else if codex {
-            let mut v = vec!["-ilc".to_string(), "exec codex \"$@\"".to_string(), "zsh".to_string()];
-            v.extend(argomenti_codex(a.regia, a.istruzioni));
-            shell("/bin/zsh".into(), v)
+            dalla_shell("codex", argomenti_codex(a.regia, a.istruzioni))?
         } else { match a.comando {
-            Comando::Claude => {
-                // Shell di login interattiva: trova `claude` con il PATH dell'utente.
-                let mut v = vec!["-ilc".to_string(), "exec claude \"$@\"".to_string(), "zsh".to_string()];
-                v.append(&mut argomenti);
-                shell("/bin/zsh".into(), v)
-            }
+            // Shell di login interattiva: trova `claude` con il PATH dell'utente.
+            Comando::Claude => dalla_shell("claude", argomenti)?,
             Comando::Shell(c) => shell("/bin/sh".into(), vec!["-c".into(), c.clone()]),
             Comando::Programma(p) => shell(p.display().to_string(), argomenti),
         } };

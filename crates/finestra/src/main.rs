@@ -28,6 +28,7 @@ mod aggiornamenti;
 mod novita;
 mod aggiornamento_vista;
 mod retro;
+mod scorciatoie;
 mod revisioni_vista;
 mod telefono_vista;
 // La vista web dei mockup: WKWebView su macOS; altrove per ora un avviso nel pannello.
@@ -479,7 +480,7 @@ impl Finestra {
             let (prima, dopo) = testo.split_at(cursore);
             div().flex().child(div().child(prima.to_string())).child(div().w(px(1.5)).h(px(16.)).bg(rgb(0x5ee0d0))).child(div().child(dopo.to_string()))
         } else {
-            div().text_color(rgb(0x7f8ea8)).child("Cerca progetti e sessioni   ⌘K")
+            div().text_color(rgb(0x7f8ea8)).child(scorciatoie::etichetta("Cerca progetti e sessioni   ⌘K").into_owned())
         };
         let n_pila = self.pila.quante() + self.standby.quante();
         let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti() + self.discussioni.values().filter(|d| !d.confermata).count();
@@ -622,7 +623,7 @@ impl Finestra {
                     .cursor_pointer()
                     .child("Guida")
                     .id("guida")
-                    .tooltip(|_, cx| cx.new(|_| Suggerimento("La guida di Jarvis CCode (⌘?)".into())).into())
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento(scorciatoie::etichetta("La guida di Jarvis CCode (⌘?)").into_owned().into())).into())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -1246,7 +1247,7 @@ impl Finestra {
                     let nome = t.info.nome.clone();
                     self.pila.evento(id, false);
                     self.attiva(id);
-                    self.avviso = Some((format!("«{nome}» ha già una sessione in scrittura: eccola. Per un'altra, in sola lettura, ⌘↩ nella ricerca (⌘K)."), Instant::now()));
+                    self.avviso = Some((scorciatoie::etichetta(&format!("«{nome}» ha già una sessione in scrittura: eccola. Per un'altra, in sola lettura, ⌘↩ nella ricerca (⌘K).")).into_owned(), Instant::now()));
                 }
             }
             Evento::Apertura { .. } => {}
@@ -1406,7 +1407,7 @@ impl Finestra {
         if self.nuovo.is_some() {
             // Le lettere non si fermano qui: arrivano come testo (replace_text_in_range) e vanno
             // nel campo, mai alle sessioni sotto.
-            if self.tasto_nuovo(&k.key, m.platform, cx) {
+            if self.tasto_nuovo(&k.key.to_ascii_lowercase(), scorciatoie::comando_campo(m), cx) {
                 cx.stop_propagation();
             }
             return;
@@ -1427,8 +1428,8 @@ impl Finestra {
                 return;
             }
             Some(sovrapposta::Sopra::Libero) => {
-                if m.platform {
-                    if k.key == "v"
+                if scorciatoie::comando(m) {
+                    if k.key.eq_ignore_ascii_case("v")
                         && let (Some(testo), Some(t)) = (cx.read_from_clipboard().and_then(|i| i.text()), &self.libero)
                     {
                         self.coll.manda(Richiesta::Incolla { id: t.info.id, testo });
@@ -1445,7 +1446,7 @@ impl Finestra {
             None => {}
         }
         let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
-        if m.platform && matches!(k.key.as_str(), "+" | "=" | "-") {
+        if scorciatoie::clic(m) && matches!(k.key.as_str(), "+" | "=" | "-") {
             self.cambia(grandezza, if k.key == "-" { -1 } else { 1 }, cx);
             cx.stop_propagation();
             return;
@@ -1455,7 +1456,7 @@ impl Finestra {
             return;
         }
         if self.mockup.in_vista.is_some() {
-            self.tasto_mockup(&k.key, m.platform, cx);
+            self.tasto_mockup(&k.key.to_ascii_lowercase(), scorciatoie::comando_campo(m), cx);
             cx.stop_propagation();
             return;
         }
@@ -1473,20 +1474,20 @@ impl Finestra {
         }
         if self.pannello.is_some() {
             let tasto = if k.key == "tab" && m.shift { "up" } else { k.key.as_str() };
-            if !m.platform {
+            if !scorciatoie::comando(m) {
                 self.tasto_pannello(tasto, cx);
             }
             cx.stop_propagation();
             return;
         }
         if ricerca::destinazione(self.ricerca.is_some()) == ricerca::Destinazione::Ricerca {
-            if self.tasto_ricerca(&k.key, m.platform, cx) {
+            if self.tasto_ricerca(&k.key.to_ascii_lowercase(), scorciatoie::comando_campo(m), cx) {
                 cx.stop_propagation();
             }
             return;
         }
-        if m.platform {
-            match k.key.as_str() {
+        if scorciatoie::comando(m) {
+            match k.key.to_ascii_lowercase().as_str() {
                 "v" => self.incolla(cx),
                 "c" => self.copia(cx),
                 _ => {}
@@ -1992,7 +1993,7 @@ impl Render for Finestra {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         // ⌘+clic sul testo: file, immagine o comando sotto il puntatore.
                         let nel_corpo = this.visto.get(&id).is_some_and(|r| f32::from(ev.position.y) > r.y + 3. + this.titolo_h);
-                        if ev.modifiers.platform && nel_corpo && this.mockup.in_vista.is_none() && this.mockup.sospeso.is_none() {
+                        if scorciatoie::clic(&ev.modifiers) && nel_corpo && this.mockup.in_vista.is_none() && this.mockup.sospeso.is_none() {
                             if let Some(p) = this.punto_sotto(id, ev.position) {
                                 this.apri_bersaglio(id, p, window, cx);
                             }
@@ -2131,13 +2132,13 @@ impl Render for Finestra {
                     .font_family(".SystemUIFont")
                     .text_size(px(15.))
                     .text_color(rgb(0x9fb3d1))
-                    .child(if self.collegato && !self.tessere.is_empty() {
+                    .child(scorciatoie::etichetta(if self.collegato && !self.tessere.is_empty() {
                         "Tutte le sessioni sono nella pila: ⌘K per riprenderle"
                     } else if self.collegato {
-                        "Nessuna sessione. Cmd+N per aprirne una in una cartella"
+                        "Nessuna sessione. ⌘N per aprirne una in una cartella"
                     } else {
                         "Collegamento al custode…"
-                    })
+                    }).into_owned())
                     .into_any_element(),
             );
         }
@@ -2617,16 +2618,17 @@ fn main() {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         cx.bind_keys([
-            KeyBinding::new("cmd-,", ApriImpostazioni, None),
-            KeyBinding::new("cmd-q", Esci, None),
-            KeyBinding::new("escape", Chiudi, None),
-            KeyBinding::new("cmd-n", Nuova, None),
-            KeyBinding::new("cmd-shift-n", NuovaLocale, None),
-            KeyBinding::new("cmd-w", ChiudiSessione, None),
-            KeyBinding::new("cmd-k", Cerca, None),
-            KeyBinding::new("cmd-s", Salva, None),
-            KeyBinding::new("ctrl-alt-d", Dettatura, None),
-        KeyBinding::new("cmd-?", Guida, None),
+            // ⌘ sul Mac, Ctrl+Maiusc su Linux e Windows (vedi scorciatoie.rs).
+            KeyBinding::new(scorciatoie::tasto("cmd-,"), ApriImpostazioni, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-q"), Esci, None),
+            KeyBinding::new(scorciatoie::tasto("escape"), Chiudi, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-n"), Nuova, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-shift-n"), NuovaLocale, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-w"), ChiudiSessione, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-k"), Cerca, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-s"), Salva, None),
+            KeyBinding::new(scorciatoie::tasto("ctrl-alt-d"), Dettatura, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-?"), Guida, None),
         ]);
         cx.set_menus([
             Menu::new("Jarvis CCode").items([

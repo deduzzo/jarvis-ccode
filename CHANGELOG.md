@@ -25,6 +25,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - A ogni modifica del codice un controllo automatico verifica che nessuna dipendenza abbia una licenza GPL o comunque non permessa: Jarvis CCode resta libero da codice GPL.
 - Impostazioni → Telefono: l'«ultimo collegamento» di ogni telefono resta anche dopo un riavvio del Mac o del ponte.
 - Mac: nella barra in alto c'è l'interruttore del ponte del telefono («📱 acceso», «📱 spento» o quanti telefoni sono collegati): un clic lo accende o lo spegne, senza aprire le impostazioni.
+- Claude, Codex e Goose partono dalla tua shell di login ($SHELL) invece che sempre da zsh: con bash o un'altra shell il PATH è quello che usi nel terminale. Con fish o senza shell dichiarata si usa zsh, bash o sh, la prima che c'è.
+- Linux e Windows: le scorciatoie usano Ctrl+Maiusc al posto di ⌘ (Ctrl da solo resta alle sessioni), Ctrl+clic apre file e link, F1 la guida; i tasti scritti nell'app e nella guida sono quelli del tuo sistema.
+- Linux e Windows: quando esce una versione con il pacchetto per il tuo sistema compare «Jarvis CCode X disponibile · Scarica», che apre la pagina della release. L'installazione automatica per ora c'è solo sul Mac.
+- Linux e Windows: il pannello del mockup ha «Apri nel browser», che apre la pagina nel browser predefinito (solo pagine locali della sessione); l'anteprima dentro la finestra per ora c'è solo sul Mac.
 
 ### Correzioni
 

@@ -75,3 +75,77 @@ jobs:
       # Le prove dei crate già portati: sistema (canale, processi, link, cartelle) e protocollo.
       - name: Prove
         run: cargo test -p sistema -p protocollo -p mosaico
+
+  # I pacchetti di Linux e Windows, senza firma, come artefatti della CI (non si pubblicano qui:
+  # le release le fa rilascia.sh). Il nome è quello che cerca l'aggiornamento.
+  pacchetto-linux:
+    name: Pacchetto Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dipendenze di sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev \
+            pkg-config cmake clang
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pacchetto
+      - name: Impacchetta
+        run: crates/finestra/impacchetta-linux.sh
+      # L'installazione va in una casa di prova: programmi, comando `regia` e voce nel menu.
+      - name: Prova l'installazione
+        run: |
+          casa=$(mktemp -d)
+          tar -C "$casa" -xzf target/pacchetti/jarvis-ccode-*-linux-*.tar.gz
+          HOME="$casa" XDG_DATA_HOME="$casa/.local/share" sh "$casa"/jarvis-ccode-*/installa.sh
+          for b in regia-finestra regia-custode regia jarvis-ponte; do test -x "$casa/.local/opt/jarvis-ccode/bin/$b"; done
+          test -L "$casa/.local/bin/regia"
+          grep -q "^Exec=\"$casa/.local/opt/jarvis-ccode/bin/regia-finestra\"" "$casa/.local/share/applications/jarvis-ccode.desktop"
+          (cd target/pacchetti && sha256sum -c jarvis-ccode-*-linux-*.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-ccode-linux
+          path: |
+            target/pacchetti/*.tar.gz
+            target/pacchetti/*.tar.gz.sha256
+
+  pacchetto-windows:
+    name: Pacchetto Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pacchetto
+      - name: Impacchetta
+        shell: pwsh
+        run: crates/finestra/impacchetta-windows.ps1
+      # L'installazione va in una cartella di prova: programmi e collegamento nel menu Start.
+      - name: Prova l'installazione
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prova = Join-Path $env:RUNNER_TEMP 'casa'
+          New-Item -ItemType Directory -Force "$prova\Local", "$prova\Roaming" | Out-Null
+          $zip = Get-ChildItem target\pacchetti\jarvis-ccode-*-windows-*.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath "$prova\estratto"
+          $env:LOCALAPPDATA = "$prova\Local"; $env:APPDATA = "$prova\Roaming"
+          New-Item -ItemType Directory -Force "$prova\Roaming\Microsoft\Windows\Start Menu\Programs" | Out-Null
+          & (Get-ChildItem "$prova\estratto\*\installa.ps1").FullName
+          foreach ($b in 'regia-finestra', 'regia-custode', 'regia', 'jarvis-ponte') {
+            if (-not (Test-Path "$prova\Local\Programs\Jarvis CCode\$b.exe")) { throw "manca $b.exe" }
+          }
+          if (-not (Test-Path "$prova\Roaming\Microsoft\Windows\Start Menu\Programs\Jarvis CCode.lnk")) { throw 'manca il collegamento' }
+          $atteso = (Get-Content "$($zip.FullName).sha256").Split(' ')[0]
+          if ((Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLower() -ne $atteso) { throw 'sha256 diverso' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-ccode-windows
+          path: |
+            target/pacchetti/*.zip
+            target/pacchetti/*.zip.sha256

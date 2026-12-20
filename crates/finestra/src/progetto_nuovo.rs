@@ -43,7 +43,7 @@ pub fn crea(radice: &Path, nome: &str) -> Result<PathBuf, String> {
     match std::fs::create_dir(&cartella) {
         Ok(()) => Ok(cartella),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(format!("C'è già «{nome}» in {}: scegli un altro nome o aprilo con ⌘K.", radice.display()))
+            Err(crate::scorciatoie::etichetta(&format!("C'è già «{nome}» in {}: scegli un altro nome o aprilo con ⌘K.", radice.display())).into_owned())
         }
         Err(e) => Err(format!("Non riesco a creare {}: {e}", cartella.display())),
     }
