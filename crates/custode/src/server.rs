@@ -276,6 +276,9 @@ pub struct Condiviso {
     pub attesa_pila_s: AtomicU64,
     /// Secondi nella pila prima dello standby.
     pub standby_s: AtomicU64,
+    /// Soglie degli avvisi fissi: percentuale del contesto e millisecondi senza progressi.
+    pub contesto_alto_pct: std::sync::atomic::AtomicU8,
+    pub bloccata_ms: AtomicU64,
     /// Un salvataggio di `stato.json` alla volta (regista, misure e clienti salvano).
     pub salvataggio: Mutex<()>,
     /// Sessioni chiuse per liberare memoria, per id.
@@ -2203,6 +2206,12 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         }
         Richiesta::MinutiPila { minuti } => {
             st.attesa_pila_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
+            None
+        }
+        Richiesta::SoglieAvvisi { contesto_pct, minuti_bloccata } => {
+            let (pct, s) = crate::allarmi::soglie(contesto_pct, minuti_bloccata);
+            st.contesto_alto_pct.store(pct, Ordering::Release);
+            st.bloccata_ms.store(s.as_millis() as u64, Ordering::Release);
             None
         }
         // Il telefono, solo dalla finestra: il ponte non le inoltra mai dai telefoni.

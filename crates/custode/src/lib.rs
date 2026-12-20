@@ -321,7 +321,11 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             };
             if giro {
                 let lavora = s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::InProduzione;
-                let (mostrato, fatti) = st.allarmi.lock().unwrap().passo(s.id, ora, lavora, tempi.bloccata, s.locale.is_none());
+                let soglie = allarmi::Soglie {
+                    contesto_pct: st.contesto_alto_pct.load(Ordering::Acquire),
+                    bloccata: std::time::Duration::from_millis(st.bloccata_ms.load(Ordering::Acquire)),
+                };
+                let (mostrato, fatti) = st.allarmi.lock().unwrap().passo(s.id, ora, lavora, soglie, s.locale.is_none());
                 if let Some((contesto_pct, bloccata_min)) = mostrato {
                     st.ordina(server::Ordine::Attenzione(s.id, protocollo::Evento::Attenzione { id: s.id, contesto_pct, bloccata_min }));
                 }
@@ -534,6 +538,7 @@ impl Custode {
         let cfg_radici = cfg.radici.clone();
         let attesa_pila = cfg.tempi.pila.as_secs().max(1);
         let tempi_standby = cfg.tempi.standby.as_secs().max(1);
+        let tempi_bloccata = (cfg.tempi.bloccata.as_millis() as u64).max(1);
         let cfg_dati = cfg.dati.clone();
         let telefono = telefono::Telefono::nuovo(&cfg.dati, cfg.ponte.clone(), tx.clone());
         let st = Arc::new(Condiviso {
@@ -575,6 +580,8 @@ impl Custode {
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),
             standby_s: AtomicU64::new(tempi_standby),
+            contesto_alto_pct: std::sync::atomic::AtomicU8::new(allarmi::CONTESTO_ALTO_PCT),
+            bloccata_ms: AtomicU64::new(tempi_bloccata),
             salvataggio: Mutex::new(()),
             standby: Default::default(),
             radici: Mutex::new(cfg_radici),

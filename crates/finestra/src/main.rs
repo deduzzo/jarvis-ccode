@@ -1037,6 +1037,7 @@ impl Finestra {
                 self.coll.manda(Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
                 self.coll.manda(Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });
                 self.coll.manda(Richiesta::OreSicurezza { ore: self.imp.ore_sicurezza });
+                self.coll.manda(self.imp.soglie_avvisi());
                 self.coll.manda(Richiesta::Iscriviti);
             }
             Arrivo::Scollegato => {

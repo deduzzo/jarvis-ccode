@@ -108,6 +108,9 @@ pub enum Richiesta {
     Attiva { id: Option<u64> },
     /// Minuti di inattività prima che una sessione ferma vada nella pila.
     MinutiPila { minuti: u32 },
+    /// Dalla finestra: soglie degli avvisi fissi, percentuale del contesto (50–99) e minuti senza
+    /// progressi prima che una sessione che lavora sia «bloccata» (1–240).
+    SoglieAvvisi { contesto_pct: u8, minuti_bloccata: u32 },
     /// Dalla finestra: la risposta dell'utente a una `Domanda`.
     Rispondi { domanda: u64, si: bool },
     /// Dalla finestra (solo porta comandi): accende o spegne il ponte del telefono. `relay` vuoto:
