@@ -503,10 +503,13 @@ pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String], visibili: &[&P
     Ok((bwrap, argomenti_bwrap(casa, &run, &visibili, &ambiente, programma, args)))
 }
 
-/// Su Windows la gabbia non c'è ancora: il revisore non parte.
+/// Su Windows la gabbia non c'è ancora: il revisore non parte. La spec proponeva di usare la
+/// sandbox di Codex in sola lettura, ma quella impedisce di scrivere, non di leggere: il revisore
+/// leggerebbe `~/.ssh`, `~/.aws` e simili, che su macOS e Linux la gabbia nasconde. Finché manca
+/// una gabbia vera (AppContainer o un utente ristretto) si preferisce non far partire nessuno.
 #[cfg(windows)]
 pub fn in_sandbox(_casa: &Path, _programma: &Path, _args: &[String], _visibili: &[&Path]) -> Result<(PathBuf, Vec<String>), String> {
-    Err("su Windows la gabbia dei revisori non c'è ancora: il revisore non parte".into())
+    Err("su Windows manca ancora la gabbia che impedisce ai revisori di leggere chiavi e credenziali (~/.ssh, ~/.aws…): il revisore non parte".into())
 }
 
 /// Le skill installate: nome e descrizione dal frontmatter dei SKILL.md (utente e plugin).

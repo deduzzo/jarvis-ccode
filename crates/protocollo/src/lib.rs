@@ -342,13 +342,26 @@ pub fn indirizzo_locale(url: &str, cartella: &Path) -> Result<(), String> {
             || host.1.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
         return if matches!(host.0, "localhost" | "127.0.0.1" | "[::1]") && porta_ok { Ok(()) } else { no() };
     }
-    let Some(percorso) = url.strip_prefix("file://") else { return no() };
+    file_locale(url, cartella).map(|_| ())
+}
+
+/// Il file di un indirizzo `file://` dentro `cartella` (percorso vero, senza `..` né link che
+/// escono), o il motivo per cui non va bene. Su Windows `file:///C:/a/b.html` è `C:/a/b.html`.
+pub fn file_locale(url: &str, cartella: &Path) -> Result<std::path::PathBuf, String> {
+    let Some(percorso) = url.strip_prefix("file://") else { return Err(format!("indirizzo non locale: {}", mostrabile(url))) };
     let percorso = percorso.split(['?', '#']).next().unwrap_or_default();
-    let Some(decodificato) = decodifica(percorso) else { return no() };
-    let (Ok(vero), Ok(radice)) = (Path::new(&decodificato).canonicalize(), cartella.canonicalize()) else {
-        return Err(format!("file del mockup non trovato: {}", mostrabile(&decodificato)));
+    let Some(decodificato) = decodifica(percorso) else { return Err(format!("indirizzo non locale: {}", mostrabile(url))) };
+    let decodificato = senza_barra_prima_del_disco(&decodificato);
+    let (Ok(vero), Ok(radice)) = (Path::new(decodificato).canonicalize(), cartella.canonicalize()) else {
+        return Err(format!("file del mockup non trovato: {}", mostrabile(decodificato)));
     };
-    if vero.starts_with(&radice) { Ok(()) } else { Err(format!("file fuori dalla cartella della sessione: {}", mostrabile(&decodificato))) }
+    if vero.starts_with(&radice) { Ok(vero) } else { Err(format!("file fuori dalla cartella della sessione: {}", mostrabile(decodificato))) }
+}
+
+/// `/C:/x` → `C:/x` (solo su Windows: altrove `/C:/x` è un percorso come un altro).
+fn senza_barra_prima_del_disco(p: &str) -> &str {
+    let b = p.as_bytes();
+    if cfg!(windows) && b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' { &p[1..] } else { p }
 }
 
 /// `%XX` in byte; `None` se malformato o non UTF-8.
