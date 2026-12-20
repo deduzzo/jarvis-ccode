@@ -41,6 +41,10 @@ Stream<NotiziaApp> collega({required List<int> segreto, required String mac}) =>
 /// Chiude il collegamento (l'app va in background o si dimentica il Mac).
 Future<void> scollega() => RustLib.instance.api.crateApiScollega();
 
+/// Apre una sessione di Claude nella cartella del Mac.
+void apri({required String cartella}) =>
+    RustLib.instance.api.crateApiApri(cartella: cartella);
+
 void guarda({required BigInt id}) =>
     RustLib.instance.api.crateApiGuarda(id: id);
 

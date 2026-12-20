@@ -5,13 +5,28 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Jarvis Ccode</string>
+	<string>Jarvis CCode</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Jarvis CCode si apre solo con Face ID o con il codice del telefono.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>La fotocamera serve a leggere il QR di abbinamento mostrato dal Mac.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>it.deduzzo.jarvisccode.abbina</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>jarvisccode</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleName</key>
 	<string>jarvis_ccode</string>
 	<key>CFBundlePackageType</key>

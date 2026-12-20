@@ -1,8 +1,252 @@
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:app_links/app_links.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:jarvis_ccode/src/rust/api.dart';
-import 'package:jarvis_ccode/src/rust/frb_generated.dart';
+
+import 'collegamento.dart';
+import 'custodia.dart';
+import 'nucleo.dart';
+import 'sblocco.dart';
+import 'schermate/abbina.dart';
+import 'schermate/sessioni.dart';
+import 'src/rust/frb_generated.dart';
+import 'tema.dart';
 
 Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
-  runApp(MaterialApp(home: Scaffold(body: Center(child: Text('chiave: ${chiavePubblica(segreto: nuovaIdentita()).substring(0, 8)}')))));
+  runApp(JarvisApp(
+    nucleo: NucleoRust(),
+    custodia: CustodiaPortachiavi(),
+    biometria: BiometriaVera(),
+    link: AppLinks().uriLinkStream.map((u) => u.toString()),
+  ));
 }
+
+/// L'app: sblocco obbligatorio, poi abbinamento o sessioni.
+class JarvisApp extends StatefulWidget {
+  const JarvisApp({
+    super.key,
+    required this.nucleo,
+    required this.custodia,
+    required this.biometria,
+    required this.link,
+    this.fotocamera = true,
+  });
+
+  final Nucleo nucleo;
+  final Custodia custodia;
+  final Biometria biometria;
+
+  /// Gli indirizzi `jarvisccode://abbina…` aperti dal sistema.
+  final Stream<String> link;
+
+  /// Le prove la spengono: niente fotocamera nei test.
+  final bool fotocamera;
+
+  @override
+  State<JarvisApp> createState() => _JarvisAppState();
+}
+
+class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
+  late final Sblocco sblocco = Sblocco(widget.biometria);
+  late final Collegamento collegamento = Collegamento(widget.nucleo);
+  StreamSubscription<String>? _link;
+  Uint8List? _segreto;
+  String? _mac;
+  bool _pronto = false;
+  String? _linkInArrivo;
+  bool _privato = false;
+  bool _daSfondo = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    sblocco.addListener(_sbloccoCambiato);
+    _link = widget.link.listen((u) {
+      if (u.startsWith('jarvisccode://abbina')) setState(() => _linkInArrivo = u);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sblocca());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _link?.cancel();
+    sblocco.removeListener(_sbloccoCambiato);
+    collegamento.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sblocca() async {
+    if (await sblocco.sblocca()) await _dopoSblocco();
+  }
+
+  /// Solo da sbloccata l'app legge il portachiavi e si collega.
+  Future<void> _dopoSblocco() async {
+    var s = await widget.custodia.segreto();
+    if (s == null) {
+      s = widget.nucleo.nuovaIdentita();
+      await widget.custodia.salvaSegreto(s);
+    }
+    final mac = await widget.custodia.mac();
+    if (!mounted || !sblocco.aperto) return;
+    setState(() {
+      _segreto = s;
+      _mac = mac;
+      _pronto = true;
+    });
+    if (mac != null && !collegamento.attivo) collegamento.avvia(s, mac);
+  }
+
+  void _sbloccoCambiato() {
+    if (!sblocco.aperto && collegamento.attivo) collegamento.ferma();
+    setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState stato) {
+    final ora = DateTime.now();
+    switch (stato) {
+      case AppLifecycleState.paused || AppLifecycleState.hidden || AppLifecycleState.detached:
+        sblocco.inBackground(ora);
+        _daSfondo = true;
+      case AppLifecycleState.resumed:
+        sblocco.inPrimoPiano(ora);
+        if (_daSfondo && !sblocco.aperto && !sblocco.inCorso) _sblocca();
+        _daSfondo = false;
+      case AppLifecycleState.inactive:
+        break;
+    }
+    // Nel selettore delle app il contenuto resta coperto.
+    setState(() => _privato = stato != AppLifecycleState.resumed && sblocco.aperto);
+  }
+
+  Future<void> _abbinato(String mac) async {
+    setState(() {
+      _mac = mac;
+      _linkInArrivo = null;
+    });
+    await collegamento.ferma();
+    collegamento.avvia(_segreto!, mac);
+  }
+
+  Future<void> _dimentica() async {
+    await collegamento.ferma();
+    await widget.custodia.dimentica();
+    setState(() => _mac = null);
+  }
+
+  Widget _corpo() {
+    if (!sblocco.aperto) return SchermataSblocco(key: const ValueKey('sblocco'), sblocco: sblocco, onSblocca: _sblocca);
+    if (!_pronto) return const SizedBox.shrink(key: ValueKey('attesa'));
+    if (_mac == null || _linkInArrivo != null) {
+      return SchermataAbbina(
+        key: ValueKey('abbina-$_linkInArrivo'),
+        nucleo: widget.nucleo,
+        custodia: widget.custodia,
+        segreto: _segreto!,
+        iniziale: _linkInArrivo,
+        fotocamera: widget.fotocamera,
+        onAbbinato: _abbinato,
+        onAnnulla: _mac == null ? null : () => setState(() => _linkInArrivo = null),
+      );
+    }
+    return SchermataSessioni(
+      key: const ValueKey('sessioni'),
+      nucleo: widget.nucleo,
+      collegamento: collegamento,
+      sblocco: sblocco,
+      onDimentica: _dimentica,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Jarvis CCode',
+      debugShowCheckedModeBanner: false,
+      theme: tema(),
+      builder: (context, child) => Stack(children: [
+        child!,
+        if (_privato)
+          Positioned.fill(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+              child: const ColoredBox(color: Color(0xCC0A0D14), child: Center(child: Logo())),
+            ),
+          ),
+      ]),
+      home: Scaffold(
+        body: Sfondo(
+          child: AnimatedSwitcher(duration: durata, transitionBuilder: passaggio, child: _corpo()),
+        ),
+      ),
+    );
+  }
+}
+
+class Logo extends StatelessWidget {
+  const Logo({super.key, this.misura = 72});
+
+  final double misura;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: misura,
+        height: misura,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: Colori.neon,
+          boxShadow: [BoxShadow(color: Colori.azzurro.withValues(alpha: 0.45), blurRadius: 32)],
+        ),
+        child: Icon(Icons.terminal_rounded, color: Colori.fondo, size: misura * 0.5),
+      );
+}
+
+/// Davanti a tutto finché il telefono non sblocca.
+class SchermataSblocco extends StatelessWidget {
+  const SchermataSblocco({super.key, required this.sblocco, required this.onSblocca});
+
+  final Sblocco sblocco;
+  final VoidCallback onSblocca;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Logo(misura: 96),
+            const SizedBox(height: 28),
+            const TestoNeon('Jarvis CCode', stile: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            const Text('Sblocca con Face ID, impronta o codice', style: TextStyle(color: Colori.tenue)),
+            const SizedBox(height: 32),
+            PulsanteNeon(testo: 'Sblocca', icona: Icons.lock_open_rounded, onPressed: sblocco.inCorso ? null : onSblocca),
+            AnimatedSwitcher(
+              duration: durata,
+              child: sblocco.problema == null
+                  ? const SizedBox(height: 40)
+                  : Padding(
+                      key: ValueKey(sblocco.problema),
+                      padding: const EdgeInsets.only(top: 20),
+                      child: Text(sblocco.problema!, textAlign: TextAlign.center, style: const TextStyle(color: Colori.ambra)),
+                    ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Il nome con cui il Mac vede questo telefono, finché l'utente non lo cambia.
+String nomeTelefonoPredefinito() => switch (defaultTargetPlatform) {
+      TargetPlatform.iOS => 'iPhone',
+      _ => 'Telefono Android',
+    };

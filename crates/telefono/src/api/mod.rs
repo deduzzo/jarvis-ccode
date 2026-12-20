@@ -152,6 +152,12 @@ fn manda(r: Richiesta) {
     con(|c| c.manda(r));
 }
 
+/// Apre una sessione di Claude nella cartella del Mac.
+#[frb(sync)]
+pub fn apri(cartella: String) {
+    manda(Richiesta::Apri { cartella: cartella.into() });
+}
+
 #[frb(sync)]
 pub fn guarda(id: u64) {
     con(|c| c.guarda(id));

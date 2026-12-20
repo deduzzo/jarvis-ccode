@@ -1,0 +1,123 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:jarvis_ccode/custodia.dart';
+import 'package:jarvis_ccode/nucleo.dart';
+import 'package:jarvis_ccode/sblocco.dart';
+
+const urlProva = 'jarvisccode://abbina?v=1&nodo=abc&invito=xyz&nome=Mac%20di%20prova';
+
+class BiometriaFinta implements Biometria {
+  BiometriaFinta({this.disponibile = true, this.risposta = true});
+
+  bool disponibile;
+  bool risposta;
+  final motivi = <String>[];
+
+  @override
+  Future<bool> puo() async => disponibile;
+
+  @override
+  Future<bool> chiedi(String motivo) async {
+    motivi.add(motivo);
+    return risposta;
+  }
+}
+
+class CustodiaFinta implements Custodia {
+  CustodiaFinta({this.macSalvato});
+
+  Uint8List? s;
+  String? macSalvato;
+
+  @override
+  Future<Uint8List?> segreto() async => s;
+  @override
+  Future<void> salvaSegreto(Uint8List x) async => s = x;
+  @override
+  Future<String?> mac() async => macSalvato;
+  @override
+  Future<void> salvaMac(String m) async => macSalvato = m;
+  @override
+  Future<void> dimentica() async => macSalvato = null;
+}
+
+/// Un nucleo che registra le chiamate e lascia alle prove i flussi.
+class NucleoFinto implements Nucleo {
+  final chiamate = <String>[];
+  final passi = StreamController<PassoAbbinamento>.broadcast();
+  final notizie = StreamController<NotiziaApp>.broadcast();
+
+  @override
+  Uint8List nuovaIdentita() => Uint8List(32);
+  @override
+  String chiavePubblica(List<int> segreto) => 'ab' * 32;
+  @override
+  InvitoApp leggiInvito(String url) {
+    if (!url.startsWith('jarvisccode://abbina')) throw Exception('non è un invito di Jarvis CCode');
+    return const InvitoApp(nome: 'Mac di prova', nodoBreve: 'abc', relay: null, diretti: 1);
+  }
+
+  @override
+  Stream<PassoAbbinamento> abbina(List<int> segreto, String url, String nome) {
+    chiamate.add('abbina($url,$nome)');
+    return passi.stream;
+  }
+
+  @override
+  Stream<NotiziaApp> collega(List<int> segreto, String mac) {
+    chiamate.add('collega($mac)');
+    return notizie.stream;
+  }
+
+  @override
+  Future<void> scollega() async => chiamate.add('scollega');
+  @override
+  void apri(String cartella) => chiamate.add('apri($cartella)');
+  @override
+  void guarda(BigInt id) => chiamate.add('guarda($id)');
+  @override
+  void smetti() => chiamate.add('smetti');
+  @override
+  void scrivi(BigInt id, String testo) => chiamate.add('scrivi($id,$testo)');
+  @override
+  void tasto(BigInt id, TastoApp t) => chiamate.add('tasto($id,${t.name})');
+  @override
+  void consenti(BigInt richiesta) => chiamate.add('consenti($richiesta)');
+  @override
+  void nega(BigInt richiesta) => chiamate.add('nega($richiesta)');
+  @override
+  void lascia(BigInt richiesta) => chiamate.add('lascia($richiesta)');
+  @override
+  void rispondiDomanda(BigInt richiesta, List<String> risposte) => chiamate.add('rispondi($richiesta,${risposte.join("|")})');
+  @override
+  void inviaProposta(BigInt proposta) => chiamate.add('invia($proposta)');
+  @override
+  void scartaProposta(BigInt proposta) => chiamate.add('scarta($proposta)');
+  @override
+  void rispondiApertura(BigInt domanda, bool si) => chiamate.add('apertura($domanda,$si)');
+  @override
+  void confermaRevisione(BigInt revisione, bool si) => chiamate.add('revisione($revisione,$si)');
+  @override
+  void confermaDiscussione(BigInt discussione, bool si) => chiamate.add('discussione($discussione,$si)');
+  @override
+  void tieniFerma(BigInt id, bool ferma) => chiamate.add('ferma($id,$ferma)');
+  @override
+  void scorri(BigInt id, int righe) => chiamate.add('scorri($id,$righe)');
+}
+
+SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'}) => SessioneApp(
+      id: BigInt.from(id),
+      nome: nome,
+      cartella: '/Users/prova/$nome',
+      sintesi: sintesi,
+      tipo: 'claude',
+      compito: 'Scrive i test',
+      attivita: 'legge i file',
+      consiglio: '',
+      tag: const ['rust'],
+      agenti: 1,
+      cpu: 3.5,
+      memoriaMb: 120,
+      inPila: false,
+    );
