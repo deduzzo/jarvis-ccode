@@ -298,7 +298,9 @@ fn sessione_non_comanda_il_custode() {
 #[test]
 fn le_sessioni_non_vedono_la_cartella_dati() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia(d.path(), "echo DATI=[$REGIA_DATI] SEGNALI=[$REGIA_SEGNALI]; cat");
+    // Vale anche quando il custode stesso ha le variabili (le prove con REGIA_DATI, REGIA_DIARI e
+    // REGIA_IMPOSTAZIONI temporanee): le sessioni non le ereditano.
+    let cu = avvia(d.path(), "echo DATI=[${REGIA_DATI-}${REGIA_DIARI-}${REGIA_IMPOSTAZIONI-}${REGIA_DATI+c}${REGIA_DIARI+c}${REGIA_IMPOSTAZIONI+c}] SEGNALI=[$REGIA_SEGNALI]; cat");
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     let id = apri(&mut c, d.path());
@@ -2274,6 +2276,64 @@ fn regia_mcp_strumento_dal_vero() {
     assert_eq!(r["result"]["structuredContent"]["sessioni"][0]["id"], s);
     drop(dentro);
     let _ = p.wait();
+    cu.ferma();
+}
+
+/// I comandi di `regia` per gli strumenti mandano la stessa richiesta di `regia mcp`: dal
+/// coordinatore funzionano, da una sessione di lavoro sono rifiutati dal custode, fuori da una
+/// sessione non partono.
+#[test]
+fn regia_comandi_degli_strumenti_dal_vero() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let regia = |id: Option<(u64, &str)>, args: &[&str]| {
+        let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"));
+        p.args(args).env_remove("REGIA_SESSIONE").env_remove("REGIA_SEGRETO").env_remove("REGIA_SEGNALI");
+        if let Some((id, segreto)) = id {
+            p.env("REGIA_SESSIONE", id.to_string()).env("REGIA_SEGRETO", segreto).env("REGIA_SEGNALI", d.path().join("segnali.sock"));
+        }
+        let o = p.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let dal_coordinatore = Some((k, seg_k.as_str()));
+    let (codice, fuori, errori) = regia(dal_coordinatore, &["sessioni"]);
+    assert_eq!(codice, Some(0), "{errori}");
+    let v: serde_json::Value = serde_json::from_str(fuori.trim()).unwrap();
+    assert_eq!(v["sessioni"][0]["id"], s, "{v}");
+    let (codice, fuori, _) = regia(dal_coordinatore, &["schermo", &s.to_string(), "--righe", "5"]);
+    assert_eq!(codice, Some(0));
+    assert!(fuori.contains("SEGRETO="), "{fuori}");
+    let (codice, fuori, _) = regia(dal_coordinatore, &["scheda", &s.to_string(), "--compito", "prova", "--tag", "cli"]);
+    assert_eq!(codice, Some(0));
+    assert!(fuori.contains("\"prova\""), "{fuori}");
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Scheda { id, scheda } if *id == s && scheda.tag == ["cli"])).is_some());
+    let (codice, _, _) = regia(dal_coordinatore, &["primo-piano", &s.to_string()]);
+    assert_eq!(codice, Some(0));
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PrimoPiano { id } if *id == s)).is_some());
+    // Un errore del custode: uscita 1 e il motivo su stderr.
+    let (codice, _, errori) = regia(dal_coordinatore, &["direttiva", "999", "ciao"]);
+    assert_eq!(codice, Some(1));
+    assert!(errori.starts_with("regia: "), "{errori}");
+    // Da una sessione di lavoro gli strumenti del coordinatore sono rifiutati, come via MCP.
+    let (codice, _, errori) = regia(Some((s, &seg_s)), &["sessioni"]);
+    assert_eq!(codice, Some(1));
+    assert!(errori.contains("riservato al coordinatore"), "{errori}");
+    // Segreto sbagliato: rifiutata.
+    let (codice, _, _) = regia(Some((k, "00")), &["sessioni"]);
+    assert_eq!(codice, Some(1));
+    // Fuori da una sessione non parte nemmeno.
+    let (codice, _, errori) = regia(None, &["sessioni"]);
+    assert_eq!(codice, Some(2));
+    assert!(errori.contains("dentro una sessione"), "{errori}");
+    // Argomenti sbagliati: uso e uscita 2.
+    let (codice, _, errori) = regia(dal_coordinatore, &["proponi", "1", "x"]);
+    assert_eq!(codice, Some(2));
+    assert!(errori.contains("manca --motivo"), "{errori}");
     cu.ferma();
 }
 

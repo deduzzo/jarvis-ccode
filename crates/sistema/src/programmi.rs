@@ -68,6 +68,72 @@ fn nella_shell(_: &str) -> bool {
     false
 }
 
+/// La versione di Claude Code con cui Jarvis CCode è provato: hook, stati, dialoghi dei permessi
+/// e riquadro del prompt sono stati controllati con questa (`docs/prove`). È l'unico posto dove
+/// si dichiara: dopo una prova con una versione nuova si cambia qui.
+pub const CLAUDE_CODE_PROVATA: &str = "2.1.353";
+
+/// Il numero di versione nell'uscita di `claude --version` («2.1.353 (Claude Code)»).
+pub fn numero_versione(uscita: &str) -> Option<&str> {
+    uscita.split_whitespace().find(|p| p.starts_with(|c: char| c.is_ascii_digit()) && p.contains('.'))
+}
+
+/// L'avviso per una versione di Claude Code `installata` diversa da `provata`; `None` se è la stessa.
+pub fn avviso_versione_claude(installata: &str, provata: &str) -> Option<String> {
+    let numeri = |v: &str| v.split('.').map(|n| n.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
+    let confronto = match (numeri(installata), numeri(provata)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        _ if installata == provata => std::cmp::Ordering::Equal,
+        _ => std::cmp::Ordering::Greater,
+    };
+    let quale = match confronto {
+        std::cmp::Ordering::Equal => return None,
+        std::cmp::Ordering::Greater => "più nuova di",
+        std::cmp::Ordering::Less => "più vecchia di",
+    };
+    Some(format!(
+        "Claude Code installato è la versione {installata}, {quale} quella con cui Jarvis CCode è provato ({provata}): stati, permessi e lettura dello schermo potrebbero non funzionare come previsto."
+    ))
+}
+
+/// La versione di Claude Code installata (`claude --version`), cercato nelle cartelle dei
+/// programmi o nella shell di login. `None` se non c'è o non risponde entro 15 secondi. Da
+/// chiamare fuori dal filo dell'interfaccia.
+pub fn versione_claude() -> Option<String> {
+    let mut c = match cerca("claude") {
+        Some(p) => {
+            let mut c = Command::new(p);
+            c.arg("--version");
+            c
+        }
+        #[cfg(unix)]
+        None => {
+            let mut c = Command::new("/bin/zsh");
+            c.args(["-ilc", "claude --version"]);
+            c
+        }
+        #[cfg(not(unix))]
+        None => return None,
+    };
+    let mut figlio = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let fine = Instant::now() + Duration::from_secs(15);
+    loop {
+        match figlio.try_wait() {
+            Ok(Some(esito)) if esito.success() => break,
+            Ok(None) if Instant::now() < fine => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = figlio.kill();
+                let _ = figlio.wait();
+                return None;
+            }
+        }
+    }
+    use std::io::Read as _;
+    let mut uscita = String::new();
+    figlio.stdout.take()?.take(4096).read_to_string(&mut uscita).ok()?;
+    numero_versione(&uscita).map(str::to_string)
+}
+
 #[cfg(test)]
 mod prove {
     use super::*;
@@ -77,6 +143,22 @@ mod prove {
         assert!(!nella_shell("claude; rm -rf ~"));
         assert!(!nella_shell(""));
         assert!(!presente("programma-che-non-esiste-davvero-1234"));
+    }
+
+    #[test]
+    fn versione_di_claude_letta_e_confrontata() {
+        assert_eq!(numero_versione("2.1.353 (Claude Code)\n"), Some("2.1.353"));
+        assert_eq!(numero_versione("claude 2.2.0"), Some("2.2.0"));
+        assert_eq!(numero_versione("Claude Code"), None);
+        assert_eq!(avviso_versione_claude("2.1.353", "2.1.353"), None);
+        let nuova = avviso_versione_claude("2.1.400", "2.1.353").unwrap();
+        assert!(nuova.contains("2.1.400, più nuova di") && nuova.contains("(2.1.353)"), "{nuova}");
+        // Per numeri, non per lettere: 2.1.99 viene prima di 2.1.353.
+        assert!(avviso_versione_claude("2.1.99", "2.1.353").unwrap().contains("più vecchia di"));
+        assert!(avviso_versione_claude("3.0", "2.1.353").unwrap().contains("più nuova di"));
+        // Una versione che non è fatta di numeri è comunque diversa.
+        assert!(avviso_versione_claude("2.2.0-beta", "2.1.353").is_some());
+        assert_eq!(numero_versione(CLAUDE_CODE_PROVATA), Some(CLAUDE_CODE_PROVATA));
     }
 
     #[test]

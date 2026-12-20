@@ -9,6 +9,7 @@ pub mod aperture;
 pub mod appesi;
 pub mod allarmi;
 pub mod avvisi;
+pub mod comandi;
 pub mod coordinatore;
 pub mod discussioni;
 pub mod mcp;

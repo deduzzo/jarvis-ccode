@@ -299,6 +299,26 @@ pub struct Libero<'a> {
     pub comando: &'a str,
 }
 
+/// Variabili del custode che i processi figli non devono vedere: dicono dove stanno i dati, i
+/// diari e le impostazioni di Jarvis CCode (nelle prove, cartelle temporanee).
+pub const VARIABILI_DEL_CUSTODE: [&str; 3] = ["REGIA_DATI", "REGIA_DIARI", "REGIA_IMPOSTAZIONI"];
+
+/// Il programma della sessione, avviato senza `VARIABILI_DEL_CUSTODE`. Il terminale eredita
+/// l'ambiente del custode e sa solo aggiungere variabili: su Unix le toglie `env -u`, che poi
+/// esegue il programma al suo posto (stesso processo, stesso pid).
+fn shell(programma: String, argomenti: Vec<String>) -> tty::Shell {
+    // Un percorso con `=` env lo leggerebbe come variabile: avvio diretto, come prima.
+    #[cfg(unix)]
+    if !programma.contains('=') {
+        let mut v: Vec<String> = VARIABILI_DEL_CUSTODE.iter().flat_map(|x| ["-u".to_string(), x.to_string()]).collect();
+        v.push(programma);
+        v.extend(argomenti);
+        return tty::Shell::new("/usr/bin/env".into(), v);
+    }
+    // Su Windows non c'è `env`: le variabili si usano solo nelle prove, che lì non aprono sessioni.
+    tty::Shell::new(programma, argomenti)
+}
+
 fn nome_di(cartella: &Path) -> String {
     cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| cartella.display().to_string())
 }
@@ -370,46 +390,46 @@ impl Sessione {
         }
         let codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) && !matches!(a.comando, Comando::Shell(_));
         let shell = if let Some(l) = &a.libero {
-            tty::Shell::new(l.shell.display().to_string(), vec!["-il".into()])
+            shell(l.shell.display().to_string(), vec!["-il".into()])
         } else if let Some(amb) = a.goose {
             env.extend(amb.iter().cloned());
             env.extend(ambiente_goose_sola_lettura(a.ruolo == Ruolo::SolaLettura));
             let argomenti = argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi);
             match a.comando {
-                Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "goose".to_string()], argomenti].concat()),
-                Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
+                Comando::Shell(c) => shell("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "goose".to_string()], argomenti].concat()),
+                Comando::Programma(p) => shell(p.display().to_string(), argomenti),
                 _ => {
                     let mut v = vec!["-ilc".to_string(), "exec goose \"$@\"".to_string(), "zsh".to_string()];
                     v.extend(argomenti);
-                    tty::Shell::new("/bin/zsh".into(), v)
+                    shell("/bin/zsh".into(), v)
                 }
             }
         } else if a.codex {
             let argomenti = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, a.ruolo == Ruolo::SolaLettura, a.riprendi.then_some(a.uuid));
             match a.comando {
                 // Il comando di prova vede gli argomenti di Codex in "$@".
-                Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "codex".to_string()], argomenti].concat()),
+                Comando::Shell(c) => shell("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "codex".to_string()], argomenti].concat()),
                 // Il programma di prova riceve gli argomenti di Codex.
-                Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
+                Comando::Programma(p) => shell(p.display().to_string(), argomenti),
                 _ => {
                     let mut v = vec!["-ilc".to_string(), "exec codex \"$@\"".to_string(), "zsh".to_string()];
                     v.extend(argomenti);
-                    tty::Shell::new("/bin/zsh".into(), v)
+                    shell("/bin/zsh".into(), v)
                 }
             }
         } else if codex {
             let mut v = vec!["-ilc".to_string(), "exec codex \"$@\"".to_string(), "zsh".to_string()];
             v.extend(argomenti_codex(a.regia, a.istruzioni));
-            tty::Shell::new("/bin/zsh".into(), v)
+            shell("/bin/zsh".into(), v)
         } else { match a.comando {
             Comando::Claude => {
                 // Shell di login interattiva: trova `claude` con il PATH dell'utente.
                 let mut v = vec!["-ilc".to_string(), "exec claude \"$@\"".to_string(), "zsh".to_string()];
                 v.append(&mut argomenti);
-                tty::Shell::new("/bin/zsh".into(), v)
+                shell("/bin/zsh".into(), v)
             }
-            Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), vec!["-c".into(), c.clone()]),
-            Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
+            Comando::Shell(c) => shell("/bin/sh".into(), vec!["-c".into(), c.clone()]),
+            Comando::Programma(p) => shell(p.display().to_string(), argomenti),
         } };
         let opts = tty::Options {
             shell: Some(shell),

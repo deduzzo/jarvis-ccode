@@ -12,6 +12,9 @@
 //!   regia apri-con <profilo> <cartella>            (Claude, Codex o un profilo salvato)
 //!   regia locale <modello> <cartella> [compito]    (sessione con un modello di Unsloth Studio)
 //!   regia profilo-predefinito [nome]               (il profilo di ⌘N; senza nome: Claude)
+//!
+//! Dentro una sessione, anche gli strumenti del server MCP (`regia aiuto` li elenca): sessioni,
+//! schermo, scheda, proponi, standby, primo-piano, chiedi, mockup… Vedi `custode::comandi`.
 
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Read, Write};
@@ -30,9 +33,14 @@ fn chiedi(r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
 }
 
 fn chiedi_a(socket: &std::path::Path, r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
+    chiedi_fino(socket, r, Some(tempo))
+}
+
+/// Come `chiedi_a`; senza `tempo` aspetta finché il custode risponde (una decisione dell'utente).
+fn chiedi_fino(socket: &std::path::Path, r: &Richiesta, tempo: Option<Duration>) -> std::io::Result<Evento> {
     let mut s = Flusso::connect(socket)?;
-    s.set_read_timeout(Some(tempo))?;
-    s.set_write_timeout(Some(tempo))?;
+    s.set_read_timeout(tempo)?;
+    s.set_write_timeout(Some(tempo.unwrap_or(Duration::from_secs(10))))?;
     let mut j = serde_json::to_string(r)?;
     j.push('\n');
     s.write_all(j.as_bytes())?;
@@ -277,6 +285,8 @@ fn sessione() -> Option<(u64, String, PathBuf)> {
     Some((id, segreto, PathBuf::from(std::env::var_os("REGIA_SEGNALI")?)))
 }
 
+const USO: &str = "uso: regia elenco | apri <cartella> | apri-con <profilo> <cartella> | locale <modello> <cartella> [compito] | profili | profilo-predefinito [nome] | chiudi <id> | progetti [parole] | apri-progetto <nome> --motivo \"…\" | aiuto";
+
 fn esci_con(e: std::io::Result<Evento>) -> Evento {
     match e {
         Ok(Evento::Errore { messaggio }) => {
@@ -336,9 +346,51 @@ fn apri_progetto(nome: &str, motivo: &str) {
     }
 }
 
+/// Un comando degli strumenti MCP: la stessa richiesta di `regia mcp`, col segreto della sessione.
+/// Stampa l'esito in JSON su una riga; un errore va su stderr con uscita 1.
+fn strumento(op: custode::comandi::Operazione) {
+    use custode::comandi::{ATTESA, Operazione};
+    let Some((id, segreto, socket)) = sessione() else {
+        eprintln!("regia: questo comando funziona solo dentro una sessione di Jarvis CCode (gli strumenti del coordinatore solo dal coordinatore)");
+        std::process::exit(2);
+    };
+    let (r, tempo) = match op {
+        Operazione::Strumento { nome, argomenti, aspetta_utente } => {
+            (Richiesta::Strumento { id, segreto, nome, argomenti }, (!aspetta_utente).then_some(ATTESA))
+        }
+        Operazione::Mockup { varianti, domanda } => (Richiesta::Mockup { id, segreto, varianti, domanda }, None),
+    };
+    let esito = match esci_con(chiedi_fino(&socket, &r, tempo)) {
+        Evento::EsitoStrumento { esito } => esito,
+        Evento::RispostaMockup { esito } => esito.map(|e| serde_json::to_value(e).unwrap_or_default()),
+        e => Err(format!("risposta inattesa: {}", serde_json::to_string(&e).unwrap_or_default())),
+    };
+    match esito {
+        Ok(v) => println!("{v}"),
+        Err(m) => {
+            eprintln!("regia: {}", m.chars().filter(|c| *c == '\n' || !c.is_control()).collect::<String>());
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    let parole: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(op) = custode::comandi::da_argomenti(&parole) {
+        match op {
+            Ok(op) => return strumento(op),
+            Err(m) => {
+                eprintln!("regia: {m}\n\n{}", custode::comandi::USO);
+                std::process::exit(2);
+            }
+        }
+    }
+    if matches!(parole.as_slice(), ["aiuto"] | ["--help"] | ["-h"]) {
+        println!("{USO}\n\n{}", custode::comandi::USO);
+        return;
+    }
+    match parole.as_slice() {
         ["progetti", parole @ ..] => return progetti(parole),
         ["apri-progetto", nome] => return apri_progetto(nome, ""),
         ["apri-progetto", nome, "--motivo", motivo @ ..] => return apri_progetto(nome, &motivo.join(" ")),
@@ -399,9 +451,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!(
-                "uso: regia elenco | apri <cartella> | apri-con <profilo> <cartella> | locale <modello> <cartella> [compito] | profili | profilo-predefinito [nome] | chiudi <id> | progetti [parole] | apri-progetto <nome> --motivo \"…\""
-            );
+            eprintln!("{USO}\n\n{}", custode::comandi::USO);
             std::process::exit(2);
         }
     };
