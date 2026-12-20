@@ -563,8 +563,9 @@ impl Sessione {
         if pid <= 1 {
             return;
         }
-        // SAFETY: segnali al gruppo di processi di questa sessione, di cui `pid` è il capo.
-        unsafe { libc::kill(-pid, libc::SIGHUP) };
+        // Segnali al gruppo di processi di questa sessione, di cui `pid` è il capo.
+        use sistema::processi::{Segnale, segnala_gruppo};
+        segnala_gruppo(pid, Segnale::Riaggancia);
         std::thread::spawn(move || {
             for (attesa, ultimo) in [(3, false), (3, true)] {
                 std::thread::sleep(std::time::Duration::from_secs(attesa));
@@ -574,8 +575,7 @@ impl Sessione {
                 if ultimo {
                     let _ = tx.send(Msg::Shutdown);
                 } else {
-                    // SAFETY: come sopra.
-                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+                    segnala_gruppo(pid, Segnale::Uccidi);
                 }
             }
         });
@@ -594,8 +594,8 @@ impl Sessione {
     /// Ultima risorsa, quando la chiusura gentile non è bastata.
     pub fn uccidi(&self) {
         if !self.uscita() {
-            // SAFETY: segnale al processo figlio di questa sessione.
-            unsafe { libc::kill(self.pid as i32, libc::SIGKILL) };
+            // Il processo figlio di questa sessione.
+            sistema::processi::segnala(self.pid as i32, sistema::processi::Segnale::Uccidi);
         }
     }
 

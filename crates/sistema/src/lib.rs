@@ -2,3 +2,7 @@
 //! Il resto di Jarvis CCode passa da qui: una funzione nuova vale subito per tutti e tre.
 
 pub mod cartelle;
+pub mod file;
+pub mod ipc;
+pub mod link;
+pub mod processi;

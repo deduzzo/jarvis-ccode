@@ -1,4 +1,6 @@
 //! Prove del custode con shell al posto di Claude.
+// Prove con script di shell, socket Unix e segnali: su Windows non girano.
+#![cfg(unix)]
 
 use custode::{Comando, Config, Custode};
 use protocollo::{Evento, Richiesta, Sintesi, leggi_riga};

@@ -13,7 +13,7 @@ const VECCHI: [&str; 2] = ["JCCode", "Regia"];
 pub fn migra(casa: &Path) {
     // Un custode vivo con un nome vecchio usa ancora quei dati: si aspetta che si fermi.
     let vivo = VECCHI.iter().any(|v| {
-        std::os::unix::net::UnixStream::connect(casa.join("Library/Application Support").join(v).join("custode.sock")).is_ok()
+        sistema::ipc::collega(&casa.join("Library/Application Support").join(v).join("custode.sock")).is_ok()
     });
     if vivo {
         return;

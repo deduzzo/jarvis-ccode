@@ -1,4 +1,6 @@
 //! Il custode fermato con un segnale chiude davvero le sue sessioni prima di uscire.
+// Prove con script di shell, socket Unix e segnali: su Windows non girano.
+#![cfg(unix)]
 
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Write};

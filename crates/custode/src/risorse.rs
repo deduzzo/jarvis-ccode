@@ -40,42 +40,12 @@ pub fn fuori_da_regia(custode: i32, processi: &[Processo]) -> Vec<i32> {
 
 /// Tutti i processi dell'utente visibili: pid, padre e nome.
 pub fn processi() -> Vec<Processo> {
-    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if n <= 0 {
-        return Vec::new();
-    }
-    let mut pids = vec![0i32; n as usize + 64];
-    let byte = (pids.len() * std::mem::size_of::<i32>()) as i32;
-    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), byte) };
-    pids.truncate(n.max(0) as usize);
-    pids.into_iter()
-        .filter(|p| *p > 0)
-        .filter_map(|pid| {
-            // SAFETY: struttura zero-inizializzata del tipo che PROC_PIDTBSDINFO riempie.
-            let mut b: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-            let dim = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-            let r = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut b as *mut libc::proc_bsdinfo).cast(), dim) };
-            if r != dim {
-                return None;
-            }
-            let nome: Vec<u8> = b.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-            Some(Processo { pid, padre: b.pbi_ppid as i32, nome: String::from_utf8_lossy(&nome).into_owned() })
-        })
-        .collect()
+    sistema::processi::tutti().into_iter().map(|i| Processo { pid: i.pid, padre: i.padre, nome: i.comando }).collect()
 }
 
-/// Memoria del Mac in GB e percentuale libera (la stessa di `memory_pressure`).
+/// Memoria del computer in GB e percentuale libera (su macOS la stessa di `memory_pressure`).
 pub fn memoria_mac() -> (u32, u8) {
-    fn leggi<T: Default>(nome: &str) -> T {
-        let mut v = T::default();
-        let mut dim = std::mem::size_of::<T>();
-        let c = std::ffi::CString::new(nome).unwrap();
-        unsafe { libc::sysctlbyname(c.as_ptr(), (&mut v as *mut T).cast(), &mut dim, std::ptr::null_mut(), 0) };
-        v
-    }
-    let byte: u64 = leggi("hw.memsize");
-    let libera: u32 = leggi("kern.memorystatus_level");
-    ((byte >> 30) as u32, libera.min(100) as u8)
+    sistema::processi::memoria()
 }
 
 /// Le risorse da mandare alla finestra.

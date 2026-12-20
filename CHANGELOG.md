@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Primo passo verso Windows e Linux: tutto ciò che dipende dal sistema (il collegamento tra la finestra e il custode, le misure di memoria e processore delle sessioni, la chiusura delle sessioni, l'apertura dei link nel browser) passa da un modulo unico. Sul Mac non cambia niente.
+
 ## [v0.4.0] - 2026-12-20 09:09
 
 ### Novità

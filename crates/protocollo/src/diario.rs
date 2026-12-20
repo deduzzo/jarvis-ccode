@@ -63,8 +63,8 @@ pub fn avvia_in(cartella: &Path, nome: &str, debug: bool) {
 fn apri(percorso: &Path) -> Option<Diario> {
     let f = OpenOptions::new().create(true).append(true).open(percorso).ok()?;
     let scritti = f.metadata().map(|m| m.len()).unwrap_or(0);
-    // Il diario può parlare di cartelle e progetti: solo per chi usa il Mac.
-    let _ = std::fs::set_permissions(percorso, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    // Il diario può parlare di cartelle e progetti: solo per chi usa il computer.
+    let _ = sistema::file::solo_utente(percorso);
     Some(Diario { percorso: percorso.to_path_buf(), f, scritti })
 }
 
@@ -164,8 +164,8 @@ mod tests {
         crate::guaio!("rotto");
         let t = std::fs::read_to_string(d.path().join("prova.log")).unwrap();
         assert!(t.contains("prova") && t.contains("INFO") && t.contains("fatto 2") && t.contains("ERRORE") && !t.contains("minuzia"), "{t}");
-        let modo = std::fs::metadata(d.path().join("prova.log")).unwrap();
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&modo.permissions()) & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(sistema::file::bit(&d.path().join("prova.log")), 0o600);
         DEBUG.store(true, Ordering::Release);
         crate::traccia!("minuzia {}", 3);
         assert!(std::fs::read_to_string(d.path().join("prova.log")).unwrap().contains("minuzia 3"));

@@ -119,35 +119,9 @@ impl Cercatore {
     }
 }
 
-/// Padre, nome e istante di avvio di un processo, dal kernel.
+/// Padre, nome e istante di avvio di un processo, dal sistema.
 pub fn info_di(pid: i32) -> Option<Processo> {
-    // SAFETY: struttura semplice riempita dal kernel, dimensione passata esplicitamente.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&mut info as *mut libc::proc_bsdinfo).cast(),
-            std::mem::size_of::<libc::proc_bsdinfo>() as i32,
-        )
-    };
-    if n as usize != std::mem::size_of::<libc::proc_bsdinfo>() {
-        return None;
-    }
-    let nome = |b: &[std::ffi::c_char]| {
-        let b: Vec<u8> = b.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-        String::from_utf8_lossy(&b).into_owned()
-    };
-    let mut n = nome(&info.pbi_name);
-    if n.is_empty() {
-        n = nome(&info.pbi_comm);
-    }
-    Some(Processo {
-        padre: info.pbi_ppid as i32,
-        nome: n,
-        avvio: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
-    })
+    sistema::processi::info(pid).map(|i| Processo { padre: i.padre, nome: i.nome, avvio: i.avvio })
 }
 
 #[cfg(test)]

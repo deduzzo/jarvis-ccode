@@ -200,7 +200,7 @@ pub fn esegui(
         .stdout(uscita)
         .stderr(errori);
     // Gruppo di processi suo: allo scadere si ferma tutto, figli compresi.
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    sistema::processi::nuovo_gruppo(&mut c);
     // Registrato sotto il lucchetto prima di partire: chi ferma il custode lo trova sempre.
     let mut figlio = {
         let mut v = vivi.lock().unwrap();
@@ -213,8 +213,8 @@ pub fn esegui(
     };
     let gruppo = figlio.id() as i32;
     let ferma = |figlio: &mut std::process::Child| {
-        // SAFETY: segnale al gruppo di processi creato qui sopra.
-        unsafe { libc::kill(-gruppo, libc::SIGKILL) };
+        // Il gruppo di processi creato qui sopra.
+        sistema::processi::segnala_gruppo(gruppo, sistema::processi::Segnale::Uccidi);
         let _ = figlio.wait();
     };
     let esito = loop {

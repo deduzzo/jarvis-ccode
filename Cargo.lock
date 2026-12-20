@@ -5454,7 +5454,11 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 name = "sistema"
 version = "0.4.0"
 dependencies = [
+ "libc",
+ "objc2 0.6.5",
  "tempfile",
+ "uds_windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

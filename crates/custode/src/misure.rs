@@ -7,73 +7,12 @@ use std::time::{Duration, Instant};
 
 /// Il processo `pid` e tutti i suoi discendenti.
 pub fn albero(pid: i32) -> Vec<i32> {
-    let mut tutti = vec![pid];
-    let mut i = 0;
-    while i < tutti.len() && tutti.len() < 4096 {
-        tutti.extend(figli(tutti[i]));
-        i += 1;
-    }
-    tutti
-}
-
-fn figli(pid: i32) -> Vec<i32> {
-    let mut buf = vec![0i32; 256];
-    loop {
-        let byte = (buf.len() * std::mem::size_of::<i32>()) as i32;
-        // SAFETY: il buffer è valido per `byte` byte.
-        let n = unsafe { libc::proc_listchildpids(pid, buf.as_mut_ptr().cast(), byte) };
-        if n <= 0 {
-            return Vec::new();
-        }
-        // Su macOS il risultato è il numero di pid; se riempie il buffer si riprova più grande.
-        let n = n as usize;
-        if n < buf.len() {
-            buf.truncate(n);
-            return buf.into_iter().filter(|p| *p > 0).collect();
-        }
-        if buf.len() >= 65536 {
-            return buf;
-        }
-        buf.resize(buf.len() * 4, 0);
-    }
-}
-
-/// Fattore da tempo «mach» a nanosecondi (su Apple Silicon un tick non è un nanosecondo).
-fn ns_per_tick() -> f64 {
-    #[repr(C)]
-    struct Base {
-        numer: u32,
-        denom: u32,
-    }
-    unsafe extern "C" {
-        fn mach_timebase_info(info: *mut Base) -> i32;
-    }
-    static FATTORE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *FATTORE.get_or_init(|| {
-        let mut tb = Base { numer: 0, denom: 0 };
-        // SAFETY: struttura con lo stesso layout di `mach_timebase_info_data_t`.
-        unsafe { mach_timebase_info(&mut tb) };
-        if tb.denom == 0 { 1. } else { tb.numer as f64 / tb.denom as f64 }
-    })
-}
-
-/// Tempo di CPU (ns) e impronta fisica (byte) di un processo.
-fn uso(pid: i32) -> Option<(u64, u64)> {
-    // SAFETY: struttura zero-inizializzata del tipo che la versione 4 riempie.
-    let mut ri: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-    let r = unsafe {
-        libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&mut ri as *mut libc::rusage_info_v4).cast())
-    };
-    if r != 0 {
-        return None;
-    }
-    let cpu = ((ri.ri_user_time + ri.ri_system_time) as f64 * ns_per_tick()) as u64;
-    Some((cpu, ri.ri_phys_footprint))
+    sistema::processi::albero(pid)
 }
 
 /// Somma di CPU (ns) e impronta (byte) dei processi indicati; quelli spariti non contano.
 pub fn campione(pids: &[i32]) -> (u64, u64) {
-    pids.iter().filter_map(|p| uso(*p)).fold((0, 0), |(c, m), (c2, m2)| (c + c2, m + m2))
+    pids.iter().filter_map(|p| sistema::processi::uso(*p)).fold((0, 0), |(c, m), (c2, m2)| (c + c2, m + m2))
 }
 
 /// Ultime misure di una sessione.
@@ -158,8 +97,7 @@ mod tests {
         let a = albero(c.id() as i32);
         let _ = c.kill();
         for p in &a[1..] {
-            // SAFETY: figli del processo avviato da questo test.
-            unsafe { libc::kill(*p, libc::SIGKILL) };
+            sistema::processi::segnala(*p, sistema::processi::Segnale::Uccidi);
         }
         let _ = c.wait();
         assert_eq!(a.len(), 3, "{a:?}");
@@ -190,7 +128,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("docker");
         std::fs::write(&f, "#!/bin/sh\necho regia-3\nexit 1\n").unwrap();
-        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        sistema::file::eseguibile(&f).unwrap();
         assert_eq!(progetti_docker(&f, Duration::from_secs(2)), vuoto);
         std::fs::write(&f, "#!/bin/sh\nsleep 5\n").unwrap();
         assert_eq!(progetti_docker(&f, Duration::from_millis(300)), None);
