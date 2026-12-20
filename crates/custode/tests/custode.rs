@@ -1523,8 +1523,13 @@ fn domande_e_mockup_sopravvivono_al_riavvio() {
     assert!(c.aspetta(Duration::from_millis(500), |e| matches!(e, Evento::RichiestaAperta { .. })).is_none(), "il permesso è scartato");
     let segreto = segreto_di(&mut c, id);
     // La ripresa (SessionStart) non le chiude.
+    // Ogni hook aspetta il suo «fatto» prima del successivo: `ferma_su_prompt` scrive da un'altra
+    // connessione, e due connessioni il custode le serve in fili diversi, in un ordine qualsiasi.
+    // Con Stop servito prima di UserPromptSubmit la sessione resterebbe «al lavoro» e il mockup non
+    // si consegnerebbe mai.
     let mut h = segnali(d.path());
     h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": "SessionStart"}) });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     ferma_su_prompt(d.path(), &mut c, id, &segreto);
     c.manda(&Richiesta::RispondiDomanda { richiesta: info.richiesta, risposte: vec!["Blu".into()] });
     assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { richiesta } if *richiesta == info.richiesta)).is_some());
@@ -1536,6 +1541,7 @@ fn domande_e_mockup_sopravvivono_al_riavvio() {
     // La consegna è un prompt: la sessione torna al lavoro (il mockup resta) e poi di nuovo ferma.
     let prompt = "[Jarvis CCode] Prima del riavvio di Jarvis CCode mi avevi fatto una domanda; le mie risposte: «Colore?» → «Blu».";
     h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}) });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     ferma_su_prompt(d.path(), &mut c, id, &segreto);
     c.manda(&Richiesta::RispondiMockup { mockup: m.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
     assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { mockup, risposto: true } if *mockup == m.mockup)).is_some());
