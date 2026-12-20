@@ -3,7 +3,10 @@
 name: ci
 
 on:
+  # Solo i branch: il tag di un rilascio punta a un commit già provato su main, rifarlo
+  # raddoppia il lavoro e le email di errore quando un test è instabile.
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
