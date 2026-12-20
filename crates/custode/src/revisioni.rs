@@ -363,7 +363,7 @@ const RISERVATE_LINUX: [&str; 4] = [".mozilla", ".config/google-chrome", ".confi
 /// macOS, `bwrap` (bubblewrap) su Linux. `Err` con il motivo se su questo sistema la gabbia non
 /// c'è: allora il revisore non parte.
 #[cfg(target_os = "macos")]
-pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String], _visibili: &[&Path]) -> Result<(PathBuf, Vec<String>), String> {
     let mut profilo = String::from("(version 1)\n(allow default)\n");
     for r in RISERVATE {
         let p = casa.join(r);
@@ -393,20 +393,74 @@ pub fn bwrap_fidato(candidati: &[&Path]) -> Option<PathBuf> {
         .map(|p| p.to_path_buf())
 }
 
-/// Gli argomenti di `bwrap` per il revisore: niente processi dell'utente visibili né segnalabili
-/// (spazio dei PID suo, `/proc` nuovo), niente IPC, nessun terminale da cui iniettare tasti
-/// (`--new-session`), nessuna capacità, fine col custode. Le cartelle riservate della casa e la
-/// cartella di sessione dell'utente (`/run/user/<uid>`: D-Bus, portachiavi) sono coperte da una
-/// cartella vuota, i file da `/dev/null`. Il resto del sistema resta com'è, come la gabbia di
-/// macOS: il revisore (Codex, Claude) scrive le sue impostazioni e il rapporto.
+/// Variabili d'ambiente che passano al revisore (tutte le altre no): quelle di base e quelle con
+/// cui i revisori trovano chiavi e indirizzi delle API (Claude/GLM, Codex, Goose) e i proxy.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn argomenti_bwrap(casa: &Path, run_utente: &Path, programma: &Path, args: &[String]) -> Vec<String> {
+const AMBIENTE_AMMESSO: [&str; 14] = [
+    "HOME", "LANG", "TERM", "USER", "LOGNAME", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HTTP_PROXY",
+    "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+];
+/// Prefissi ammessi: lingua (`LC_*`) e API dei revisori.
+#[cfg(all(unix, not(target_os = "macos")))]
+const AMBIENTE_AMMESSO_PREFISSI: [&str; 7] = ["LC_", "ANTHROPIC_", "OPENAI_", "ZAI_", "Z_AI_", "GLM_", "GOOSE_"];
+/// Mai, anche se un giorno finissero nell'elenco ammesso: agenti SSH e GPG, schermo, D-Bus,
+/// cartella di sessione.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const AMBIENTE_VIETATO: [&str; 6] =
+    ["SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
+
+/// L'ambiente del revisore a partire da quello del custode: solo le variabili ammesse, più `PATH`
+/// (la cartella del revisore e quelle dei programmi, come per il revisore senza gabbia).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn ambiente_revisore(tutto: impl Iterator<Item = (String, String)>, path: String) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = tutto
+        .filter(|(k, _)| !AMBIENTE_VIETATO.contains(&k.as_str()) && k != "PATH")
+        .filter(|(k, _)| AMBIENTE_AMMESSO.contains(&k.as_str()) || AMBIENTE_AMMESSO_PREFISSI.iter().any(|p| k.starts_with(p)))
+        .collect();
+    v.push(("PATH".into(), path));
+    v.sort();
+    v
+}
+
+/// Gli argomenti di `bwrap` per il revisore:
+/// - niente processi dell'utente visibili né segnalabili (spazio dei PID suo, `/proc` nuovo),
+///   niente IPC System V, nessun terminale da cui iniettare tasti (`--new-session`), nessuna
+///   capacità, fine col custode;
+/// - `/tmp` privato (le socket degli agenti SSH e GPG e di X11 stanno lì); le cartelle che il
+///   revisore deve vedere (`visibili`: il progetto, i rapporti, il programma) se stanno sotto
+///   `/tmp` si rimontano dentro;
+/// - le cartelle riservate della casa e la cartella di sessione dell'utente (`/run/user/<uid>`:
+///   D-Bus, portachiavi) coperte da una cartella vuota, i file da `/dev/null`;
+/// - ambiente vuoto (`--clearenv`) con solo le variabili di [`ambiente_revisore`].
+///
+/// La rete resta: i revisori parlano con le loro API. **Limite noto:** le socket Unix
+/// *astratte* (senza file, nello spazio dei nomi di rete, per esempio quelle di alcuni D-Bus o
+/// X11) restano raggiungibili; chiuderle chiederebbe un filtro seccomp o una rete separata.
+/// Il resto del sistema resta com'è, come la gabbia di macOS: il revisore scrive le sue
+/// impostazioni e il rapporto.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn argomenti_bwrap(
+    casa: &Path,
+    run_utente: &Path,
+    visibili: &[&Path],
+    ambiente: &[(String, String)],
+    programma: &Path,
+    args: &[String],
+) -> Vec<String> {
     let mut a: Vec<String> = [
         "--dev-bind", "/", "/", "--proc", "/proc", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent",
-        "--cap-drop", "ALL",
+        "--cap-drop", "ALL", "--tmpfs", "/tmp",
     ]
     .map(String::from)
     .into();
+    let mut rimontate = HashSet::new();
+    for v in visibili {
+        let v = std::fs::canonicalize(v).unwrap_or_else(|_| v.to_path_buf());
+        if v.starts_with("/tmp") && v != Path::new("/tmp") && v.is_dir() && rimontate.insert(v.clone()) {
+            let v = v.display().to_string();
+            a.extend(["--bind".into(), v.clone(), v]);
+        }
+    }
     let mut visti = HashSet::new();
     let coperte = RISERVATE.iter().chain(RISERVATE_LINUX.iter()).map(|r| casa.join(r)).chain([run_utente.to_path_buf()]);
     for p in coperte {
@@ -421,6 +475,13 @@ pub fn argomenti_bwrap(casa: &Path, run_utente: &Path, programma: &Path, args: &
             a.extend(["--ro-bind".into(), "/dev/null".into(), p]);
         }
     }
+    a.push("--clearenv".into());
+    for k in AMBIENTE_VIETATO {
+        a.extend(["--unsetenv".into(), k.into()]);
+    }
+    for (k, v) in ambiente.iter().filter(|(k, _)| !AMBIENTE_VIETATO.contains(&k.as_str())) {
+        a.extend(["--setenv".into(), k.clone(), v.clone()]);
+    }
     a.push("--".into());
     a.push(programma.display().to_string());
     a.extend(args.iter().cloned());
@@ -429,8 +490,9 @@ pub fn argomenti_bwrap(casa: &Path, run_utente: &Path, programma: &Path, args: &
 
 /// Su Linux la gabbia è `bwrap` (vedi [`argomenti_bwrap`]), solo da un percorso fidato e solo se
 /// funziona davvero (spazi dei nomi utente permessi): altrimenti il revisore non parte.
+/// `visibili`: le cartelle che il revisore deve vedere anche se stanno in `/tmp`.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String], visibili: &[&Path]) -> Result<(PathBuf, Vec<String>), String> {
     use std::os::unix::fs::MetadataExt;
     static BWRAP: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     let bwrap = BWRAP.get_or_init(|| {
@@ -451,12 +513,18 @@ pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(Pat
     let bwrap = bwrap.clone()?;
     let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).map_err(|e| format!("utente non letto: {e}"))?;
     let run = PathBuf::from(format!("/run/user/{uid}"));
-    Ok((bwrap, argomenti_bwrap(casa, &run, programma, args)))
+    let mut path: Vec<PathBuf> = programma.parent().map(Path::to_path_buf).into_iter().collect();
+    path.extend(cartelle_programmi());
+    let path = std::env::join_paths(path).unwrap_or_default().to_string_lossy().into_owned();
+    let ambiente = ambiente_revisore(std::env::vars(), path);
+    let mut visibili = visibili.to_vec();
+    visibili.extend(programma.parent());
+    Ok((bwrap, argomenti_bwrap(casa, &run, &visibili, &ambiente, programma, args)))
 }
 
 /// Su Windows la gabbia non c'è ancora: il revisore non parte.
 #[cfg(windows)]
-pub fn in_sandbox(_casa: &Path, _programma: &Path, _args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+pub fn in_sandbox(_casa: &Path, _programma: &Path, _args: &[String], _visibili: &[&Path]) -> Result<(PathBuf, Vec<String>), String> {
     Err("su Windows la gabbia dei revisori non c'è ancora: il revisore non parte".into())
 }
 
@@ -680,7 +748,7 @@ mod tests {
         std::fs::write(casa.path().join(".ssh/id_prova"), "chiave").unwrap();
         std::fs::write(casa.path().join("progetto.txt"), "codice").unwrap();
         let casa = casa.path().canonicalize().unwrap();
-        let (p, a) = match in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join(".ssh/id_prova").display().to_string()]) {
+        let (p, a) = match in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join(".ssh/id_prova").display().to_string()], &[&casa]) {
             Ok(c) => c,
             // Linux senza bubblewrap utilizzabile (un container senza spazi dei nomi): la gabbia
             // manca e lo si dice; il revisore non partirebbe.
@@ -692,7 +760,7 @@ mod tests {
         };
         let o = Command::new(&p).args(&a).output().unwrap();
         assert!(!o.status.success() && o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
-        let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join("progetto.txt").display().to_string()]).unwrap();
+        let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join("progetto.txt").display().to_string()], &[&casa]).unwrap();
         let o = Command::new(&p).args(&a).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "codice");
     }
@@ -706,7 +774,13 @@ mod tests {
         let run = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(casa.path().join(".ssh")).unwrap();
         std::fs::write(casa.path().join(".netrc"), "x").unwrap();
-        let a = argomenti_bwrap(casa.path(), run.path(), Path::new("/usr/bin/codex"), &["exec".into()]);
+        let ambiente = ambiente_revisore(
+            [("SSH_AUTH_SOCK", "/tmp/ssh-x/agent.1"), ("DISPLAY", ":0"), ("OPENAI_API_KEY", "k"), ("LC_ALL", "it_IT.UTF-8"), ("SEGRETO_A_CASO", "s")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into_iter(),
+            "/usr/bin".into(),
+        );
+        let a = argomenti_bwrap(casa.path(), run.path(), &[], &ambiente, Path::new("/usr/bin/codex"), &["exec".into()]);
         let s = a.join(" ");
         for f in ["--proc /proc", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent", "--cap-drop ALL"] {
             assert!(s.contains(f), "manca {f}: {s}");
@@ -716,6 +790,17 @@ mod tests {
         assert!(s.contains(&format!("--ro-bind /dev/null {}", casa.path().join(".netrc").display())), "{s}");
         // Le cartelle che non ci sono non si nominano (bwrap le creerebbe), e il comando viene dopo `--`.
         assert!(!s.contains(".aws"), "{s}");
+        // Ambiente vuoto con solo le variabili ammesse; /tmp privato.
+        assert!(s.contains("--clearenv") && s.contains("--tmpfs /tmp "), "{s}");
+        assert!(!s.contains("/tmp/ssh-x") && !s.contains("--setenv SSH_AUTH_SOCK") && !s.contains("--setenv DISPLAY"), "{s}");
+        assert!(s.contains("--unsetenv SSH_AUTH_SOCK"), "{s}");
+        assert!(s.contains("--setenv OPENAI_API_KEY k") && s.contains("--setenv LC_ALL it_IT.UTF-8") && s.contains("--setenv PATH /usr/bin"), "{s}");
+        assert!(!s.contains("SEGRETO_A_CASO"), "{s}");
+        // Una cartella del revisore sotto /tmp si rimonta dentro il /tmp privato.
+        let progetto = tempfile::tempdir_in("/tmp").unwrap();
+        let vero = progetto.path().canonicalize().unwrap().display().to_string();
+        let a = argomenti_bwrap(casa.path(), run.path(), &[progetto.path()], &ambiente, Path::new("/usr/bin/codex"), &[]).join(" ");
+        assert!(a.contains(&format!("--tmpfs /tmp --bind {vero} {vero}")), "{a}");
         assert!(s.ends_with("-- /usr/bin/codex exec"), "{s}");
     }
 
