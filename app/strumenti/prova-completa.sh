@@ -155,11 +155,15 @@ esegui_"$piattaforma" 2>&1 |
       ;;
     *"EXCEPTION CAUGHT"*)
       echo "$riga"
+      eccezione=25
       [ "$piattaforma" = ios ] && (sleep 5; xcrun simctl terminate "$udid" it.deduzzo.jarvisccode; smetti_ios) &
       ;;
     *"All tests passed"* | *"Some tests failed"*) echo "$riga"; [ "$piattaforma" = ios ] && smetti_ios ;;
     *"Expected:"* | *"Actual:"* | *"non arriva"* | *"The following"*) echo "$riga" ;;
+    *) [ "${eccezione:-0}" -gt 0 ] && echo "$riga" ;;
     esac
+    # Le righe che seguono un'eccezione dicono che cosa è successo: si mostrano tutte.
+    [ "${eccezione:-0}" -gt 0 ] && eccezione=$((eccezione - 1))
   done
 [ -f "$T/out/passata" ] && esito=0
 
