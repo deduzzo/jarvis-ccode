@@ -33,6 +33,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Quando blocchi una sessione di Claude Code, gli hook di avvio possono salvare il proprio ambiente e su Mac il socket dei messaggi resta nella cartella temporanea privata.
+- Se la pulizia di una cartella temporanea fallisce mentre parte un altro processo, il custode può riprovarla già al primo riavvio.
 - Su Windows una sessione in sola lettura non può modificare o cancellare le memorie del progetto di Claude, nemmeno quelle create dopo l’avvio.
 - Se sospendi una sessione mentre apri lo stesso progetto, una sola sessione conserva la scrittura.
 - Se l’agente si chiude prima di completare la ripresa, ritrovi la conversazione in standby con la sua scheda e il suo profilo.

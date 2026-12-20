@@ -10,7 +10,7 @@ pub(crate) struct Temporanea {
     dir: Option<tempfile::TempDir>,
     voce: PathBuf,
     // Resta preso anche se l'arresto smette di aspettare la PTY prima della pulizia.
-    _riserva: File,
+    riserva: File,
 }
 
 fn registro(dati: &Path) -> io::Result<PathBuf> {
@@ -46,7 +46,7 @@ impl Temporanea {
                 return Err(e);
             }
         };
-        Ok(Self { dir: Some(dir), voce, _riserva: riserva })
+        Ok(Self { dir: Some(dir), voce, riserva })
     }
 
     pub fn path(&self) -> &Path {
@@ -60,6 +60,11 @@ impl Drop for Temporanea {
         if let Some(dir) = self.dir.take()
             && let Err(e) = dir.close().and_then(|_| fs::remove_file(&self.voce))
         {
+            // Un altro thread può aver fatto fork prima della chiusura. Finché
+            // il figlio non esegue exec, il solo drop non libera il blocco.
+            if let Err(errore) = self.riserva.unlock() {
+                protocollo::guaio!("rilascio della temporanea {}: {errore}", self.voce.display());
+            }
             protocollo::guaio!("pulizia della temporanea {} rimandata al riavvio: {e}", self.voce.display());
         }
     }
@@ -141,6 +146,9 @@ mod tests {
         let dati = d.path().canonicalize().unwrap();
         let temporanea = Temporanea::nuova(&dati, &std::env::temp_dir()).unwrap();
         let tmp = temporanea.path().to_path_buf();
+        // Come un figlio di un altro thread tra fork ed exec, conserva una
+        // copia del descrittore anche dopo la chiusura della temporanea.
+        let _copia = temporanea.riserva.try_clone().unwrap();
         let spostata = tmp.with_extension("spostata");
         // Un file al posto della directory fa fallire la cancellazione anche come root.
         fs::rename(&tmp, &spostata).unwrap();
