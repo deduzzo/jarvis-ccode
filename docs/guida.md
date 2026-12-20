@@ -76,7 +76,9 @@ Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre 
 
 La **★** accanto a un profilo lo rende il predefinito di ⌘N. Lo sceglie solo l'utente: il coordinatore può salvare profili, non renderli predefiniti.
 
-Le sessioni con un modello locale o con un server segnato «da verificare» le guida il coordinatore: le propone, partono solo con il tuo sì in «Da fare» (vedi compito e profilo per intero), ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva. Le tessere sono segnate «locale», «Codex» o «Goose».
+Le sessioni con un modello locale o con un server segnato «da verificare» le guida il coordinatore: le propone, partono solo con il tuo sì in «Da fare» (vedi compito e profilo per intero), ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva. Le tessere sono segnate «locale · modello», «Codex» o «Goose», ognuna col suo colore.
+
+In fondo al pannello «Nuova sessione», sotto **Unsloth Studio**, scegli l'indirizzo di Unsloth (vuoto: 127.0.0.1:8888, o quello che dice Unsloth; solo indirizzi di questo Mac) e le variabili d'ambiente in più per le sessioni locali, scritte `NOME=valore` separate da spazi. Invio salva. Attribuzione spenta, niente traffico non essenziale, niente cache dei prompt e contesto uguale a quello caricato li imposta già Jarvis CCode.
 
 Dal terminale: `regia profili`, `regia apri-con <profilo> <cartella>`, `regia locale <modello> <cartella> [compito]`, `regia profilo-predefinito [nome]`.
 
@@ -87,6 +89,7 @@ Il coordinatore è una sessione speciale che segue le altre: ne legge lo stato, 
 - In **Impostazioni → Coordinatore** scegli **Claude** o **ChatGPT (Codex)**, oppure **Nessuno**.
 - **Voce all'avvio**: il coordinatore parte con la voce nativa del programma scelto.
 - Quando una sessione fa una domanda, si ferma con un errore o finisce un turno con dei problemi (molti errori degli strumenti, password o credenziali, crash, qualcosa «non riuscito»), il coordinatore riceve un avviso in una riga appena è libero. Le fini turno senza problemi arrivano insieme, nel riepilogo successivo o al più dopo 10 minuti.
+- **Avvisi fissi**: quando il contesto di una sessione supera l'85% e quando una sessione lavora da 10 minuti senza progressi, la tessera lo segnala e il coordinatore lo sa. Le due soglie si cambiano in **Impostazioni → Coordinatore** («Avviso di contesto alto», «Minuti prima di «bloccata»»).
 
 ### Revisioni con altri modelli
 

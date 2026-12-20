@@ -11,6 +11,19 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Impostazioni → Coordinatore: si sceglie oltre quale parte del contesto una sessione è segnalata (di serie 85%) e dopo quanti minuti senza progressi una sessione che lavora è «bloccata» (di serie 10).
+- Nuova sessione → Unsloth Studio: si sceglie l'indirizzo di Unsloth (di serie 127.0.0.1:8888, solo indirizzi di questo Mac) e si aggiungono variabili d'ambiente per le sessioni locali.
+
+### Miglioramenti
+
+- Le sessioni locali partono con le impostazioni consigliate per i modelli sul Mac: attribuzione spenta (la cache del modello non si invalida a ogni turno), niente traffico non essenziale, niente cache dei prompt di Anthropic, contesto uguale a quello caricato.
+- Windows: quando il custode si chiude, anche se crolla, si porta via tutti i processi che aveva avviato, invece di lasciarli orfani.
+- Windows e Linux: la cartella dell'utente si chiede al sistema invece di leggere solo `HOME`.
+- Le sessioni in una discussione confermata mostrano lo stato «in discussione» nella tessera (se non aspettano te, che resta in primo piano); anche il coordinatore lo vede nell'elenco delle sessioni.
+- Le tessere delle sessioni locali, Codex e Goose hanno un marchio col loro colore accanto al nome: viola «locale · modello», verde «Codex», azzurro «Goose».
+
 ### Correzioni
 
 - `regia profilo-predefinito` aspettava 10 secondi e poi diceva «custode non raggiungibile» anche quando il profilo predefinito era già stato cambiato: ora risponde subito.

@@ -36,7 +36,7 @@ pub struct Revisori {
 impl Revisori {
     /// Cerca `codex` nel PATH e nelle installazioni di node, e lo script di glm-review fra i plugin.
     pub fn trova() -> Self {
-        let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let casa = sistema::cartelle::casa();
         let codex = cerca("codex");
         let glm = std::fs::read_dir(casa.join(".claude/plugins/cache"))
             .into_iter()
@@ -514,7 +514,7 @@ pub fn in_sandbox(_casa: &Path, _programma: &Path, _args: &[String], _visibili: 
 
 /// Le skill installate: nome e descrizione dal frontmatter dei SKILL.md (utente e plugin).
 pub fn skill_disponibili() -> Vec<(String, String)> {
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let casa = sistema::cartelle::casa();
     let mut file: Vec<PathBuf> = Vec::new();
     let mut cerca = |d: &Path, prof: usize| {
         fn giu(d: &Path, prof: usize, out: &mut Vec<PathBuf>) {

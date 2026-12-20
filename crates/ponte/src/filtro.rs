@@ -73,6 +73,8 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::ProfiloPredefinito { .. }
         | R::MinutiPila { .. }
         | R::MinutiStandby { .. }
+        | R::SoglieAvvisi { .. }
+        | R::ImpostazioniLocali { .. }
         | R::OreSicurezza { .. }
         | R::Cartelle { .. }
         | R::Coordinatore { .. }
@@ -217,6 +219,8 @@ mod tests {
             R::ProfiloPredefinito { nome: s() },
             R::MinutiPila { minuti: 5 },
             R::MinutiStandby { minuti: 5 },
+            R::SoglieAvvisi { contesto_pct: 85, minuti_bloccata: 10 },
+            R::ImpostazioniLocali { indirizzo: "127.0.0.1:8888".into(), variabili: vec![] },
             R::OreSicurezza { ore: 1 },
             R::Cartelle { radici: vec![] },
             R::Coordinatore { attivo: true },

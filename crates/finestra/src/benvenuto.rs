@@ -163,7 +163,7 @@ impl Finestra {
 
     /// La cartella da proporre: quella in uso se esiste, altrimenti ~/dev se c'è.
     fn cartella_proposta(&self) -> Option<String> {
-        let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let casa = sistema::cartelle::casa();
         if let (Some(c), Some(r)) = (self.imp.cartelle.first(), self.imp.radici().first())
             && r.is_dir()
         {

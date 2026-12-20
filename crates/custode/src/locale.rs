@@ -11,8 +11,83 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Indirizzo predefinito di Unsloth Studio.
+/// Indirizzo predefinito di Unsloth Studio: vale quando le impostazioni non ne danno un altro
+/// (ed è quello che `unsloth start` dice di solito).
 pub const INDIRIZZO: &str = "127.0.0.1:8888";
+
+/// Variabili che le impostazioni non possono cambiare: indirizzo e chiave sono di Unsloth (l'indirizzo
+/// ha la sua impostazione), le credenziali di Claude restano spente.
+const VIETATE: [&str; 4] = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+
+/// Le impostazioni delle sessioni locali che arrivano dalla finestra: l'indirizzo di Unsloth Studio
+/// (vuoto: quello che dice Unsloth) e variabili d'ambiente in più per le sue sessioni.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Impostazioni {
+    pub indirizzo: Option<String>,
+    pub variabili: Vec<(String, String)>,
+}
+
+impl Impostazioni {
+    /// Dalla richiesta della finestra, tenendo solo ciò che è valido.
+    pub fn da(indirizzo: &str, variabili: &[(String, String)]) -> Self {
+        Impostazioni {
+            indirizzo: indirizzo_valido(indirizzo),
+            variabili: variabili.iter().filter(|(k, v)| variabile_valida(k, v)).cloned().collect(),
+        }
+    }
+}
+
+/// `host:porta` da un indirizzo scritto dall'utente (`http://` e la barra finale si tolgono). Solo
+/// indirizzi di questo Mac: la chiave di Unsloth non esce.
+pub fn indirizzo_valido(s: &str) -> Option<String> {
+    let s = s.trim();
+    let s = s.strip_prefix("http://").unwrap_or(s).trim_end_matches('/');
+    let (host, porta) = s.rsplit_once(':')?;
+    let locale = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    (locale && porta.parse::<u16>().is_ok_and(|p| p > 0)).then(|| s.to_string())
+}
+
+/// Un nome di variabile d'ambiente (maiuscole, cifre, `_`) che si può impostare, con un valore
+/// senza a capo né zeri.
+pub fn variabile_valida(k: &str, v: &str) -> bool {
+    !k.is_empty()
+        && !k.starts_with(|c: char| c.is_ascii_digit())
+        && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !VIETATE.contains(&k)
+        && !k.starts_with("REGIA_")
+        && !v.contains(['\n', '\r', '\0'])
+}
+
+/// L'ambiente di una sessione locale, completato: l'indirizzo delle impostazioni al posto di quello
+/// di Unsloth, le variabili della spec (attribuzione spenta, che altrimenti invalida la cache del
+/// modello a ogni turno; niente traffico non essenziale; niente cache dei prompt di Anthropic;
+/// contesto uguale a quello caricato), poi quelle in più delle impostazioni.
+pub fn completa_ambiente(mut amb: Vec<(String, String)>, imp: &Impostazioni, contesto: Option<u64>) -> Vec<(String, String)> {
+    let metti = |amb: &mut Vec<(String, String)>, k: &str, v: String| {
+        amb.retain(|(c, _)| c != k);
+        amb.push((k.to_string(), v));
+    };
+    if let Some(i) = &imp.indirizzo {
+        // Il percorso dopo l'indirizzo (se Unsloth ne dà uno) resta.
+        let percorso = valore(&amb, "ANTHROPIC_BASE_URL")
+            .and_then(|u| u.strip_prefix("http://"))
+            .and_then(|r| r.find('/').map(|n| r[n..].to_string()))
+            .unwrap_or_default();
+        metti(&mut amb, "ANTHROPIC_BASE_URL", format!("http://{i}{percorso}"));
+    }
+    metti(&mut amb, "CLAUDE_CODE_ATTRIBUTION_HEADER", "0".into());
+    metti(&mut amb, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into());
+    metti(&mut amb, "DISABLE_PROMPT_CACHING", "1".into());
+    if let Some(c) = contesto {
+        metti(&mut amb, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", c.to_string());
+    }
+    for (k, v) in &imp.variabili {
+        if variabile_valida(k, v) {
+            metti(&mut amb, k, v.clone());
+        }
+    }
+    amb
+}
 
 /// Argomenti di Claude Code per un modello locale (come `unsloth start --lean`): metà prompt di
 /// sistema e quattro strumenti. Misure in `docs/prove/modelli-locali.md`.
@@ -221,9 +296,9 @@ pub fn peso_mb(indirizzo: &str, chiave: &str, id: &str) -> Option<u64> {
     v["cached"].as_array()?.iter().find(|m| m["repo_id"] == id)?["size_bytes"].as_u64().map(|b| b / (1024 * 1024))
 }
 
-/// I modelli del fornitore, con l'ambiente di Unsloth per la chiave.
-pub fn modelli() -> Result<Vec<Modello>, String> {
-    let amb = ambiente_unsloth(None)?;
+/// I modelli del fornitore, con l'ambiente di Unsloth per la chiave e l'indirizzo delle impostazioni.
+pub fn modelli(imp: &Impostazioni) -> Result<Vec<Modello>, String> {
+    let amb = completa_ambiente(ambiente_unsloth(None)?, imp, None);
     let indirizzo = valore(&amb, "ANTHROPIC_BASE_URL").and_then(indirizzo_da_url).ok_or("indirizzo di Unsloth mancante")?;
     let chiave = valore(&amb, "ANTHROPIC_AUTH_TOKEN").ok_or("chiave di Unsloth mancante")?;
     let (codice, corpo) = http(&indirizzo, "GET", "/v1/models", chiave, None, Duration::from_secs(10))?;
@@ -253,6 +328,42 @@ mod tests {
         assert!(a.contains(&("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), String::new())));
         assert!(!a.iter().any(|(k, _)| k == "cattivo"));
         assert_eq!(indirizzo_da_url("http://127.0.0.1:8888").as_deref(), Some("127.0.0.1:8888"));
+    }
+
+    #[test]
+    fn indirizzo_e_variabili_dalle_impostazioni() {
+        assert_eq!(indirizzo_valido(" http://127.0.0.1:9999/ ").as_deref(), Some("127.0.0.1:9999"));
+        assert_eq!(indirizzo_valido("localhost:8080").as_deref(), Some("localhost:8080"));
+        assert_eq!(indirizzo_valido("[::1]:8888").as_deref(), Some("[::1]:8888"));
+        // Fuori dal Mac, senza porta o con una porta assurda: no.
+        for x in ["10.0.0.2:8888", "esempio.it:80", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:99999", ""] {
+            assert_eq!(indirizzo_valido(x), None, "{x}");
+        }
+        let v = |k: &str, x: &str| (k.to_string(), x.to_string());
+        let imp = Impostazioni::da(
+            "127.0.0.1:9999",
+            &[v("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "8000"), v("ANTHROPIC_AUTH_TOKEN", "rubata"), v("REGIA_SEGRETO", "x"), v("minuscolo", "1"), v("A_CAPO", "1\n2"), v("1X", "1")],
+        );
+        assert_eq!(imp.indirizzo.as_deref(), Some("127.0.0.1:9999"));
+        assert_eq!(imp.variabili, vec![v("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "8000")]);
+
+        // L'ambiente di Unsloth completato.
+        let unsloth = vec![v("ANTHROPIC_BASE_URL", "http://127.0.0.1:8888"), v("ANTHROPIC_AUTH_TOKEN", "sk-unsloth"), v("CLAUDE_CODE_ATTRIBUTION_HEADER", "1")];
+        let a = completa_ambiente(unsloth.clone(), &imp, Some(65_536));
+        assert_eq!(valore(&a, "ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:9999"));
+        assert_eq!(valore(&a, "ANTHROPIC_AUTH_TOKEN"), Some("sk-unsloth"));
+        assert_eq!(valore(&a, "CLAUDE_CODE_ATTRIBUTION_HEADER"), Some("0"));
+        assert_eq!(valore(&a, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), Some("1"));
+        assert_eq!(valore(&a, "DISABLE_PROMPT_CACHING"), Some("1"));
+        assert_eq!(valore(&a, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"), Some("65536"));
+        assert_eq!(valore(&a, "CLAUDE_CODE_MAX_OUTPUT_TOKENS"), Some("8000"));
+        assert_eq!(a.iter().filter(|(k, _)| k == "CLAUDE_CODE_ATTRIBUTION_HEADER").count(), 1);
+        // Senza impostazioni l'indirizzo resta quello di Unsloth, col suo percorso.
+        let a = completa_ambiente(vec![v("ANTHROPIC_BASE_URL", "http://127.0.0.1:8888/anthropic")], &Impostazioni::default(), None);
+        assert_eq!(valore(&a, "ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:8888/anthropic"));
+        assert_eq!(valore(&a, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"), None);
+        let a = completa_ambiente(vec![v("ANTHROPIC_BASE_URL", "http://127.0.0.1:8888/anthropic")], &imp, None);
+        assert_eq!(valore(&a, "ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:9999/anthropic"));
     }
 
     #[test]

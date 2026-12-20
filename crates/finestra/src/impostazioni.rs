@@ -20,6 +20,9 @@ const FORMATO_MOSAICO: f32 = 1.8;
 pub const FATTORE: (f32, f32) = (0.6, 2.5);
 pub const MINIMA: (f32, f32) = (6.0, 18.0);
 pub const FISSA: (f32, f32) = (6.0, 28.0);
+/// Limiti delle soglie degli avvisi (gli stessi del custode).
+pub const CONTESTO_ALTO: (u8, u8) = (50, 99);
+pub const MINUTI_BLOCCATA: (u32, u32) = (1, 240);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,6 +57,15 @@ pub struct Impostazioni {
     pub aspetti: std::collections::BTreeMap<String, crate::aspetto::Aspetto>,
     /// Ogni quante ore Jarvis CCode ricorda al coordinatore le revisioni di sicurezza (0: mai).
     pub ore_sicurezza: u32,
+    /// Percentuale del contesto oltre la quale una sessione è segnalata (contesto alto).
+    pub contesto_alto: u8,
+    /// Minuti senza progressi, mentre lavora, prima che una sessione sia «bloccata».
+    pub minuti_bloccata: u32,
+    /// Indirizzo di Unsloth Studio (`host:porta`); vuoto: quello che dice Unsloth, di solito
+    /// 127.0.0.1:8888.
+    pub unsloth_indirizzo: String,
+    /// Variabili d'ambiente in più per le sessioni locali.
+    pub unsloth_variabili: std::collections::BTreeMap<String, String>,
     /// La configurazione iniziale (cartella, coordinatore, progetti) è fatta. Un file salvato
     /// prima che esistesse vale come «fatta»: la vede solo chi non ha ancora un file.
     pub configurata: bool,
@@ -77,6 +89,10 @@ impl Default for Impostazioni {
             profilo_retro: None,
             aspetti: Default::default(),
             ore_sicurezza: 24,
+            contesto_alto: 85,
+            minuti_bloccata: 10,
+            unsloth_indirizzo: String::new(),
+            unsloth_variabili: Default::default(),
             configurata: true,
         }
     }
@@ -105,9 +121,22 @@ impl Impostazioni {
         }
     }
 
+    /// La richiesta che porta al custode le soglie degli avvisi.
+    pub fn soglie_avvisi(&self) -> protocollo::Richiesta {
+        protocollo::Richiesta::SoglieAvvisi { contesto_pct: self.contesto_alto, minuti_bloccata: self.minuti_bloccata }
+    }
+
+    /// La richiesta che porta al custode indirizzo di Unsloth e variabili delle sessioni locali.
+    pub fn impostazioni_locali(&self) -> protocollo::Richiesta {
+        protocollo::Richiesta::ImpostazioniLocali {
+            indirizzo: self.unsloth_indirizzo.clone(),
+            variabili: self.unsloth_variabili.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        }
+    }
+
     /// Le cartelle dei progetti come percorsi assoluti.
     pub fn radici(&self) -> Vec<PathBuf> {
-        let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let casa = sistema::cartelle::casa();
         self.cartelle
             .iter()
             .map(|c| match c.strip_prefix("~/") {
@@ -130,6 +159,8 @@ impl Impostazioni {
         self.ore_standby = self.ore_standby.clamp(1, 24);
         self.aspetti.retain(|_, a| !a.vuoto());
         self.ore_sicurezza = self.ore_sicurezza.min(168);
+        self.contesto_alto = self.contesto_alto.clamp(CONTESTO_ALTO.0, CONTESTO_ALTO.1);
+        self.minuti_bloccata = self.minuti_bloccata.clamp(MINUTI_BLOCCATA.0, MINUTI_BLOCCATA.1);
         self
     }
 
@@ -155,6 +186,26 @@ impl Impostazioni {
         f.sync_all()?;
         std::fs::rename(provvisorio, percorso)
     }
+}
+
+/// Le variabili delle sessioni locali scritte in una riga: `NOME=valore`, separate da spazi.
+/// Nomi in maiuscolo (lettere, cifre, `_`), valori senza spazi.
+pub fn analizza_variabili(testo: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut v = std::collections::BTreeMap::new();
+    for pezzo in testo.split_whitespace() {
+        let (k, x) = pezzo.split_once('=').ok_or_else(|| format!("«{pezzo}»: manca «=»"))?;
+        let nome_buono = !k.is_empty() && !k.starts_with(|c: char| c.is_ascii_digit()) && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        if !nome_buono {
+            return Err(format!("«{k}»: il nome va in maiuscolo, con lettere, cifre e _"));
+        }
+        v.insert(k.to_string(), x.to_string());
+    }
+    Ok(v)
+}
+
+/// Le variabili in una riga, come le legge [`analizza_variabili`].
+pub fn scrivi_variabili(v: &std::collections::BTreeMap<String, String>) -> String {
+    v.iter().map(|(k, x)| format!("{k}={x}")).collect::<Vec<_>>().join(" ")
 }
 
 /// Dove stanno le impostazioni: `REGIA_IMPOSTAZIONI`, altrimenti Application Support.
@@ -356,5 +407,49 @@ mod prove {
         assert_eq!(Impostazioni::carica(&f), imp);
         assert!(!f.with_extension(format!("json.{}.nuovo", std::process::id())).exists());
         std::fs::remove_dir_all(&cartella).unwrap();
+    }
+
+    #[test]
+    fn soglie_degli_avvisi() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        // Un file di prima: le soglie di sempre, 85% e 10 minuti.
+        std::fs::write(&f, r#"{"automatica":true}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert_eq!((imp.contesto_alto, imp.minuti_bloccata), (85, 10));
+        // Valori assurdi tornano nei limiti.
+        std::fs::write(&f, r#"{"contesto_alto": 5, "minuti_bloccata": 0}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert_eq!((imp.contesto_alto, imp.minuti_bloccata), (50, 1));
+        std::fs::write(&f, r#"{"contesto_alto": 120, "minuti_bloccata": 9999}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert_eq!((imp.contesto_alto, imp.minuti_bloccata), (99, 240));
+        // Scelte e salvate, si rileggono uguali.
+        let imp = Impostazioni { contesto_alto: 70, minuti_bloccata: 20, ..auto() };
+        imp.salva(&f).unwrap();
+        assert_eq!(Impostazioni::carica(&f), imp);
+    }
+
+    #[test]
+    fn variabili_delle_sessioni_locali() {
+        let v = analizza_variabili("  CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000   API_TIMEOUT_MS=600000 ").unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v["API_TIMEOUT_MS"], "600000");
+        assert_eq!(scrivi_variabili(&v), "API_TIMEOUT_MS=600000 CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000");
+        assert_eq!(analizza_variabili(&scrivi_variabili(&v)).unwrap(), v);
+        assert!(analizza_variabili("").unwrap().is_empty());
+        assert!(analizza_variabili("SENZA_UGUALE").is_err());
+        assert!(analizza_variabili("minuscolo=1").is_err());
+        assert!(analizza_variabili("1X=1").is_err());
+        // Arrivano al custode con l'indirizzo; un file di prima non li ha.
+        let imp = Impostazioni { unsloth_indirizzo: "127.0.0.1:9999".into(), unsloth_variabili: v, ..auto() };
+        assert!(matches!(imp.impostazioni_locali(), protocollo::Richiesta::ImpostazioniLocali { indirizzo, variabili } if indirizzo == "127.0.0.1:9999" && variabili.len() == 2));
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        std::fs::write(&f, r#"{"automatica":true}"#).unwrap();
+        let vecchie = Impostazioni::carica(&f);
+        assert!(vecchie.unsloth_indirizzo.is_empty() && vecchie.unsloth_variabili.is_empty());
+        imp.salva(&f).unwrap();
+        assert_eq!(Impostazioni::carica(&f), imp);
     }
 }

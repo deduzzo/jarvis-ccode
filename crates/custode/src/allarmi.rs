@@ -12,10 +12,35 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Percentuale del contesto oltre la quale si avvisa.
+/// Percentuale del contesto oltre la quale si avvisa, se le impostazioni non dicono altro.
 pub const CONTESTO_ALTO_PCT: u8 = 85;
-/// Tempo senza progressi, mentre la sessione lavora, oltre il quale è «bloccata».
+/// Tempo senza progressi, mentre la sessione lavora, oltre il quale è «bloccata», se le
+/// impostazioni non dicono altro.
 pub const BLOCCATA_DOPO: Duration = Duration::from_secs(10 * 60);
+/// Limiti delle soglie scelte nelle impostazioni: percentuale del contesto e minuti.
+pub const CONTESTO_LIMITI: (u8, u8) = (50, 99);
+pub const MINUTI_LIMITI: (u32, u32) = (1, 240);
+
+/// Le soglie degli avvisi: contesto alto e sessione bloccata.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Soglie {
+    pub contesto_pct: u8,
+    pub bloccata: Duration,
+}
+
+impl Default for Soglie {
+    fn default() -> Self {
+        Soglie { contesto_pct: CONTESTO_ALTO_PCT, bloccata: BLOCCATA_DOPO }
+    }
+}
+
+/// Le soglie che arrivano dalla finestra, riportate nei loro limiti.
+pub fn soglie(contesto_pct: u8, minuti_bloccata: u32) -> (u8, Duration) {
+    (
+        contesto_pct.clamp(CONTESTO_LIMITI.0, CONTESTO_LIMITI.1),
+        Duration::from_secs(u64::from(minuti_bloccata.clamp(MINUTI_LIMITI.0, MINUTI_LIMITI.1)) * 60),
+    )
+}
 /// Contesto di Claude se la trascrizione non dice altro.
 pub const CONTESTO_CLAUDE: u64 = 200_000;
 /// Contesto esteso di Claude (modelli `[1m]`, o uso già oltre i 200 000 token).
@@ -116,9 +141,9 @@ impl Allarmi {
     }
 
     /// Un giro per la sessione `id`: `lavora` se è in produzione, `contesto` se il contesto si
-    /// misura (no per i modelli locali, di dimensione ignota). Restituisce il nuovo stato da
-    /// mostrare, se è cambiato, e i fatti nuovi per il coordinatore.
-    pub fn passo(&mut self, id: u64, ora: Instant, lavora: bool, bloccata_dopo: Duration, contesto: bool) -> (Option<Mostrato>, Vec<String>) {
+    /// misura (no per i modelli locali, di dimensione ignota), con le `soglie` delle impostazioni.
+    /// Restituisce il nuovo stato da mostrare, se è cambiato, e i fatti nuovi per il coordinatore.
+    pub fn passo(&mut self, id: u64, ora: Instant, lavora: bool, soglie: Soglie, contesto: bool) -> (Option<Mostrato>, Vec<String>) {
         let v = self.voce(id, ora);
         let mut fatti = Vec::new();
         if contesto
@@ -132,8 +157,8 @@ impl Allarmi {
             v.progresso = ora;
         }
         let ferma = ora.duration_since(v.progresso);
-        let bloccata = (lavora && ferma >= bloccata_dopo).then_some((ferma.as_secs() / 60) as u32);
-        let alto = v.contesto.filter(|p| *p >= CONTESTO_ALTO_PCT);
+        let bloccata = (lavora && ferma >= soglie.bloccata).then_some((ferma.as_secs() / 60) as u32);
+        let alto = v.contesto.filter(|p| *p >= soglie.contesto_pct);
         if alto.is_some() && v.mostrato.0.is_none() {
             fatti.push(format!("contesto al {}%: conviene compattare (/compact) o chiudere il lavoro in una sessione nuova", alto.unwrap_or(0)));
         }
@@ -158,6 +183,8 @@ impl Allarmi {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const S: Soglie = Soglie { contesto_pct: CONTESTO_ALTO_PCT, bloccata: BLOCCATA_DOPO };
 
     fn righe(v: &[serde_json::Value]) -> String {
         v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\n")
@@ -201,28 +228,28 @@ mod tests {
         let mut a = Allarmi::default();
         let t0 = Instant::now();
         a.hook(1, &json!({"hook_event_name": "Stop", "transcript_path": p}), t0);
-        assert_eq!(a.passo(1, t0, false, BLOCCATA_DOPO, true), (None, vec![]));
+        assert_eq!(a.passo(1, t0, false, S, true), (None, vec![]));
         scrivi(180_000);
         // Letta al più ogni 15 s.
-        assert_eq!(a.passo(1, t0 + Duration::from_secs(5), false, BLOCCATA_DOPO, true).0, None);
-        let (m, fatti) = a.passo(1, t0 + LETTURA_OGNI, false, BLOCCATA_DOPO, true);
+        assert_eq!(a.passo(1, t0 + Duration::from_secs(5), false, S, true).0, None);
+        let (m, fatti) = a.passo(1, t0 + LETTURA_OGNI, false, S, true);
         assert_eq!(m, Some((Some(90), None)));
         assert!(fatti[0].contains("contesto al 90%"), "{fatti:?}");
         // Avvisato una volta sola.
-        assert_eq!(a.passo(1, t0 + 2 * LETTURA_OGNI, false, BLOCCATA_DOPO, true), (None, vec![]));
+        assert_eq!(a.passo(1, t0 + 2 * LETTURA_OGNI, false, S, true), (None, vec![]));
         // Dopo la compattazione l'avviso sparisce.
         scrivi(20_000);
-        assert_eq!(a.passo(1, t0 + 3 * LETTURA_OGNI, false, BLOCCATA_DOPO, true).0, Some((None, None)));
+        assert_eq!(a.passo(1, t0 + 3 * LETTURA_OGNI, false, S, true).0, Some((None, None)));
         // Modelli locali: non si misura.
         let mut b = Allarmi::default();
         scrivi(190_000);
         b.hook(2, &json!({"transcript_path": p}), t0);
-        assert_eq!(b.passo(2, t0, false, BLOCCATA_DOPO, false), (None, vec![]));
+        assert_eq!(b.passo(2, t0, false, S, false), (None, vec![]));
         // Percorsi relativi o non .jsonl: ignorati.
         b.hook(3, &json!({"transcript_path": "rel/t.jsonl"}), t0);
         b.hook(4, &json!({"transcript_path": "/etc/passwd"}), t0);
-        assert_eq!(b.passo(3, t0, false, BLOCCATA_DOPO, true).0, None);
-        assert_eq!(b.passo(4, t0, false, BLOCCATA_DOPO, true).0, None);
+        assert_eq!(b.passo(3, t0, false, S, true).0, None);
+        assert_eq!(b.passo(4, t0, false, S, true).0, None);
     }
 
     #[test]
@@ -230,19 +257,52 @@ mod tests {
         let mut a = Allarmi::default();
         let t0 = Instant::now();
         let min = |m: u64| t0 + Duration::from_secs(m * 60);
-        assert_eq!(a.passo(1, t0, true, BLOCCATA_DOPO, true), (None, vec![]));
-        assert_eq!(a.passo(1, min(9), true, BLOCCATA_DOPO, true).0, None);
-        let (m, fatti) = a.passo(1, min(10), true, BLOCCATA_DOPO, true);
+        assert_eq!(a.passo(1, t0, true, S, true), (None, vec![]));
+        assert_eq!(a.passo(1, min(9), true, S, true).0, None);
+        let (m, fatti) = a.passo(1, min(10), true, S, true);
         assert_eq!(m, Some((None, Some(10))));
         assert!(fatti[0].contains("10 minuti"), "{fatti:?}");
         // Resta bloccata senza nuovi eventi né avvisi.
-        assert_eq!(a.passo(1, min(12), true, BLOCCATA_DOPO, true), (None, vec![]));
+        assert_eq!(a.passo(1, min(12), true, S, true), (None, vec![]));
         // Un evento degli hook è un progresso.
         a.hook(1, &json!({"hook_event_name": "PostToolUse"}), min(13));
-        assert_eq!(a.passo(1, min(13), true, BLOCCATA_DOPO, true).0, Some((None, None)));
+        assert_eq!(a.passo(1, min(13), true, S, true).0, Some((None, None)));
         // Ferma ad aspettare l'utente non è bloccata, per quanto duri.
-        assert_eq!(a.passo(1, min(60), false, BLOCCATA_DOPO, true), (None, vec![]));
-        assert_eq!(a.passo(1, min(65), true, BLOCCATA_DOPO, true), (None, vec![]));
-        assert_eq!(a.passo(1, min(75), true, BLOCCATA_DOPO, true).0, Some((None, Some(15))));
+        assert_eq!(a.passo(1, min(60), false, S, true), (None, vec![]));
+        assert_eq!(a.passo(1, min(65), true, S, true), (None, vec![]));
+        assert_eq!(a.passo(1, min(75), true, S, true).0, Some((None, Some(15))));
+    }
+
+    #[test]
+    fn soglie_dalle_impostazioni() {
+        // I predefiniti sono quelli di sempre: 85% e 10 minuti.
+        assert_eq!(Soglie::default(), S);
+        // Valori fuori misura tornano nei limiti.
+        assert_eq!(soglie(10, 0), (50, Duration::from_secs(60)));
+        assert_eq!(soglie(255, 10_000), (99, Duration::from_secs(240 * 60)));
+        assert_eq!(soglie(70, 3), (70, Duration::from_secs(3 * 60)));
+
+        // Contesto: con la soglia al 70% il 75% avvisa, con quella di serie no.
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.jsonl");
+        std::fs::write(&p, format!("{}\n", json!({"type": "assistant", "message": {"usage": {"input_tokens": 150_000}}}))).unwrap();
+        let t0 = Instant::now();
+        let mut di_serie = Allarmi::default();
+        di_serie.hook(1, &json!({"transcript_path": p}), t0);
+        assert_eq!(di_serie.passo(1, t0, false, S, true), (None, vec![]));
+        let mut bassa = Allarmi::default();
+        bassa.hook(1, &json!({"transcript_path": p}), t0);
+        let (m, fatti) = bassa.passo(1, t0, false, Soglie { contesto_pct: 70, ..S }, true);
+        assert_eq!(m, Some((Some(75), None)));
+        assert!(fatti[0].contains("contesto al 75%"), "{fatti:?}");
+
+        // Bloccata: con 3 minuti scatta prima dei 10 di serie.
+        let tre = Soglie { bloccata: Duration::from_secs(3 * 60), ..S };
+        let mut a = Allarmi::default();
+        assert_eq!(a.passo(1, t0, true, tre, true), (None, vec![]));
+        assert_eq!(a.passo(1, t0 + Duration::from_secs(2 * 60), true, tre, true).0, None);
+        let (m, fatti) = a.passo(1, t0 + Duration::from_secs(3 * 60), true, tre, true);
+        assert_eq!(m, Some((None, Some(3))));
+        assert!(fatti[0].contains("3 minuti"), "{fatti:?}");
     }
 }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 /// Le cartelle dove cercare i programmi: il PATH, più quelle che un'app avviata dal Finder non
 /// ha (Homebrew, `~/.local/bin` di claude, le versioni di node di nvm per codex).
 pub fn cartelle_programmi() -> Vec<PathBuf> {
-    let casa = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+    let casa = crate::cartelle::casa();
     let mut c: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
     c.push(casa.join(".local/bin"));
     #[cfg(unix)]

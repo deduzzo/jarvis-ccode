@@ -23,6 +23,8 @@ pub enum Voce {
     Pila,
     Standby,
     Sicurezza,
+    ContestoAlto,
+    Bloccata,
     Coordinatore,
     VoceAvvio,
     Tema,
@@ -34,9 +36,9 @@ pub enum Voce {
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, Telefono]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     } else {
-        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, Telefono]
+        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     }
 }
 
@@ -152,6 +154,12 @@ impl Finestra {
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
+            Voce::ContestoAlto => self.imp.contesto_alto = (self.imp.contesto_alto as i32 + 5 * verso).clamp(0, 255) as u8,
+            Voce::Bloccata => {
+                // Passi fini fino a 10 minuti, poi di 5.
+                let passo = if self.imp.minuti_bloccata < 10 || (self.imp.minuti_bloccata == 10 && verso < 0) { 1 } else { 5 };
+                self.imp.minuti_bloccata = (self.imp.minuti_bloccata as i32 + passo * verso).max(1) as u32;
+            }
             Voce::Sicurezza => {
                 // Spente, poi passi che crescono: 4 h, 8 h, mezza giornata, un giorno, due, tre, una settimana.
                 const PASSI: [u32; 8] = [0, 4, 8, 12, 24, 48, 72, 168];
@@ -181,6 +189,9 @@ impl Finestra {
         if self.imp.ore_sicurezza != prima.ore_sicurezza {
             self.coll.manda(protocollo::Richiesta::OreSicurezza { ore: self.imp.ore_sicurezza });
         }
+        if (self.imp.contesto_alto, self.imp.minuti_bloccata) != (prima.contesto_alto, prima.minuti_bloccata) {
+            self.coll.manda(self.imp.soglie_avvisi());
+        }
         if self.imp.minuti_pila != prima.minuti_pila {
             self.coll.manda(protocollo::Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
         }
@@ -208,6 +219,8 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Pila => "Minuti prima della pila",
         Voce::Standby => "Ore nella pila prima dello standby",
         Voce::Sicurezza => "Revisioni di sicurezza",
+        Voce::ContestoAlto => "Avviso di contesto alto",
+        Voce::Bloccata => "Minuti prima di «bloccata»",
         Voce::Coordinatore => "Coordinatore",
         Voce::VoceAvvio => "Voce all'avvio",
         Voce::Tema => "Tema",
@@ -223,6 +236,8 @@ fn limiti(imp: &Impostazioni, voce: Voce) -> Option<(f64, f64, f64, f64)> {
         Voce::Fattore => (imp.fattore * 100., impostazioni::FATTORE, 10.),
         Voce::Minima => (imp.minima, impostazioni::MINIMA, 1.),
         Voce::Fissa => (imp.fissa, impostazioni::FISSA, 1.),
+        Voce::ContestoAlto => (imp.contesto_alto as f32, (impostazioni::CONTESTO_ALTO.0 as f32, impostazioni::CONTESTO_ALTO.1 as f32), 5.),
+        Voce::Bloccata => (imp.minuti_bloccata as f32, (impostazioni::MINUTI_BLOCCATA.0 as f32, impostazioni::MINUTI_BLOCCATA.1 as f32), 1.),
         _ => return None,
     };
     let scala = if voce == Voce::Fattore { 100. } else { 1. };
@@ -386,6 +401,16 @@ impl Finestra {
                     etichetta(voce),
                     "Il coordinatore le chiede a GLM per i progetti con commit nuovi; la prima per progetto la confermi tu".into(),
                     self.passi(voce, if imp.ore_sicurezza == 0 { "spente".into() } else { format!("ogni {} h", imp.ore_sicurezza) }, "−", "+", cx),
+                ),
+                Voce::ContestoAlto => (
+                    etichetta(voce),
+                    "Oltre questa parte del contesto la tessera lo segnala e il coordinatore propone di compattare".into(),
+                    self.passi(voce, format!("{}%", imp.contesto_alto), "−", "+", cx),
+                ),
+                Voce::Bloccata => (
+                    etichetta(voce),
+                    "Una sessione che lavora senza progressi per questo tempo è segnalata come bloccata".into(),
+                    self.passi(voce, format!("{} min", imp.minuti_bloccata), "−", "+", cx),
                 ),
                 Voce::Pila => (
                     etichetta(voce),

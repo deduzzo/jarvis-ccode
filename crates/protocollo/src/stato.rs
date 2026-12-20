@@ -140,6 +140,23 @@ impl StatoSessione {
     }
 }
 
+/// La sessione `id` è in una discussione confermata (chiede o risponde): solo allora conta, nel
+/// peso e nell'etichetta.
+pub fn in_discussione<'a>(id: u64, discussioni: impl IntoIterator<Item = &'a crate::InfoDiscussione>) -> bool {
+    discussioni.into_iter().any(|d| d.confermata && (d.da == id || d.a == id))
+}
+
+/// L'etichetta dello stato nella tessera: «in discussione» per chi è in una discussione
+/// confermata, se non aspetta te. «Aspetta te» viene prima, come nei pesi (richiesta 8,
+/// discussione 4); su «aspetta un prompt» e «in produzione» prevale la discussione.
+pub fn etichetta(s: Sintesi, in_discussione: bool) -> &'static str {
+    match s {
+        Sintesi::AspettaTe => s.etichetta(),
+        _ if in_discussione => "in discussione",
+        _ => s.etichetta(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +202,23 @@ mod tests {
             json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "toolu_8", "tool_input": {"file_path": "a"}}),
         ]);
         assert_eq!(s.sintesi(), Sintesi::AspettaTe);
+    }
+
+    #[test]
+    fn in_discussione_visibile_senza_cambiare_i_pesi() {
+        let d = |da, a, confermata| crate::InfoDiscussione { discussione: 1, da, a, progetto: "p".into(), argomento: "x".into(), confermata, attesa: None };
+        let tutte = [d(1, 2, true), d(3, 4, false)];
+        assert!(in_discussione(1, &tutte) && in_discussione(2, &tutte));
+        // Da confermare non conta; chi non c'entra nemmeno.
+        assert!(!in_discussione(3, &tutte) && !in_discussione(4, &tutte) && !in_discussione(5, &tutte));
+        assert_eq!(etichetta(Sintesi::AspettaPrompt, true), "in discussione");
+        assert_eq!(etichetta(Sintesi::InProduzione, true), "in discussione");
+        assert_eq!(etichetta(Sintesi::AspettaTe, true), "aspetta te");
+        assert_eq!(etichetta(Sintesi::AspettaPrompt, false), "aspetta un prompt");
+        // I pesi restano quelli: richiesta 8, prompt 7 (chi scrive), discussione 4.
+        assert_eq!(crate::peso(Sintesi::AspettaTe, false, true), 8.);
+        assert_eq!(crate::peso(Sintesi::InProduzione, true, true), 7.);
+        assert_eq!(crate::peso(Sintesi::InProduzione, false, true), 4.);
     }
 
     #[test]

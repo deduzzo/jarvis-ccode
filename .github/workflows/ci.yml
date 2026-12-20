@@ -48,7 +48,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev \
-            pkg-config cmake clang bubblewrap zsh sox
+            pkg-config cmake clang bubblewrap zsh sox xvfb xauth mesa-vulkan-drivers
           # Ubuntu 24.04 limita gli spazi dei nomi utente con AppArmor: bubblewrap ne ha bisogno.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           # Le cartelle di zsh che il runner lascia scrivibili dal gruppo fanno chiedere a compinit
@@ -60,6 +60,10 @@ jobs:
         run: cargo build --workspace --all-targets
       - name: Prove
         run: cargo test --workspace
+      # La finestra vera su uno schermo virtuale (Xvfb, Vulkan software di Mesa): deve restare in
+      # piedi per 20 secondi, collegata al custode che avvia da sé.
+      - name: Finestra su schermo virtuale
+        run: ci/linux/prova-finestra.sh target/debug/regia-finestra
 
   windows:
     name: Windows
