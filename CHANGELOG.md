@@ -11,11 +11,18 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Jarvis CCode è software libero con licenza MIT: chiunque può usarlo, modificarlo e ridistribuirlo.
+
+### Correzioni
+
+- Il QR per abbinare il telefono è molto meno fitto: conteneva tutti gli indirizzi di rete del Mac e la fotocamera non riusciva a leggerlo. Ora porta solo i due indirizzi della rete di casa (il resto il telefono lo trova da solo) e l'app lo cerca a risoluzione piena.
+
 ## [v0.5.8] - 2026-12-20 21:11
 
 ### Novità
 
-- Jarvis CCode è software libero con licenza MIT: chiunque può usarlo, modificarlo e ridistribuirlo.
 - Impostazioni → Coordinatore: si sceglie oltre quale parte del contesto una sessione è segnalata (di serie 85%) e dopo quanti minuti senza progressi una sessione che lavora è «bloccata» (di serie 10).
 - Nuova sessione → Unsloth Studio: si sceglie l'indirizzo di Unsloth (di serie 127.0.0.1:8888, solo indirizzi di questo Mac) e si aggiungono variabili d'ambiente per le sessioni locali.
 

@@ -69,6 +69,8 @@ String codiceLeggibile(String c) => c.length == 6 ? '${c.substring(0, 3)} ${c.su
 
 class _SchermataAbbinaState extends State<SchermataAbbina> {
   final _indirizzo = TextEditingController();
+  // Solo QR, a risoluzione piena: un QR fitto a 640×480 non si legge.
+  final _scanner = MobileScannerController(formats: const [BarcodeFormat.qrCode], cameraResolution: const Size(1920, 1080));
   final _nome = TextEditingController(text: nomeTelefonoPredefinito());
   InvitoApp? _invito;
   String? _errore;
@@ -91,6 +93,7 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
     if (_fase == _Fase.inAttesa || _fase == _Fase.codice) widget.nucleo.annullaAbbinamento();
     _passi?.cancel();
     _indirizzo.dispose();
+    _scanner.dispose();
     _nome.dispose();
     super.dispose();
   }
@@ -253,6 +256,7 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
               child: SizedBox(
                 height: 240,
                 child: MobileScanner(
+                  controller: _scanner,
                   onDetect: _letto,
                   errorBuilder: (context, e) => const Center(
                     child: Padding(

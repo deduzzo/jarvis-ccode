@@ -264,7 +264,8 @@ impl Ponte {
             let _ = tokio::time::timeout(Duration::from_secs(10), self.endpoint.online()).await;
         }
         let addr = self.endpoint.addr();
-        let mut ind: Vec<String> = addr.ip_addrs().map(|a| a.to_string()).collect();
+        let ind_tutti: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
+        let mut ind: Vec<String> = indirizzi_per_qr(&ind_tutti, self.relay != Relay::Nessuno).iter().map(|a| a.to_string()).collect();
         if ind.is_empty() {
             // Nessuna interfaccia nota: almeno lo stesso Mac.
             for s in self.endpoint.bound_sockets() {
@@ -1193,6 +1194,81 @@ pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscit
     }
     protocollo::nota!("ponte: tubo del custode chiuso, mi fermo");
     p.ferma().await;
+}
+
+/// Gli indirizzi diretti che vanno nel QR. Tutti insieme (IPv6 compresi) rendono il QR così fitto
+/// che la fotocamera del telefono non lo legge. Con il relay bastano pochi IPv4 della rete di casa:
+/// gli altri il telefono li scopre da solo dopo il primo contatto. Senza relay servono gli
+/// indirizzi diretti: prima gli IPv4 privati, poi gli altri IPv4, gli IPv6 solo se non c'è altro.
+pub(crate) fn indirizzi_per_qr(tutti: &[SocketAddr], con_relay: bool) -> Vec<SocketAddr> {
+    let quanti = if con_relay { 2 } else { 4 };
+    let privato = |a: &SocketAddr| matches!(a.ip(), std::net::IpAddr::V4(ip) if ip.is_private());
+    let mut scelti: Vec<SocketAddr> = tutti.iter().filter(|a| privato(a)).copied().collect();
+    if !con_relay {
+        scelti.extend(tutti.iter().filter(|a| a.is_ipv4() && !privato(a)).copied());
+        if scelti.is_empty() {
+            scelti.extend(tutti.iter().filter(|a| a.is_ipv6()).copied());
+        }
+    }
+    scelti.dedup();
+    scelti.truncate(quanti);
+    scelti
+}
+
+#[cfg(test)]
+mod prove_qr {
+    use super::*;
+
+    fn tanti() -> Vec<SocketAddr> {
+        [
+            "[2a01:e11:5004:1a90:1c2b:3d4e:5f60:7182]:53211",
+            "[2a01:e11:5004:1a90:aaaa:bbbb:cccc:dddd]:53211",
+            "[fd00::1c2b:3d4e:5f60:7182]:53211",
+            "[fe80::1c2b:3d4e:5f60:7182%7]:53211",
+            "[2a01:e11:5004:1a90::1]:53211",
+            "[fd7a:115c:a1e0::1]:53211",
+            "192.168.1.23:53210",
+            "100.101.102.103:53210",
+            "10.0.0.5:53210",
+            "172.17.0.1:53210",
+            "93.40.1.2:53210",
+        ]
+        .iter()
+        .filter_map(|s| s.parse().ok())
+        .collect()
+    }
+
+    #[test]
+    fn con_il_relay_solo_due_ipv4_privati() {
+        let s = indirizzi_per_qr(&tanti(), true);
+        assert_eq!(s.len(), 2);
+        assert!(s.iter().all(|a| matches!(a.ip(), std::net::IpAddr::V4(ip) if ip.is_private())), "{s:?}");
+    }
+
+    #[test]
+    fn senza_relay_ipv4_prima_e_ipv6_solo_se_non_c_e_altro() {
+        let s = indirizzi_per_qr(&tanti(), false);
+        assert_eq!(s.len(), 4);
+        assert!(s.iter().all(SocketAddr::is_ipv4), "{s:?}");
+        let solo6: Vec<SocketAddr> = tanti().into_iter().filter(SocketAddr::is_ipv6).collect();
+        assert!(!indirizzi_per_qr(&solo6, false).is_empty());
+    }
+
+    /// Il QR con tutti gli indirizzi era oltre la versione 25: la fotocamera non lo leggeva.
+    #[test]
+    fn il_qr_resta_leggibile() {
+        let q = InvitoQr {
+            v: 1,
+            nodo: "8f3c2a91d0e4b7c65a1f9e2d3c4b5a6978877665544332211ffeeddccbbaa99".into(),
+            relay: Some("https://euc1-1.relay.n0.iroh-canary.iroh.link./".into()),
+            ind: indirizzi_per_qr(&tanti(), true).iter().map(|a| a.to_string()).collect(),
+            invito: "4d2f9a7c1e8b3d6f0a5c2e9b7d4f1a8c".into(),
+            nome: "MacBook Pro dello studio".into(),
+            n0: true,
+        };
+        let codice = qrcode::QrCode::new(q.in_url().as_bytes()).expect("QR");
+        assert!(codice.width() <= 65, "QR troppo fitto: {} moduli per lato", codice.width());
+    }
 }
 
 #[cfg(test)]
