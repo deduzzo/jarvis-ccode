@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- Sicurezza: una sessione aperta con un profilo resta legata a quello che hai approvato. Se poi il profilo cambia server, modello o chiave, la sessione non riparte con quello nuovo.
+
 ## [v0.4.0] - 2026-12-20 09:09
 
 ### Novità
@@ -31,7 +35,6 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
-- Sicurezza: una sessione aperta con un profilo resta legata a quello che hai approvato. Se poi il profilo cambia server, modello o chiave, la sessione non riparte con quello nuovo.
 - Sicurezza: per le sessioni Codex la fiducia degli hook si salta solo per quelli di Jarvis CCode; se il progetto o una cartella sopra ha una configurazione `.codex` sua, decide Codex come sempre.
 - Sicurezza: un profilo predefinito sostituito dal coordinatore smette di essere il predefinito; lo rimetti tu con la ★.
 
