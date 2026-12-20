@@ -9,7 +9,7 @@ use protocollo::{PESO_STANDBY, Sintesi, TipoRichiesta, peso};
 pub struct PrimoPiano(Option<u64>);
 
 impl PrimoPiano {
-    pub fn doppio_clic(&mut self, id: u64) {
+    pub fn alterna(&mut self, id: u64) {
         self.0 = (self.0 != Some(id)).then_some(id);
     }
 
@@ -307,24 +307,24 @@ mod tests {
         let mut primo = PrimoPiano::default();
         let visibili = [3, 5];
         assert_eq!(primo.aggiorna(&visibili), None);
-        primo.doppio_clic(5);
+        primo.alterna(5);
         assert_eq!(primo.aggiorna(&visibili), Some(5));
-        primo.doppio_clic(5);
+        primo.alterna(5);
         assert_eq!(primo.aggiorna(&visibili), None);
     }
 
     #[test]
     fn primo_piano_si_sposta_su_un_altra_tessera() {
         let mut primo = PrimoPiano::default();
-        primo.doppio_clic(3);
-        primo.doppio_clic(5);
+        primo.alterna(3);
+        primo.alterna(5);
         assert_eq!(primo.aggiorna(&[3, 5]), Some(5));
     }
 
     #[test]
     fn primo_piano_si_annulla_se_la_tessera_sparisce() {
         let mut primo = PrimoPiano::default();
-        primo.doppio_clic(5);
+        primo.alterna(5);
         assert_eq!(primo.aggiorna(&[5]), Some(5));
         assert_eq!(primo.aggiorna(&[3]), None);
         assert_eq!(primo.aggiorna(&[3, 5]), None);
@@ -339,7 +339,7 @@ mod tests {
             Evento::Standby { id: 5, cartella: "prova".into(), liberati_mb: None },
         ] {
             let mut primo = PrimoPiano::default();
-            primo.doppio_clic(5);
+            primo.alterna(5);
             primo.evento(&Evento::Uscita { id: 1 });
             assert_eq!(primo.aggiorna(&[5]), Some(5));
             primo.evento(&evento);

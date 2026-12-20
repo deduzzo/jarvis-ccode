@@ -38,4 +38,5 @@ block2 = "0.6"
 foto = ["gpui_platform/test-support"]
 
 [dev-dependencies]
+gpui_platform = { version = "0.3.0", features = ["test-support"] }
 tempfile = "3"

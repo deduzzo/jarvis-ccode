@@ -23,6 +23,13 @@ pub struct Collegamento {
 }
 
 impl Collegamento {
+    /// Nel banco GPUI le richieste restano in memoria, senza avviare il custode.
+    #[cfg(test)]
+    pub fn di_prova() -> (Self, mpsc::Receiver<Richiesta>) {
+        let (tx, rx) = mpsc::channel();
+        (Self { tx }, rx)
+    }
+
     /// Manda una richiesta senza aspettare: la scrive il thread del collegamento.
     pub fn manda(&self, r: Richiesta) {
         let _ = self.tx.send(r);

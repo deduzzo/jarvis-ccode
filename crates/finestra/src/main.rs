@@ -68,6 +68,8 @@ actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessi
 const MARGINE: f32 = 8.0;
 /// Altezza della barra di ricerca in alto.
 const BARRA_H: f32 = 30.0;
+/// Spazio riservato a Ingrandisci e Riduci anche quando rimane solo il titolo.
+const PULSANTE_PRIMO_PIANO_W: f32 = 26.;
 /// Quanto la tessera in primo piano sborda oltre il suo spazio, a sollevamento completo.
 const SOLLEVO: f32 = 6.0;
 /// Durata dello spostamento delle tessere, in secondi.
@@ -1097,12 +1099,13 @@ impl Finestra {
                     .map(Tessera::nuova)
                     .collect();
                 self.tessere.sort_by_key(|t| t.info.id);
-                // Solo per le foto: simula il doppio clic sulla barra della sessione indicata.
+                // Solo per le foto: porta in primo piano la sessione indicata.
                 #[cfg(feature = "foto")]
                 if let Some(id) = std::env::var("REGIA_PROVA_PRIMO_PIANO").ok().and_then(|s| s.parse().ok())
                     && self.tessera(id).is_some_and(|t| !t.info.coordinatore)
                 {
-                    self.doppio_clic_titolo(id);
+                    self.attiva(id);
+                    self.primo_piano.alterna(id);
                 }
                 for t in &self.tessere {
                     self.coll.manda(Richiesta::Schermo { id: t.info.id });
@@ -1299,10 +1302,50 @@ impl Finestra {
         }
     }
 
-    fn doppio_clic_titolo(&mut self, id: u64) {
+    /// Vale anche per i controlli del primo piano, che fermano il clic prima della tessera.
+    fn clic_tessera(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.ricerca = None;
+        self.mockup.riprendi_tasti();
+        self.da_fare_aperto = false;
         self.attesa_doppio_clic = None;
+        self.ancora = None;
+        self.selezione = None;
         self.attiva(id);
-        self.primo_piano.doppio_clic(id);
+        self.fuoco.focus(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn alterna_primo_piano(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.clic_tessera(id, window, cx);
+        self.primo_piano.alterna(id);
+    }
+
+    fn pulsante_primo_piano(id: u64, grande: bool, tema: &temi::Tema, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (icona, aiuto) = if grande {
+            ("⤡", "Torna al mosaico")
+        } else {
+            ("⤢", "Ingrandisci in primo piano (o doppio clic sulla barra)")
+        };
+        div()
+            .id(("primo-piano", id))
+            .flex_none()
+            .w(px(PULSANTE_PRIMO_PIANO_W))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_size(px(16.))
+            .text_color(rgb(if grande { tema.bordo_attivo } else { tema.titolo_testo }))
+            .hover(|d| d.bg(rgb(tema.bordo_attivo)).text_color(rgb(tema.titolo)))
+            .child(icona)
+            .tooltip(move |_, cx| cx.new(|_| Suggerimento(aiuto.into())).into())
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                this.alterna_primo_piano(id, window, cx);
+            }))
+            .into_any_element()
     }
 
     /// Dà la tastiera alla tessera, libera la ferma e fa ripartire il sollevamento.
@@ -1936,7 +1979,8 @@ impl Render for Finestra {
                 None
             };
             // Una barra stretta mostra il tipo di richiesta senza troncare comandi e pulsanti.
-            let breve = avviso.filter(|_| d.w < 600. && self.da_chiudere != Some(id));
+            let spazio_barra = d.w - PULSANTE_PRIMO_PIANO_W;
+            let breve = avviso.filter(|_| spazio_barra < 600. && self.da_chiudere != Some(id));
             // Permesso o domanda di Claude: si risponde da qui o dal terminale.
             let richiesta = richiesta.filter(|_| breve.is_none()).cloned().map(|info| {
                 let n = info.richiesta;
@@ -2005,6 +2049,42 @@ impl Render for Finestra {
                     .tooltip(move |_, cx| cx.new(|_| Suggerimento(suggerimento.clone())).into())
                     .children(pulsanti.into_iter().map(|b| b.flex_none()))
             });
+            let barra = div()
+                .id(("titolo-tessera", id))
+                .tooltip(|_, cx| cx.new(|_| Suggerimento("Doppio clic: in primo piano / torna al mosaico".into())).into())
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    if ev.click_count == 2 {
+                        this.alterna_primo_piano(id, window, cx);
+                    }
+                }))
+                .flex_1()
+                .min_w(px(0.))
+                .px_1()
+                .flex()
+                .justify_between()
+                .gap(px(if spazio_barra < 400. { 4. } else { 8. }))
+                .overflow_hidden()
+                .text_color(rgb(tema.titolo_testo))
+                .whitespace_nowrap()
+                .child(
+                    div().flex_1().min_w(px(if breve.is_some() { 0. } else { 56. })).overflow_hidden().font_weight(FontWeight::SEMIBOLD)
+                        .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),
+                )
+                .when_some(breve, |barra, tipo| {
+                    let testo = if spazio_barra > 260. && tipo != "aspetta te" { format!("{tipo} · aspetta te") } else { tipo.into() };
+                    barra.child(div().flex_none().text_color(rgb(mosaico_vista::CALDO)).child(testo))
+                })
+                .when(breve.is_none(), |barra| {
+                    barra.children(marchio)
+                        .children(segno_mockup)
+                        .children(segno_discussione)
+                        .children(richiesta)
+                        .children(domanda)
+                        .children(segno_revisione)
+                        .child(Self::strumenti(t, intera && spazio_barra > 300.))
+                        .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta))
+                        .children(pulsante_aspetto)
+                });
             let tessera = div()
                 .absolute()
                 .left(px(d.x + 2.))
@@ -2040,13 +2120,9 @@ impl Render for Finestra {
                             cx.stop_propagation();
                             return;
                         }
-                        // Un clic su un terminale gli dà la tastiera: la ricerca si chiude.
-                        this.ricerca = None;
-                        this.mockup.riprendi_tasti();
-                        this.da_fare_aperto = false;
-                        this.attesa_doppio_clic = None;
-                        if this.attivo != Some(id) {
-                            this.attiva(id);
+                        let cambio = this.attivo != Some(id);
+                        this.clic_tessera(id, window, cx);
+                        if cambio {
                             if ev.click_count == 1 && primo_piano.is_none() {
                                 this.attesa_doppio_clic = Some(cx.spawn(async move |this, cx| {
                                     cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -2056,24 +2132,18 @@ impl Render for Finestra {
                                     });
                                 }));
                             }
-                        } else {
-                            this.ancora = if nel_corpo { this.punto_sotto(id, ev.position).map(|p| (id, p)) } else { None };
-                            this.selezione = None;
+                        } else if nel_corpo {
+                            this.ancora = this.punto_sotto(id, ev.position).map(|p| (id, p));
                             // Un clic nel corpo ferma la tessera, come un tasto: ci si sta lavorando.
-                            if nel_corpo {
-                                this.ferma(id, false);
-                                if ev.click_count == 2 && let Some((_, p)) = this.ancora.take()
-                                    && let Some(t) = this.tessera(id)
-                                    && let Some((da, a)) = t.griglia.parola(p)
-                                {
-                                    this.sel_testo = t.griglia.testo(da, a);
-                                    this.selezione = Some((id, da, a));
-                                }
+                            this.ferma(id, false);
+                            if ev.click_count == 2 && let Some((_, p)) = this.ancora.take()
+                                && let Some(t) = this.tessera(id)
+                                && let Some((da, a)) = t.griglia.parola(p)
+                            {
+                                this.sel_testo = t.griglia.testo(da, a);
+                                this.selezione = Some((id, da, a));
                             }
                         }
-                        this.fuoco.focus(window, cx);
-                        cx.stop_propagation();
-                        cx.notify();
                     }),
                 )
                 .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
@@ -2097,46 +2167,16 @@ impl Render for Finestra {
                         this.coll.manda(Richiesta::Scorri { id, righe: intere as i32 });
                     }
                 }))
+                // Riserva il posto al pulsante anche nelle barre strette e nella striscia degli avvisi.
                 .child(
                     div()
-                        .id(("titolo-tessera", id))
-                        .tooltip(|_, cx| cx.new(|_| Suggerimento("Doppio clic: in primo piano / torna al mosaico".into())).into())
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                            if ev.click_count == 2 {
-                                this.doppio_clic_titolo(id);
-                            }
-                        }))
+                        .flex()
                         .h(px(titolo_h))
                         .text_size(px(titolo_font))
                         .line_height(px(titolo_h))
-                        .px_1()
-                        .flex()
-                        .justify_between()
-                        .gap_2()
-                        .overflow_hidden()
                         .bg(rgb(tema.titolo))
-                        .text_color(rgb(tema.titolo_testo))
-                        .whitespace_nowrap()
-                        .when(primo_piano == Some(id), |d| d.child(div().flex_none().text_color(rgb(tema.bordo_attivo)).child("⤢")))
-                        .child(
-                            div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD)
-                                .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),
-                        )
-                        .when_some(breve, |barra, tipo| {
-                            let testo = if d.w > 260. && tipo != "aspetta te" { format!("{tipo} · aspetta te") } else { tipo.into() };
-                            barra.child(div().flex_none().text_color(rgb(mosaico_vista::CALDO)).child(testo))
-                        })
-                        .when(breve.is_none(), |barra| {
-                            barra.children(marchio)
-                                .children(segno_mockup)
-                                .children(segno_discussione)
-                                .children(richiesta)
-                                .children(domanda)
-                                .children(segno_revisione)
-                                .child(Self::strumenti(t, intera && d.w > 300.))
-                                .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta))
-                                .children(pulsante_aspetto)
-                        }),
+                        .child(barra)
+                        .child(Self::pulsante_primo_piano(id, primo_piano == Some(id), tema, cx)),
                 )
                 // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
                 .child(
@@ -2803,111 +2843,7 @@ fn main() {
                     for e in &errori_temi {
                         eprintln!("{e}");
                     }
-                    let presenti = cx.text_system().all_font_names();
-                    let caratteri: Vec<SharedString> = [
-                        "JetBrainsMono Nerd Font", "MesloLGS NF", "Hack Nerd Font", "FiraCode Nerd Font", "SF Mono", "Menlo",
-                        "Monaco", "Courier New",
-                    ]
-                    .into_iter()
-                    .filter(|f| presenti.iter().any(|p| p == f))
-                    .map(SharedString::from)
-                    .collect();
-                    let carattere: SharedString = imp
-                        .carattere
-                        .clone()
-                        .filter(|c| caratteri.iter().any(|x| x == c))
-                        .map(SharedString::from)
-                        .or_else(|| caratteri.first().cloned())
-                        .unwrap_or_else(|| "Menlo".into());
-                    let fuoco = cx.focus_handle();
-                    fuoco.focus(window, cx);
-                    // Primo avvio su questo Mac: la configurazione iniziale, prima di tutto.
-                    let benvenuto = (!imp.configurata).then(benvenuto::Benvenuto::nuovo);
-                    if benvenuto.is_some() {
-                        Finestra::controlla_programmi(cx);
-                    }
-                    Finestra {
-                        tessere: Vec::new(),
-                        coll,
-                        collegato: false,
-                        attivo: None,
-                        primo_piano: Default::default(),
-                        attesa_doppio_clic: None,
-                        fermo: Fermo::default(),
-                        ferma_inviata: None,
-                        trovati: Vec::new(),
-                        domande: Vec::new(),
-                        pila: Default::default(),
-                        standby: Default::default(),
-                        richieste: Default::default(),
-                        risorse: None,
-                        da_fare_aperto: false,
-                        mockup: Default::default(),
-                        web: None,
-                        rifiutato: None,
-                        rifocalizza: false,
-                        sopra: None,
-                        libero: None,
-                        libero_atteso: false,
-                        libero_annullato: false,
-                        schede: HashMap::new(),
-                        proposte: HashMap::new(),
-                        coord: Default::default(),
-                        spegni_coord: false,
-                        discussioni: Default::default(),
-                        filtro_tag: None,
-                        pulizia: None,
-                        locali: None,
-                        benvenuto,
-                        nuovo: None,
-                        telefono: Default::default(),
-                        telefono_aperto: None,
-                        telefono_sveglia: false,
-                        sox: None,
-                        aspetto_aperto: None,
-                        revisioni: Default::default(),
-                        aggiornamento: None,
-                        verifica: None,
-                        retro_era_in_uso: false,
-                        uscendo: false,
-                        tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
-                        temi,
-                        retro_imm: Vec::new(),
-                        retro_pesante: false,
-                        retro_costo: 0.,
-                        retro_t0: Instant::now(),
-                        retro_sveglia: false,
-                        retro_passo: None,
-                        solo_pila: false,
-                        ricerca: None,
-                        attiva_inviata: None,
-                        corsa: HashMap::new(),
-                        visto: HashMap::new(),
-                        disposizione: None,
-                        marcato: None,
-                        premuto: None,
-                        sel_testo: String::new(),
-                        da_chiudere: None,
-                        generazione: 0,
-                        rett: HashMap::new(),
-                        celle: HashMap::new(),
-                        rett_generazione: usize::MAX,
-                        attivo_visibile: false,
-                        titolo_h: 16.,
-                        ancora: None,
-                        selezione: None,
-                        carattere,
-                        caratteri,
-                        imp,
-                        pannello: None,
-                        aperture: 0,
-                        fuoco,
-                        avviso: (!errori_temi.is_empty()).then(|| (errori_temi.join("\n"), Instant::now())),
-                        evidenza: Default::default(),
-                        fotogrammi: 0,
-                        speso: Duration::ZERO,
-                        da: Instant::now(),
-                    }
+                    Finestra::crea(coll, imp, temi, &errori_temi, window, cx)
                 })
             },
         )
@@ -2916,10 +2852,192 @@ fn main() {
     });
 }
 
+impl Finestra {
+    fn crea(
+        coll: Collegamento,
+        imp: Impostazioni,
+        temi: Vec<temi::Tema>,
+        errori_temi: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let presenti = cx.text_system().all_font_names();
+        let caratteri: Vec<SharedString> = [
+            "JetBrainsMono Nerd Font", "MesloLGS NF", "Hack Nerd Font", "FiraCode Nerd Font", "SF Mono", "Menlo",
+            "Monaco", "Courier New",
+        ]
+        .into_iter()
+        .filter(|f| presenti.iter().any(|p| p == f))
+        .map(SharedString::from)
+        .collect();
+        let carattere: SharedString = imp
+            .carattere
+            .clone()
+            .filter(|c| caratteri.iter().any(|x| x == c))
+            .map(SharedString::from)
+            .or_else(|| caratteri.first().cloned())
+            .unwrap_or_else(|| "Menlo".into());
+        let fuoco = cx.focus_handle();
+        fuoco.focus(window, cx);
+        // Primo avvio su questo Mac: la configurazione iniziale, prima di tutto.
+        let benvenuto = (!imp.configurata).then(benvenuto::Benvenuto::nuovo);
+        if benvenuto.is_some() {
+            Finestra::controlla_programmi(cx);
+        }
+        Finestra {
+            tessere: Vec::new(),
+            coll,
+            collegato: false,
+            attivo: None,
+            primo_piano: Default::default(),
+            attesa_doppio_clic: None,
+            fermo: Fermo::default(),
+            ferma_inviata: None,
+            trovati: Vec::new(),
+            domande: Vec::new(),
+            pila: Default::default(),
+            standby: Default::default(),
+            richieste: Default::default(),
+            risorse: None,
+            da_fare_aperto: false,
+            mockup: Default::default(),
+            web: None,
+            rifiutato: None,
+            rifocalizza: false,
+            sopra: None,
+            libero: None,
+            libero_atteso: false,
+            libero_annullato: false,
+            schede: HashMap::new(),
+            proposte: HashMap::new(),
+            coord: Default::default(),
+            spegni_coord: false,
+            discussioni: Default::default(),
+            filtro_tag: None,
+            pulizia: None,
+            locali: None,
+            benvenuto,
+            nuovo: None,
+            telefono: Default::default(),
+            telefono_aperto: None,
+            telefono_sveglia: false,
+            sox: None,
+            aspetto_aperto: None,
+            revisioni: Default::default(),
+            aggiornamento: None,
+            verifica: None,
+            retro_era_in_uso: false,
+            uscendo: false,
+            tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
+            temi,
+            retro_imm: Vec::new(),
+            retro_pesante: false,
+            retro_costo: 0.,
+            retro_t0: Instant::now(),
+            retro_sveglia: false,
+            retro_passo: None,
+            solo_pila: false,
+            ricerca: None,
+            attiva_inviata: None,
+            corsa: HashMap::new(),
+            visto: HashMap::new(),
+            disposizione: None,
+            marcato: None,
+            premuto: None,
+            sel_testo: String::new(),
+            da_chiudere: None,
+            generazione: 0,
+            rett: HashMap::new(),
+            celle: HashMap::new(),
+            rett_generazione: usize::MAX,
+            attivo_visibile: false,
+            titolo_h: 16.,
+            ancora: None,
+            selezione: None,
+            carattere,
+            caratteri,
+            imp,
+            pannello: None,
+            aperture: 0,
+            fuoco,
+            avviso: (!errori_temi.is_empty()).then(|| (errori_temi.join("\n"), Instant::now())),
+            evidenza: Default::default(),
+            fotogrammi: 0,
+            speso: Duration::ZERO,
+            da: Instant::now(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use protocollo::{Linea, Tratto};
+
+    #[gpui::test]
+    fn icona_primo_piano_ingrandisce_riduce_e_sposta_la_tastiera(cx: &mut gpui::TestAppContext) {
+        let (coll, richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            for id in 1..=5 {
+                let info = Info {
+                    id,
+                    cartella: std::env::temp_dir(),
+                    nome: format!("sessione {id}"),
+                    uuid: format!("prova-{id}"),
+                    sintesi: if id == 2 { protocollo::Sintesi::AspettaTe } else { protocollo::Sintesi::InProduzione },
+                    libera: false,
+                    coordinatore: false,
+                    sola_lettura: false,
+                    locale: None,
+                    codex: false,
+                    goose: false,
+                };
+                f.evento(Evento::Aperta { info });
+            }
+            f
+        });
+        let clic = |cx: &mut gpui::VisualTestContext, p, numero| {
+            cx.simulate_mouse_move(p, None, Default::default());
+            cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: numero, ..Default::default() });
+            cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        let icona = |cx: &mut gpui::VisualTestContext, id, numero| {
+            // Estremità destra della barra, anche quando resta solo il titolo.
+            let p = vista.update(cx, |f, _| {
+                let r = f.visto[&id];
+                point(px(r.x + r.w - 16.), px(r.y + 10.))
+            });
+            clic(cx, p, numero);
+            vista.update(cx, |f, _| {
+                assert!(f.attesa_doppio_clic.is_none());
+                f.primo_piano.aggiorna(&[1, 2, 3, 4, 5])
+            })
+        };
+        assert_eq!(icona(cx, 3, 1), Some(3));
+        vista.update(cx, |f, _| assert!(f.rett[&3].h > 4. * f.rett[&2].h));
+        cx.simulate_keystrokes("enter");
+        assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Tasti { id: 3, .. })));
+        assert_eq!(icona(cx, 3, 1), None);
+
+        // Il doppio clic sul nome e il pulsante devono agire sullo stesso primo piano.
+        let r = vista.update(cx, |f, _| f.visto[&1]);
+        let nome = point(px(r.x + 22.), px(r.y + 10.));
+        clic(cx, nome, 1);
+        clic(cx, nome, 2);
+        vista.update(cx, |f, _| assert_eq!(f.primo_piano.aggiorna(&[1, 2, 3, 4, 5]), Some(1)));
+        cx.simulate_resize(size(px(520.), px(480.)));
+        cx.run_until_parked();
+        vista.update(cx, |f, _| assert!(f.rett[&2].h <= mosaico::TITOLO_H));
+        assert_eq!(icona(cx, 2, 1), Some(2));
+        cx.simulate_keystrokes("enter");
+        assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Tasti { id: 2, .. })));
+        // Anche se il sistema lo conta come secondo clic, la barra non deve scattare a sua volta.
+        assert_eq!(icona(cx, 2, 2), None);
+    }
 
     #[test]
     fn stili_senza_sovrapposizioni() {
