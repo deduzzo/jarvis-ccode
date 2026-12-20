@@ -259,7 +259,14 @@ class NotificheFinte implements Notifiche {
   }
 
   @override
-  Future<({String piattaforma, String token})?> token() async => (piattaforma: 'apns', token: 'tok');
+  Future<({String piattaforma, String token})?> token() async {
+    final s = tokenSospeso;
+    if (s != null) await s.future;
+    return (piattaforma: 'apns', token: 'tok');
+  }
+
+  /// Se c'è, il token arriva solo quando la prova lo completa.
+  Completer<void>? tokenSospeso;
   @override
   Future<String?> problema() async => null;
   @override

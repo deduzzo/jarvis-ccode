@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -71,5 +72,30 @@ void main() {
     notif.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'blob-ufficio'));
     await t.pumpAndSettle();
     expect(find.textContaining('illeggibile'), findsOneWidget, reason: 'il Mac dimenticato non si legge più');
+  });
+
+  testWidgets('cambio di Mac mentre si prepara la chiave: la chiave vecchia non va al Mac nuovo', (t) async {
+    final nuc = NucleoFinto();
+    final notif = NotificheFinte()..tokenSospeso = Completer<void>();
+    final casa = Uint8List.fromList(List.filled(32, 1));
+    final ufficio = Uint8List.fromList(List.filled(32, 2));
+    final cus = CustodiaFinta(macSalvato: macProva)..elenco = [MacSalvato(macProva, casa), MacSalvato(macUfficio, ufficio)];
+    await t.pumpWidget(JarvisApp(nucleo: nuc, custodia: cus, biometria: BiometriaFinta(), link: const Stream.empty(), fotocamera: false, notifiche: notif));
+    await t.pumpAndSettle();
+    // La preparazione per casa è ferma sul token: intanto si passa all'ufficio.
+    expect(nuc.chiaviRegistrate, isEmpty);
+    await t.tap(find.byType(PopupMenuButton<String>));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Passa a Mac ufficio'));
+    await t.pumpAndSettle();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    notif.tokenSospeso!.complete();
+    await t.pumpAndSettle();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac ufficio'));
+    expect(nuc.chiaviRegistrate, isNotEmpty);
+    expect(nuc.chiaviRegistrate, everyElement(2), reason: 'mai la chiave di casa al Mac dell\'ufficio');
   });
 }

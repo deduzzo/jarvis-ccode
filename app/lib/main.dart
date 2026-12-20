@@ -231,6 +231,9 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   Future<void> _preparaNotifiche() async {
     final mac = _mac;
     if (mac == null) return;
+    final nodo = nodoDi(mac);
+    // Dopo ogni attesa: se intanto il Mac attivo è cambiato, questa chiave non va più mandata.
+    bool cambiato() => nodoDi(_mac ?? '') != nodo;
     try {
       // Ogni Mac ha la sua chiave: uno non legge le notifiche dell'altro.
       var i = _macs.indexWhere((m) => m.nodo == nodoDi(mac));
@@ -243,13 +246,14 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
         k = widget.nucleo.nuovaChiaveNotifiche();
         _macs = [for (final (j, m) in _macs.indexed) j == i ? m.conChiave(k) : m];
         await widget.custodia.salvaMacs(_macs);
+        if (cambiato()) return;
       }
       // Una chiave che il portachiavi non ha tenuto non si manda al Mac: le notifiche
       // arriverebbero illeggibili.
-      if (!await _chiaviAlNativo()) return;
-      if (!await widget.notifiche.chiediPermesso()) return;
+      if (!await _chiaviAlNativo() || cambiato()) return;
+      if (!await widget.notifiche.chiediPermesso() || cambiato()) return;
       final t = await widget.notifiche.token();
-      if (t != null) collegamento.registraNotifiche(t.piattaforma, t.token, k);
+      if (t != null && !cambiato()) collegamento.registraNotifiche(t.piattaforma, t.token, k, nodo);
     } catch (_) {
       // Portachiavi o servizio di notifiche non disponibili: niente notifiche.
     }

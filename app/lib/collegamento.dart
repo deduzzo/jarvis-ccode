@@ -56,8 +56,10 @@ class Collegamento extends ChangeNotifier {
   /// La chiave è di un Mac preciso: si ripete solo a quel Mac, mai a un altro.
   ({String piattaforma, String token, List<int> chiave, String nodo})? _notifiche;
 
-  void registraNotifiche(String piattaforma, String token, List<int> chiave) {
-    final nodo = nodoDi(_mac ?? '');
+  /// `nodo`: il Mac a cui appartiene la chiave, deciso da chi l'ha preparata. Se non è quello
+  /// collegato adesso non si manda e non si tiene.
+  void registraNotifiche(String piattaforma, String token, List<int> chiave, String nodo) {
+    if (nodo.isEmpty || nodo != nodoDi(_mac ?? '')) return;
     _notifiche = (piattaforma: piattaforma, token: token, chiave: chiave, nodo: nodo);
     if (_flusso != null) nucleo.registraNotifiche(piattaforma, token, chiave);
   }
@@ -94,7 +96,8 @@ class Collegamento extends ChangeNotifier {
         _interrotto('Collegamento chiuso');
       });
       final n = _notifiche;
-      if (n != null && n.nodo == nodoDi(mac)) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
+      // Solo nel giro corrente e solo per il Mac di quella chiave.
+      if (n != null && giro == _giro && n.nodo == nodoDi(mac)) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
     });
     notifyListeners();
   }
