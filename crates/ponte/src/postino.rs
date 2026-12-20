@@ -21,6 +21,8 @@ pub const BUNDLE_IOS: &str = "it.deduzzo.jarvisccode";
 pub const APNS_PRODUZIONE: &str = "https://api.push.apple.com";
 pub const APNS_SVILUPPO: &str = "https://api.sandbox.push.apple.com";
 const FCM: &str = "https://fcm.googleapis.com";
+/// L'unico indirizzo a cui si manda il JWT firmato con la chiave dell'account di servizio.
+pub const TOKEN_GOOGLE: &str = "https://oauth2.googleapis.com/token";
 const SCOPE_FCM: &str = "https://www.googleapis.com/auth/firebase.messaging";
 /// Testo di ripiego, in chiaro: l'estensione delle notifiche lo sostituisce con quello vero.
 pub const RIPIEGO_TITOLO: &str = "Jarvis CCode";
@@ -84,12 +86,10 @@ pub struct AccountServizio {
     pub project_id: String,
     pub client_email: String,
     pub private_key: String,
-    #[serde(default = "token_uri_google")]
-    pub token_uri: String,
-}
-
-fn token_uri_google() -> String {
-    "https://oauth2.googleapis.com/token".into()
+    /// Si accetta solo [`TOKEN_GOOGLE`]: un file manomesso non deve far arrivare il JWT firmato
+    /// a un altro indirizzo. Si usa comunque sempre la costante.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_uri: Option<String>,
 }
 
 impl std::fmt::Debug for AccountServizio {
@@ -121,6 +121,12 @@ impl Credenziali {
         }
         if let Some(j) = fcm {
             let a: AccountServizio = serde_json::from_str(&j).map_err(|_| "FCM: il file non è un account di servizio di Firebase (JSON)".to_string())?;
+            if a.token_uri.as_deref().is_some_and(|u| u != TOKEN_GOOGLE) {
+                return Err(format!("FCM: l'account di servizio indica un indirizzo per il token diverso da {TOKEN_GOOGLE}: rifiutato"));
+            }
+            if a.project_id.is_empty() || !a.project_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err("FCM: project_id dell'account di servizio non valido".into());
+            }
             chiave_rsa(&a.private_key)?;
             c.fcm = Some(a);
         }
@@ -166,7 +172,7 @@ pub fn jwt_apns(c: &CredenzialiApns, ora: u64) -> Result<String, String> {
 pub fn jwt_fcm(a: &AccountServizio, ora: u64) -> Result<String, String> {
     let k = chiave_rsa(&a.private_key)?;
     let testa = b64u(br#"{"alg":"RS256","typ":"JWT"}"#);
-    let corpo = b64u(serde_json::json!({ "iss": a.client_email, "scope": SCOPE_FCM, "aud": a.token_uri, "iat": ora, "exp": ora + 3600 }).to_string().as_bytes());
+    let corpo = b64u(serde_json::json!({ "iss": a.client_email, "scope": SCOPE_FCM, "aud": TOKEN_GOOGLE, "iat": ora, "exp": ora + 3600 }).to_string().as_bytes());
     let firmato = format!("{testa}.{corpo}");
     let mut firma = vec![0u8; k.public().modulus_len()];
     k.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), firmato.as_bytes(), &mut firma).map_err(|_| "FCM: firma non riuscita".to_string())?;
@@ -214,8 +220,10 @@ pub trait Invio: Send + Sync {
 pub struct Postino {
     apns: reqwest::Client,
     fcm: reqwest::Client,
+    /// Solo nelle prove si cambiano: mai dalle credenziali.
     apns_base: Option<String>,
     fcm_base: String,
+    token_url: String,
     credenziali: Mutex<Credenziali>,
     jwt_apns: Mutex<Option<(String, u64)>>,
     token_fcm: Mutex<Option<(String, u64)>>,
@@ -227,22 +235,32 @@ fn blocca<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Postino {
     pub fn nuovo() -> Result<Postino, String> {
-        Self::con_indirizzi(None, None)
+        Self::costruisci(None, FCM.into(), TOKEN_GOOGLE.into())
     }
 
-    /// Per le prove: APNs e FCM su un server locale.
-    pub fn con_indirizzi(apns_base: Option<String>, fcm_base: Option<String>) -> Result<Postino, String> {
+    /// Per le prove: APNs, FCM e il token di Google su un server locale.
+    #[cfg(test)]
+    pub(crate) fn con_indirizzi(apns_base: Option<String>, fcm_base: Option<String>) -> Result<Postino, String> {
+        let fcm = fcm_base.unwrap_or_else(|| FCM.into());
+        let token = format!("{fcm}/token");
+        Self::costruisci(apns_base, fcm, token)
+    }
+
+    fn costruisci(apns_base: Option<String>, fcm_base: String, token_url: String) -> Result<Postino, String> {
         // ring è il fornitore che usa già iroh. Il contenuto viaggia comunque cifrato da capo a capo.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         // APNs parla solo HTTP/2.
-        let apns = reqwest::Client::builder().http2_prior_knowledge().timeout(ATTESA_HTTP).build().map_err(|e| format!("client APNs: {e}"))?;
-        let fcm = reqwest::Client::builder().timeout(ATTESA_HTTP).build().map_err(|e| format!("client FCM: {e}"))?;
+        // Niente redirect: token e JWT vanno solo all'indirizzo scritto qui.
+        let senza = reqwest::redirect::Policy::none;
+        let apns = reqwest::Client::builder().http2_prior_knowledge().redirect(senza()).timeout(ATTESA_HTTP).build().map_err(|e| format!("client APNs: {e}"))?;
+        let fcm = reqwest::Client::builder().redirect(senza()).timeout(ATTESA_HTTP).build().map_err(|e| format!("client FCM: {e}"))?;
         Ok(Postino {
             apns,
             fcm,
             apns_base,
-            fcm_base: fcm_base.unwrap_or_else(|| FCM.into()),
+            fcm_base,
+            token_url,
             credenziali: Mutex::new(Credenziali::default()),
             jwt_apns: Mutex::new(None),
             token_fcm: Mutex::new(None),
@@ -306,7 +324,7 @@ impl Postino {
         let corpo = format!("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={jwt}");
         let r = self
             .fcm
-            .post(&a.token_uri)
+            .post(&self.token_url)
             .header("content-type", "application/x-www-form-urlencoded")
             .body(corpo)
             .send()
@@ -455,7 +473,7 @@ mod tests {
             project_id: "p".into(),
             client_email: "x@p.iam.gserviceaccount.com".into(),
             private_key: include_str!("../tests/chiave_rsa_di_prova.pem").into(),
-            token_uri: "https://oauth2.googleapis.com/token".into(),
+            token_uri: None,
         };
         let (testa, corpo, firma, firmato) = parti(&jwt_fcm(&a, 100).unwrap());
         assert_eq!(testa["alg"].as_str(), Some("RS256"));
@@ -485,9 +503,20 @@ mod tests {
         assert!(Credenziali::default().con(Some(CredenzialiApns { p8: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----".into(), ..ok.clone() }), None).is_err());
         assert!(Credenziali::default().con(Some(CredenzialiApns { team: "".into(), ..ok }), None).is_err());
         assert!(Credenziali::default().con(None, Some("{}".into())).is_err());
+        let pem = include_str!("../tests/chiave_rsa_di_prova.pem");
+        let altro = serde_json::json!({ "project_id": "p", "client_email": "e", "private_key": pem, "token_uri": "https://cattivo.example/token" }).to_string();
+        let e = Credenziali::default().con(None, Some(altro)).unwrap_err();
+        assert!(e.contains("rifiutato") && !e.contains("PRIVATE"), "{e}");
+        let giusto = serde_json::json!({ "project_id": "p", "client_email": "e", "private_key": pem, "token_uri": TOKEN_GOOGLE }).to_string();
+        assert!(Credenziali::default().con(None, Some(giusto)).is_ok());
         let e = Credenziali::default().con(None, Some("non json".into())).unwrap_err();
         assert!(e.contains("account di servizio"), "{e}");
         // Mai la chiave nelle stampe.
         assert!(!format!("{c:?}").contains("PRIVATE"));
     }
 }
+
+/// Il postino contro un finto APNs e un finto FCM su 127.0.0.1.
+#[cfg(test)]
+#[path = "postino_prove.rs"]
+mod prove_http;

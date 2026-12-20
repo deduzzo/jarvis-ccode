@@ -1,12 +1,13 @@
 //! Il postino contro un finto APNs e un finto FCM su 127.0.0.1 (HTTP/2 e HTTP/1 in chiaro):
-//! niente rete, niente credenziali vere.
+//! niente rete, niente credenziali vere. Gli indirizzi finti passano da `con_indirizzi`, che
+//! esiste solo nelle prove: le credenziali non scelgono mai dove si manda.
 
 use base64::Engine as _;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use ponte::postino::{Credenziali, Destinazione, ErrorePush, Invio, Piattaforma, Postino, PostinoSuFile};
+use super::{Credenziali, Destinazione, ErrorePush, Invio, Piattaforma, Postino, PostinoSuFile};
 use protocollo::CredenzialiApns;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
@@ -67,13 +68,12 @@ fn apns() -> CredenzialiApns {
     CredenzialiApns { team: "J9B2J29CRS".into(), chiave_id: "KEY1".into(), p8, sviluppo: true }
 }
 
-fn account(token_uri: &str) -> String {
+fn account() -> String {
     serde_json::json!({
         "type": "service_account",
         "project_id": "jarvis-prova",
         "client_email": "push@jarvis-prova.iam.gserviceaccount.com",
-        "private_key": include_str!("chiave_rsa_di_prova.pem"),
-        "token_uri": token_uri,
+        "private_key": include_str!("../tests/chiave_rsa_di_prova.pem"),
     })
     .to_string()
 }
@@ -86,7 +86,7 @@ fn android() -> Destinazione {
     Destinazione { piattaforma: Piattaforma::Fcm, token: "tok-android".into() }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apns_intestazioni() {
     let (base, viste) = finto(Arc::new(|_| (200, String::new()))).await;
     let p = Postino::con_indirizzi(Some(base), None).unwrap();
@@ -111,7 +111,7 @@ async fn apns_intestazioni() {
     assert_eq!(a.intestazione("authorization"), v[1].intestazione("authorization"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apns_410_token_scaduto() {
     let (base, _) = finto(Arc::new(|_| (410, r#"{"reason":"Unregistered"}"#.into()))).await;
     let p = Postino::con_indirizzi(Some(base), None).unwrap();
@@ -137,11 +137,11 @@ fn google(v: &Vista) -> (u16, String) {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fcm_scambia_token_e_manda() {
     let (base, viste) = finto(Arc::new(google)).await;
     let p = Postino::con_indirizzi(None, Some(base.clone())).unwrap();
-    p.imposta(Credenziali::default().con(None, Some(account(&format!("{base}/token")))).unwrap());
+    p.imposta(Credenziali::default().con(None, Some(account())).unwrap());
     assert_eq!(p.stato(), (false, true));
     p.manda(&android(), "BLOB", "r7").await.unwrap();
     p.manda(&android(), "BLOB", "r8").await.unwrap();
@@ -155,16 +155,16 @@ async fn fcm_scambia_token_e_manda() {
     assert_eq!(m["message"]["android"]["priority"], "HIGH");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fcm_unregistered_token_scaduto() {
     let (base, _) = finto(Arc::new(google)).await;
     let p = Postino::con_indirizzi(None, Some(base.clone())).unwrap();
-    p.imposta(Credenziali::default().con(None, Some(account(&format!("{base}/token")))).unwrap());
+    p.imposta(Credenziali::default().con(None, Some(account())).unwrap());
     let morto = Destinazione { piattaforma: Piattaforma::Fcm, token: "morto".into() };
     assert_eq!(p.manda(&morto, "B", "c").await, Err(ErrorePush::TokenScaduto));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn senza_credenziali() {
     let p = Postino::con_indirizzi(Some("http://127.0.0.1:9".into()), Some("http://127.0.0.1:9".into())).unwrap();
     assert_eq!(p.stato(), (false, false));
@@ -172,7 +172,7 @@ async fn senza_credenziali() {
     assert_eq!(p.manda(&android(), "B", "c").await, Err(ErrorePush::SenzaCredenziali));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn su_file_pronto_per_simctl() {
     let d = tempfile::tempdir().unwrap();
     let p = PostinoSuFile::nuovo(d.path().to_path_buf());
