@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-20 15:42
+
 ### Novità
 
 - La cartella dei progetti è sempre in vista in alto a sinistra, accanto a Cerca: un clic la cambia.

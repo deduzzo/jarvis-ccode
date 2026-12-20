@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "custode"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -1896,7 +1896,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "finestra"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "mosaico"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "moxcms"
@@ -5915,7 +5915,7 @@ dependencies = [
 
 [[package]]
 name = "ponte"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "core-foundation",
@@ -6145,7 +6145,7 @@ dependencies = [
 
 [[package]]
 name = "protocollo"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -7222,7 +7222,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "sistema"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "objc2 0.6.5",
@@ -7604,7 +7604,7 @@ dependencies = [
 
 [[package]]
 name = "telefono"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
