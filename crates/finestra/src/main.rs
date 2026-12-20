@@ -7,6 +7,7 @@ mod collegamento;
 mod coordinatore_vista;
 mod fascia;
 mod pulizia_vista;
+mod locali_vista;
 mod editor;
 mod griglia;
 mod impostazioni;
@@ -51,7 +52,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, ChiudiSessione, Cerca, Salva, Dettatura, Guida, Novita]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, Guida, Novita]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -161,6 +162,8 @@ pub struct Finestra {
     pub(crate) uscendo: bool,
     /// Il pannello «Pulizia Docker», se aperto.
     pulizia: Option<pulizia_vista::PuliziaVista>,
+    /// Il pannello «Nuova sessione locale», se aperto.
+    locali: Option<locali_vista::LocaliVista>,
     /// Proposta o installazione di SoX in corso, per la dettatura.
     sox: Option<sox_vista::Sox>,
     /// La tessera con la scelta di tema ed effetto aperta.
@@ -1002,6 +1005,7 @@ impl Finestra {
                 self.discussioni.remove(&discussione);
             }
             Evento::ResiduiDocker { voci, cache, errore } => self.residui_arrivati(voci, cache, errore),
+            Evento::ModelliLocali { modelli, errore } => self.modelli_arrivati(modelli, errore),
             Evento::DockerRimossi { esiti } => {
                 if let Some(p) = self.pulizia.as_mut() {
                     p.esiti = esiti;
@@ -1248,8 +1252,8 @@ impl Finestra {
             cx.stop_propagation();
             return;
         }
-        if self.pulizia.is_some() {
-            // Il pannello Docker non ha campi: i tasti non vanno alle sessioni sotto.
+        if self.pulizia.is_some() || self.locali.is_some() {
+            // I pannelli Docker e locale non hanno campi: i tasti non vanno alle sessioni sotto.
             cx.stop_propagation();
             return;
         }
@@ -1306,7 +1310,7 @@ impl EntityInputHandler for Finestra {
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
         // Il pannello Docker non ha campi: neanche il testo composto va alle sessioni sotto.
-        if self.pulizia.is_some() {
+        if self.pulizia.is_some() || self.locali.is_some() {
             return;
         }
         if self.sopra.is_some() {
@@ -1624,6 +1628,10 @@ impl Render for Finestra {
             let agenti = t.misure.map_or(0, |m| m.0);
             let nome = mosaico_vista::titolo(&t.info.nome, agenti);
             let nome = if t.info.sola_lettura { format!("{nome} (sola lettura)") } else { nome };
+            let nome = match &t.info.locale {
+                Some(m) => format!("{nome} · locale {}", m.rsplit('/').next().unwrap_or(m).trim_end_matches("-GGUF")),
+                None => nome,
+            };
             let titolo = if intera && t.griglia.scorrimento > 0 {
                 format!("{nome}  ↑{}", t.griglia.scorrimento)
             } else {
@@ -2032,6 +2040,7 @@ impl Render for Finestra {
         }
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
         let pulizia = self.vista_pulizia(vw, vh, cx);
+        let locali = self.vista_locali(vw, vh, cx);
         let offerta_sox = self.vista_sox(vw, cx);
         let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
@@ -2045,6 +2054,11 @@ impl Render for Finestra {
             .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| {
                 this.da_chiudere = None;
                 this.apri_impostazioni(cx)
+            }))
+            .on_action(cx.listener(|this, _: &NuovaLocale, _, cx| {
+                if this.sopra.is_none() {
+                    this.apri_locali(cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &Nuova, _, cx| {
                 if this.sopra.is_none() {
@@ -2067,6 +2081,7 @@ impl Render for Finestra {
                     || this.pannello.is_some()
                     || this.ricerca.is_some()
                     || this.pulizia.is_some()
+                    || this.locali.is_some()
                     || this.mockup.in_vista.is_some()
                     || this.mockup.sospeso.is_some();
                 match this.attivo.filter(|_| this.attivo_visibile && !coperta) {
@@ -2112,7 +2127,7 @@ impl Render for Finestra {
                     cx.notify();
                 } else if this.mockup.in_vista.is_some() {
                     this.chiudi_mockup(window, cx);
-                } else if this.pulizia.take().is_some() {
+                } else if this.pulizia.take().is_some() || this.locali.take().is_some() {
                     cx.notify();
                 } else if this.ricerca.take().is_some() {
                     cx.notify();
@@ -2204,6 +2219,7 @@ impl Render for Finestra {
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
             .children(pannello_mockup)
             .children(pulizia)
+            .children(locali)
             .children(offerta_sox)
             .children(sopra)
     }
@@ -2241,6 +2257,7 @@ fn main() {
             KeyBinding::new("cmd-q", Esci, None),
             KeyBinding::new("escape", Chiudi, None),
             KeyBinding::new("cmd-n", Nuova, None),
+            KeyBinding::new("cmd-shift-n", NuovaLocale, None),
             KeyBinding::new("cmd-w", ChiudiSessione, None),
             KeyBinding::new("cmd-k", Cerca, None),
             KeyBinding::new("cmd-s", Salva, None),
@@ -2253,6 +2270,7 @@ fn main() {
                 MenuItem::separator(),
                 MenuItem::action("Cerca progetti e sessioni…", Cerca),
                 MenuItem::action("Nuova sessione…", Nuova),
+                MenuItem::action("Nuova sessione locale…", NuovaLocale),
                 MenuItem::action("Chiudi sessione", ChiudiSessione),
                 MenuItem::separator(),
                 MenuItem::action("Esci da Jarvis CCode", Esci),
@@ -2374,6 +2392,7 @@ fn main() {
                         discussioni: Default::default(),
                         filtro_tag: None,
                         pulizia: None,
+                        locali: None,
                         sox: None,
                         aspetto_aperto: None,
                         revisioni: Default::default(),

@@ -11,6 +11,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Sessioni locali: Claude Code con un modello sul Mac, da Unsloth Studio (Sessione → Nuova sessione locale, ⇧⌘N). Il modello si carica ottimizzato (cache KV a 8 bit, uno slot per sessione, prompt ridotto), solo per quella sessione: la configurazione di Claude non cambia. La tessera è segnata «locale».
+- Il coordinatore elenca i modelli locali, apre sessioni locali con un primo compito e le guida: ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva.
+
 ## [v0.3.4] - 2026-12-20 01:50
 
 ### Miglioramenti

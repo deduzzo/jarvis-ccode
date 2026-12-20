@@ -175,6 +175,7 @@ pub struct Sessione {
     /// La sessione del coordinatore.
     pub coordinatore: bool,
     pub sola_lettura: bool,
+    pub locale: Option<crate::locale::Locale>,
 }
 
 /// Come avviare una sessione.
@@ -196,6 +197,8 @@ pub struct Avvio<'a> {
     /// Terminale libero: la shell dell'utente al posto del comando.
     pub libero: Option<Libero<'a>>,
     pub ruolo: Ruolo,
+    /// Sessione con un modello locale: ambiente del fornitore e modello (vedi `locale`).
+    pub locale: Option<(&'a [(String, String)], &'a crate::locale::Locale)>,
 }
 
 /// Che cosa fa la sessione in Jarvis CCode.
@@ -277,6 +280,10 @@ impl Sessione {
             // `mostra_mockup` aspetta l'utente: la chiamata non va in sottofondo.
             ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".to_string(), "0".to_string()),
         ]) };
+        let mut env = env;
+        if let Some((amb, _)) = a.locale {
+            env.extend(amb.iter().cloned());
+        }
         let mut argomenti = vec![
             if a.riprendi { "--resume".to_string() } else { "--session-id".to_string() },
             a.uuid.to_string(),
@@ -291,6 +298,9 @@ impl Sessione {
         if !a.istruzioni.is_empty() {
             argomenti.push("--append-system-prompt".into());
             argomenti.push(a.istruzioni.to_string());
+        }
+        if a.locale.is_some() {
+            argomenti.extend(crate::locale::ARGOMENTI_CLAUDE.iter().map(|x| x.to_string()));
         }
         if a.ruolo == Ruolo::SolaLettura {
             argomenti.push("--permission-mode".into());
@@ -348,6 +358,7 @@ impl Sessione {
             libera: a.libero.is_some(),
             coordinatore: matches!(a.ruolo, Ruolo::Coordinatore(_)),
             sola_lettura: a.ruolo == Ruolo::SolaLettura,
+            locale: a.locale.map(|(_, l)| l.clone()),
         })
     }
 
@@ -361,6 +372,7 @@ impl Sessione {
             libera: self.libera,
             coordinatore: self.coordinatore,
             sola_lettura: self.sola_lettura,
+            locale: self.locale.as_ref().map(|l| l.modello.clone()),
         }
     }
 

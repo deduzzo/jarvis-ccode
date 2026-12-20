@@ -2,6 +2,7 @@
 //! parla con finestre e comandi su un socket locale privato.
 
 pub mod hook;
+pub mod locale;
 pub mod server;
 pub mod aperture;
 pub mod appesi;
@@ -503,6 +504,10 @@ impl Custode {
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
             prossimo: AtomicU64::new(1),
+            locali: Default::default(),
+            ottimizzati: Default::default(),
+            carico_locale: Default::default(),
+            compiti_iniziali: Default::default(),
             rec: Mutex::new(cfg.rec.clone()),
             installo_sox: AtomicBool::new(false),
             cfg,
@@ -551,6 +556,12 @@ impl Custode {
         // Le sessioni in standby restano chiuse: si riprendono quando servono.
         st.standby.lock().unwrap().extend(salvato.standby.iter().map(|v| (v.sessione.id, v.clone())));
         st.prossimo.store(salvato.prossimo_id.max(massimo), Ordering::Release);
+        // Le sessioni locali ripartono con il loro modello, anche dallo standby.
+        for s in salvato.sessioni.iter().chain(salvato.standby.iter().map(|v| &v.sessione)) {
+            if let Some(l) = &s.locale {
+                st.locali.lock().unwrap().insert(s.id, l.clone());
+            }
+        }
         for (id, k) in &salvato.schede {
             st.schede.lock().unwrap().metti(*id, k.clone());
         }

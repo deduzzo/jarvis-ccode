@@ -11,6 +11,9 @@ pub struct SessioneSalvata {
     pub uuid: String,
     #[serde(default)]
     pub sola_lettura: bool,
+    /// Sessione con un modello locale: riparte con lo stesso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<crate::locale::Locale>,
 }
 
 /// Il coordinatore da riavviare con il custode.
@@ -93,7 +96,7 @@ mod tests_concorrenza {
                 std::thread::spawn(move || {
                     let s = StatoFile {
                         prossimo_id: i,
-                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false }).collect(),
+                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false, locale: None }).collect(),
                         ..Default::default()
                     };
                     for _ in 0..30 {

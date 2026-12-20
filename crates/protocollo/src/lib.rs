@@ -19,6 +19,10 @@ pub enum Richiesta {
     Iscriviti,
     Elenco,
     Apri { cartella: PathBuf },
+    /// I modelli locali del fornitore (Unsloth Studio).
+    ModelliLocali,
+    /// Apre una sessione con un modello locale; `compito` parte appena è pronta.
+    ApriLocale { cartella: PathBuf, modello: String, compito: Option<String> },
     /// Avvia, cambia o spegne il coordinatore (dalla finestra).
     ScegliCoordinatore { modo: ModoCoordinatore, voce: bool },
     /// Uno strumento MCP di Jarvis CCode, dalla porta dei segnali con il segreto di chi lo chiama.
@@ -393,6 +397,19 @@ pub struct Info {
     /// Aperta in sola lettura: non modifica file.
     #[serde(default)]
     pub sola_lettura: bool,
+    /// Sessione con un modello locale: il nome del modello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+}
+
+/// Un modello locale offerto dal fornitore.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelloLocale {
+    pub id: String,
+    pub nome: String,
+    pub quant: Option<String>,
+    pub caricato: bool,
+    pub contesto: Option<u64>,
 }
 
 /// Tratto di stile su una riga, in colonne del terminale `[da, a)`.
@@ -422,6 +439,8 @@ pub struct Linea {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Evento {
+    /// I modelli locali disponibili, i caricati per primi; `errore` se il fornitore non risponde.
+    ModelliLocali { modelli: Vec<ModelloLocale>, errore: Option<String> },
     /// Residui Docker; `errore` se Docker non risponde; `cache` è la cache di build, solo da leggere.
     ResiduiDocker { voci: Vec<Residuo>, cache: Option<String>, errore: Option<String> },
     /// Esito di una rimozione: per ogni voce, `None` se rimossa o il motivo.
@@ -601,7 +620,7 @@ mod tests {
 
     #[test]
     fn andata_e_ritorno() {
-        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false };
+        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false, locale: None };
         let richieste = vec![
             Richiesta::Iscriviti,
             Richiesta::Elenco,

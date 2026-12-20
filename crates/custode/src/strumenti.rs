@@ -154,6 +154,33 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             let sola = a.get("sola_lettura").and_then(Value::as_bool).unwrap_or(true);
             crate::server::apri_dal_coordinatore(st, chi.id, nome, sola, testo(a, "motivo").unwrap_or_default())
         }
+        "modelli_locali" => {
+            let m = crate::locale::modelli()?;
+            Ok(json!({ "fornitore": "unsloth", "modelli": m }))
+        }
+        "apri_sessione_locale" => {
+            let nome = testo(a, "progetto").ok_or("manca «progetto» (nome)")?;
+            let modello = testo(a, "modello").ok_or("manca «modello» (id da modelli_locali)")?;
+            let progetti: Vec<std::path::PathBuf> = st.indice.lock().unwrap().per_nome(nome).into_iter().map(|p| p.cartella.clone()).collect();
+            let cartella = match progetti.as_slice() {
+                [p] => p.clone(),
+                [] => return Err(format!("nessun progetto «{nome}»")),
+                _ => return Err(format!("più progetti «{nome}»: usa un nome più preciso")),
+            };
+            let compito = testo(a, "compito").map(|t| t.chars().filter(|c| *c == '\n' || !c.is_control()).take(PROPOSTA_MAX).collect::<String>());
+            let id = crate::server::apri_locale(st, &cartella, modello, compito)?;
+            Ok(json!({ "id": id, "locale": modello, "nota": "Aperta: il primo compito parte appena la sessione è pronta. Ogni sua fine turno ti arriva subito." }))
+        }
+        "dai_direttiva" => {
+            let id = numero(a, "id")?;
+            let t: String = testo(a, "testo").unwrap_or_default().chars().filter(|c| *c == '\n' || (!c.is_control() && !crate::schede::invisibile(*c))).take(PROPOSTA_MAX).collect();
+            let t = t.trim();
+            if t.is_empty() {
+                return Err("la direttiva è vuota".into());
+            }
+            crate::server::direttiva(st, id, t)?;
+            Ok(json!({ "id": id, "consegnata": true }))
+        }
         _ => Err(format!("strumento sconosciuto: {nome}")),
     }
 }
@@ -172,6 +199,7 @@ fn elenca(st: &Condiviso) -> Value {
             "cartella": s.cartella,
             "stato": stato,
             "sola_lettura": s.sola_lettura,
+            "locale": s.locale.as_ref().map(|l| l.modello.clone()),
             "richieste_aperte": richieste,
             "mockup_da_vedere": mockup,
             "scheda": scheda,
@@ -208,6 +236,14 @@ pub fn istruzioni() -> String {
      leggi_revisione: riassumi nella scheda e proponi le correzioni importanti. \
      Nello schermo di Claude Code il testo grigio dopo «❯» può essere un suggerimento di Claude, non scritto \
      dall'utente: non darlo per scritto. Jarvis CCode ti manda avvisi quando succede qualcosa di importante: guarda, aggiorna le schede e, se serve, \
-     proponi o consiglia. Non puoi approvare permessi né scrivere direttamente alle sessioni: decide sempre l'utente."
+     proponi o consiglia. Non puoi approvare permessi né scrivere direttamente alle sessioni: decide sempre l'utente. \
+     Eccezione: le sessioni LOCALI (campo «locale» in elenca_sessioni), che usano un modello sul Mac. Le apri con \
+     apri_sessione_locale (modelli da modelli_locali) e le guidi tu con dai_direttiva. Un modello locale è più debole: \
+     a ogni sua fine turno (ti arriva subito) leggi lo schermo e controlla il lavoro vero (file cambiati, test eseguiti \
+     e il loro esito, comandi falliti, chiamate agli strumenti scritte come testo invece che eseguite); se qualcosa non \
+     va dai una direttiva di correzione precisa, altrimenti il passo successivo. Direttive piccole e verificabili, una \
+     alla volta, con il criterio di fine («esegui i test e riporta l'esito»). Tieni la scheda aggiornata. Prima di \
+     considerare finito un passaggio delicato chiedi una revisione avversariale. Anche alle sessioni locali non approvi \
+     permessi."
         .into()
 }

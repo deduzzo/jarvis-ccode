@@ -188,6 +188,15 @@ pub struct Condiviso {
     pub sessioni: Mutex<Vec<Arc<Sessione>>>,
     pub clienti: Mutex<Vec<Arc<Cliente>>>,
     pub prossimo: AtomicU64,
+    /// Le sessioni con un modello locale, per id (anche in standby): `apri_con` le avvia con
+    /// l'ambiente del fornitore.
+    pub locali: Mutex<std::collections::HashMap<u64, crate::locale::Locale>>,
+    /// I modelli già caricati da Jarvis CCode con i parametri ottimizzati.
+    pub ottimizzati: Mutex<std::collections::HashSet<String>>,
+    /// Un caricamento di modello locale alla volta.
+    pub carico_locale: Mutex<()>,
+    /// Il primo compito di una sessione locale appena aperta: parte quando aspetta un prompt.
+    pub compiti_iniziali: Mutex<HashMap<u64, String>>,
     /// Il `rec` di SoX: all'avvio quello trovato, poi quello installato da Jarvis CCode.
     pub rec: Mutex<Option<std::path::PathBuf>>,
     /// Un'installazione di SoX in corso: una alla volta.
@@ -321,7 +330,7 @@ impl Condiviso {
                 self.sessioni()
                     .iter()
                     .filter(|s| !standby.contains_key(&s.id) && !s.libera && !s.coordinatore)
-                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura })
+                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura, locale: s.locale.clone() })
                     .collect()
             },
             standby: self.standby.lock().unwrap().values().cloned().collect(),
@@ -362,8 +371,16 @@ impl Condiviso {
         let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
         let consentiti: &[&str] = if coordinatore { &["mcp__regia"] } else { &["mcp__regia__mostra_mockup"] };
         let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti)?;
+        let locale = self.locali.lock().unwrap().get(&id).cloned();
+        let ambiente = match &locale {
+            Some(l) => Some(self.prepara_locale(l).map_err(std::io::Error::other)?),
+            None => None,
+        };
         let (istruzioni, mcp) = if coordinatore {
             (crate::strumenti::istruzioni(), configurazione_mcp_con(&self.cfg.regia, &["mcp", "--coordinatore"]))
+        } else if locale.is_some() {
+            // Un modello locale paga ogni token del prompt: istruzioni brevi e niente strumenti MCP.
+            (ISTRUZIONI_LOCALE.to_string(), String::new())
         } else {
             (istruzioni(&self.cfg.regia), configurazione_mcp(&self.cfg.regia))
         };
@@ -381,11 +398,45 @@ impl Condiviso {
             libero: None,
             ruolo,
             regia: &self.cfg.regia,
+            locale: ambiente.as_deref().zip(locale.as_ref()),
         })?);
         self.figli.lock().unwrap().insert(s.pid);
         Ok(s)
     }
+
+    /// L'ambiente di Claude Code per una sessione locale. Se il modello non è in memoria con i
+    /// parametri di Jarvis CCode, lo carica ottimizzato (vedi `locale::ottimizza`); poi chiede
+    /// l'ambiente a Unsloth, che non ricarica. Uno slot per ogni sessione locale di quel modello.
+    pub fn prepara_locale(&self, l: &crate::locale::Locale) -> Result<Vec<(String, String)>, String> {
+        let _uno = self.carico_locale.lock().unwrap();
+        let amb = crate::locale::ambiente_unsloth(None).or_else(|_| crate::locale::ambiente_unsloth(Some(&l.modello)))?;
+        let pronto = crate::locale::valore(&amb, "ANTHROPIC_MODEL").is_some_and(|m| m.split(':').next() == Some(l.modello.as_str()));
+        if pronto && self.ottimizzati.lock().unwrap().contains(&l.modello) {
+            return Ok(amb);
+        }
+        let indirizzo = crate::locale::valore(&amb, "ANTHROPIC_BASE_URL").and_then(crate::locale::indirizzo_da_url).ok_or("indirizzo di Unsloth mancante")?;
+        let chiave = crate::locale::valore(&amb, "ANTHROPIC_AUTH_TOKEN").ok_or("chiave di Unsloth mancante")?;
+        let sessioni = self.locali.lock().unwrap().values().filter(|x| x.modello == l.modello).count() as u32;
+        let peso_mb = crate::locale::peso_mb(&indirizzo, chiave, &l.modello).unwrap_or(8192);
+        let (gb, pct) = crate::risorse::memoria_mac();
+        let libera_mb = u64::from(gb) * 1024 * u64::from(pct) / 100;
+        let p = crate::locale::ottimizza(peso_mb, libera_mb, sessioni);
+        let corpo = crate::locale::richiesta_caricamento(&l.modello, None, &p).to_string();
+        protocollo::diario::scrivi("INFO", &format!("modello locale: carico {} ({} contesto, kv {}, {} slot)", l.modello, p.contesto, p.kv, p.slot));
+        let (codice, risposta) = crate::locale::http(&indirizzo, "POST", "/v1/load", chiave, Some(&corpo), std::time::Duration::from_secs(900))?;
+        if codice != 200 {
+            return Err(format!("Unsloth non ha caricato {} (HTTP {codice}): {}", l.modello, risposta.chars().take(200).collect::<String>()));
+        }
+        self.ottimizzati.lock().unwrap().clear();
+        self.ottimizzati.lock().unwrap().insert(l.modello.clone());
+        crate::locale::ambiente_unsloth(None)
+    }
 }
+
+/// Le istruzioni di una sessione con un modello locale: poche righe, ogni token costa.
+pub const ISTRUZIONI_LOCALE: &str = "Lavori in Jarvis CCode con un modello locale, guidato da un coordinatore che verifica ogni \
+     tuo turno. Fai passi piccoli. Dopo ogni modifica esegui i test o il programma e riporta l'esito vero. \
+     Alla fine del turno scrivi in una riga che cosa hai cambiato e che cosa hai verificato.";
 
 /// Quello che ogni sessione sa di Jarvis CCode: come cercare e chiedere un altro progetto.
 /// Vuoto se il percorso di `regia` non si può scrivere com'è (non UTF-8, caratteri di
@@ -741,6 +792,83 @@ pub fn fatto_ordinario(st: &Condiviso, id: u64, testo: &str) {
     st.avvisi.lock().unwrap().aggiungi_ordinario(format!("s{id:02} «{}»: {testo}", s.nome), Instant::now());
 }
 
+/// Apre una sessione con un modello locale in `cartella`. Il modello si carica ottimizzato se
+/// serve (può volerci un po'); `compito`, se c'è, parte appena la sessione aspetta un prompt.
+pub fn apri_locale(st: &Condiviso, cartella: &Path, modello: &str, compito: Option<String>) -> Result<u64, String> {
+    if modello.is_empty() || modello.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("nome del modello non valido".into());
+    }
+    let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let l = crate::locale::Locale { fornitore: "unsloth".into(), modello: modello.to_string() };
+    st.locali.lock().unwrap().insert(id, l);
+    match st.apri_con(id, cartella, &uuid, false, Ruolo::Normale) {
+        Ok(s) => {
+            if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
+                st.compiti_iniziali.lock().unwrap().insert(id, c);
+            }
+            st.nascenti.lock().unwrap().push(s.clone());
+            st.ordina(Ordine::Aperta(s, None));
+            st.salva();
+            Ok(id)
+        }
+        Err(e) => {
+            st.locali.lock().unwrap().remove(&id);
+            Err(format!("sessione locale: {e}"))
+        }
+    }
+}
+
+/// Consegna i primi compiti alle sessioni locali pronte, ciascuno nel suo filo (400 ms fra testo e
+/// Invio). Chi aspetta da più di 5 minuti senza essere pronto perde il compito: lo darà il coordinatore.
+fn consegna_compiti_iniziali(st: &Arc<Condiviso>) {
+    let ids: Vec<u64> = st.compiti_iniziali.lock().unwrap().keys().copied().collect();
+    for id in ids {
+        let Some(s) = st.trova(id) else {
+            let nascente = st.nascenti.lock().unwrap().iter().any(|x| x.id == id);
+            if !nascente {
+                st.compiti_iniziali.lock().unwrap().remove(&id);
+            }
+            continue;
+        };
+        if s.proxy.nato.elapsed() > Duration::from_secs(300) {
+            st.compiti_iniziali.lock().unwrap().remove(&id);
+            continue;
+        }
+        if !libera_per_prompt(st, &s) || perche_non_scrivo(st, &s).is_some() {
+            continue;
+        }
+        let Some(testo) = st.compiti_iniziali.lock().unwrap().remove(&id) else { continue };
+        let st = st.clone();
+        std::thread::spawn(move || {
+            if !s.consegna(&testo, || ricevibile(&st, &s), Duration::from_millis(400)) {
+                protocollo::guaio!("compito iniziale non consegnato a s{id:02}");
+            }
+        });
+    }
+}
+
+/// `dai_direttiva` del coordinatore: scrive il prompt in una sessione locale, solo se aspetta un
+/// prompt senza richieste aperte. Mai per le altre sessioni: lì decide l'utente con «Invia».
+pub fn direttiva(st: &Condiviso, id: u64, testo: &str) -> Result<(), String> {
+    let s = st.trova(id).filter(|s| !s.libera && !s.coordinatore).ok_or_else(|| format!("nessuna sessione {id}"))?;
+    if s.locale.is_none() {
+        return Err("dai_direttiva vale solo per le sessioni locali: per le altre usa proponi_prompt".into());
+    }
+    if let Some(m) = perche_non_scrivo(st, &s) {
+        return Err(m.into());
+    }
+    if !libera_per_prompt(st, &s) {
+        return Err("la sessione sta lavorando: aspetta la fine del turno".into());
+    }
+    if s.consegna(testo, || ricevibile(st, &s), Duration::from_millis(400)) {
+        protocollo::diario::scrivi("INFO", &format!("direttiva a s{id:02} ({} caratteri)", testo.chars().count()));
+        Ok(())
+    } else {
+        Err("non consegnata: nel frattempo la sessione è cambiata".into())
+    }
+}
+
 /// L'utente invia una proposta: solo se la sessione può ricevere un prompt adesso.
 fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     let Some(p) = st.proposte.lock().unwrap().di(n).cloned() else { return Some(errore("proposta già chiusa")) };
@@ -1066,7 +1194,7 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
 /// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
 pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
     let voce = crate::stato_file::InStandby {
-        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura },
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura, locale: s.locale.clone() },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };
@@ -1195,6 +1323,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             libero: Some(crate::sessione::Libero { shell: &l.shell, zdotdir: zdot.as_deref(), comando: &comando }),
             ruolo: Ruolo::Normale,
             regia: &st.cfg.regia,
+            locale: None,
         })
         .map_err(|e| format!("terminale libero: {e}"))?,
     );
@@ -1366,6 +1495,27 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::ConfermaRevisione { revisione, si } => conferma_revisione(st, revisione, si),
         Richiesta::OreSicurezza { ore } => {
             st.ore_sicurezza.store(ore.min(24 * 30), Ordering::Release);
+            None
+        }
+        Richiesta::ModelliLocali => {
+            let c = cliente.clone();
+            std::thread::spawn(move || {
+                let e = match crate::locale::modelli() {
+                    Ok(modelli) => Evento::ModelliLocali { modelli, errore: None },
+                    Err(e) => Evento::ModelliLocali { modelli: vec![], errore: Some(e) },
+                };
+                c.manda(&e);
+            });
+            None
+        }
+        Richiesta::ApriLocale { cartella, modello, compito } => {
+            let (st2, c) = (st.clone(), cliente.clone());
+            // Il caricamento del modello può durare: in un filo suo.
+            std::thread::spawn(move || {
+                if let Err(e) = apri_locale(&st2, &cartella, &modello, compito) {
+                    c.manda(&errore(e));
+                }
+            });
             None
         }
         Richiesta::ResiduiDocker => {
@@ -1650,9 +1800,15 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                         };
                         // Solo per decidere: l'ultima risposta non va nell'avviso né nel registro.
                         let ultima = evento.get("last_assistant_message").and_then(|v| v.as_str()).unwrap_or("");
-                        match crate::avvisi::fine_turno_grave(errori, ultima) {
-                            Some(perche) => fatto(st, id, &format!("{cosa}, da guardare: {perche}")),
-                            None => fatto_ordinario(st, id, &cosa),
+                        let locale = st.trova(id).and_then(|s| s.locale.clone());
+                        match (crate::avvisi::fine_turno_grave(errori, ultima), locale) {
+                            // Una sessione locale va verificata a ogni turno: avviso subito.
+                            (perche, Some(l)) => {
+                                let extra = perche.map(|p| format!(", {p}")).unwrap_or_default();
+                                fatto(st, id, &format!("{cosa} [locale {}{extra}]: verificalo e dai la direttiva successiva", l.modello))
+                            }
+                            (Some(perche), None) => fatto(st, id, &format!("{cosa}, da guardare: {perche}")),
+                            (None, None) => fatto_ordinario(st, id, &cosa),
                         }
                     }
                 }
@@ -2000,6 +2156,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             continue;
         }
         prossimo_giro = Instant::now() + FOTOGRAMMA;
+        consegna_compiti_iniziali(&st);
         let mut uscite = Vec::new();
         for s in st.sessioni() {
             // Prima si legge «uscito», poi lo schermo: l'ultimo schermo arriva prima dell'uscita.
@@ -2035,6 +2192,10 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 }
             }
             for id in &uscite {
+                // Una sessione locale uscita (non in standby) non occupa più uno slot del modello.
+                if !in_standby(&st, *id) {
+                    st.locali.lock().unwrap().remove(id);
+                }
                 let (ds, aperte) = st.discussioni.lock().unwrap().chiudi_sessione(*id);
                 sblocca(&st, aperte, &format!("la sessione {id} è uscita: discussione chiusa"));
                 for d in ds {
