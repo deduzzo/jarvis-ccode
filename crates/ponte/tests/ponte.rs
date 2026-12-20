@@ -845,7 +845,7 @@ async fn cliente_si_riconnette() {
     c.guarda(sid);
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some());
     // Notifiche registrate e una sessione (inesistente: il custode lo dice) tenuta ferma.
-    c.notifiche(Richiesta::RegistraNotifiche { piattaforma: "fcm".into(), token: "tok-1".into(), chiave: "11".repeat(32) });
+    c.notifiche(Richiesta::RegistraNotifiche { piattaforma: "fcm".into(), token: "tok-1".into(), chiave: "11".repeat(32).into() });
     c.tieni_ferma(999_999, true);
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Avviso(a) if a.contains("999999"))).await.is_some(), "ferma mandata");
     let tel = id.chiave_pubblica();
@@ -958,7 +958,7 @@ async fn con_notifiche(b: &mut Banco) -> (Canale, u64, [u8; 32], Identita) {
     c.manda(&Richiesta::Apri { cartella }).await.unwrap();
     let Some(Evento::Aperta { info }) = aspetta(&mut c, |e| matches!(e, Evento::Aperta { .. })).await else { panic!("nessuna sessione") };
     let chiave = protocollo::notifica::nuova_chiave();
-    c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "a1b2c3".into(), chiave: hex::encode(chiave) }).await.unwrap();
+    c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "a1b2c3".into(), chiave: hex::encode(chiave).into() }).await.unwrap();
     for _ in 0..100 {
         if b.archivio.dispositivi().iter().any(|d| d.push.is_some()) {
             break;
@@ -1029,7 +1029,7 @@ async fn registrazione_mai_al_custode() {
     let e = aspetta(&mut c, |e| matches!(e, Evento::Sessioni { .. } | Evento::Errore { .. })).await;
     assert!(matches!(e, Some(Evento::Sessioni { .. })), "{e:?}");
     // Un token che finirebbe nell'indirizzo di APNs con una «/»: rifiutato dal ponte.
-    c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "../x".into(), chiave: "00".repeat(32) }).await.unwrap();
+    c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "../x".into(), chiave: "00".repeat(32).into() }).await.unwrap();
     let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!("nessun errore") };
     assert!(messaggio.contains("token"), "{messaggio}");
     c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "ok".into(), chiave: "zz".into() }).await.unwrap();

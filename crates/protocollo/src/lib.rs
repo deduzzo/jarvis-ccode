@@ -125,13 +125,43 @@ pub enum Richiesta {
     /// Dal telefono, solo al ponte (che la intercetta e non la inoltra mai): dove mandare le
     /// notifiche push e con quale chiave cifrarle. `piattaforma`: `apns` o `fcm`; `chiave`: 32
     /// byte in esadecimale, generati dal telefono.
-    RegistraNotifiche { piattaforma: String, token: String, chiave: String },
+    RegistraNotifiche { piattaforma: String, token: String, chiave: Segreto },
     /// Dalla finestra (solo porta comandi): le credenziali per mandare le push, da tenere nel
     /// portachiavi del ponte. `None` lascia quelle che ci sono. `fcm`: il JSON dell'account di
     /// servizio di Firebase.
-    CredenzialiPush { apns: Option<CredenzialiApns>, fcm: Option<String> },
+    CredenzialiPush { apns: Option<CredenzialiApns>, fcm: Option<Segreto> },
     /// Dalla finestra: una notifica di prova a ogni telefono che le riceve.
     ProvaNotifica,
+}
+
+/// Un testo segreto (chiave, account di servizio): in JSON è la stringa, nelle stampe `{:?}` no.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Segreto(pub String);
+
+impl std::fmt::Debug for Segreto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("«segreto»")
+    }
+}
+
+impl From<String> for Segreto {
+    fn from(s: String) -> Self {
+        Segreto(s)
+    }
+}
+
+impl From<&str> for Segreto {
+    fn from(s: &str) -> Self {
+        Segreto(s.into())
+    }
+}
+
+impl std::ops::Deref for Segreto {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
 }
 
 /// La chiave per mandare notifiche con APNs (account sviluppatore Apple dell'utente).
@@ -681,6 +711,19 @@ pub fn leggi_riga(r: &mut impl BufRead) -> io::Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    /// Chiavi delle notifiche e account di servizio non compaiono mai in una stampa `{:?}`.
+    #[test]
+    fn segreti_mai_nelle_stampe() {
+        let r = super::Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "t".into(), chiave: "CHIAVE-SEGRETA".to_string().into() };
+        assert!(!format!("{r:?}").contains("CHIAVE-SEGRETA"));
+        let r = super::Richiesta::CredenzialiPush { apns: None, fcm: Some("PRIVATA".to_string().into()) };
+        assert!(!format!("{r:?}").contains("PRIVATA"));
+        let c = super::telefono::ComandoPonte::Credenziali { apns: None, fcm: Some("PRIVATA".to_string().into()) };
+        assert!(!format!("{c:?}").contains("PRIVATA"));
+        // In JSON resta la stringa com'era.
+        assert!(serde_json::to_string(&r).unwrap().contains(r#""fcm":"PRIVATA""#));
+    }
+
     /// Ogni stato di una revisione arriva alla finestra (un campo doppio lo farebbe scartare).
     #[test]
     fn revisioni_in_ogni_stato() {

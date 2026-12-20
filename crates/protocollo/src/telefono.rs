@@ -179,7 +179,7 @@ pub enum ComandoPonte {
     Dispositivi,
     Revoca { chiave: String },
     /// Le credenziali push da salvare nel portachiavi del ponte; `None` lascia quelle che ci sono.
-    Credenziali { apns: Option<crate::CredenzialiApns>, fcm: Option<String> },
+    Credenziali { apns: Option<crate::CredenzialiApns>, fcm: Option<crate::Segreto> },
     /// Una notifica di prova a ogni telefono registrato.
     ProvaNotifica,
 }

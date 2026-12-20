@@ -197,8 +197,8 @@ mod tests {
             R::ConfermaAbbinamento { abbinamento: 1, si: true },
             R::Dispositivi,
             R::RevocaDispositivo { chiave: s() },
-            R::RegistraNotifiche { piattaforma: "apns".into(), token: s(), chiave: s() },
-            R::CredenzialiPush { apns: None, fcm: Some(s()) },
+            R::RegistraNotifiche { piattaforma: "apns".into(), token: s(), chiave: s().into() },
+            R::CredenzialiPush { apns: None, fcm: Some(s().into()) },
             R::ProvaNotifica,
         ]
     }

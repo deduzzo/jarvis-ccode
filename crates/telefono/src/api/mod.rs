@@ -342,7 +342,7 @@ pub fn nuova_chiave_notifiche() -> Vec<u8> {
 /// e a ogni collegamento.
 #[frb(sync)]
 pub fn registra_notifiche(piattaforma: String, token: String, chiave: Vec<u8>) {
-    let chiave = chiave.iter().map(|b| format!("{b:02x}")).collect();
+    let chiave = chiave.iter().map(|b| format!("{b:02x}")).collect::<String>().into();
     con(|c| c.notifiche(Richiesta::RegistraNotifiche { piattaforma, token, chiave }));
 }
 

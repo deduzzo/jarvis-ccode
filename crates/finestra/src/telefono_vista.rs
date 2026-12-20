@@ -425,7 +425,7 @@ impl Finestra {
         match esito {
             Ok((apns, fcm)) => {
                 let (p8, json) = (c.p8.clone(), c.fcm.clone());
-                self.coll.manda(Richiesta::CredenzialiPush { apns, fcm });
+                self.coll.manda(Richiesta::CredenzialiPush { apns, fcm: fcm.map(Into::into) });
                 p8.update(cx, |s, cx| s.set_value("", window, cx));
                 json.update(cx, |s, cx| s.set_value("", window, cx));
                 self.avviso = Some(("Credenziali mandate al ponte: le salva nel portachiavi.".into(), Instant::now()));

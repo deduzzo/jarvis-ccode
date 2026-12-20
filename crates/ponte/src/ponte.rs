@@ -935,7 +935,7 @@ pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscit
                         Ok(_) => Some(NotiziaPonte::Dispositivi { dispositivi: p.dispositivi() }),
                         Err(e) => Some(NotiziaPonte::Errore { messaggio: format!("revoca non salvata: {e}") }),
                     },
-                    Ok(ComandoPonte::Credenziali { apns, fcm }) => Some(match p.credenziali(apns, fcm) {
+                    Ok(ComandoPonte::Credenziali { apns, fcm }) => Some(match p.credenziali(apns, fcm.map(|s| s.0)) {
                         Ok(()) => push(&p),
                         Err(e) => {
                             let (apns, fcm, _) = p.stato_push();
