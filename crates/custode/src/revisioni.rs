@@ -665,6 +665,36 @@ pub fn head(cartella: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Il limite di 30 minuti: allo scadere si ferma il gruppo intero, anche i figli del revisore.
+    #[cfg(unix)]
+    #[test]
+    fn revisione_fermata_alla_scadenza() {
+        assert_eq!(DURATA_MAX, Duration::from_secs(30 * 60));
+        let d = tempfile::tempdir().unwrap();
+        let pid = d.path().join("pid");
+        let args = vec!["-c".to_string(), format!("sleep 60 & echo $! > '{}'; wait", pid.display())];
+        let vivi = Mutex::new(HashSet::new());
+        let inizio = Instant::now();
+        let scadenza = inizio + Duration::from_millis(500);
+        let e = esegui(Path::new("/bin/sh"), &args, false, d.path(), &d.path().join("1.md"), scadenza, &AtomicBool::new(false), &vivi);
+        assert_eq!(e, Err("fermata dopo 30 minuti".to_string()));
+        assert!(inizio.elapsed() < Duration::from_secs(20), "{:?}", inizio.elapsed());
+        assert!(vivi.lock().unwrap().is_empty());
+        // Il figlio, se è partito prima dello scadere, è stato fermato con il gruppo.
+        if let Some(p) = std::fs::read_to_string(&pid).ok().and_then(|t| t.trim().parse::<i32>().ok()) {
+            let fine = Instant::now() + Duration::from_secs(5);
+            // SAFETY: segnale 0, solo per sapere se il processo esiste ancora.
+            while unsafe { libc::kill(p, 0) } == 0 && Instant::now() < fine {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let vivo = unsafe { libc::kill(p, 0) } == 0;
+            if vivo {
+                unsafe { libc::kill(p, libc::SIGKILL) };
+            }
+            assert!(!vivo, "il figlio del revisore è rimasto vivo");
+        }
+    }
+
     #[test]
     fn richieste_in_sola_lettura_e_col_focus() {
         for t in [TipoRevisione::Avversariale, TipoRevisione::Sicurezza, TipoRevisione::Strumenti] {

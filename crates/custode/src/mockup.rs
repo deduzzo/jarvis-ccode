@@ -228,6 +228,21 @@ mod tests {
         assert!(t.contains("Quale?") && t.contains("«A»") && t.contains("più grande") && !t.contains('\n'), "{t}");
     }
 
+    /// La risposta dell'utente arriva alla sessione senza caratteri di controllo né invisibili, con
+    /// gli a capo del commento e al più `COMMENTO_MAX` caratteri.
+    #[test]
+    fn commento_del_mockup_ripulito() {
+        let lungo = "x".repeat(COMMENTO_MAX + 50);
+        let esito = EsitoMockup::Modifica { variante: "A\u{202E}\x1b".into(), commento: format!("Più aria\x1b[2J\n\u{200B}tra i\tblocchi\u{2066}\x07 {lungo}") };
+        let EsitoMockup::Modifica { variante, commento: pulito } = commento(esito) else { panic!() };
+        assert_eq!(variante, "A");
+        assert!(pulito.starts_with("Più aria[2J\ntra i blocchi x"), "{pulito:?}");
+        assert_eq!(pulito.chars().count(), COMMENTO_MAX);
+        let nome = "B".repeat(NOME_MAX + 5) + "\u{FEFF}";
+        assert_eq!(commento(EsitoMockup::Approvato { variante: format!("\u{200F}{nome}") }), EsitoMockup::Approvato { variante: "B".repeat(NOME_MAX) });
+        assert_eq!(commento(EsitoMockup::Rimandato), EsitoMockup::Rimandato);
+    }
+
     #[test]
     fn domanda_ripulita() {
         let mut r = Registro::default();

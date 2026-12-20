@@ -3457,3 +3457,350 @@ fn anteprime_di_tutte_le_sessioni() {
     }
     cu.ferma();
 }
+
+// ---- Prove dove il codice c'era già (docs/conformita.md) ----
+
+/// La configurazione di prova di base: sessioni con la shell `cmd`, tutto il resto spento.
+fn config(dati: &Path, cmd: &str) -> Config {
+    Config {
+        dati: dati.to_path_buf(),
+        comando: Comando::Shell(cmd.into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: Default::default(),
+        radici: vec![],
+        libera: Default::default(),
+        ponte: Default::default(),
+    }
+}
+
+/// Aspetta che lo schermo, senza spazi e senza a capo (va a capo a 80 colonne), contenga `ago`.
+fn aspetta_di_seguito(c: &mut Cliente, id: u64, ago: &str) -> String {
+    let ago: String = ago.split_whitespace().collect();
+    let fine = Instant::now() + Duration::from_secs(8);
+    loop {
+        let ora = schermo_ora(c, id);
+        let senza: String = ora.split_whitespace().collect();
+        if senza.contains(&ago) {
+            return ora;
+        }
+        assert!(Instant::now() < fine, "«{ago}» non comparso nella sessione {id}; schermo:\n{ora}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Il file salvato dall'editor di Jarvis CCode arriva al coordinatore come avviso, con il percorso
+/// relativo alla cartella della sessione.
+#[test]
+fn file_salvato_avvisa_il_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri_sotto(&mut c, d.path(), "web");
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, k, &seg_k);
+    c.manda(&Richiesta::FileSalvato { id: s, percorso: d.path().join("web/src/menu.rs") });
+    aspetta_di_seguito(&mut c, k, &format!("s{s:02} «web»: l'utente ha salvato src/menu.rs dall'editor di Jarvis CCode"));
+    cu.ferma();
+}
+
+/// Il terminale libero è la shell dell'utente: il coordinatore non lo legge e non lo vede.
+#[test]
+fn terminale_libero_escluso_da_leggi_schermo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_zsh(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let libero = apri_libero(&mut c, s, "echo LIBERO");
+    aspetta_testo(&mut c, libero.id, "utente> echo LIBERO");
+    let e = strumento(d.path(), k, &seg_k, "leggi_schermo", serde_json::json!({"id": libero.id})).unwrap_err();
+    assert!(e.contains("nessuna sessione di lavoro"), "{e}");
+    let e = strumento(d.path(), k, &seg_k, "leggi_schermo", serde_json::json!({"id": k})).unwrap_err();
+    assert!(e.contains("nessuna sessione di lavoro"), "nemmeno sé stesso: {e}");
+    assert!(strumento(d.path(), k, &seg_k, "leggi_schermo", serde_json::json!({"id": s})).is_ok());
+    let v = strumento(d.path(), k, &seg_k, "elenca_sessioni", serde_json::json!({})).unwrap();
+    let ids: Vec<u64> = v["sessioni"].as_array().unwrap().iter().map(|x| x["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [s], "{v}");
+    cu.ferma();
+}
+
+/// Una sessione chiede a un progetto senza sessione: col sì dell'utente il progetto si apre in sola
+/// lettura e diventa l'interpellato della discussione.
+#[test]
+fn discussione_apre_il_progetto_in_sola_lettura() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["web"]);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "a");
+    let sa = segreto_di(&mut c, a);
+    let (dati, sa2) = (d.path().to_path_buf(), sa.clone());
+    let filo = std::thread::spawn(move || {
+        let mut h = segnali(&dati);
+        let argomenti = serde_json::json!({"progetto": "web", "domanda": "Che formato hanno le date?"});
+        h.manda(&Richiesta::Strumento { id: a, segreto: sa2, nome: "chiedi_a_sessione".into(), argomenti });
+        match h.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::EsitoStrumento { .. } | Evento::Errore { .. })) {
+            Some(Evento::EsitoStrumento { esito }) => esito,
+            altro => panic!("{altro:?}"),
+        }
+    });
+    let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else { panic!("nessuna discussione") };
+    assert_eq!((info.a, info.da, info.confermata, info.progetto.as_str()), (0, a, false, "web"), "{info:?}");
+    c.manda(&Richiesta::ConfermaDiscussione { discussione: info.discussione, si: true });
+    let Some(Evento::Aperta { info: aperta }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    assert!(aperta.sola_lettura && aperta.cartella.ends_with("dev/web"), "{aperta:?}");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(format!("sessioni/{}/impostazioni.json", aperta.id))).unwrap()).unwrap();
+    assert!(v["permissions"]["deny"].as_array().unwrap().iter().any(|x| x == "Edit"), "sola lettura vera: {v}");
+    assert!(
+        c.aspetta(S, |e| matches!(e, Evento::Discussione { info: i } if i.discussione == info.discussione && i.a == aperta.id && i.confermata)).is_some(),
+        "l'interpellato è la sessione aperta"
+    );
+    c.manda(&Richiesta::ChiudiDiscussione { discussione: info.discussione });
+    assert!(filo.join().unwrap().is_err());
+    cu.ferma();
+}
+
+/// Dopo la scelta di un altro modo: il coordinatore `vecchio` esce, il nuovo si apre e la barra
+/// lo annuncia (uscita e apertura arrivano in un ordine qualsiasi). Restituisce l'id del nuovo.
+fn passaggio(c: &mut Cliente, vecchio: u64, modo: protocollo::ModoCoordinatore) -> u64 {
+    let (uscito, nuovo, annunciato) = (std::cell::Cell::new(false), std::cell::Cell::new(None), std::cell::Cell::new(None));
+    c.aspetta(S, |e| {
+        match e {
+            Evento::Uscita { id } if *id == vecchio => uscito.set(true),
+            Evento::Aperta { info } if info.coordinatore => nuovo.set(Some(info.id)),
+            Evento::StatoCoordinatore { modo: m, id: Some(x), .. } if *m == modo => annunciato.set(Some(*x)),
+            _ => {}
+        }
+        uscito.get() && nuovo.get().is_some() && annunciato.get() == nuovo.get()
+    })
+    .unwrap_or_else(|| panic!("passaggio a {modo:?}: uscito {}, aperto {:?}, annunciato {:?}", uscito.get(), nuovo.get(), annunciato.get()));
+    let nuovo = nuovo.get().unwrap();
+    assert_ne!(nuovo, vecchio);
+    nuovo
+}
+
+/// Il coordinatore passa da Claude a Codex e indietro: quello di prima si chiude, il nuovo parte.
+/// Codex con la voce riceve `/realtime` appena parte (non ha hook che dicano che è pronto).
+#[test]
+fn coordinatore_da_claude_a_codex_e_ritorno() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (claude, _) = coordinatore(&mut c);
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: true });
+    let codex = passaggio(&mut c, claude, protocollo::ModoCoordinatore::Codex);
+    aspetta_testo(&mut c, codex, "/realtime");
+    assert!(!schermo_ora(&mut c, codex).contains("/voice"), "/voice è di Claude Code");
+    let stato = std::fs::read_to_string(d.path().join("stato.json")).unwrap();
+    assert!(stato.contains("\"codex\""), "{stato}");
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
+    let nuovo = passaggio(&mut c, codex, protocollo::ModoCoordinatore::Claude);
+    c.manda(&Richiesta::Elenco);
+    let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+    assert_eq!(sessioni.iter().filter(|s| s.coordinatore).map(|s| s.id).collect::<Vec<_>>(), [nuovo], "un coordinatore solo");
+    cu.ferma();
+}
+
+/// Il coordinatore non va mai nella pila né in standby: con i tempi che mandano in standby una
+/// sessione ferma, lui, fermo da prima, resta aperto.
+#[test]
+fn coordinatore_fuori_da_pila_e_standby() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_standby(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma(d.path(), k, &seg_k);
+    let s = apri_sotto(&mut c, d.path(), "lavoro");
+    let seg_s = segreto_di(&mut c, s);
+    ferma(d.path(), s, &seg_s);
+    let toccato = std::cell::Cell::new(false);
+    let uscita = c.aspetta(Duration::from_secs(10), |e| {
+        if matches!(e, Evento::Pila { id, .. } | Evento::Standby { id, .. } | Evento::Uscita { id } if *id == k) {
+            toccato.set(true);
+        }
+        matches!(e, Evento::Uscita { id } if *id == s)
+    });
+    assert!(uscita.is_some(), "la sessione di lavoro va in standby");
+    assert!(!toccato.get(), "il coordinatore è andato nella pila o in standby");
+    c.manda(&Richiesta::Elenco);
+    let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+    assert!(sessioni.iter().any(|x| x.id == k), "{sessioni:?}");
+    cu.ferma();
+}
+
+/// Lo standby chiude la sessione ma non tocca i suoi container, e la pulizia Docker non li propone.
+#[test]
+fn standby_non_tocca_docker() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    // La prossima sessione avrà l'id 9: i residui del Docker finto sono suoi.
+    std::fs::write(d.path().join("stato.json"), r#"{"versione": 1, "prossimo_id": 9, "sessioni": []}"#).unwrap();
+    let cu = Custode::avvia(Config {
+        comando: Comando::Programma(programma_con_argomenti(d.path())),
+        docker: Some(docker_finto(bin.path())),
+        tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), standby: Duration::from_secs(1), ..Default::default() },
+        ..config(d.path(), "")
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    assert_eq!(s, 9);
+    let segreto = segreto_di(&mut c, s);
+    ferma(d.path(), s, &segreto);
+    assert!(c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Standby { id, .. } if *id == s)).is_some());
+    assert!(c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Uscita { id } if *id == s)).is_some());
+    let comandi = std::fs::read_to_string(bin.path().join("rimossi.txt")).unwrap_or_default();
+    assert!(comandi.is_empty(), "lo standby ha dato comandi a Docker: {comandi}");
+    c.manda(&Richiesta::ResiduiDocker);
+    let Some(Evento::ResiduiDocker { voci, errore, .. }) = c.aspetta(S, |e| matches!(e, Evento::ResiduiDocker { .. })) else { panic!() };
+    assert_eq!(errore, None);
+    assert!(voci.iter().all(|v| v.sessione != 9), "i container della sessione in standby restano: {voci:?}");
+    cu.ferma();
+}
+
+/// Codex rifiuta le revisioni di sicurezza: si dice subito al coordinatore, senza aprire una
+/// revisione da confermare e senza lanciare nulla.
+#[test]
+fn codex_respinto_per_le_revisioni_di_sicurezza() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let e = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "sicurezza", "motivo": "x"})).unwrap_err();
+    assert!(e.contains("sicurezza") && e.contains("glm"), "{e}");
+    // La prima revisione annunciata è quella chiesta dopo: la respinta non ne ha aperta una.
+    let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap()["revisione"]
+        .as_u64()
+        .unwrap();
+    let Some(Evento::Revisione { info }) = c.aspetta(S, |e| matches!(e, Evento::Revisione { .. })) else { panic!() };
+    assert_eq!((info.revisione, info.tipo), (n, protocollo::TipoRevisione::Avversariale));
+    assert!(!bin.path().join("argomenti.txt").exists(), "niente lanciato");
+    cu.ferma();
+}
+
+/// Profili server per l'insieme: una sessione aperta con un profilo Endpoint parte con il suo
+/// server e il suo modello, e dopo un riavvio del custode riparte con lo stesso, senza che la chiave
+/// finisca nel file di stato.
+#[test]
+fn sessione_con_profilo_server_ripresa_con_lo_stesso_modello() {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir_all(&progetto).unwrap();
+    let profili = serde_json::json!({ "salvati": [{ "nome": "Server", "tipo": "endpoint", "url": "http://ia.lan:8080/", "modello": "qwen-coder", "chiave": "chiave-riservata" }] });
+    std::fs::write(d.path().join("profili.json"), profili.to_string()).unwrap();
+    let cmd = "echo SEGRETO=$REGIA_SEGRETO URL=$ANTHROPIC_BASE_URL MODELLO=$ANTHROPIC_MODEL ATTR=$CLAUDE_CODE_ATTRIBUTION_HEADER; exec cat";
+    let cu = Custode::avvia(config(d.path(), cmd)).expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto.clone(), profilo: "Server".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    assert_eq!(info.locale.as_deref(), Some("Server"), "{info:?}");
+    let atteso = "URL=http://ia.lan:8080 MODELLO=qwen-coder ATTR=0";
+    aspetta_di_seguito(&mut c, info.id, atteso);
+    cu.ferma();
+    let stato = std::fs::read_to_string(d.path().join("stato.json")).unwrap();
+    assert!(stato.contains("\"endpoint\"") && stato.contains("qwen-coder"), "{stato}");
+    assert!(!stato.contains("chiave-riservata"), "la chiave non va nel file di stato: {stato}");
+    let cu = Custode::avvia(config(d.path(), cmd)).expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+    let ripresa = sessioni.iter().find(|s| s.id == info.id).expect("ripresa");
+    assert_eq!(ripresa.locale.as_deref(), Some("Server"));
+    aspetta_di_seguito(&mut c, info.id, atteso);
+    cu.ferma();
+}
+
+/// `dai_direttiva` scrive davvero nella sessione locale ferma, come prompt.
+#[test]
+fn direttiva_consegnata_alla_sessione_locale() {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir_all(&progetto).unwrap();
+    let profili = serde_json::json!({ "salvati": [{ "nome": "Server", "tipo": "endpoint", "url": "http://ia.lan:8080", "modello": "qwen-coder" }] });
+    std::fs::write(d.path().join("profili.json"), profili.to_string()).unwrap();
+    let cu = Custode::avvia(config(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat")).expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Server".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    let s = info.id;
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    // Mentre lavora no: aspetta la fine del turno.
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    let e = strumento(d.path(), k, &seg_k, "dai_direttiva", serde_json::json!({"id": s, "testo": "DIRETTIVA-PRESTO"})).unwrap_err();
+    assert!(e.contains("sta lavorando"), "{e}");
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    let r = strumento(d.path(), k, &seg_k, "dai_direttiva", serde_json::json!({"id": s, "testo": "DIRETTIVA-\u{202E}CONSEGNATA"})).unwrap();
+    assert_eq!(r["consegnata"], true, "{r}");
+    let schermo = aspetta_testo(&mut c, s, "DIRETTIVA-CONSEGNATA");
+    assert!(!schermo.contains("DIRETTIVA-PRESTO"), "{schermo}");
+    cu.ferma();
+}
+
+/// I comandi `regia apri-con`, `regia locale` e `regia profilo-predefinito` dal vero. `regia
+/// profili` no: chiede i modelli a Unsloth Studio con la shell di login dell'utente.
+#[test]
+fn regia_comandi_dei_profili_dal_vero() {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    let altro = d.path().join("altro");
+    std::fs::create_dir_all(&progetto).unwrap();
+    std::fs::create_dir_all(&altro).unwrap();
+    let profili = serde_json::json!({ "salvati": [{ "nome": "Server", "tipo": "endpoint", "url": "http://ia.lan:8080", "modello": "qwen-coder" }] });
+    std::fs::write(d.path().join("profili.json"), profili.to_string()).unwrap();
+    let cu = Custode::avvia(config(d.path(), "echo SEGRETO=$REGIA_SEGRETO MODELLO=$ANTHROPIC_MODEL; exec cat")).expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let regia = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+            .args(args)
+            .env("REGIA_DATI", d.path())
+            .env_remove("REGIA_SESSIONE")
+            .env_remove("REGIA_SEGRETO")
+            .env_remove("REGIA_SEGNALI")
+            .output()
+            .unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let predefinito = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(d.path().join("profili.json")).unwrap()).unwrap()["predefinito"].clone();
+    let (codice, fuori) = regia(&["profilo-predefinito", "server"]);
+    assert_eq!(codice, Some(0), "{fuori}");
+    assert_eq!(predefinito(), "server");
+    let (codice, fuori) = regia(&["profilo-predefinito", "Inesistente"]);
+    assert_eq!(codice, Some(1), "{fuori}");
+    assert!(fuori.contains("nessun profilo"), "{fuori}");
+    assert_eq!(predefinito(), "server", "invariato");
+    let (codice, fuori) = regia(&["profilo-predefinito"]);
+    assert_eq!(codice, Some(0), "{fuori}");
+    assert_eq!(predefinito(), "");
+    let (codice, fuori) = regia(&["apri-con", "Server", progetto.to_str().unwrap()]);
+    assert_eq!(codice, Some(0), "{fuori}");
+    let v: serde_json::Value = serde_json::from_str(fuori.trim()).unwrap();
+    let id = v["esito"]["Ok"]["aperta"].as_u64().unwrap_or_else(|| panic!("{v}"));
+    aspetta_testo(&mut c, id, "MODELLO=qwen-coder");
+    let (codice, fuori) = regia(&["apri-con", "Nessuno", altro.to_str().unwrap()]);
+    assert_eq!(codice, Some(1), "{fuori}");
+    // Un nome di modello non valido si ferma prima di cercare Unsloth.
+    let (codice, fuori) = regia(&["locale", "modello con spazi", altro.to_str().unwrap(), "scrivi", "i", "test"]);
+    assert_eq!(codice, Some(1), "{fuori}");
+    assert!(fuori.contains("nome del modello non valido"), "{fuori}");
+    cu.ferma();
+}
