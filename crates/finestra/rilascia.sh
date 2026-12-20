@@ -22,6 +22,11 @@ D=$(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')
 awk -v t="v$V" -v d="$D" '/^## \[Unreleased\]/ && !f { print "## [Unreleased]\n\n## [" t "] - " d; f=1; next } { print }' "$C" > "$C.nuovo" && mv "$C.nuovo" "$C"
 NOTE=$(awk -v t="## [v$V]" 'index($0, t) == 1 {d=1; next} /^## \[/{d=0} d' "$C" | sed '/./,$!d')
 cargo test --workspace >/dev/null
+# La CI su GitHub (macOS, Linux, Windows) deve essere verde sull'ultimo commit spinto.
+if [ -z "${SENZA_CI:-}" ]; then
+  CI=$(gh run list -c "$(git rev-parse HEAD)" -w ci --json conclusion -q '[.[].conclusion] | if length == 0 then "assente" elif any(. == "") then "in corso" elif all(. == "success") then "verde" else "rossa" end' 2>/dev/null || echo assente)
+  [ "$CI" = verde ] || { echo "CI $CI su $(git rev-parse --short HEAD): aspetta che sia verde, o SENZA_CI=1 $0 $V"; false; }
+fi
 ./crates/finestra/impacchetta.sh >/dev/null
 mkdir -p target/rilasci
 # Notarizzazione: solo se l'app è firmata Developer ID e c'è il profilo «jarvis-ccode» salvato con
@@ -53,6 +58,12 @@ if codesign -dvv "target/Jarvis CCode.app" 2>&1 | grep -q 'Authority=Developer I
   ditto -c -k --keepParent "target/Jarvis CCode.app" target/rilasci/da-notarizzare.zip
   notarizza "target/Jarvis CCode.app" target/rilasci/da-notarizzare.zip
   rm -f target/rilasci/da-notarizzare.zip
+elif [ -z "${SENZA_NOTARIZZAZIONE:-}" ]; then
+  # Senza firma Developer ID o senza profilo l'app chiederebbe conferme a chi la scarica:
+  # meglio fermarsi che pubblicarla così senza accorgersene.
+  echo "manca la firma Developer ID o il profilo «jarvis-ccode»: niente notarizzazione."
+  echo "Per pubblicare lo stesso: SENZA_NOTARIZZAZIONE=1 $0 $V"
+  false
 fi
 Z="target/rilasci/jarvis-ccode-$V.zip"
 rm -f "$Z"
