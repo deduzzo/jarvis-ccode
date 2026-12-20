@@ -117,10 +117,10 @@ object NotificheCifrate {
      * Mostra la notifica. Tutti i pulsanti aprono l'app, che chiede la biometria; Consenti solo
      * per un permesso letto per intero. Senza chiave resta il testo di ripiego.
      */
-    fun mostra(ctx: Context, blob: String, collasso: String) {
+    fun mostra(ctx: Context, blob: String, collasso: String, chiavi: ByteArray? = chiave(ctx)) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel(CANALE, "Aspettano te", NotificationManager.IMPORTANCE_HIGH))
-        val n = chiave(ctx)?.let { apriConUna(blob, it) }
+        val n = chiavi?.let { apriConUna(blob, it) }
         val b = Notification.Builder(ctx, CANALE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(n?.optString("titolo")?.takeIf { it.isNotEmpty() } ?: "Jarvis CCode")

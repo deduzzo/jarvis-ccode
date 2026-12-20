@@ -13,6 +13,8 @@ import android.content.Intent
 class ProvaPush : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         val blob = i.getStringExtra("jc") ?: return
-        NotificheCifrate.mostra(ctx, blob, i.getStringExtra("collasso") ?: "jc")
+        val chiave = MainActivity.chiaveProva ?: return
+        val collasso = i.getStringExtra("collasso") ?: "jc"
+        NotificheCifrate.mostra(ctx, blob, MainActivity.PREFISSO_PROVA + collasso, chiave)
     }
 }

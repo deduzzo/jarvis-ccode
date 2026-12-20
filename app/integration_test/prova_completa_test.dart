@@ -6,14 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/main.dart';
-import 'package:jarvis_ccode/notifiche.dart';
 import 'package:jarvis_ccode/schermate/nuova.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 import 'package:jarvis_ccode/terminale_pittore.dart';
 import 'package:jarvis_ccode/tema.dart';
+
+import 'archivio_prova.dart';
 
 const url = String.fromEnvironment('URL');
 const cartella = String.fromEnvironment('CARTELLA');
@@ -57,32 +57,6 @@ void segnale(String s) {
   print('PROVA:$s');
 }
 
-const canale = MethodChannel('jarvis/notifiche');
-
-/// Le notifiche vere, ma il centro notifiche non si svuota al ritorno finché la prova non ha
-/// letto quella arrivata.
-class NotificheDellaProva implements Notifiche {
-  final vere = NotificheNative(provvisorie: true);
-  bool tieni = true;
-
-  @override
-  Future<bool> chiediPermesso() => vere.chiediPermesso();
-  @override
-  Future<({String piattaforma, String token})?> token() => vere.token();
-  @override
-  Future<String?> problema() => vere.problema();
-  @override
-  Future<void> salvaChiave(Uint8List k) => vere.salvaChiave(k);
-  @override
-  Future<Uint8List?> chiave() => vere.chiave();
-  @override
-  Stream<RispostaNotifica> get risposte => vere.risposte;
-  @override
-  Future<RispostaNotifica?> iniziale() => vere.iniziale();
-  @override
-  Future<void> pulisci() => tieni ? Future.value() : vere.pulisci();
-}
-
 /// Il tocco su un pulsante della notifica, come lo riporta la parte nativa.
 void toccaNotifica(String azione, String blob) {
   ServicesBinding.instance.channelBuffers.push(
@@ -100,11 +74,7 @@ void main() {
   testWidgets(semanticsEnabled: false, 'prova completa', (t) async {
     expect(url, startsWith('jarvisccode://abbina'), reason: 'passa --dart-define=URL=…');
     await caricaNucleo();
-    // Il simulatore dedicato può conservare gli abbinamenti e il filtro della prova precedente.
-    final custodia = CustodiaPortachiavi();
-    await custodia.dimentica();
-    await custodia.salvaMacs(const []);
-    await custodia.salvaFiltro(null);
+    final custodia = await custodiaDellaProva();
     final notifiche = NotificheDellaProva();
     await t.pumpWidget(JarvisApp(
       nucleo: NucleoRust(),
@@ -243,7 +213,7 @@ void main() {
     }
     final n = consegnate.firstWhere((n) => decifrato(n).contains('permesso per Bash'));
     segnale('notifica:${decifrato(n)} · mostrata come «${n['titolo']}» · ${n['categoria'] ?? ''}');
-    notifiche.tieni = false;
+    notifiche.blobDellaProva = n['blob'] as String;
 
     // «Consenti…» dalla notifica: il comando decifrato per intero, poi la biometria.
     toccaNotifica('consenti', '${n['blob']}');

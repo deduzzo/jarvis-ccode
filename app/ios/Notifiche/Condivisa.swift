@@ -121,9 +121,9 @@ enum ChiaveNotifiche {
 /// oppure il ripiego. Sta qui perché lo usa anche l'app (la prova completa lo esegue sul blob
 /// arrivato, visto che `simctl push` consegna senza passare dall'estensione).
 @discardableResult
-func preparaNotifica(_ c: UNMutableNotificationContent) -> Bool {
+func preparaNotifica(_ c: UNMutableNotificationContent, chiave: Data? = ChiaveNotifiche.leggi()) -> Bool {
   if let blob = c.userInfo["jc"] as? String,
-     let chiave = ChiaveNotifiche.leggi(),
+     let chiave,
      let (n, gruppo) = ContenutoNotifica.apriConUna(blob, chiavi: chiave) {
     c.title = n.titolo
     c.body = n.testo

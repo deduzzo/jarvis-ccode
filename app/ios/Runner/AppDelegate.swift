@@ -17,6 +17,9 @@ import ActivityKit
   private var tokenApns: String?
   private var attesaToken: [FlutterResult] = []
   private var erroreToken: String?
+  #if targetEnvironment(simulator)
+  private var chiaveProva: Data?
+  #endif
 
   /// Il tocco che ha aperto l'app, finché l'app non lo chiede.
   private var iniziale: [String: String]?
@@ -67,10 +70,11 @@ import ActivityKit
     case "chiediPermesso":
       var opzioni: UNAuthorizationOptions = [.alert, .sound, .badge]
       // Solo la prova completa: senza la domanda del sistema, che nessuno toccherebbe.
-      if (c.arguments as? [String: Any])?["provvisorio"] as? Bool == true { opzioni.insert(.provisional) }
+      let prova = (c.arguments as? [String: Any])?["provvisorio"] as? Bool == true
+      if prova { opzioni.insert(.provisional) }
       UNUserNotificationCenter.current().requestAuthorization(options: opzioni) { si, _ in
         DispatchQueue.main.async {
-          if si { UIApplication.shared.registerForRemoteNotifications() }
+          if si && !prova { UIApplication.shared.registerForRemoteNotifications() }
           r(si)
         }
       }
@@ -93,14 +97,21 @@ import ActivityKit
     case "iniziale":
       r(iniziale)
       iniziale = nil
+    #if targetEnvironment(simulator)
+    case "salvaChiaveProva":
+      chiaveProva = (c.arguments as? FlutterStandardTypedData)?.data
+      r(nil)
+    case "chiaveProva":
+      r(chiaveProva.map { FlutterStandardTypedData(bytes: $0) })
     case "consegnate":
       // Per la prova completa: le notifiche nel centro notifiche con il titolo mostrato, il blob
       // cifrato e il titolo che ne ricava il codice dell'estensione (`simctl push` consegna
       // senza passare dall'estensione). Niente che il centro notifiche non mostri già.
+      guard let chiave = chiaveProva else { return r([]) }
       UNUserNotificationCenter.current().getDeliveredNotifications { ns in
-        let v = ns.map { n -> [String: String] in
+        let v = ns.compactMap { n -> [String: String]? in
           let c = (n.request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
-          preparaNotifica(c)
+          guard preparaNotifica(c, chiave: chiave) else { return nil }
           return [
             "titolo": n.request.content.title,
             "blob": n.request.content.userInfo["jc"] as? String ?? "",
@@ -110,6 +121,7 @@ import ActivityKit
         }
         DispatchQueue.main.async { r(v) }
       }
+    #endif
     case "pulisci":
       UNUserNotificationCenter.current().removeAllDeliveredNotifications()
       r(nil)

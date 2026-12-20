@@ -15,6 +15,13 @@ import io.flutter.plugin.common.MethodChannel
 
 // FlutterFragmentActivity: serve alla finestra della biometria di Android.
 class MainActivity : FlutterFragmentActivity() {
+    companion object {
+        // Il ricevitore ProvaPush di debug usa solo questa chiave, mai il Keystore dell'app.
+        const val PREFISSO_PROVA = "prova:"
+        var chiaveProva: ByteArray? = null
+            private set
+    }
+
     private var canale: MethodChannel? = null
     private var attesaPermesso: MethodChannel.Result? = null
 
@@ -103,20 +110,29 @@ class MainActivity : FlutterFragmentActivity() {
                 "problema" -> r.success(if (firebase()) null else "notifiche Android non configurate")
                 "salvaChiave" -> r.success(NotificheCifrate.salvaChiave(this, chiamata.arguments as ByteArray))
                 "chiave" -> r.success(NotificheCifrate.chiave(this))
+                "salvaChiaveProva" -> if (debug) {
+                    chiaveProva = chiamata.arguments as ByteArray
+                    r.success(null)
+                } else r.notImplemented()
+                "chiaveProva" -> if (debug) r.success(chiaveProva) else r.notImplemented()
                 "iniziale" -> {
                     r.success(iniziale)
                     iniziale = null
                 }
                 "consegnate" -> {
-                    if (!debug) {
+                    val chiave = chiaveProva
+                    if (!debug || chiave == null) {
                         r.notImplemented()
                     } else {
                         val nm = getSystemService(android.app.NotificationManager::class.java)
                         r.success(
-                            nm?.activeNotifications?.map {
+                            nm?.activeNotifications?.mapNotNull {
+                                if (it.tag?.startsWith(PREFISSO_PROVA) != true) return@mapNotNull null
+                                val blob = it.notification.extras.getString("jc") ?: return@mapNotNull null
+                                if (NotificheCifrate.apriConUna(blob, chiave) == null) return@mapNotNull null
                                 mapOf(
                                     "titolo" to (it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() ?: ""),
-                                    "blob" to (it.notification.extras.getString("jc") ?: ""),
+                                    "blob" to blob,
                                 )
                             } ?: emptyList<Map<String, String>>(),
                         )

@@ -72,15 +72,21 @@ abstract class Custodia {
 /// Il portachiavi del telefono: su iOS solo su questo dispositivo e mai in iCloud, su Android
 /// cifrato con il Keystore. I backup sono spenti nel manifest.
 class CustodiaPortachiavi implements Custodia {
-  static const _segreto = 'identita';
-  static const _mac = 'mac';
-  static const _macs = 'macs';
-  static const _filtro = 'filtroMac';
+  /// La prova completa ha chiavi proprie. Su Android anche un eventuale
+  /// ripristino automatico del Keystore deve restare nel suo archivio.
+  CustodiaPortachiavi({String? archivio})
+      : _prefisso = archivio == null ? '' : '$archivio.',
+        _p = FlutterSecureStorage(
+          iOptions: const IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device, synchronizable: false),
+          aOptions: AndroidOptions(storageNamespace: archivio),
+        );
 
-  final _p = const FlutterSecureStorage(
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device, synchronizable: false),
-    aOptions: AndroidOptions(),
-  );
+  final FlutterSecureStorage _p;
+  final String _prefisso;
+  String get _segreto => '${_prefisso}identita';
+  String get _mac => '${_prefisso}mac';
+  String get _macs => '${_prefisso}macs';
+  String get _filtro => '${_prefisso}filtroMac';
 
   @override
   Future<Uint8List?> segreto() async {

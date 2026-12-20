@@ -35,6 +35,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Su Windows, macOS e Linux ogni revisione con Codex usa una cartella temporanea privata e non può più modificare le tue impostazioni di Codex.
+- La prova completa dell’app usa un archivio separato e lascia intatti gli abbinamenti, il filtro e le chiavi delle notifiche del telefono.
 - Quando il Mac ritira o cambia un mockup, il telefono chiude anche il dialogo di modifica e impedisce che il commento arrivi a un’altra sessione.
 - Il telefono può restare collegato a più Mac sullo stesso relay anche quando uno lo usa in automatico e l’altro lo ha configurato a mano.
 - Se il QR tarda più di 20 secondi, ora puoi riprovare. Spegnere il ponte non genera più un falso errore nel diario.
