@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../custodia.dart';
 import '../main.dart' show nomeTelefonoPredefinito;
 import '../nucleo.dart';
+import '../sblocco.dart';
 import '../tema.dart';
 
 enum _Fase { pronto, inAttesa, codice, fatto }
@@ -19,15 +21,21 @@ class SchermataAbbina extends StatefulWidget {
     super.key,
     required this.nucleo,
     required this.custodia,
+    required this.sblocco,
     required this.segreto,
     required this.onAbbinato,
     this.iniziale,
     this.fotocamera = true,
     this.onAnnulla,
+    this.macAttuale,
   });
 
   final Nucleo nucleo;
   final Custodia custodia;
+  final Sblocco sblocco;
+
+  /// Il Mac già abbinato (JSON del nucleo): sostituirlo chiede conferma e biometria.
+  final String? macAttuale;
   final Uint8List segreto;
   final String? iniziale;
   final bool fotocamera;
@@ -38,6 +46,18 @@ class SchermataAbbina extends StatefulWidget {
 
   @override
   State<SchermataAbbina> createState() => _SchermataAbbinaState();
+}
+
+/// Nome e inizio della chiave del Mac salvato.
+({String nome, String chiave}) macSalvato(String json) {
+  try {
+    final m = jsonDecode(json) as Map<String, dynamic>;
+    final nodo = (m['nodo'] as String?) ?? '';
+    final nome = (m['nome'] as String?) ?? '';
+    return (nome: nome.isEmpty ? 'Mac' : nome, chiave: nodo.length > 10 ? nodo.substring(0, 10) : nodo);
+  } catch (_) {
+    return (nome: 'Mac', chiave: '?');
+  }
 }
 
 String codiceLeggibile(String c) => c.length == 6 ? '${c.substring(0, 3)} ${c.substring(3)}' : c;
@@ -103,7 +123,40 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
     }
   }
 
-  void _abbina() {
+  /// Con un Mac già abbinato: avviso con i due Mac (nome e chiave), poi la biometria.
+  Future<bool> _confermaSostituzione() async {
+    final attuale = macSalvato(widget.macAttuale!);
+    final nuovo = _invito!;
+    final si = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141926),
+        title: const Text('Sostituire il Mac abbinato?'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Il telefono si collegherà solo al Mac nuovo. Controlla la chiave sul Mac.', style: TextStyle(color: Colori.tenue)),
+          const SizedBox(height: 16),
+          Text('Attuale: ${attuale.nome}'),
+          Text('chiave ${attuale.chiave}…', style: const TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Menlo'], color: Colori.tenue)),
+          const SizedBox(height: 10),
+          Text('Nuovo: ${nuovo.nome}', style: const TextStyle(color: Colori.ambra)),
+          Text('chiave ${nuovo.nodoBreve}…', style: const TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Menlo'], color: Colori.ambra)),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annulla')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Sostituisci', style: TextStyle(color: Colori.rosso))),
+        ],
+      ),
+    );
+    if (si != true) return false;
+    return widget.sblocco.conferma('Sostituisci il Mac abbinato con ${nuovo.nome}');
+  }
+
+  Future<void> _abbina() async {
+    if (widget.macAttuale != null && !await _confermaSostituzione()) {
+      if (mounted) setState(() => _errore = 'Sostituzione non confermata: resta il Mac di prima');
+      return;
+    }
+    if (!mounted) return;
     final nome = _nome.text.trim().isEmpty ? nomeTelefonoPredefinito() : _nome.text.trim();
     setState(() {
       _fase = _Fase.inAttesa;
@@ -154,6 +207,13 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
             'Sul Mac apri Impostazioni → Telefono → Abbina un telefono, poi inquadra il QR o incolla l\'indirizzo.',
             style: TextStyle(color: Colori.tenue, height: 1.4),
           ),
+          if (widget.macAttuale != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Abbinato ora a ${macSalvato(widget.macAttuale!).nome}: un Mac nuovo lo sostituisce.',
+              style: const TextStyle(color: Colori.ambra, fontSize: 13),
+            ),
+          ],
           const SizedBox(height: 20),
           if (widget.fotocamera && _fase == _Fase.pronto) ...[
             Vetro(

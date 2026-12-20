@@ -14,6 +14,11 @@ import 'schermate/sessioni.dart';
 import 'src/rust/frb_generated.dart';
 import 'tema.dart';
 
+/// I link `jarvisccode://abbina` valgono solo nelle build di prova (simulatore, emulatore,
+/// test): un link arriva da fuori, da una pagina o da un messaggio, e non deve poter proporre
+/// un Mac. Sul telefono vero si abbina solo dallo scanner dentro l'app.
+const linkDiProva = kDebugMode || bool.fromEnvironment('JARVIS_LINK_DI_PROVA');
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
@@ -21,7 +26,7 @@ Future<void> main() async {
     nucleo: NucleoRust(),
     custodia: CustodiaPortachiavi(),
     biometria: BiometriaVera(),
-    link: AppLinks().uriLinkStream.map((u) => u.toString()),
+    link: linkDiProva ? AppLinks().uriLinkStream.map((u) => u.toString()) : const Stream.empty(),
   ));
 }
 
@@ -34,6 +39,7 @@ class JarvisApp extends StatefulWidget {
     required this.biometria,
     required this.link,
     this.fotocamera = true,
+    this.accettaLink = linkDiProva,
   });
 
   final Nucleo nucleo;
@@ -45,6 +51,9 @@ class JarvisApp extends StatefulWidget {
 
   /// Le prove la spengono: niente fotocamera nei test.
   final bool fotocamera;
+
+  /// Falso nelle build di release: i link in arrivo si ignorano.
+  final bool accettaLink;
 
   @override
   State<JarvisApp> createState() => _JarvisAppState();
@@ -60,6 +69,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   String? _linkInArrivo;
   bool _privato = false;
   bool _daSfondo = false;
+  bool _abbinaAltro = false;
 
   @override
   void initState() {
@@ -67,7 +77,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     sblocco.addListener(_sbloccoCambiato);
     _link = widget.link.listen((u) {
-      if (u.startsWith('jarvisccode://abbina')) setState(() => _linkInArrivo = u);
+      if (widget.accettaLink && u.startsWith('jarvisccode://abbina')) setState(() => _linkInArrivo = u);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _sblocca());
   }
@@ -129,6 +139,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     setState(() {
       _mac = mac;
       _linkInArrivo = null;
+      _abbinaAltro = false;
     });
     await collegamento.ferma();
     collegamento.avvia(_segreto!, mac);
@@ -143,16 +154,23 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   Widget _corpo() {
     if (!sblocco.aperto) return SchermataSblocco(key: const ValueKey('sblocco'), sblocco: sblocco, onSblocca: _sblocca);
     if (!_pronto) return const SizedBox.shrink(key: ValueKey('attesa'));
-    if (_mac == null || _linkInArrivo != null) {
+    if (_mac == null || _linkInArrivo != null || _abbinaAltro) {
       return SchermataAbbina(
         key: ValueKey('abbina-$_linkInArrivo'),
         nucleo: widget.nucleo,
         custodia: widget.custodia,
+        sblocco: sblocco,
+        macAttuale: _mac,
         segreto: _segreto!,
         iniziale: _linkInArrivo,
         fotocamera: widget.fotocamera,
         onAbbinato: _abbinato,
-        onAnnulla: _mac == null ? null : () => setState(() => _linkInArrivo = null),
+        onAnnulla: _mac == null
+            ? null
+            : () => setState(() {
+                  _linkInArrivo = null;
+                  _abbinaAltro = false;
+                }),
       );
     }
     return SchermataSessioni(
@@ -161,6 +179,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       collegamento: collegamento,
       sblocco: sblocco,
       onDimentica: _dimentica,
+      onAbbinaAltro: () => setState(() => _abbinaAltro = true),
     );
   }
 

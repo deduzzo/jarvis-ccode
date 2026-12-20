@@ -4,4 +4,16 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Solo nelle build di debug (emulatore): il link jarvisccode://abbina compila il campo
+         dell'abbinamento. Nelle build di release non c'è, e l'app lo ignorerebbe comunque. -->
+    <application>
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="jarvisccode" android:host="abbina"/>
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>
