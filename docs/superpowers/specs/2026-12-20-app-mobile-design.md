@@ -710,7 +710,7 @@ con l'app chiusa del tutto su un telefono vero.
    vale sempre.
 3. **Sblocco biometrico obbligatorio all'avvio.** L'app non mostra nulla e non si collega finché
    Face ID, impronta o il codice del telefono non la sbloccano. Confermato dall'utente: lo
-   sblocco si chiede anche quando l'app torna in primo piano dopo più di 5 minuti in background.
+   sblocco si chiede anche quando l'app torna in primo piano dopo più di 5 minuti in background, e dopo 5 minuti senza tocchi con l'app aperta (confermato anche questo il 20 dicembre 2026).
    Consenti nei permessi chiede sempre la biometria.
 4. **Flutter** con il nucleo Rust condiviso, come raccomandato.
 5. **iPhone e Android insieme**, perché Flutter dà un'interfaccia sola. La scrittura nel terminale
