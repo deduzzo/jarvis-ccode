@@ -1151,6 +1151,7 @@ dependencies = [
  "protocollo",
  "serde",
  "serde_json",
+ "sistema",
  "tempfile",
  "uuid",
 ]
@@ -1520,6 +1521,7 @@ dependencies = [
  "protocollo",
  "serde",
  "serde_json",
+ "sistema",
  "tempfile",
  "toml 0.8.23",
 ]
@@ -4652,6 +4654,7 @@ version = "0.3.4"
 dependencies = [
  "serde",
  "serde_json",
+ "sistema",
  "tempfile",
 ]
 
@@ -5446,6 +5449,13 @@ name = "siphasher"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
+
+[[package]]
+name = "sistema"
+version = "0.3.4"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "skrifa"
