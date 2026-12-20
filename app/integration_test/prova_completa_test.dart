@@ -188,6 +188,32 @@ void main() {
     await t.pageBack();
     await pausa(t, 800);
 
+    // Il mockup della sessione: le varianti arrivano dal Mac attraverso il ponte, solo dagli
+    // indirizzi locali approvati; la risposta torna alla sessione.
+    await aspetta(t, find.text('Mockup da scegliere'), cosa: 'il mockup');
+    await pausa(t, 1000);
+    await foto(t, '14-mockup-in-elenco');
+    await t.tap(find.text('Quale home per il sito?'));
+    await aspetta(t, find.byKey(const ValueKey('variante-1')), cosa: 'le varianti');
+    await pausa(t, 5000);
+    await foto(t, '15-mockup');
+    await t.tap(find.byKey(const ValueKey('variante-1')));
+    await pausa(t, 5000);
+    await foto(t, '16-mockup-chiara');
+    await t.tap(find.text('Approva'));
+    await aspetta(t, find.byTooltip('Nuova sessione'), cosa: 'il ritorno all\'elenco');
+    await pausa(t, 1000);
+
+    // Il menu con le voci nuove: revisioni, relay, più Mac.
+    await t.tap(find.byType(PopupMenuButton<String>));
+    await pausa(t, 1200);
+    await foto(t, '17-menu');
+    await t.tap(find.text('Revisioni'));
+    await pausa(t, 1500);
+    await foto(t, '18-revisioni');
+    await t.pageBack();
+    await pausa(t, 800);
+
     // L'app va in sottofondo (lo script apre le Impostazioni): il Mac apre un permesso, la
     // vedetta del ponte scrive la notifica cifrata e lo script la consegna al sistema.
     final stati = <AppLifecycleState>[];

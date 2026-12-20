@@ -453,10 +453,11 @@ class BarraRisorse extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text('Memoria: ${r.liberaPct}% libera di ${r.memoriaGb} GB',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           ),
-          Text('sessioni ${r.sessioniMb} MB · MCP ${r.mcpMb} MB', style: const TextStyle(color: Colori.tenue, fontSize: 12)),
         ]),
+        const SizedBox(height: 2),
+        Text('Sessioni ${r.sessioniMb} MB · MCP ${r.mcpMb} MB', style: const TextStyle(color: Colori.tenue, fontSize: 12)),
         const SizedBox(height: 6),
         ClipRRect(
           borderRadius: BorderRadius.circular(4),

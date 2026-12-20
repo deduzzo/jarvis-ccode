@@ -679,6 +679,105 @@ Che cosa **non** è provato e resta a mano: invio vero ad APNs e FCM (servono le
 sopra), l'estensione avviata da iOS, la notifica a telefono bloccato, «Consenti» dalla notifica
 con l'app chiusa del tutto su un telefono vero.
 
+## Fase 3: com'è fatta (20 dicembre 2026)
+
+- **Chat del coordinatore.** Nuova richiesta `UltimeRisposte { id }` (livello Osserva): il
+  custode risponde solo per la sessione che è il coordinatore, leggendo la coda (512 KB) della sua
+  conversazione — il JSONL di Claude in `~/.claude/projects` o il rollout di Codex in
+  `$CODEX_HOME/sessions` — e restituisce al più 30 voci `utente`/`coordinatore` (ciascuna al più
+  4000 caratteri; niente messaggi di sistema, sidechain o testi che iniziano con `<`). L'app le
+  mostra a bolle e le rilegge ogni 4 secondi mentre la chat è aperta; il suo schermo resta a un
+  tocco.
+- **Voce.** «Leggi le risposte» legge con la sintesi del sistema (`flutter_tts`, italiano) solo le
+  risposte arrivate dopo l'apertura, senza codice né segni di formattazione. «Mani libere»: dopo
+  la lettura il telefono ascolta (`speech_to_text`), mette il testo nel campo e lo manda dopo un
+  conto alla rovescia di 3 secondi con «Annulla». Solo testo al coordinatore con `Scrivi` e
+  `Tasto(invio)`: nessuna via vocale arriva a `Consenti` o `ConsentiLetto`.
+- **Revisioni e rapporti.** L'elenco delle revisioni (`Evento::Revisione`), le più recenti prima;
+  quelle pronte aprono il rapporto con la richiesta nuova `Rapporto { revisione }` (Osserva), che
+  il custode legge dal file del rapporto solo per revisioni pronte.
+- **Risorse e misure.** Sopra le sessioni la memoria del Mac (libera, sessioni, MCP); sulle schede
+  i processi appesi e Docker (`Evento::Misure`, `Appesi`, `Risorse`).
+- **Mockup attraverso il ponte.** Le pagine viaggiano su stream iroh in più della stessa
+  connessione: il telefono manda `ChiestaMockup { mockup, variante, percorso }` (una riga), il
+  ponte risponde `TestaMockup { stato, tipo, lunghezza, posizione }` e il corpo (al più 16 MB).
+  Il ponte serve **solo** varianti di un mockup aperto adesso (tiene i `MockupAperto`/`Chiuso` e
+  le cartelle delle sessioni della connessione), ricontrolla ogni variante con
+  `indirizzo_locale`, e poi: `http://localhost|127.0.0.1|[::1]:porta` → sempre `127.0.0.1` o
+  `[::1]` sulla **stessa porta** con l'intestazione `Host` originale; `file://` → solo file
+  accanto a quello della variante, dentro la cartella della sessione, dopo `canonicalize` (niente
+  collegamenti che escono). Percorsi rifiutati: senza `/` iniziale, con `//`, `\`, `#`, spazi o
+  caratteri di controllo, `.`/`..` anche codificati, `%2f`, più di 2048 byte. Solo `GET`, niente
+  redirect seguiti (un 3xx torna al telefono solo se resta nella variante), 15 secondi, 8 pagine
+  insieme per telefono, varianti `https` non supportate. Sul telefono un server su `127.0.0.1`
+  (porta a caso) per la vista web: la prima visita a `/__jc/<gettone casuale>` dà un biscotto
+  `HttpOnly; SameSite=Strict`; senza biscotto risponde 403 (le altre app del telefono possono
+  raggiungere `127.0.0.1`). La vista web naviga solo su quel server. Risposta con «Approva»,
+  «Modifica…» (con commento) o «Rimanda»: `RispondiMockup` è passato dal «mai» al livello
+  Risponde, come le domande.
+- **Relay.** Il benvenuto del ponte dice il relay del Mac (`relay`, `n0`, campi con default): se
+  è un URL valido e diverso da quello salvato, il telefono lo segue e lo salva. Dal menu «Relay»
+  si può scrivere a mano (solo `https://`, spegne n0, con la biometria) per il caso in cui il Mac
+  ha cambiato relay mentre il telefono non riusciva a collegarsi.
+- **Più Mac.** «Abbina un altro Mac» aggiunge (con avviso e biometria) invece di sostituire;
+  dal menu «Passa a …». Uno collegato alla volta. Ogni Mac ha la sua chiave delle notifiche
+  (elenco `macs` nel portachiavi dell'app); la parte nativa riceve tutte le chiavi una dopo
+  l'altra (32 byte ciascuna) e prova ognuna, così un Mac non legge le notifiche dell'altro;
+  toccare la notifica di un altro Mac porta a quel Mac. «Dimentica» toglie la chiave di quel Mac
+  e passa a un altro, se c'è. La chiave della Fase 2 passa al Mac salvato senza abbinare di nuovo.
+- **Riquadro e Live Activity.** Widget «Ti aspettano» (iOS: estensione `Riquadro`, WidgetKit;
+  Android: `WidgetAttese`) e, su iPhone, la Live Activity «3 sessioni ti aspettano». Solo il
+  numero e l'ora in cui l'app l'ha saputo (iOS: nel portachiavi condiviso, Android: preferenze
+  private). Si aggiornano ad app aperta e collegata: **niente push verso le Live Activity**,
+  perché Apple vedrebbe il numero in chiaro.
+- **Icona.** Quella del Mac (`crates/finestra/risorse/icona.svg`): `app/strumenti/crea-icone.sh`
+  la ritaglia a tutto campo per iOS (senza trasparenza) e fa l'icona adattiva di Android
+  (tessere in primo piano, sfumatura sul fondo).
+- **Minori della Fase 2.** Raggruppamento delle notifiche opaco (`collapse-id`, `collapse_key` e
+  `data.collasso` sono un HMAC-SHA256 con la chiave del telefono, 32 cifre esadecimali); cache
+  dei JWT e dei token di accesso legate all'impronta delle credenziali; credenziali illeggibili
+  nel portachiavi: salvarne una sola non cancella l'altra (errore che chiede di inserirle
+  entrambe); un token scaduto si dimentica solo se è ancora quello registrato (niente gara con
+  una registrazione nuova); niente notifiche di aperture, revisioni o discussioni di sessioni
+  chiuse; «ferme» e schermo guardato si rimandano dopo un riavvio del Mac solo se uuid e cartella
+  sono gli stessi; il PIN di Android durante «Consenti» non chiude più il collegamento.
+
+### Che cosa deve fare l'utente (Fase 3)
+
+1. **Apple**: per il widget creare l'identificativo `it.deduzzo.jarvisccode.Riquadro` (stesso
+   gruppo portachiavi condiviso dell'estensione Notifiche) e scegliere il team anche per il
+   target **Riquadro** in Xcode.
+2. Sul telefono: aggiungere il riquadro «Ti aspettano» dalla schermata Home; su iPhone lasciare
+   attive le Live Activity per Jarvis CCode (Impostazioni → Jarvis CCode).
+3. La prima volta che si usa «Leggi le risposte» o «Mani libere» il telefono chiede microfono e
+   riconoscimento vocale.
+
+## Prova della Fase 3 (20 dicembre 2026)
+
+Stessa prova automatica (`app/strumenti/prova-completa.sh ios|android`), riuscita su **entrambi**.
+In più rispetto alla Fase 2:
+
+10. dopo il primo permesso il banco del Mac apre, come `regia mcp`, un mockup con due varianti
+    (`http://localhost:<porta>/` e `/chiara.html`) servite da un piccolo server HTTP su
+    `127.0.0.1` del Mac; il telefono lo vede in «Mockup da scegliere» (foto `14`);
+11. la vista web apre le due varianti: le pagine vengono dal server del Mac **attraverso il
+    ponte** (stream iroh, server locale del telefono con il biscotto) — foto `15` e `16`;
+12. «Approva» sulla seconda: la sessione riceve `{"esito":"approvato","variante":"Chiara"}`, e lo
+    script lo controlla;
+13. il menu con Revisioni, Relay, «Abbina un altro Mac» e Dimentica (foto `17`) e l'elenco delle
+    revisioni (vuoto nel custode di prova, foto `18`);
+14. su Android «Consenti» chiede il PIN (che mette l'app in pausa) e il consenso arriva lo stesso:
+    è il caso della correzione del PIN.
+
+La barra della memoria compare sopra le sessioni in tutte le foto da `04`.
+
+Che cosa **non** è nella prova automatica (coperto dalle prove dei widget e del nucleo, da
+vedere a mano su un telefono vero): la chat a bolle con un coordinatore acceso (nel custode di
+prova è spento: accenderlo vorrebbe Claude o Codex veri), la sintesi vocale e «Mani libere»
+(il simulatore non ha microfono), il riquadro sulla schermata Home e la Live Activity (vanno
+aggiunti a mano dalla Home), il passaggio fra due Mac veri e la notifica di un secondo Mac, il
+relay che cambia sul Mac.
+
 ## Rischi
 
 - **Potenza del livello Completo**: chi ha il telefono sbloccato e la biometria ha in mano il Mac.
