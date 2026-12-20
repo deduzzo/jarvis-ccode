@@ -2628,6 +2628,7 @@ fn main() {
                 cx.new(|cx| {
                     let (coll, mut arrivi) = Collegamento::avvia(dati.clone());
                     Finestra::controlla_aggiornamenti(cx);
+                    Finestra::controlla_versione_claude(cx);
                     cx.spawn(async move |this, cx| {
                         while let Some(primo) = arrivi.next().await {
                             // Tutto ciò che è già arrivato in un solo aggiornamento, poi al più un

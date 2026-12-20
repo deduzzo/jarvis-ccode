@@ -14,6 +14,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Il comando `regia` ha le stesse operazioni che il coordinatore usa dentro Jarvis CCode: `regia sessioni`, `schermo`, `scheda`, `proponi`, `standby`, `riprendi`, `primo-piano`, `apri-sessione`, `revisione`, `direttiva`, le domande fra sessioni e i mockup (`regia aiuto` le elenca). Funzionano solo dentro una sessione di Jarvis CCode e con gli stessi limiti: nessuna approva un permesso, e quelle del coordinatore valgono solo dal coordinatore.
+- Se la versione di Claude Code installata non è quella con cui Jarvis CCode è stato provato (oggi la 2.1.353), all'avvio compare un avviso nella fascia in basso, una volta sola; lo riceve anche il coordinatore e resta nel diario. Più nuova o più vecchia, qualcosa potrebbe comportarsi in modo diverso.
 
 ### Correzioni
 
