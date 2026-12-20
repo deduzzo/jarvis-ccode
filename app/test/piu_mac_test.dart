@@ -8,6 +8,7 @@ import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/main.dart';
 import 'package:jarvis_ccode/notifiche.dart';
 import 'package:jarvis_ccode/nucleo.dart';
+import 'package:jarvis_ccode/schermate/coordinatore.dart';
 import 'package:jarvis_ccode/schermate/sessioni.dart';
 import 'package:jarvis_ccode/schermate/terminale.dart';
 
@@ -128,6 +129,25 @@ void main() {
     expect(p.a.chiamate, isNot(contains('cerca()')));
     await tocca(t, find.byType(PopupMenuButton<String>));
     expect(find.textContaining('Passa a'), findsNothing);
+  });
+
+  testWidgets('se il coordinatore sparisce sotto il dito non si apre quello del Mac successivo', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    p.sessioni();
+    p.a.notizie.add(const NotiziaApp.coordinatore(coordinatore: CoordinatoreApp(modo: 'claude', voce: false)));
+    p.b.notizie.add(const NotiziaApp.coordinatore(coordinatore: CoordinatoreApp(modo: 'codex', voce: false)));
+    await t.pumpAndSettle();
+    final dito = await t.startGesture(t.getCenter(find.text('Coordinatore · Claude')));
+    await t.pump(const Duration(milliseconds: 150));
+    p.a.notizie.add(const NotiziaApp.collegamento(stato: StatoCollegamento.riconnessione, messaggio: 'spento'));
+    await t.pumpAndSettle();
+    expect(find.text('Coordinatore · Claude'), findsNothing);
+    await dito.up();
+    await t.pumpAndSettle();
+    expect(find.byType(SchermataCoordinatore), findsNothing);
+    await tocca(t, find.text('Coordinatore · Codex'));
+    expect(t.widget<SchermataCoordinatore>(find.byType(SchermataCoordinatore)).collegamento.nodo, ufficio.nodo);
   });
 
   testWidgets('le risposte e il riquadro distinguono permessi identici, anche con un filtro', (t) async {

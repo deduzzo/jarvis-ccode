@@ -35,6 +35,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Su Windows, macOS e Linux ogni revisione con Codex usa una cartella temporanea privata e non può più modificare le tue impostazioni di Codex.
+- Se un Mac si scollega mentre tocchi la scheda del coordinatore, al rilascio del dito non si apre più il coordinatore di un altro Mac.
 - Dopo una riconnessione, la schermata della nuova sessione recupera la ricerca e verifica il profilo scelto prima di aprire la cartella.
 - Se la connessione si interrompe durante la lettura di un rapporto, il telefono lo ricarica appena il Mac conferma la stessa revisione.
 - La prova completa dell’app usa un archivio separato e lascia intatti gli abbinamenti, il filtro e le chiavi delle notifiche del telefono.

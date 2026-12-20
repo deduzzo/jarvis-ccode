@@ -428,7 +428,7 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                     ),
                     for (final c in mac)
                       if (c.stato == StatoCollegamento.collegato && (c.risorse != null || c.coordinatore != null))
-                        _StatoMac(c, onTap: () => _apriCoordinatore(c)),
+                        _StatoMac(c, key: ValueKey(c.chiave('stato')), onTap: () => _apriCoordinatore(c)),
                     const SizedBox(height: 16),
                     Row(
                       children: [
@@ -589,7 +589,7 @@ class _Filtri extends StatelessWidget {
 
 /// Risorse e stato del coordinatore appartengono allo stesso Mac.
 class _StatoMac extends StatelessWidget {
-  const _StatoMac(this.c, {required this.onTap});
+  const _StatoMac(this.c, {super.key, required this.onTap});
 
   final Collegamento c;
   final VoidCallback onTap;
