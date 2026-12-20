@@ -14,6 +14,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Anche su Windows puoi chiedere a Codex di rivedere il progetto in sola lettura, in un ambiente isolato dalle tue chiavi SSH e dagli altri progetti.
+- Fai doppio clic sulla barra del titolo per portare una tessera in primo piano. Le altre restano visibili e si colorano quando aspettano te. Ripeti il doppio clic per tornare al mosaico o fallo su un'altra barra per cambiare tessera.
+- Nel terminale puoi selezionare una parola con un doppio clic.
 
 ### Correzioni
 

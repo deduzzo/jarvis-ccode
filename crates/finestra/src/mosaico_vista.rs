@@ -2,11 +2,51 @@
 //! colori degli stati e animazione degli spostamenti.
 
 use mosaico::{Ferma, Rett, Tessera};
-use protocollo::{Sintesi, peso};
+use protocollo::{PESO_STANDBY, Sintesi, TipoRichiesta, peso};
 
-/// Pesi delle tessere: dallo stato di ogni sessione; quella in cui si scrive pesa almeno 7, chi è
+/// Scelta dell'utente, indipendente dalla tastiera e dall'evidenza del coordinatore.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PrimoPiano(Option<u64>);
+
+impl PrimoPiano {
+    pub fn doppio_clic(&mut self, id: u64) {
+        self.0 = (self.0 != Some(id)).then_some(id);
+    }
+
+    /// Uscita e rientro possono arrivare nello stesso lotto, prima del prossimo disegno.
+    pub fn evento(&mut self, evento: &protocollo::Evento) {
+        use protocollo::Evento;
+        if let Evento::Uscita { id } | Evento::Pila { id, in_pila: true } | Evento::Standby { id, .. } = evento
+            && self.0 == Some(*id)
+        {
+            self.0 = None;
+        }
+    }
+
+    /// Una tessera uscita dal mosaico non riprende il primo piano se rientra.
+    pub fn aggiorna(&mut self, visibili: &[u64]) -> Option<u64> {
+        self.0 = self.0.filter(|id| visibili.contains(id));
+        self.0
+    }
+}
+
+/// Il primo piano sospende i pesi per stato. In automatico chi scrive pesa almeno 7, chi è
 /// in una discussione confermata almeno 4, quella che il coordinatore vuole mostrare quanto una che aspetta.
-pub fn pesi(sessioni: &[(u64, Sintesi)], attivo: Option<u64>, evidenziata: Option<u64>, discussioni: &[protocollo::InfoDiscussione]) -> Vec<Tessera> {
+pub fn pesi(
+    sessioni: &[(u64, Sintesi)],
+    attivo: Option<u64>,
+    evidenziata: Option<u64>,
+    discussioni: &[protocollo::InfoDiscussione],
+    primo_piano: Option<u64>,
+) -> Vec<Tessera> {
+    if let Some(primo) = primo_piano {
+        // Circa il 90% alla scelta dell'utente, indipendentemente dal numero di vicine.
+        let grande = 9. * PESO_STANDBY * sessioni.len().saturating_sub(1).max(1) as f32;
+        return sessioni
+            .iter()
+            .map(|&(id, _)| Tessera { id, peso: if id == primo { grande } else { PESO_STANDBY } })
+            .collect();
+    }
     let in_discussione = |id| protocollo::stato::in_discussione(id, discussioni);
     sessioni
         .iter()
@@ -66,6 +106,15 @@ impl Fermo {
         *self = Fermo::default();
     }
 
+    /// Il custode deve sapere che si sta scrivendo anche in primo piano. Il rettangolo
+    /// invece si riprende solo al ritorno alla disposizione automatica.
+    pub fn per_mosaico(&mut self, primo_piano: Option<u64>) -> Option<Ferma> {
+        if primo_piano.is_some() && let Some(f) = self.ferma.take() {
+            self.in_attesa = Some(f.id);
+        }
+        self.ferma
+    }
+
     /// Dopo una disposizione: completa una ferma rimasta in attesa.
     pub fn disposta(&mut self, rett_di: impl Fn(u64) -> Option<Rett>) {
         if let Some(id) = self.in_attesa.take() {
@@ -91,6 +140,18 @@ pub fn colore(s: Sintesi) -> u32 {
         Sintesi::AspettaPrompt => 0x5ee0d0,
         Sintesi::InProduzione => 0xc8d3e6,
         Sintesi::Sconosciuto => 0x9fb3d1,
+    }
+}
+
+/// La richiesta e lo stato possono arrivare in due fotogrammi diversi.
+pub fn avviso_striscia(s: Sintesi, richiesta: Option<&TipoRichiesta>, domanda: bool, mockup: bool) -> Option<&'static str> {
+    match richiesta {
+        Some(TipoRichiesta::Permesso { .. }) => Some("permesso"),
+        Some(TipoRichiesta::Domanda { .. }) => Some("domanda"),
+        None if domanda => Some("domanda"),
+        None if mockup => Some("mockup"),
+        None if s == Sintesi::AspettaTe => Some(s.etichetta()),
+        None => None,
     }
 }
 
@@ -159,11 +220,11 @@ mod tests {
         let ora = std::time::Instant::now();
         let mut e = Evidenza::default();
         e.chiedi(3, ora);
-        let p = pesi(&s, attivo, e.di(ora), &[]);
+        let p = pesi(&s, attivo, e.di(ora), &[], None);
         let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
         // La tessera chiesta si ingrandisce; quella attiva resta attiva (pesa come prima).
         assert_eq!(di(3), 8.);
-        assert_eq!(di(1), pesi(&s, attivo, None, &[]).iter().find(|t| t.id == 1).unwrap().peso);
+        assert_eq!(di(1), pesi(&s, attivo, None, &[], None).iter().find(|t| t.id == 1).unwrap().peso);
         assert_eq!(e.di(ora + EVIDENZA), None, "dopo qualche secondo finisce");
     }
 
@@ -229,13 +290,108 @@ mod tests {
     }
 
     #[test]
+    fn la_striscia_segnala_le_richieste_anche_prima_del_cambio_di_stato() {
+        let s = Sintesi::InProduzione;
+        let permesso = TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "cargo test".into(), completo: true };
+        let domanda = TipoRichiesta::Domanda { domande: vec![] };
+        assert_eq!(avviso_striscia(s, None, false, false), None);
+        assert_eq!(avviso_striscia(s, Some(&permesso), false, false), Some("permesso"));
+        assert_eq!(avviso_striscia(s, Some(&domanda), false, false), Some("domanda"));
+        assert_eq!(avviso_striscia(s, None, true, false), Some("domanda"));
+        assert_eq!(avviso_striscia(s, None, false, true), Some("mockup"));
+        assert_eq!(avviso_striscia(Sintesi::AspettaTe, None, false, false), Some("aspetta te"));
+    }
+
+    #[test]
+    fn primo_piano_entra_e_torna_al_mosaico() {
+        let mut primo = PrimoPiano::default();
+        let visibili = [3, 5];
+        assert_eq!(primo.aggiorna(&visibili), None);
+        primo.doppio_clic(5);
+        assert_eq!(primo.aggiorna(&visibili), Some(5));
+        primo.doppio_clic(5);
+        assert_eq!(primo.aggiorna(&visibili), None);
+    }
+
+    #[test]
+    fn primo_piano_si_sposta_su_un_altra_tessera() {
+        let mut primo = PrimoPiano::default();
+        primo.doppio_clic(3);
+        primo.doppio_clic(5);
+        assert_eq!(primo.aggiorna(&[3, 5]), Some(5));
+    }
+
+    #[test]
+    fn primo_piano_si_annulla_se_la_tessera_sparisce() {
+        let mut primo = PrimoPiano::default();
+        primo.doppio_clic(5);
+        assert_eq!(primo.aggiorna(&[5]), Some(5));
+        assert_eq!(primo.aggiorna(&[3]), None);
+        assert_eq!(primo.aggiorna(&[3, 5]), None);
+    }
+
+    #[test]
+    fn primo_piano_non_torna_se_la_sessione_rientra_prima_del_ridisegno() {
+        use protocollo::Evento;
+        for evento in [
+            Evento::Uscita { id: 5 },
+            Evento::Pila { id: 5, in_pila: true },
+            Evento::Standby { id: 5, cartella: "prova".into(), liberati_mb: None },
+        ] {
+            let mut primo = PrimoPiano::default();
+            primo.doppio_clic(5);
+            primo.evento(&Evento::Uscita { id: 1 });
+            assert_eq!(primo.aggiorna(&[5]), Some(5));
+            primo.evento(&evento);
+            assert_eq!(primo.aggiorna(&[5]), None);
+        }
+    }
+
+    #[test]
+    fn primo_piano_prevale_su_stati_tastiera_ed_evidenza() {
+        let mut s = [(1, Sintesi::AspettaTe), (2, Sintesi::InProduzione), (3, Sintesi::Sconosciuto), (4, Sintesi::AspettaPrompt)];
+        let p = pesi(&s, Some(4), Some(3), &[], Some(2));
+        assert!(p[1].peso > 8.);
+        for i in [0, 2, 3] {
+            assert_eq!(p[i].peso, PESO_STANDBY);
+        }
+        s[2].1 = Sintesi::AspettaTe;
+        assert_eq!(pesi(&s, Some(2), None, &[], Some(2)), p);
+        let posti = mosaico::con_striscia(AREA, &p);
+        let r = rett(&posti, 2);
+        assert!(r.w * r.h >= 0.8 * AREA.w * AREA.h);
+        let piccola = rett(&posti, 1);
+        for id in [3, 4] {
+            let altra = rett(&posti, id);
+            assert!((piccola.w - altra.w).abs() < 0.01 && (piccola.h - altra.h).abs() < 0.01);
+            assert!(piccola.x == altra.x || piccola.y == altra.y);
+        }
+    }
+
+    #[test]
+    fn primo_piano_con_molte_tessere_in_poco_spazio() {
+        let s: Vec<_> = (1..=30).map(|id| (id, Sintesi::AspettaTe)).collect();
+        let p = pesi(&s, None, None, &[], Some(30));
+        let area = Rett { w: 800., h: 600., ..AREA };
+        let posti = mosaico::con_striscia(area, &p);
+        assert_eq!(posti.len(), 30);
+        let r = rett(&posti, 30);
+        assert!(r.w * r.h >= 0.75 * area.w * area.h, "{r:?}");
+        for (id, posto) in posti {
+            if id != 30 {
+                assert!(matches!(posto, Posto::SoloTitolo(t) if t.y >= r.y + r.h && t.h >= mosaico::TITOLO_H));
+            }
+        }
+    }
+
+    #[test]
     fn pesi_da_stati() {
         let s = [(1, Sintesi::AspettaTe), (2, Sintesi::InProduzione), (3, Sintesi::Sconosciuto), (4, Sintesi::AspettaPrompt)];
-        let p = pesi(&s, Some(2), None, &[]);
+        let p = pesi(&s, Some(2), None, &[], None);
         let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
         assert_eq!((di(1), di(2), di(3), di(4)), (8., 7., 2., 7.));
         // Una sessione che aspetta resta a 8 anche quando ci si scrive.
-        assert_eq!(pesi(&s, Some(1), None, &[]).iter().find(|t| t.id == 1).unwrap().peso, 8.);
+        assert_eq!(pesi(&s, Some(1), None, &[], None).iter().find(|t| t.id == 1).unwrap().peso, 8.);
     }
 
     /// Chi è in una discussione confermata pesa 4; una discussione da confermare non conta.
@@ -251,12 +407,12 @@ mod tests {
             attesa: None,
         };
         let s = [(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::InProduzione), (4, Sintesi::AspettaTe)];
-        let p = pesi(&s, None, None, &[d(1, 2, true), d(3, 4, false), d(4, 1, true)]);
+        let p = pesi(&s, None, None, &[d(1, 2, true), d(3, 4, false), d(4, 1, true)], None);
         let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
         assert_eq!((di(1), di(2), di(3), di(4)), (4., 4., 2., 8.));
         // La sessione che aspetta un prompt sta sopra quella in discussione, sotto la richiesta.
         let s = [(1, Sintesi::AspettaTe), (2, Sintesi::AspettaPrompt), (3, Sintesi::InProduzione)];
-        let p = pesi(&s, None, None, &[d(3, 9, true)]);
+        let p = pesi(&s, None, None, &[d(3, 9, true)], None);
         let ordine: Vec<f32> = p.iter().map(|t| t.peso).collect();
         assert_eq!(ordine, [8., 7., 4.]);
     }
@@ -264,13 +420,25 @@ mod tests {
     #[test]
     fn ferma_resta_ferma() {
         let mut s = vec![(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::AspettaPrompt)];
-        let prima = disponi(AREA, &pesi(&s, Some(2), None, &[]), None);
+        let prima = disponi(AREA, &pesi(&s, Some(2), None, &[], None), None);
         let mut f = Fermo::default();
         f.tasto(2, Some(rett(&prima, 2)), false);
         s[0].1 = Sintesi::AspettaTe;
         s[2].1 = Sintesi::InProduzione;
-        let dopo = disponi(AREA, &pesi(&s, Some(2), None, &[]), f.ferma);
+        let dopo = disponi(AREA, &pesi(&s, Some(2), None, &[], None), f.ferma);
         assert_eq!(rett(&dopo, 2), rett(&prima, 2));
+    }
+
+    #[test]
+    fn primo_piano_sospende_il_rettangolo_fermo_senza_interrompere_la_scrittura() {
+        let mut f = Fermo::default();
+        f.tasto(5, Some(AREA), false);
+        assert_eq!(f.per_mosaico(Some(5)), None);
+        assert_eq!(f.in_attesa, Some(5));
+        assert_eq!(f.per_mosaico(None), None);
+        let nuovo = Rett { w: 600., ..AREA };
+        f.disposta(|_| Some(nuovo));
+        assert_eq!(f.per_mosaico(None), Some(Ferma { id: 5, rett: nuovo }));
     }
 
     #[test]

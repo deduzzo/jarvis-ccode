@@ -115,6 +115,9 @@ pub struct Finestra {
     coll: Collegamento,
     collegato: bool,
     attivo: Option<u64>,
+    primo_piano: mosaico_vista::PrimoPiano,
+    /// La tastiera passa subito alla tessera, la disposizione aspetta il secondo clic.
+    attesa_doppio_clic: Option<gpui::Task<()>>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -1069,6 +1072,7 @@ impl Finestra {
     }
 
     fn evento(&mut self, e: Evento) {
+        self.primo_piano.evento(&e);
         match e {
             Evento::Sessioni { sessioni } => {
                 let prima = self.attivo.and_then(|a| self.tessera(a)).map(|t| (t.info.id, t.info.uuid.clone()));
@@ -1093,6 +1097,13 @@ impl Finestra {
                     .map(Tessera::nuova)
                     .collect();
                 self.tessere.sort_by_key(|t| t.info.id);
+                // Solo per le foto: simula il doppio clic sulla barra della sessione indicata.
+                #[cfg(feature = "foto")]
+                if let Some(id) = std::env::var("REGIA_PROVA_PRIMO_PIANO").ok().and_then(|s| s.parse().ok())
+                    && self.tessera(id).is_some_and(|t| !t.info.coordinatore)
+                {
+                    self.doppio_clic_titolo(id);
+                }
                 for t in &self.tessere {
                     self.coll.manda(Richiesta::Schermo { id: t.info.id });
                 }
@@ -1273,7 +1284,6 @@ impl Finestra {
         }
     }
 
-    /// Porta in primo piano la tessera `id`: libera la ferma e fa ripartire il sollevamento.
     /// Toglie la vista web del mockup; la tastiera torna al mosaico.
     fn togli_web(&mut self) {
         if self.web.take().is_some() {
@@ -1289,11 +1299,19 @@ impl Finestra {
         }
     }
 
+    fn doppio_clic_titolo(&mut self, id: u64) {
+        self.attesa_doppio_clic = None;
+        self.attiva(id);
+        self.primo_piano.doppio_clic(id);
+    }
+
+    /// Dà la tastiera alla tessera, libera la ferma e fa ripartire il sollevamento.
     fn attiva(&mut self, id: u64) {
         if self.evidenza.di(Instant::now()) == Some(id) {
             self.evidenza.togli();
         }
         if self.attivo != Some(id) {
+            self.attesa_doppio_clic = None;
             self.attivo = Some(id);
             self.fermo.libera();
             self.da_chiudere = None;
@@ -1334,7 +1352,9 @@ impl Finestra {
 
     /// Ferma la tessera `a` dove sta ora, oppure appena il mosaico l'ha disposta.
     fn ferma(&mut self, a: u64, libera: bool) {
-        let r = self.rett.get(&a).copied().filter(|_| self.rett_generazione == self.generazione);
+        // Se si scrive subito dopo il clic, si ferma la tessera nella nuova posizione.
+        let provvisoria = self.attesa_doppio_clic.take().is_some();
+        let r = self.rett.get(&a).copied().filter(|_| !provvisoria && self.rett_generazione == self.generazione);
         self.fermo.tasto(a, r, libera);
     }
 
@@ -1640,7 +1660,7 @@ impl Render for Finestra {
         let nel_mosaico: Vec<u64> = self
             .tessere
             .iter()
-            .filter(|t| !self.pila.contiene(t.info.id) && !t.info.coordinatore)
+            .filter(|t| !self.pila.contiene(t.info.id) && !self.standby.contiene(t.info.id) && !t.info.coordinatore)
             .map(|t| t.info.id)
             .collect();
         if self.filtro_tag.as_ref().is_some_and(|f| !coordinatore_vista::tag_di(&nel_mosaico, &self.schede).contains(f)) {
@@ -1655,18 +1675,27 @@ impl Render for Finestra {
         let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
         let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { fascia::SPENTA_H };
         let evidenziata = self.evidenza.di(Instant::now()).filter(|e| self.attivo != Some(*e));
-        let pesi = mosaico_vista::pesi(&stati, self.attivo, evidenziata, &discussioni);
+        let primo_piano = self.primo_piano.aggiorna(&visibili);
+        let pesi = mosaico_vista::pesi(&stati, self.attivo, evidenziata, &discussioni, primo_piano);
         let sopra = MARGINE + BARRA_H + 6.;
         let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE - fascia_h).max(0.) };
         // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.
-        if self.disposizione.as_ref().is_some_and(|d| d.0 != area) {
+        if primo_piano.is_none() && self.disposizione.as_ref().is_some_and(|d| d.0 != area) {
             self.fermo.libera();
         }
-        let ferma = self.fermo.ferma;
+        let ferma = self.fermo.per_mosaico(primo_piano);
         let posti = match &self.disposizione {
+            // Fra i due clic la barra deve restare sotto il puntatore. Una sessione
+            // comparsa o scomparsa fa comunque aggiornare il mosaico subito.
+            Some((a, p, _, posti)) if self.attesa_doppio_clic.is_some() && *a == area
+                && p.iter().map(|t| t.id).eq(pesi.iter().map(|t| t.id)) => posti.clone(),
             Some((a, p, f, posti)) if *a == area && *p == pesi && *f == ferma => posti.clone(),
             _ => {
-                let posti = disponi(area, &pesi, ferma);
+                let posti = if primo_piano.is_some() {
+                    mosaico::con_striscia(area, &pesi)
+                } else {
+                    disponi(area, &pesi, ferma)
+                };
                 self.disposizione = Some((area, pesi, ferma, posti.clone()));
                 posti
             }
@@ -1681,12 +1710,14 @@ impl Render for Finestra {
         let dim = dimensioni(&self.imp, (area.w, area.h), stati.len().max(1), largo_primo, rapporto);
         self.attivo_visibile = largo_primo.is_some() || (self.attivo.is_some() && self.attivo == coord_id);
         self.rett_generazione = self.generazione;
-        self.fermo.disposta(|a| {
-            posti.iter().find_map(|(id, p)| match p {
-                Posto::Intera(r) if *id == a => Some(*r),
-                _ => None,
-            })
-        });
+        if primo_piano.is_none() {
+            self.fermo.disposta(|a| {
+                posti.iter().find_map(|(id, p)| match p {
+                    Posto::Intera(r) if *id == a => Some(*r),
+                    _ => None,
+                })
+            });
+        }
         self.sincronizza_ferma();
         if self.collegato && self.attiva_inviata != Some(self.attivo) {
             self.coll.manda(Richiesta::Attiva { id: self.attivo });
@@ -1898,8 +1929,16 @@ impl Render for Finestra {
                     .child(bottone("No", false))
             });
             let segno_mockup = Self::segno_mockup(&self.mockup, id, cx);
+            let richiesta = self.richieste.della(id);
+            let avviso = if primo_piano.is_some_and(|p| p != id) {
+                mosaico_vista::avviso_striscia(sintesi, richiesta.map(|i| &i.tipo), domanda.is_some(), segno_mockup.is_some())
+            } else {
+                None
+            };
+            // Una barra stretta mostra il tipo di richiesta senza troncare comandi e pulsanti.
+            let breve = avviso.filter(|_| d.w < 600. && self.da_chiudere != Some(id));
             // Permesso o domanda di Claude: si risponde da qui o dal terminale.
-            let richiesta = self.richieste.della(id).cloned().map(|info| {
+            let richiesta = richiesta.filter(|_| breve.is_none()).cloned().map(|info| {
                 let n = info.richiesta;
                 let bottone = |testo: String, colore: u32, r: Richiesta| {
                     div()
@@ -1977,7 +2016,9 @@ impl Render for Finestra {
                 .text_size(px(f))
                 .line_height(px(ch))
                 .border_1()
-                .border_color(rgb(if attivo {
+                .border_color(rgb(if avviso.is_some() {
+                    mosaico_vista::CALDO
+                } else if attivo {
                     tema.bordo_attivo
                 } else if evidenziata == Some(id) {
                     // Il coordinatore la vuole mostrare: il colore di «aspetta te».
@@ -2003,15 +2044,31 @@ impl Render for Finestra {
                         this.ricerca = None;
                         this.mockup.riprendi_tasti();
                         this.da_fare_aperto = false;
+                        this.attesa_doppio_clic = None;
                         if this.attivo != Some(id) {
                             this.attiva(id);
+                            if ev.click_count == 1 && primo_piano.is_none() {
+                                this.attesa_doppio_clic = Some(cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.attesa_doppio_clic = None;
+                                        cx.notify();
+                                    });
+                                }));
+                            }
                         } else {
-                            let nel_corpo = this.visto.get(&id).is_some_and(|r| f32::from(ev.position.y) > r.y + 3. + this.titolo_h);
                             this.ancora = if nel_corpo { this.punto_sotto(id, ev.position).map(|p| (id, p)) } else { None };
                             this.selezione = None;
                             // Un clic nel corpo ferma la tessera, come un tasto: ci si sta lavorando.
                             if nel_corpo {
                                 this.ferma(id, false);
+                                if ev.click_count == 2 && let Some((_, p)) = this.ancora.take()
+                                    && let Some(t) = this.tessera(id)
+                                    && let Some((da, a)) = t.griglia.parola(p)
+                                {
+                                    this.sel_testo = t.griglia.testo(da, a);
+                                    this.selezione = Some((id, da, a));
+                                }
                             }
                         }
                         this.fuoco.focus(window, cx);
@@ -2042,6 +2099,13 @@ impl Render for Finestra {
                 }))
                 .child(
                     div()
+                        .id(("titolo-tessera", id))
+                        .tooltip(|_, cx| cx.new(|_| Suggerimento("Doppio clic: in primo piano / torna al mosaico".into())).into())
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                            if ev.click_count == 2 {
+                                this.doppio_clic_titolo(id);
+                            }
+                        }))
                         .h(px(titolo_h))
                         .text_size(px(titolo_font))
                         .line_height(px(titolo_h))
@@ -2053,16 +2117,26 @@ impl Render for Finestra {
                         .bg(rgb(tema.titolo))
                         .text_color(rgb(tema.titolo_testo))
                         .whitespace_nowrap()
-                        .child(div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD).child(titolo))
-                        .children(marchio)
-                        .children(segno_mockup)
-                        .children(segno_discussione)
-                        .children(richiesta)
-                        .children(domanda)
-                        .children(segno_revisione)
-                        .child(Self::strumenti(t, intera && d.w > 300.))
-                        .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta))
-                        .children(pulsante_aspetto),
+                        .when(primo_piano == Some(id), |d| d.child(div().flex_none().text_color(rgb(tema.bordo_attivo)).child("⤢")))
+                        .child(
+                            div().flex_1().min_w(px(56.)).overflow_hidden().font_weight(FontWeight::SEMIBOLD)
+                                .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),
+                        )
+                        .when_some(breve, |barra, tipo| {
+                            let testo = if d.w > 260. && tipo != "aspetta te" { format!("{tipo} · aspetta te") } else { tipo.into() };
+                            barra.child(div().flex_none().text_color(rgb(mosaico_vista::CALDO)).child(testo))
+                        })
+                        .when(breve.is_none(), |barra| {
+                            barra.children(marchio)
+                                .children(segno_mockup)
+                                .children(segno_discussione)
+                                .children(richiesta)
+                                .children(domanda)
+                                .children(segno_revisione)
+                                .child(Self::strumenti(t, intera && d.w > 300.))
+                                .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta))
+                                .children(pulsante_aspetto)
+                        }),
                 )
                 // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
                 .child(
@@ -2757,6 +2831,8 @@ fn main() {
                         coll,
                         collegato: false,
                         attivo: None,
+                        primo_piano: Default::default(),
+                        attesa_doppio_clic: None,
                         fermo: Fermo::default(),
                         ferma_inviata: None,
                         trovati: Vec::new(),

@@ -35,6 +35,37 @@ pub const MIN_W: f32 = 160.0;
 pub const MIN_H: f32 = 72.0;
 pub const TITOLO_H: f32 = 18.0;
 
+/// La tessera di peso maggiore in alto, le altre tutte uguali in una striscia in basso.
+/// Se le piccole non stanno su una riga, si conservano i titoli anziché togliere spazio
+/// alla principale per far stare tutti i terminali.
+pub fn con_striscia(area: Rett, tessere: &[Tessera]) -> Vec<(u64, Posto)> {
+    let Some(prima) = tessere.iter().max_by(|a, b| a.peso.total_cmp(&b.peso)) else { return Vec::new() };
+    let mut altre: Vec<_> = tessere.iter().copied().filter(|t| t.id != prima.id).collect();
+    altre.sort_by_key(|t| t.id);
+    let righe = altre.len().div_ceil(colonne(area));
+    let intere = righe == 1 && area.h >= 3. * MIN_H && area.w >= MIN_W;
+    let h = if intere {
+        let peso: f32 = altre.iter().map(|t| t.peso).sum();
+        (area.h * peso / (prima.peso + peso)).max(MIN_H)
+    } else {
+        (righe as f32 * TITOLO_H).min(area.h / 3.)
+    };
+    let grande = Rett { h: area.h - h, ..area };
+    let striscia = Rett { y: area.y + grande.h, h, ..area };
+    // Anche qui la finestra deve sapere se il corpo è visibile prima di inviare tasti.
+    let principale = if grande.w >= MIN_W && grande.h >= MIN_H {
+        Posto::Intera(grande)
+    } else {
+        Posto::SoloTitolo(Rett { h: grande.h.min(TITOLO_H), ..grande })
+    };
+    let mut posti = vec![(prima.id, principale)];
+    for (id, r) in griglia(striscia, &altre) {
+        posti.push((id, if intere { Posto::Intera(r) } else { Posto::SoloTitolo(r) }));
+    }
+    posti.sort_by_key(|(id, _)| *id);
+    posti
+}
+
 pub fn disponi(area: Rett, tessere: &[Tessera], ferma: Option<Ferma>) -> Vec<(u64, Posto)> {
     // Ordine fisso, indipendente dall'ingresso: peso decrescente, poi id.
     let mut ord = tessere.to_vec();
@@ -93,13 +124,17 @@ fn in_griglia(r: Rett) -> usize {
     ((r.w + 0.01) / MIN_W).floor().max(0.) as usize * ((r.h + 0.01) / MIN_H).floor().max(0.) as usize
 }
 
+/// Colonne disponibili, almeno una anche se resta solo il titolo.
+fn colonne(r: Rett) -> usize {
+    (((r.w + 0.01) / MIN_W).floor() as usize).max(1)
+}
+
 /// Griglia uniforme per `ts` in `r`: righe quante servono, colonne il più larghe possibile.
 fn griglia(r: Rett, ts: &[Tessera]) -> Vec<(u64, Rett)> {
     if ts.is_empty() {
         return Vec::new();
     }
-    let max_col = (((r.w + 0.01) / MIN_W).floor() as usize).max(1);
-    let righe = ts.len().div_ceil(max_col);
+    let righe = ts.len().div_ceil(colonne(r));
     let colonne = ts.len().div_ceil(righe);
     let (cw, ch) = (r.w / colonne as f32, r.h / righe as f32);
     ts.iter()
@@ -325,6 +360,28 @@ mod tests {
     }
     fn di(v: &[(u64, Posto)], id: u64) -> Posto {
         v.iter().find(|(i, _)| *i == id).unwrap().1
+    }
+
+    #[test]
+    fn striscia_stabile_anche_con_poco_spazio() {
+        let mut t = trenta();
+        t[29].peso = 150.;
+        for area in [AREA, Rett { x: 8., y: 30., w: 800., h: 600. }, Rett { x: 4., y: 8., w: 480., h: 200. }] {
+            let v = con_striscia(area, &t);
+            assert_eq!(v.len(), t.len());
+            nessuna_sovrapposizione(&v);
+            assert!(v.iter().all(|(_, p)| dentro(rett(p), area)));
+            t.reverse();
+            assert_eq!(v, con_striscia(area, &t));
+        }
+    }
+
+    #[test]
+    fn primo_piano_senza_spazio_per_il_corpo_resta_un_titolo() {
+        let t = [Tessera { id: 2, peso: 9. }];
+        assert_eq!(con_striscia(AREA, &t), [(2, Posto::Intera(AREA))]);
+        let v = con_striscia(Rett { h: 30., ..AREA }, &t);
+        assert!(matches!(di(&v, 2), Posto::SoloTitolo(_)));
     }
 
     #[test]

@@ -45,6 +45,24 @@ impl Griglia {
         self.scorrimento = *scorrimento;
     }
 
+    /// Estremi inclusivi della parola sotto il puntatore, nella stessa riga.
+    pub fn parola(&self, p: Punto) -> Option<(Punto, Punto)> {
+        let riga = self.linee.get(p.riga as usize)?;
+        let caratteri: Vec<char> = riga.t.chars().collect();
+        let nella_parola = |i: u16| caratteri.get(i as usize).is_some_and(|c| c.is_alphanumeric() || *c == '_');
+        if !nella_parola(p.car) {
+            return None;
+        }
+        let (mut da, mut a) = (p, p);
+        while da.car > 0 && nella_parola(da.car - 1) {
+            da.car -= 1;
+        }
+        while a.car < u16::MAX && nella_parola(a.car + 1) {
+            a.car += 1;
+        }
+        Some((da, a))
+    }
+
     /// Testo tra due punti (inclusi), con a capo tra le righe e senza spazi in coda.
     pub fn testo(&self, a: Punto, b: Punto) -> String {
         let (da, a) = if a <= b { (a, b) } else { (b, a) };
@@ -92,6 +110,28 @@ mod tests {
         // Dimensioni nuove in un parziale: la griglia si ricostruisce e aspetta un completo.
         g.applica(&righe(false, 20, 4, &[(0, "x")]));
         assert_eq!((g.cols, g.righe, g.pronta), (20, 4, false));
+    }
+
+    #[test]
+    fn parola_include_lettere_accentate_cifre_e_trattini_bassi() {
+        let mut g = Griglia::default();
+        g.applica(&righe(true, 20, 2, &[(1, "è.caffè_2!fine")]));
+        let p = |car| Punto { riga: 1, car };
+        for car in 2..=8 {
+            assert_eq!(g.parola(p(car)), Some((p(2), p(8))));
+        }
+        assert_eq!(g.parola(p(0)), Some((p(0), p(0))));
+        let (da, a) = g.parola(p(13)).unwrap();
+        assert_eq!(g.testo(da, a), "fine");
+    }
+
+    #[test]
+    fn parola_assente_su_separatori_e_fuori_dal_testo() {
+        let mut g = Griglia::default();
+        g.applica(&righe(true, 20, 2, &[(0, "uno, due")]));
+        for (riga, car) in [(0, 3), (0, 4), (0, 8), (1, 0), (2, 0)] {
+            assert_eq!(g.parola(Punto { riga, car }), None);
+        }
     }
 
     #[test]

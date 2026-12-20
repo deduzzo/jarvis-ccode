@@ -20,8 +20,16 @@ Servono **Claude Code** (il comando `claude`) e, per alcune funzioni, Codex, GLM
 Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti, copia e incolla e scorrimento funzionano come in un terminale normale.
 
 - La tessera in cui stai scrivendo resta ferma finché non invii: il mosaico non te la sposta sotto le dita.
-- Una sessione che chiede un **permesso** o fa una **domanda** passa in primo piano, con i pulsanti delle risposte. Puoi rispondere dalla scheda o dal terminale: vale la prima risposta.
+- Nella disposizione automatica, una sessione che chiede un **permesso** o fa una **domanda** passa in primo piano, con i pulsanti delle risposte. Puoi rispondere dalla scheda o dal terminale: vale la prima risposta.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
+
+Per tenere una tessera **in primo piano**, fai **doppio clic sulla barra del titolo**, dove vedi il nome e lo stato. La tessera occupa quasi tutto il mosaico, compare il segno ⤢ e puoi scriverci subito.
+
+Le altre tessere restano in una striscia in basso, anche quando il coordinatore ne mette una in evidenza. Se lo spazio è poco, restano visibili i titoli. Il colore di «aspetta te» segnala un permesso, una domanda o un mockup da valutare. Per vedere i dettagli puoi aprire **Da fare** o ingrandire la tessera.
+
+Fai di nuovo doppio clic sulla stessa barra per tornare alla disposizione automatica, oppure sulla barra di un'altra tessera per portarla in primo piano. Se la sessione scelta si chiude, va in pila o in standby, il mosaico torna da solo alla disposizione automatica.
+
+Nel terminale il doppio clic seleziona una parola ed Esc resta a disposizione della sessione.
 
 ### La barra in alto
 
@@ -183,6 +191,7 @@ Su Linux e Windows al posto del tasto Comando del Mac c'è **Ctrl+Maiusc**, come
 | ⌘S | Salva nell'editor |
 | ⌘F | Cerca nell'editor |
 | ⌃⌥D | Dettatura |
+| Doppio clic sulla barra del titolo | Porta la tessera in primo piano o torna alla disposizione automatica |
 | ⌘+clic | Apre file, immagini, link e comandi da un terminale |
 | Esc | Chiude la finestra sopra il mosaico |
 | ⌘Q | Esce da Jarvis CCode; le sessioni restano vive nel custode |
