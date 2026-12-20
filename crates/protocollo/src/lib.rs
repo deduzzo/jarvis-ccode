@@ -407,6 +407,9 @@ pub struct Info {
     /// Sessione Codex al posto di Claude Code.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codex: bool,
+    /// Sessione Goose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goose: bool,
 }
 
 /// Un profilo di sessione, per la finestra (senza chiavi).
@@ -644,7 +647,7 @@ mod tests {
 
     #[test]
     fn andata_e_ritorno() {
-        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false, locale: None, codex: false };
+        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false, locale: None, codex: false, goose: false };
         let richieste = vec![
             Richiesta::Iscriviti,
             Richiesta::Elenco,

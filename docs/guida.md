@@ -1,6 +1,6 @@
 # Guida di Jarvis CCode
 
-Jarvis CCode riunisce in una sola finestra tutte le sessioni di Claude Code. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Le sessioni restano vive anche se chiudi la finestra: le tiene un processo separato, il custode.
+Jarvis CCode (*Jarvis Coordinated Code*: la «C» sta per *coordinated*) riunisce in una sola finestra le sessioni dei tuoi agenti di programmazione: Claude Code, Codex e Goose. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Le sessioni restano vive anche se chiudi la finestra: le tiene un processo separato, il custode.
 
 Questa guida si apre anche dentro l'app, dal menu **Aiuto → Guida di Jarvis CCode** (⌘?) o dal pulsante **Guida** nella barra in alto.
 
@@ -63,6 +63,22 @@ Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. La pagin
 ### Permessi
 
 Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre una tua azione, sulla scheda o nel terminale.
+
+## Sessioni con Codex, Goose e modelli locali
+
+**Sessione → Nuova sessione con…** (⇧⌘N) elenca con che cosa può partire una sessione:
+
+- **Claude**: Claude Code con il tuo account, come sempre.
+- **Codex**: OpenAI Codex con il tuo account ChatGPT. Ha gli stessi avvisi, le stesse domande tra sessioni e i pulsanti dei permessi nella tessera. Dopo lo standby riprende la stessa conversazione. La prima volta in una cartella nuova Codex chiede se ti fidi: rispondi tu nella tessera.
+- **Goose**: con il fornitore della sua configurazione, o con il tuo abbonamento Claude se non ne ha uno. Goose non avvisa delle richieste di permesso: le azioni rischiose le conferma nel suo terminale (modalità *smart approve*), e rispondi lì. Gli hook di Jarvis CCode per Goose stanno in `~/.agents/plugins/jarvis-ccode` e fuori da Jarvis CCode non fanno nulla.
+- **Profili salvati**: un modello di Unsloth Studio, o un server compatibile con l'API di Anthropic o di OpenAI (per esempio un'IA aziendale). Dai al coordinatore indirizzo, modello ed eventuale chiave: lui salva il profilo. Per un server Claude Code scrive anche un file di impostazioni in `profili/` nella cartella dei dati, usabile fuori con `claude --settings <file>`.
+- **Modelli di Unsloth Studio**: Claude Code con un modello sul Mac, caricato ottimizzato (cache KV a 8 bit, uno slot per sessione, prompt ridotto). Vale solo per quella sessione: la configurazione di Claude non cambia. Il primo turno è lento, perché il modello legge il prompt di sistema.
+
+La **★** accanto a un profilo lo rende il predefinito di ⌘N. Lo sceglie solo l'utente: il coordinatore può salvare profili, non renderli predefiniti.
+
+Le sessioni con un modello locale o con un server segnato «da verificare» le guida il coordinatore: le propone, partono solo con il tuo sì in «Da fare» (vedi compito e profilo per intero), ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva. Le tessere sono segnate «locale», «Codex» o «Goose».
+
+Dal terminale: `regia profili`, `regia apri-con <profilo> <cartella>`, `regia locale <modello> <cartella> [compito]`, `regia profilo-predefinito [nome]`.
 
 ## Il coordinatore
 

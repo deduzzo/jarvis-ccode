@@ -121,6 +121,12 @@ pub fn descrivi_profilo(p: &crate::profili::Profilo) -> String {
         crate::profili::Tipo::Endpoint { url, modello, .. } => format!("il profilo «{}» (server {url}, modello {modello})", p.nome),
         crate::profili::Tipo::Claude => "Claude Code con il tuo account".into(),
         crate::profili::Tipo::Codex => "Codex".into(),
+        crate::profili::Tipo::Goose { fornitore, modello, url, .. } => {
+            let dove = url.as_deref().map(|u| format!(", server {u}")).unwrap_or_default();
+            let f = fornitore.as_deref().unwrap_or("fornitore della sua configurazione");
+            let m = modello.as_deref().map(|m| format!(", modello {m}")).unwrap_or_default();
+            if p.nome == crate::profili::GOOSE { "Goose".into() } else { format!("il profilo «{}» (Goose, {f}{m}{dove})", p.nome) }
+        }
     }
 }
 
@@ -218,6 +224,8 @@ pub struct Condiviso {
     pub locali: Mutex<std::collections::HashMap<u64, crate::locale::Locale>>,
     /// Le sessioni Codex (non il coordinatore), anche in standby.
     pub codex: Mutex<HashSet<u64>>,
+    /// Le sessioni Goose, con il nome del loro profilo, anche in standby.
+    pub goose: Mutex<HashMap<u64, String>>,
     /// I modelli già caricati da Jarvis CCode con i parametri ottimizzati.
     pub ottimizzati: Mutex<std::collections::HashSet<String>>,
     /// Un caricamento di modello locale alla volta.
@@ -357,7 +365,7 @@ impl Condiviso {
                 self.sessioni()
                     .iter()
                     .filter(|s| !standby.contains_key(&s.id) && !s.libera && !s.coordinatore)
-                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex })
+                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose: self.goose.lock().unwrap().get(&s.id).cloned() })
                     .collect()
             },
             standby: self.standby.lock().unwrap().values().cloned().collect(),
@@ -403,6 +411,19 @@ impl Condiviso {
             Some(l) => Some(self.prepara_locale(l).map_err(std::io::Error::other)?),
             None => None,
         };
+        let goose = if coordinatore { None } else { self.goose.lock().unwrap().get(&id).cloned() };
+        let ambiente_goose = match &goose {
+            Some(nome) => {
+                let p = crate::profili::Profili::carica(&self.cfg.dati).trova(nome).ok_or_else(|| std::io::Error::other(format!("il profilo «{nome}» non c'è più")))?;
+                let casa = sistema::cartelle::casa();
+                // Solo con Goose vero: i test non toccano la cartella dell'utente.
+                if matches!(self.cfg.comando, crate::Comando::Claude) {
+                    crate::hook::installa_plugin_goose(&casa, &self.cfg.regia)?;
+                }
+                Some(crate::profili::ambiente_goose(&p, crate::profili::goose_configurato(&casa)))
+            }
+            None => None,
+        };
         let (istruzioni, mcp) = if coordinatore {
             (crate::strumenti::istruzioni(), configurazione_mcp_con(&self.cfg.regia, &["mcp", "--coordinatore"]))
         } else if locale.is_some() {
@@ -427,6 +448,7 @@ impl Condiviso {
             regia: &self.cfg.regia,
             locale: ambiente.as_deref().zip(locale.as_ref()),
             codex: !coordinatore && self.codex.lock().unwrap().contains(&id),
+            goose: ambiente_goose.as_deref(),
         })?);
         self.figli.lock().unwrap().insert(s.pid);
         Ok(s)
@@ -877,8 +899,32 @@ pub fn apri_profilo(st: &Condiviso, cartella: &Path, nome: &str, compito: Option
             id
         }),
         crate::profili::Tipo::Codex => return apri_codex(st, cartella, compito),
+        crate::profili::Tipo::Goose { .. } => return apri_goose(st, cartella, &p.nome, compito),
     };
     apri_con_locale(st, cartella, l, compito)
+}
+
+/// Apre una sessione Goose con un profilo Goose: hook dal plugin di Jarvis CCode, stesso server MCP.
+pub fn apri_goose(st: &Condiviso, cartella: &Path, profilo: &str, compito: Option<String>) -> Result<u64, String> {
+    let _aperture = st.aperture.lock().unwrap();
+    let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+    let uuid = uuid::Uuid::new_v4().to_string();
+    st.goose.lock().unwrap().insert(id, profilo.to_string());
+    match st.apri_con(id, cartella, &uuid, false, Ruolo::Normale) {
+        Ok(s) => {
+            if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
+                st.compiti_iniziali.lock().unwrap().insert(id, c);
+            }
+            st.nascenti.lock().unwrap().push(s.clone());
+            st.ordina(Ordine::Aperta(s, None));
+            st.salva();
+            Ok(id)
+        }
+        Err(e) => {
+            st.goose.lock().unwrap().remove(&id);
+            Err(format!("sessione Goose: {e}"))
+        }
+    }
 }
 
 /// Apre una sessione Codex: stessi hook e stessa messaggistica delle sessioni Claude Code.
@@ -1300,7 +1346,7 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
 /// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
 pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
     let voce = crate::stato_file::InStandby {
-        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex },
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose: st.goose.lock().unwrap().get(&s.id).cloned() },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };
@@ -1326,7 +1372,7 @@ pub fn riprendi_standby(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>) -> O
     }
     let voce = mappa.remove(&id).expect("appena letta");
     let ss = &voce.sessione;
-    let riprendi = if ss.codex { !ss.uuid.is_empty() } else { crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid) };
+    let riprendi = if ss.codex { !ss.uuid.is_empty() } else if ss.goose.is_some() { true } else { crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid) };
     // Il ruolo resta quello di prima: una sessione in sola lettura non torna in scrittura.
     let ruolo = if ss.sola_lettura { Ruolo::SolaLettura } else { Ruolo::Normale };
     Some(match st.apri_con(id, &ss.cartella, &ss.uuid, riprendi, ruolo) {
@@ -1431,6 +1477,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             regia: &st.cfg.regia,
             locale: None,
             codex: false,
+            goose: None,
         })
         .map_err(|e| format!("terminale libero: {e}"))?,
     );
@@ -2367,6 +2414,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 if !in_standby(&st, *id) {
                     st.locali.lock().unwrap().remove(id);
                     st.codex.lock().unwrap().remove(id);
+                    st.goose.lock().unwrap().remove(id);
                 }
                 let (ds, aperte) = st.discussioni.lock().unwrap().chiudi_sessione(*id);
                 sblocca(&st, aperte, &format!("la sessione {id} è uscita: discussione chiusa"));

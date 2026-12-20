@@ -152,6 +152,7 @@ pub struct Sessione {
     /// Sessione Codex: l'id della conversazione lo sceglie Codex e arriva con `SessionStart`.
     pub codex: bool,
     pub uuid_codex: Mutex<Option<String>>,
+    pub goose: bool,
     pub segreto: String,
     /// Processo figlio della PTY: chi ne discende non può comandare il custode.
     pub pid: u32,
@@ -204,6 +205,8 @@ pub struct Avvio<'a> {
     pub locale: Option<(&'a [(String, String)], &'a crate::locale::Locale)>,
     /// Sessione Codex al posto di Claude Code: stessi hook, stesso server MCP.
     pub codex: bool,
+    /// Sessione Goose: il suo ambiente (fornitore, modello). Hook dal plugin di Jarvis CCode.
+    pub goose: Option<&'a [(String, String)]>,
 }
 
 /// Che cosa fa la sessione in Jarvis CCode.
@@ -237,6 +240,22 @@ fn argomenti_codex_mcp(regia: &Path, istruzioni: &str, mcp: &str) -> Vec<String>
     ] {
         v.push("-c".into());
         v.push(c);
+    }
+    v
+}
+
+/// Argomenti di `goose` per una sessione del mosaico: la sessione Goose ha il nome `regia-<uuid>`
+/// (così si riprende), le istruzioni e il server MCP di Jarvis CCode come estensione.
+pub fn argomenti_goose(regia: &Path, istruzioni: &str, uuid: &str, riprendi: bool) -> Vec<String> {
+    let mut v = vec!["session".to_string(), "--name".to_string(), format!("regia-{uuid}")];
+    if riprendi {
+        v.push("--resume".into());
+    }
+    v.extend(["--system".to_string(), istruzioni.to_string()]);
+    // In ripresa la sessione Goose ha già l'estensione: ripassarla sarebbe un nome doppio.
+    if !riprendi {
+        let r = regia.display().to_string().replace('"', "");
+        v.extend(["--with-extension".to_string(), format!("regia:\"{r}\" mcp")]);
     }
     v
 }
@@ -343,6 +362,18 @@ impl Sessione {
         let codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) && !matches!(a.comando, Comando::Shell(_));
         let shell = if let Some(l) = &a.libero {
             tty::Shell::new(l.shell.display().to_string(), vec!["-il".into()])
+        } else if let Some(amb) = a.goose {
+            env.extend(amb.iter().cloned());
+            let argomenti = argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi);
+            match a.comando {
+                Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "goose".to_string()], argomenti].concat()),
+                Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
+                _ => {
+                    let mut v = vec!["-ilc".to_string(), "exec goose \"$@\"".to_string(), "zsh".to_string()];
+                    v.extend(argomenti);
+                    tty::Shell::new("/bin/zsh".into(), v)
+                }
+            }
         } else if a.codex {
             let argomenti = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, a.ruolo == Ruolo::SolaLettura, a.riprendi.then_some(a.uuid));
             match a.comando {
@@ -407,6 +438,7 @@ impl Sessione {
             sola_lettura: a.ruolo == Ruolo::SolaLettura,
             locale: a.locale.map(|(_, l)| l.clone()),
             codex: a.codex,
+            goose: a.goose.is_some(),
             // In ripresa l'id è già quello della conversazione Codex.
             uuid_codex: Mutex::new((a.codex && a.riprendi && !a.uuid.is_empty()).then(|| a.uuid.to_string())),
         })
@@ -429,6 +461,7 @@ impl Sessione {
             sola_lettura: self.sola_lettura,
             locale: self.locale.as_ref().map(|l| l.etichetta()),
             codex: self.codex,
+            goose: self.goose,
         }
     }
 

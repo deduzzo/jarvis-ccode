@@ -4,9 +4,9 @@
 
 [Italiano](README.md) · [English](README.en.md) · **Español** · [Français](README.fr.md) · [Deutsch](README.de.md)
 
-Jarvis CCode es una sala de control para **Claude Code**: mantiene abiertas decenas de sesiones en una sola ventana, como un mosaico de terminales reales, y las confía a un **coordinador**. El coordinador es a su vez un agente, Claude Code o Codex a tu elección: las sigue todas, entiende cuál está parada y por qué, y la vuelve a poner en marcha. A ti te quedan solo las decisiones que importan.
+**Jarvis CCode** significa *Jarvis Coordinated Code*: la «C» viene de *coordinated*, no de Claude. Es una sala de control para agentes de programación (**Claude Code**, **Codex** y **Goose**): mantiene abiertas decenas de sesiones en una sola ventana, como un mosaico de terminales reales, y las confía a un **coordinador**. El coordinador es a su vez un agente, Claude Code o Codex a tu elección: las sigue todas, entiende cuál está parada y por qué, y la vuelve a poner en marcha. A ti te quedan solo las decisiones que importan.
 
-Escrita íntegramente en **Rust** (GPUI para la ventana, alacritty_terminal para los terminales): ligera, rápida, sin Electron. Las sesiones son **Claude Code**; las instancias **Codex** coordinadas igual están en camino.
+Escrita íntegramente en **Rust** (GPUI para la ventana, alacritty_terminal para los terminales): ligera, rápida, sin Electron. Cada sesión puede ser Claude Code, Codex o Goose, con tu suscripción, un modelo en el Mac o un servidor de empresa: para el coordinador son todas iguales, con los mismos avisos y la misma mensajería entre instancias.
 
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Doce sesiones de Claude Code en el mosaico de Jarvis CCode: trabajan, esperan un prompt, abren una vista previa del navegador y un mockup; el coordinador abre sesiones nuevas, propone prompts y manda a la pila las inactivas; una sesión pide un permiso"></p>
 

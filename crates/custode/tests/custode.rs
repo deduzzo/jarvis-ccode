@@ -2812,3 +2812,34 @@ fn codex_non_salta_la_fiducia_di_hook_del_progetto() {
     assert!(!schermo.contains("--dangerously"), "{schermo}");
     cu.ferma();
 }
+
+/// Una sessione Goose parte con nome `regia-<uuid>`, istruzioni, server MCP di Jarvis CCode e
+/// conferme per le azioni rischiose; dopo un riavvio del custode riprende la stessa sessione Goose.
+#[test]
+fn sessione_goose_con_estensione_e_ripresa() {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir_all(&progetto).unwrap();
+    let cmd = "echo SEGRETO=$REGIA_SEGRETO MODO=$GOOSE_MODE; for a in \"$@\"; do case \"$a\" in session|--resume|regia-*|regia:*) echo \"ARG:$a\";; esac; done; exec cat";
+    let cu = avvia(d.path(), cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto.clone(), profilo: "Goose".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    assert!(info.goose && !info.codex);
+    let schermo = aspetta_testo(&mut c, info.id, "ARG:regia:");
+    assert!(schermo.contains("ARG:session") && schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
+    assert!(schermo.contains("MODO=smart_approve"), "{schermo}");
+    assert!(!schermo.contains("ARG:--resume"), "{schermo}");
+    let stato = d.path().join("stato.json");
+    assert!(std::fs::read_to_string(&stato).unwrap().contains("\"goose\": \"Goose\""));
+    cu.ferma();
+    let cu = avvia(d.path(), cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let schermo = aspetta_testo(&mut c, info.id, "ARG:--resume");
+    assert!(schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
+    // L'estensione c'è già nella sessione Goose: non si ripassa.
+    assert!(!schermo.contains("ARG:regia:"), "{schermo}");
+    cu.ferma();
+}

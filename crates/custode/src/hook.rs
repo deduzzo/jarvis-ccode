@@ -100,6 +100,51 @@ pub fn progetto_con_hook_codex(cartella: &Path) -> bool {
     false
 }
 
+/// Gli eventi di Goose che Jarvis CCode ascolta (Goose non ne ha per i permessi: li chiede nel
+/// suo terminale).
+pub const EVENTI_GOOSE: [&str; 7] = ["SessionStart", "SessionEnd", "Stop", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"];
+
+/// Porta il JSON degli hook di Goose nella forma di Claude Code: `event` → `hook_event_name`,
+/// `message` → `prompt`, `working_dir` → `cwd`. Quello di Claude Code e di Codex resta com'è.
+pub fn normalizza(mut v: serde_json::Value) -> serde_json::Value {
+    if let Some(o) = v.as_object_mut()
+        && !o.contains_key("hook_event_name")
+        && let Some(ev) = o.get("event").cloned()
+    {
+        o.insert("hook_event_name".into(), ev);
+        for (da, a) in [("message", "prompt"), ("working_dir", "cwd")] {
+            if !o.contains_key(a)
+                && let Some(x) = o.get(da).cloned()
+            {
+                o.insert(a.into(), x);
+            }
+        }
+    }
+    v
+}
+
+/// Il plugin di Jarvis CCode per Goose, in `<casa>/.agents/plugins/jarvis-ccode`: Goose non prende
+/// hook per una sola sessione. Fuori da Jarvis CCode non fa niente: `regia segnale` senza le
+/// variabili della sessione esce subito. Si riscrive solo se cambia (per esempio il percorso).
+pub fn installa_plugin_goose(casa: &Path, regia: &Path) -> io::Result<()> {
+    let dir = casa.join(".agents").join("plugins").join("jarvis-ccode");
+    let comando = format!("{} segnale", tra_apici(regia));
+    let mut hooks = serde_json::Map::new();
+    for ev in EVENTI_GOOSE {
+        let t = if ev == "SessionEnd" { 3 } else { 5 };
+        hooks.insert(ev.to_string(), serde_json::json!([{ "hooks": [{ "type": "command", "command": comando, "timeout": t }] }]));
+    }
+    let file = dir.join("hooks").join("hooks.json");
+    let nuovo = serde_json::to_vec_pretty(&serde_json::json!({ "hooks": hooks }))?;
+    if std::fs::read(&file).is_ok_and(|v| v == nuovo) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir.join("hooks"))?;
+    let manifesto = serde_json::json!({ "name": "jarvis-ccode", "version": "1.0.0", "description": "Jarvis CCode: avvisa il mosaico di prompt, strumenti e fine turno delle sessioni Goose aperte da Jarvis CCode." });
+    std::fs::write(dir.join("plugin.json"), serde_json::to_vec_pretty(&manifesto)?)?;
+    std::fs::write(&file, nuovo)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +204,25 @@ mod tests {
         std::fs::create_dir_all(d.path().join(".codex")).unwrap();
         assert!(progetto_con_hook_codex(&sotto));
         assert!(progetto_con_hook_codex(&d.path().join("non-esiste")));
+    }
+
+    #[test]
+    fn json_di_goose_come_claude_code() {
+        let v = normalizza(serde_json::json!({"event": "UserPromptSubmit", "session_id": "20261220_4", "message": "ciao", "working_dir": "/p"}));
+        assert_eq!(v["hook_event_name"], "UserPromptSubmit");
+        assert_eq!(v["prompt"], "ciao");
+        assert_eq!(v["cwd"], "/p");
+        let c = serde_json::json!({"hook_event_name": "Stop", "event": "x"});
+        assert_eq!(normalizza(c.clone()), c);
+    }
+
+    #[test]
+    fn plugin_goose_in_una_casa_finta() {
+        let d = tempfile::tempdir().unwrap();
+        installa_plugin_goose(d.path(), Path::new("/A B/regia")).unwrap();
+        let f = d.path().join(".agents/plugins/jarvis-ccode/hooks/hooks.json");
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "'/A B/regia' segnale");
+        assert!(d.path().join(".agents/plugins/jarvis-ccode/plugin.json").exists());
     }
 }

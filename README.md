@@ -4,9 +4,9 @@
 
 **Italiano** · [English](README.en.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
-Jarvis CCode è una regia per **Claude Code**: tiene aperte decine di sessioni in una sola finestra, come un mosaico di terminali veri, e le affida a un **coordinatore**. Il coordinatore è a sua volta un agente, Claude Code o Codex a tua scelta: le segue tutte, capisce chi è ferma e perché, e le rimette in moto. A te restano solo le decisioni che contano.
+**Jarvis CCode** sta per *Jarvis Coordinated Code*: la «C» viene da *coordinated*, non da Claude. È una regia per agenti di programmazione (**Claude Code**, **Codex** e **Goose**): tiene aperte decine di sessioni in una sola finestra, come un mosaico di terminali veri, e le affida a un **coordinatore**. Il coordinatore è a sua volta un agente, Claude Code o Codex a tua scelta: le segue tutte, capisce chi è ferma e perché, e le rimette in moto. A te restano solo le decisioni che contano.
 
-Scritta interamente in **Rust** (GPUI per la finestra, alacritty_terminal per i terminali): leggera, veloce, senza Electron. Le sessioni sono **Claude Code**; le istanze **Codex** coordinate allo stesso modo sono in arrivo.
+Scritta interamente in **Rust** (GPUI per la finestra, alacritty_terminal per i terminali): leggera, veloce, senza Electron. Ogni sessione può essere Claude Code, Codex o Goose, con il tuo abbonamento, un modello sul Mac o un server aziendale: per il coordinatore sono tutte uguali, con gli stessi avvisi e la stessa messaggistica tra istanze.
 
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Dodici sessioni di Claude Code nel mosaico di Jarvis CCode: lavorano, aspettano un prompt, aprono l'anteprima nel browser e un mockup; il coordinatore apre sessioni nuove, propone prompt e manda nella pila quelle ferme; una sessione chiede un permesso"></p>
 

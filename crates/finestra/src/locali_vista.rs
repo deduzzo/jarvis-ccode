@@ -89,6 +89,7 @@ impl Finestra {
             let predefinito = pr.nome.eq_ignore_ascii_case(&p.predefinito);
             let colore = match pr.tipo.as_str() {
                 "codex" => 0x7fd8a8,
+                "goose" => 0x8fc7ff,
                 "claude" => 0xe0a07a,
                 _ => COLORE_LOCALE,
             };

@@ -185,8 +185,19 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
         }
         "salva_profilo" => {
             let nome = testo(a, "nome").ok_or("manca «nome»")?.trim().to_string();
-            let modello = testo(a, "modello").ok_or("manca «modello»")?.trim().to_string();
-            let tipo = match testo(a, "tipo").unwrap_or("endpoint") {
+            let tipo_scelto = testo(a, "tipo").unwrap_or("endpoint");
+            let modello = match testo(a, "modello").map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
+                Some(m) => m,
+                None if tipo_scelto == "goose" => String::new(),
+                None => return Err("manca «modello»".into()),
+            };
+            let tipo = match tipo_scelto {
+                "goose" => crate::profili::Tipo::Goose {
+                    fornitore: testo(a, "fornitore").map(|f| f.trim().to_string()).filter(|f| !f.is_empty()),
+                    modello: (!modello.is_empty()).then_some(modello),
+                    url: testo(a, "url").map(|u| u.trim().to_string()).filter(|u| !u.is_empty()),
+                    chiave: testo(a, "chiave").map(str::to_string).filter(|c| !c.is_empty()),
+                },
                 "unsloth" => crate::profili::Tipo::Unsloth { modello },
                 "endpoint" => crate::profili::Tipo::Endpoint {
                     url: testo(a, "url").ok_or("manca «url» (indirizzo del server compatibile con l'API di Anthropic)")?.trim().to_string(),
@@ -195,7 +206,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
                     contesto: a.get("contesto").and_then(serde_json::Value::as_u64),
                     verifica: a.get("verifica").and_then(serde_json::Value::as_bool).unwrap_or(true),
                 },
-                t => return Err(format!("tipo «{t}» sconosciuto: endpoint o unsloth")),
+                t => return Err(format!("tipo «{t}» sconosciuto: endpoint, unsloth o goose")),
             };
             let descrizione = testo(a, "descrizione").unwrap_or_default().chars().filter(|c| !c.is_control()).take(120).collect();
             let mut p = crate::profili::Profili::carica(&st.cfg.dati);
@@ -248,7 +259,7 @@ fn elenca(st: &Condiviso) -> Value {
             "stato": stato,
             "sola_lettura": s.sola_lettura,
             "locale": s.locale.as_ref().map(|l| l.modello.clone()),
-            "programma": if s.codex { "codex" } else { "claude" },
+            "programma": if s.codex { "codex" } else if s.goose { "goose" } else { "claude" },
             "richieste_aperte": richieste,
             "mockup_da_vedere": mockup,
             "scheda": scheda,

@@ -58,7 +58,7 @@ fn segnale() {
             let socket = std::env::var_os("REGIA_SEGNALI")?;
             let mut testo = String::new();
             std::io::stdin().take(1024 * 1024).read_to_string(&mut testo).ok()?;
-            let evento = serde_json::from_str(&testo).ok()?;
+            let evento = custode::hook::normalizza(serde_json::from_str(&testo).ok()?);
             chiedi_a(socket.as_ref(), &Richiesta::Segnale { id, segreto, evento }, Duration::from_millis(400)).ok()?;
             Some(())
         };

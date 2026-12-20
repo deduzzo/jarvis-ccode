@@ -20,6 +20,20 @@ use serde::{Deserialize, Serialize};
 pub enum Tipo {
     Claude,
     Codex,
+    /// Goose (Block): con il fornitore della sua configurazione, o quello indicato qui.
+    Goose {
+        /// `claude-code`, `anthropic`, `openai`, `ollama`…; vuoto: quello configurato in Goose,
+        /// o `claude-code` (l'abbonamento Claude) se non ce n'è uno.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fornitore: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modello: Option<String>,
+        /// Server del fornitore (per esempio un'IA aziendale compatibile con Anthropic o OpenAI).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chiave: Option<String>,
+    },
     Unsloth {
         modello: String,
     },
@@ -50,7 +64,7 @@ pub struct Profilo {
 impl Profilo {
     /// Il coordinatore deve verificare ogni turno: modelli locali ed endpoint segnati.
     pub fn da_verificare(&self) -> bool {
-        matches!(&self.tipo, Tipo::Unsloth { .. } | Tipo::Endpoint { verifica: true, .. })
+        matches!(&self.tipo, Tipo::Unsloth { .. } | Tipo::Endpoint { verifica: true, .. } | Tipo::Goose { url: Some(_), .. })
     }
 
     /// Il profilo per la finestra.
@@ -58,6 +72,7 @@ impl Profilo {
         let tipo = match &self.tipo {
             Tipo::Claude => "claude",
             Tipo::Codex => "codex",
+            Tipo::Goose { .. } => "goose",
             Tipo::Unsloth { .. } => "unsloth",
             Tipo::Endpoint { .. } => "endpoint",
         };
@@ -88,6 +103,7 @@ pub struct Profili {
 
 pub const CLAUDE: &str = "Claude";
 pub const CODEX: &str = "Codex";
+pub const GOOSE: &str = "Goose";
 
 impl Profili {
     pub fn carica(dati: &Path) -> Profili {
@@ -113,6 +129,7 @@ impl Profili {
         let mut v = vec![
             Profilo { nome: CLAUDE.into(), tipo: Tipo::Claude, descrizione: "Claude Code con il tuo account Anthropic".into() },
             Profilo { nome: CODEX.into(), tipo: Tipo::Codex, descrizione: "OpenAI Codex con il tuo account ChatGPT".into() },
+            Profilo { nome: GOOSE.into(), tipo: Tipo::Goose { fornitore: None, modello: None, url: None, chiave: None }, descrizione: "Goose, con il fornitore della sua configurazione o il tuo abbonamento Claude".into() },
         ];
         v.extend(self.salvati.iter().cloned());
         v
@@ -154,11 +171,14 @@ fn valida(p: &Profilo) -> Result<(), String> {
     if n.is_empty() || n.chars().count() > 40 || n.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) {
         return Err("nome del profilo non valido (al più 40 caratteri, senza / \\ :)".into());
     }
-    if n.eq_ignore_ascii_case(CLAUDE) || n.eq_ignore_ascii_case(CODEX) {
+    if n.eq_ignore_ascii_case(CLAUDE) || n.eq_ignore_ascii_case(CODEX) || n.eq_ignore_ascii_case(GOOSE) {
         return Err(format!("«{n}» è un profilo di Jarvis CCode: scegli un altro nome"));
     }
     match &p.tipo {
-        Tipo::Claude | Tipo::Codex => Err("si salvano solo profili Unsloth o Endpoint".into()),
+        Tipo::Claude | Tipo::Codex => Err("si salvano solo profili Unsloth, Endpoint o Goose".into()),
+        Tipo::Goose { url: Some(url), .. } if !((url.starts_with("http://") || url.starts_with("https://")) && !url.chars().any(|c| c.is_whitespace() || c.is_control())) => {
+            Err("l'indirizzo deve iniziare con http:// o https://".into())
+        }
         Tipo::Unsloth { modello } if modello.trim().is_empty() => Err("manca il modello".into()),
         Tipo::Endpoint { url, modello, .. } => {
             let ok = (url.starts_with("http://") || url.starts_with("https://")) && !url.chars().any(|c| c.is_whitespace() || c.is_control());
@@ -199,6 +219,39 @@ pub fn ambiente_endpoint(p: &Profilo) -> Vec<(String, String)> {
         v.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), c.to_string()));
     }
     v
+}
+
+/// L'ambiente di Goose per un profilo Goose: fornitore, modello, server e chiave solo per quella
+/// sessione. `configurato`: Goose ha già un fornitore nella sua configurazione.
+pub fn ambiente_goose(p: &Profilo, configurato: bool) -> Vec<(String, String)> {
+    let Tipo::Goose { fornitore, modello, url, chiave } = &p.tipo else { return vec![] };
+    let mut v: Vec<(String, String)> = Vec::new();
+    let fornitore = fornitore.clone().or_else(|| (!configurato).then(|| "claude-code".to_string()));
+    if let Some(f) = &fornitore {
+        v.push(("GOOSE_PROVIDER".into(), f.clone()));
+        let m = modello.clone().or_else(|| (f == "claude-code").then(|| "sonnet".to_string()));
+        if let Some(m) = m {
+            v.push(("GOOSE_MODEL".into(), m));
+        }
+        let (host, k) = if f == "openai" { ("OPENAI_HOST", "OPENAI_API_KEY") } else { ("ANTHROPIC_HOST", "ANTHROPIC_API_KEY") };
+        if let Some(u) = url {
+            v.push((host.into(), u.trim_end_matches('/').to_string()));
+        }
+        if let Some(c) = chiave {
+            v.push((k.into(), c.clone()));
+        }
+    }
+    // Chiede conferma per le azioni rischiose nel suo terminale: decide sempre l'utente.
+    v.push(("GOOSE_MODE".into(), "smart_approve".into()));
+    // Niente dati d'uso, e niente domanda che fermerebbe la sessione prima del primo prompt.
+    v.push(("GOOSE_TELEMETRY_OFF".into(), "1".into()));
+    v.push(("GOOSE_TELEMETRY_ENABLED".into(), "false".into()));
+    v
+}
+
+/// Goose ha un fornitore nella sua configurazione (`~/.config/goose/config.yaml`).
+pub fn goose_configurato(casa: &Path) -> bool {
+    std::fs::read_to_string(casa.join(".config/goose/config.yaml")).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("GOOSE_PROVIDER:")))
 }
 
 /// `profili/<nome>.json`: le impostazioni di Claude Code del profilo, usabili anche fuori.
@@ -281,6 +334,21 @@ mod tests {
         p.metti(altro).unwrap();
         assert_eq!(p.predefinito().nome, CLAUDE);
         assert!(p.togli("SERVER AZIENDALE"));
-        assert_eq!(p.tutti().len(), 2);
+        assert_eq!(p.tutti().len(), 3);
+    }
+
+    #[test]
+    fn goose_con_abbonamento_o_server() {
+        let p = Profili::default().trova("goose").unwrap();
+        let a = ambiente_goose(&p, false);
+        assert!(a.contains(&("GOOSE_PROVIDER".into(), "claude-code".into())) && a.contains(&("GOOSE_MODEL".into(), "sonnet".into())), "{a:?}");
+        assert!(ambiente_goose(&p, true).iter().all(|(k, _)| k != "GOOSE_PROVIDER"));
+        let s = Profilo { nome: "IA aziendale".into(), tipo: Tipo::Goose { fornitore: Some("openai".into()), modello: Some("qwen".into()), url: Some("http://ia.lan:8000/".into()), chiave: Some("k".into()) }, descrizione: String::new() };
+        let a = ambiente_goose(&s, true);
+        assert!(a.contains(&("OPENAI_HOST".into(), "http://ia.lan:8000".into())) && a.contains(&("OPENAI_API_KEY".into(), "k".into())), "{a:?}");
+        assert!(s.da_verificare());
+        let mut pr = Profili::default();
+        assert!(pr.metti(s).is_ok());
+        assert_eq!(pr.tutti().len(), 4);
     }
 }

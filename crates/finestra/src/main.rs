@@ -1631,6 +1631,7 @@ impl Render for Finestra {
             let nome = match &t.info.locale {
                 Some(m) => format!("{nome} · locale {}", m.rsplit('/').next().unwrap_or(m).trim_end_matches("-GGUF")),
                 None if t.info.codex => format!("{nome} · Codex"),
+                None if t.info.goose => format!("{nome} · Goose"),
                 None => nome,
             };
             let titolo = if intera && t.griglia.scorrimento > 0 {

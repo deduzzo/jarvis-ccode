@@ -507,6 +507,7 @@ impl Custode {
             prossimo: AtomicU64::new(1),
             locali: Default::default(),
             codex: Default::default(),
+            goose: Default::default(),
             ottimizzati: Default::default(),
             carico_locale: Default::default(),
             compiti_iniziali: Default::default(),
@@ -566,13 +567,16 @@ impl Custode {
             if s.codex {
                 st.codex.lock().unwrap().insert(s.id);
             }
+            if let Some(g) = &s.goose {
+                st.goose.lock().unwrap().insert(s.id, g.clone());
+            }
         }
         for (id, k) in &salvato.schede {
             st.schede.lock().unwrap().metti(*id, k.clone());
         }
         for s in &salvato.sessioni {
             let ruolo = if s.sola_lettura { sessione::Ruolo::SolaLettura } else { sessione::Ruolo::Normale };
-            match st.apri_con(s.id, &s.cartella, &s.uuid, if s.codex { !s.uuid.is_empty() } else { conversazione_salvata(&st.cfg.conversazioni, &s.uuid) }, ruolo) {
+            match st.apri_con(s.id, &s.cartella, &s.uuid, if s.codex { !s.uuid.is_empty() } else if s.goose.is_some() { true } else { conversazione_salvata(&st.cfg.conversazioni, &s.uuid) }, ruolo) {
                 Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
                 Err(e) => protocollo::guaio!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
             }
