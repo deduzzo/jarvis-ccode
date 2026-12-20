@@ -439,7 +439,9 @@ impl Condiviso {
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
         let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
         let consentiti: &[&str] = if coordinatore { &["mcp__regia"] } else { &["mcp__regia__mostra_mockup"] };
-        let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti)?;
+        // Ogni sessione di lavoro modifica solo la sua cartella; in sola lettura nemmeno quella.
+        let confini = hook::Confini { cartella: (!coordinatore).then_some(cartella), sola_lettura: ruolo == Ruolo::SolaLettura };
+        let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti, confini)?;
         let locale = self.locali.lock().unwrap().get(&id).cloned();
         let ambiente = match &locale {
             Some(l) => Some(self.prepara_locale(l).map_err(std::io::Error::other)?),

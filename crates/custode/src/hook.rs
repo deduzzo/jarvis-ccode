@@ -1,10 +1,11 @@
-//! Impostazioni di Claude Code per una sessione: solo hook che osservano.
+//! Impostazioni di Claude Code per una sessione: hook che osservano e i confini della sessione.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Eventi che Jarvis CCode ascolta. Gli hook osservano; solo `regia attendi` (permessi e domande) può
-/// stampare una decisione, e soltanto quella data dall'utente in Jarvis CCode.
+/// stampare una decisione che consente, e soltanto quella data dall'utente in Jarvis CCode.
+/// `regia confine` può solo negare.
 pub const EVENTI: [&str; 11] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -29,11 +30,42 @@ fn tra_apici(p: &Path) -> String {
 pub const ATTESA_HOOK_S: u64 = 70;
 
 pub fn scrivi_impostazioni(dir: &Path, regia: &Path) -> io::Result<PathBuf> {
-    scrivi_impostazioni_con(dir, regia, &["mcp__regia__mostra_mockup", "mcp__regia__chiedi_a_sessione", "mcp__regia__rispondi_a_sessione"])
+    scrivi_impostazioni_con(dir, regia, &["mcp__regia__mostra_mockup", "mcp__regia__chiedi_a_sessione", "mcp__regia__rispondi_a_sessione"], Confini::default())
 }
 
-/// Come `scrivi_impostazioni`, con gli strumenti consentiti senza chiedere.
-pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str]) -> io::Result<PathBuf> {
+/// Gli strumenti di Claude Code che modificano file (`MultiEdit` è quello vecchio).
+pub const STRUMENTI_DI_MODIFICA: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+/// Dove una sessione può scrivere.
+#[derive(Clone, Copy, Default)]
+pub struct Confini<'a> {
+    /// La cartella del progetto: fuori da qui niente modifiche. `None` per il coordinatore.
+    pub cartella: Option<&'a Path>,
+    /// Nessuna modifica, nemmeno dentro la cartella.
+    pub sola_lettura: bool,
+}
+
+/// Le regole di permesso che negano, nel formato di Claude Code.
+///
+/// Sola lettura: i nomi nudi `Edit`, `Write`, `NotebookEdit` tolgono gli strumenti dal contesto
+/// di Claude; `Edit(//**)` (percorso assoluto da `/`, su Windows ogni unità) copre anche gli
+/// strumenti di modifica senza nome proprio, come il vecchio `MultiEdit` (scritto per nome
+/// darebbe l'avviso «matches no tool» nelle versioni che non l'hanno più). Così uscire dal modo
+/// plan non basta per modificare.
+///
+/// Il confine tra progetti non si scrive come regola deny: in Claude Code deny vince sempre su
+/// allow e una negazione `!` non ritaglia regole ancorate con `//`, quindi «tutto tranne la
+/// cartella» non si esprime. Lo fanno `blockWritesOutsideWorkingDirectories` e l'hook
+/// `regia confine` (vedi `scrivi_impostazioni_con`).
+pub fn regole_negate(c: Confini) -> Vec<String> {
+    if !c.sola_lettura {
+        return Vec::new();
+    }
+    ["Edit", "Write", "NotebookEdit", "Edit(//**)"].iter().map(|s| s.to_string()).collect()
+}
+
+/// Come `scrivi_impostazioni`, con gli strumenti consentiti senza chiedere e i confini.
+pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], confini: Confini) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let comando = format!("{} segnale", tra_apici(regia));
     let attendi = format!("{} attendi", tra_apici(regia));
@@ -47,14 +79,113 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str]) ->
             "PreToolUse" => voci.push(serde_json::json!({ "matcher": "AskUserQuestion", "hooks": [aspetta] })),
             _ => {}
         }
+        // Il confine anche con un Claude Code che non conosce `blockWritesOutsideWorkingDirectories`
+        // (prima della 2.1.314 la chiave è ignorata in silenzio). L'hook nega e basta.
+        if ev == "PreToolUse"
+            && let Some(cartella) = confini.cartella
+        {
+            let mut confine = format!("{} confine {}", tra_apici(regia), tra_apici(cartella));
+            if confini.sola_lettura {
+                confine.push_str(" --sola-lettura");
+            }
+            voci.push(serde_json::json!({ "matcher": STRUMENTI_DI_MODIFICA.join("|"), "hooks": [{ "type": "command", "command": confine, "timeout": 5 }] }));
+        }
         hooks.insert(ev.to_string(), serde_json::Value::Array(voci));
     }
-    let v = serde_json::json!({ "hooks": hooks, "permissions": { "allow": consentiti } });
+    let mut permessi = serde_json::json!({ "allow": consentiti });
+    let negate = regole_negate(confini);
+    if !negate.is_empty() {
+        permessi["deny"] = negate.into();
+    }
+    if confini.cartella.is_some() {
+        // Edit, Write e NotebookEdit rifiutano i percorsi fuori dalle cartelle di lavoro in ogni
+        // modo di permesso. Non vale per Bash: lì resta la richiesta di permesso all'utente.
+        permessi["blockWritesOutsideWorkingDirectories"] = true.into();
+    }
+    let v = serde_json::json!({ "hooks": hooks, "permissions": permessi });
     let f = dir.join("impostazioni.json");
     let tmp = dir.join(format!("impostazioni.json.{}.nuovo", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&v)?)?;
     std::fs::rename(&tmp, &f)?;
     Ok(f)
+}
+
+/// Il percorso senza `.` e `..`, con i collegamenti simbolici risolti fin dove esiste: un file
+/// nuovo in una cartella che è un collegamento verso fuori resta fuori.
+fn risolvi(p: &Path) -> PathBuf {
+    let mut pulito = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                pulito.pop();
+            }
+            altro => pulito.push(altro),
+        }
+    }
+    let mut resto = Vec::new();
+    let mut base = pulito.as_path();
+    loop {
+        if let Ok(vero) = std::fs::canonicalize(base) {
+            return resto.iter().rev().fold(vero, |acc, n| acc.join(n));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(su), Some(nome)) => {
+                resto.push(nome.to_os_string());
+                base = su;
+            }
+            _ => return pulito,
+        }
+    }
+}
+
+/// I file che Claude Code scrive per sé fuori dal progetto: il piano e la memoria automatica.
+fn proprio_di_claude(p: &Path, casa: &Path) -> bool {
+    let claude = risolvi(&casa.join(".claude"));
+    if p.starts_with(claude.join("plans")) {
+        return true;
+    }
+    // <casa>/.claude/projects/<progetto>/memory/…
+    p.strip_prefix(claude.join("projects")).is_ok_and(|r| r.components().nth(1).is_some_and(|c| c.as_os_str() == "memory"))
+}
+
+/// L'esito di `regia confine` per un evento `PreToolUse`: un JSON che nega, oppure niente.
+/// Mai un consenso: dentro la cartella decide Claude Code come sempre.
+pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: bool, casa: &Path) -> Option<serde_json::Value> {
+    if evento["hook_event_name"] != "PreToolUse" {
+        return None;
+    }
+    let strumento = evento["tool_name"].as_str()?;
+    if !STRUMENTI_DI_MODIFICA.contains(&strumento) {
+        return None;
+    }
+    let nega = |motivo: String| {
+        Some(serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": motivo } }))
+    };
+    if sola_lettura {
+        return nega("Sessione in sola lettura di Jarvis CCode: niente modifiche ai file.".into());
+    }
+    let input = &evento["tool_input"];
+    let Some(p) = input["file_path"].as_str().or(input["notebook_path"].as_str()).filter(|p| !p.is_empty()) else {
+        return nega("Jarvis CCode non trova il percorso del file da modificare: modifica negata.".into());
+    };
+    let p = if p == "~" {
+        casa.to_path_buf()
+    } else if let Some(r) = p.strip_prefix("~/") {
+        casa.join(r)
+    } else {
+        let base = evento["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| cartella.to_path_buf());
+        base.join(p)
+    };
+    let vero = risolvi(&p);
+    if vero.starts_with(risolvi(cartella)) || proprio_di_claude(&vero, casa) {
+        return None;
+    }
+    nega(format!(
+        "{} è fuori dalla cartella del progetto ({}): Jarvis CCode non permette a questa sessione di modificarlo. Per un altro progetto serve un'altra sessione.",
+        vero.display(),
+        cartella.display()
+    ))
 }
 
 /// Gli eventi che anche Codex manda, con lo stesso JSON di Claude Code.
@@ -181,6 +312,103 @@ mod tests {
         let f = scrivi_impostazioni(d.path(), Path::new("/x/regia")).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
         assert_eq!(v["permissions"]["allow"], serde_json::json!(["mcp__regia__mostra_mockup", "mcp__regia__chiedi_a_sessione", "mcp__regia__rispondi_a_sessione"]));
+    }
+
+    fn leggi(f: PathBuf) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn confine_della_cartella_nelle_impostazioni() {
+        let d = tempfile::tempdir().unwrap();
+        let progetto = d.path().join("progetto");
+        let c = Confini { cartella: Some(&progetto), sola_lettura: false };
+        let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &["mcp__regia__mostra_mockup"], c).unwrap());
+        assert_eq!(v["permissions"]["blockWritesOutsideWorkingDirectories"], true);
+        assert!(v["permissions"].get("deny").is_none(), "{v}");
+        let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
+        let h = pre.iter().find(|x| x.to_string().contains("confine")).expect("hook del confine");
+        assert_eq!(h["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
+        let cmd = h["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(cmd, format!("'/x/regia' confine '{}'", progetto.display()));
+        // Il coordinatore resta com'era.
+        let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &["mcp__regia"], Confini::default()).unwrap());
+        assert!(v["permissions"].get("blockWritesOutsideWorkingDirectories").is_none());
+        assert!(!v.to_string().contains("confine"));
+    }
+
+    #[test]
+    fn sola_lettura_nega_gli_strumenti_di_modifica() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Confini { cartella: Some(d.path()), sola_lettura: true };
+        let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &[], c).unwrap());
+        let deny: Vec<&str> = v["permissions"]["deny"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+        for r in ["Edit", "Write", "NotebookEdit", "Edit(//**)"] {
+            assert!(deny.contains(&r), "manca {r}: {deny:?}");
+        }
+        assert!(v.to_string().contains("--sola-lettura"));
+    }
+
+    fn evento(strumento: &str, input: serde_json::Value, cwd: &Path) -> serde_json::Value {
+        serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": strumento, "tool_input": input, "cwd": cwd })
+    }
+
+    fn negato(e: &Option<serde_json::Value>) -> bool {
+        e.as_ref().is_some_and(|v| v["hookSpecificOutput"]["permissionDecision"] == "deny")
+    }
+
+    #[test]
+    fn confine_nega_fuori_e_lascia_dentro() {
+        let d = tempfile::tempdir().unwrap();
+        let casa = d.path().join("casa");
+        let p = d.path().join("progetto");
+        let altro = d.path().join("progetto-altro");
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::create_dir_all(&altro).unwrap();
+        let e = |s: &str, k: &str, f: &Path| esito_confine(&evento(s, serde_json::json!({ k: f }), &p), &p, false, &casa);
+        // Dentro: nessuna decisione, decide Claude Code.
+        assert_eq!(e("Edit", "file_path", &p.join("src/a.rs")), None);
+        assert_eq!(e("Write", "file_path", &p.join("nuova/cartella/b.rs")), None);
+        assert_eq!(e("NotebookEdit", "notebook_path", &p.join("n.ipynb")), None);
+        assert_eq!(esito_confine(&evento("Write", serde_json::json!({"file_path": "src/rel.rs"}), &p), &p, false, &casa), None);
+        // Fuori: negato, anche con un nome che comincia come la cartella o con `..`.
+        assert!(negato(&e("Edit", "file_path", &altro.join("a.rs"))));
+        assert!(negato(&e("Write", "file_path", &p.join("../progetto-altro/b.rs"))));
+        assert!(negato(&e("MultiEdit", "file_path", Path::new("/etc/hosts"))));
+        assert!(negato(&e("NotebookEdit", "notebook_path", &altro.join("n.ipynb"))));
+        assert!(negato(&esito_confine(&evento("Write", serde_json::json!({"file_path": "~/.zshrc"}), &p), &p, false, &casa)));
+        // Senza percorso: negato.
+        assert!(negato(&esito_confine(&evento("Edit", serde_json::json!({}), &p), &p, false, &casa)));
+        // Gli altri strumenti e gli altri eventi non si toccano.
+        assert_eq!(e("Read", "file_path", Path::new("/etc/hosts")), None);
+        let mut post = evento("Edit", serde_json::json!({"file_path": "/etc/hosts"}), &p);
+        post["hook_event_name"] = "PostToolUse".into();
+        assert_eq!(esito_confine(&post, &p, false, &casa), None);
+        // Piano e memoria di Claude Code restano scrivibili.
+        assert_eq!(e("Write", "file_path", &casa.join(".claude/plans/piano.md")), None);
+        assert_eq!(e("Write", "file_path", &casa.join(".claude/projects/-x/memory/MEMORY.md")), None);
+        assert!(negato(&e("Write", "file_path", &casa.join(".claude/settings.json"))));
+        assert!(negato(&e("Write", "file_path", &casa.join(".claude/projects/-x/altro.json"))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confine_segue_i_collegamenti() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("progetto");
+        let fuori = d.path().join("fuori");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::create_dir_all(&fuori).unwrap();
+        std::os::unix::fs::symlink(&fuori, p.join("ponte")).unwrap();
+        let e = esito_confine(&evento("Write", serde_json::json!({"file_path": p.join("ponte/nuovo.rs")}), &p), &p, false, d.path());
+        assert!(negato(&e), "{e:?}");
+    }
+
+    #[test]
+    fn sola_lettura_nega_anche_dentro() {
+        let d = tempfile::tempdir().unwrap();
+        let e = esito_confine(&evento("Edit", serde_json::json!({"file_path": d.path().join("a.rs")}), d.path()), d.path(), true, d.path());
+        assert!(negato(&e));
     }
 
     #[test]

@@ -260,6 +260,13 @@ pub fn argomenti_goose(regia: &Path, istruzioni: &str, uuid: &str, riprendi: boo
     v
 }
 
+/// Goose non ha una sola lettura vera né regole che neghino singoli strumenti: in sola lettura
+/// passa al modo `approve`, dove ogni strumento (anche una modifica) aspetta il sì dell'utente nel
+/// terminale. Il modo `chat` toglierebbe anche la lettura dei file, che è lo scopo della sessione.
+pub fn ambiente_goose_sola_lettura(sola_lettura: bool) -> Option<(String, String)> {
+    sola_lettura.then(|| ("GOOSE_MODE".to_string(), "approve".to_string()))
+}
+
 /// Argomenti di `codex` per una sessione del mosaico: gli hook di Jarvis CCode (come per Claude
 /// Code), il server MCP delle sessioni e le istruzioni. `riprendi`: l'id della conversazione Codex.
 pub fn argomenti_sessione_codex(regia: &Path, istruzioni: &str, cartella: &Path, sola_lettura: bool, riprendi: Option<&str>) -> Vec<String> {
@@ -273,9 +280,9 @@ pub fn argomenti_sessione_codex(regia: &Path, istruzioni: &str, cartella: &Path,
     v.extend(argomenti_codex_mcp(regia, istruzioni, "[\"mcp\"]"));
     // La proposta di aggiornamento fermerebbe ogni sessione del mosaico prima di partire.
     v.extend(["-c".to_string(), "check_for_update_on_startup=false".to_string()]);
-    if sola_lettura {
-        v.extend(["-s".to_string(), "read-only".to_string()]);
-    }
+    // Il sandbox di Codex è il confine: in sola lettura non scrive niente, altrimenti solo nella
+    // cartella del progetto (più le temporanee), anche se la configurazione dell'utente dice altro.
+    v.extend(["-s".to_string(), if sola_lettura { "read-only" } else { "workspace-write" }.to_string()]);
     if let Some(id) = riprendi.filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
         v.extend(["resume".to_string(), id.to_string()]);
     }
@@ -364,6 +371,7 @@ impl Sessione {
             tty::Shell::new(l.shell.display().to_string(), vec!["-il".into()])
         } else if let Some(amb) = a.goose {
             env.extend(amb.iter().cloned());
+            env.extend(ambiente_goose_sola_lettura(a.ruolo == Ruolo::SolaLettura));
             let argomenti = argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi);
             match a.comando {
                 Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "goose".to_string()], argomenti].concat()),
@@ -701,6 +709,24 @@ impl Sessione {
 #[cfg(test)]
 mod prove_colori {
     use super::*;
+
+    #[test]
+    fn codex_nel_sandbox_del_progetto() {
+        let d = tempfile::tempdir().unwrap();
+        let sandbox = |sola| {
+            let v = argomenti_sessione_codex(Path::new("/x/regia"), "", d.path(), sola, None);
+            let i = v.iter().position(|a| a == "-s").expect("-s");
+            v[i + 1].clone()
+        };
+        assert_eq!(sandbox(true), "read-only");
+        assert_eq!(sandbox(false), "workspace-write");
+    }
+
+    #[test]
+    fn goose_in_sola_lettura_chiede_ogni_strumento() {
+        assert_eq!(ambiente_goose_sola_lettura(true), Some(("GOOSE_MODE".into(), "approve".into())));
+        assert_eq!(ambiente_goose_sola_lettura(false), None);
+    }
 
     #[test]
     fn colori_chiesti_in_rgb() {

@@ -229,6 +229,9 @@ fn impostazioni_per_sessione() {
         assert!(cmd.ends_with(" segnale"), "{ev}: {cmd}");
     }
     assert!(!v.to_string().contains("decision"));
+    // Il confine del progetto vale per questa sessione, non per le impostazioni dell'utente.
+    assert_eq!(v["permissions"]["blockWritesOutsideWorkingDirectories"], true);
+    assert!(v["hooks"]["PreToolUse"].to_string().contains(" confine "), "{v}");
     cu.ferma();
     let dopo = globali.as_ref().and_then(|g| std::fs::metadata(g).ok()).and_then(|m| m.modified().ok());
     assert_eq!(prima, dopo);
@@ -2053,6 +2056,12 @@ fn apri_in_sola_lettura_o_chiedendo() {
     let r = strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "api", "sola_lettura": true})).unwrap();
     let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if !info.coordinatore));
     assert!(matches!(&e, Some(Evento::Aperta { info }) if info.sola_lettura && info.cartella.ends_with("api")), "{e:?} {r}");
+    // Sola lettura vera: le regole deny restano anche se Claude esce dal modo plan.
+    let Some(Evento::Aperta { info }) = e else { unreachable!() };
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(format!("sessioni/{}/impostazioni.json", info.id))).unwrap()).unwrap();
+    for r in ["Edit", "Write", "NotebookEdit", "Edit(//**)"] {
+        assert!(v["permissions"]["deny"].as_array().unwrap().iter().any(|x| x == r), "manca {r}: {v}");
+    }
     strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "web", "sola_lettura": false})).unwrap();
     assert!(c.aspetta(S, |e| matches!(e, Evento::Domanda { progetto, .. } if progetto == "web")).is_some(), "in scrittura chiede");
     assert!(strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "non-esiste", "sola_lettura": true})).is_err());
@@ -2950,4 +2959,33 @@ fn profilo_cambiato_dopo_l_apertura_non_riparte() {
     let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
     assert!(sessioni.iter().all(|s| s.id != info.id), "{sessioni:?}");
     cu.ferma();
+}
+
+/// `regia confine` dal vero: nega una modifica fuori dalla cartella, tace dentro.
+#[test]
+fn regia_confine_nega_fuori() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("progetto");
+    std::fs::create_dir_all(&p).unwrap();
+    let prova = |file: &Path, extra: &[&str]| {
+        let mut figlio = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+            .arg("confine")
+            .arg(&p)
+            .args(extra)
+            .env("HOME", d.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ev = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": file}, "cwd": p});
+        figlio.stdin.take().unwrap().write_all(ev.to_string().as_bytes()).unwrap();
+        let o = figlio.wait_with_output().unwrap();
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap()
+    };
+    assert_eq!(prova(&p.join("a.rs"), &[]), "");
+    let fuori = prova(&d.path().join("altro/a.rs"), &[]);
+    let v: serde_json::Value = serde_json::from_str(fuori.trim()).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(prova(&p.join("a.rs"), &["--sola-lettura"]).contains("\"deny\""));
 }
