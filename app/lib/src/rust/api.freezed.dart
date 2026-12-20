@@ -55,7 +55,7 @@ extension NotiziaAppPatterns on NotiziaApp {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( NotiziaApp_Collegamento value)?  collegamento,TResult Function( NotiziaApp_Sessioni value)?  sessioni,TResult Function( NotiziaApp_Attese value)?  attese,TResult Function( NotiziaApp_Schermo value)?  schermo,TResult Function( NotiziaApp_Avviso value)?  avviso,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( NotiziaApp_Collegamento value)?  collegamento,TResult Function( NotiziaApp_Sessioni value)?  sessioni,TResult Function( NotiziaApp_Attese value)?  attese,TResult Function( NotiziaApp_Schermo value)?  schermo,TResult Function( NotiziaApp_Avviso value)?  avviso,TResult Function( NotiziaApp_Progetti value)?  progetti,TResult Function( NotiziaApp_Profili value)?  profili,TResult Function( NotiziaApp_Coordinatore value)?  coordinatore,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
@@ -63,7 +63,10 @@ return collegamento(_that);case NotiziaApp_Sessioni() when sessioni != null:
 return sessioni(_that);case NotiziaApp_Attese() when attese != null:
 return attese(_that);case NotiziaApp_Schermo() when schermo != null:
 return schermo(_that);case NotiziaApp_Avviso() when avviso != null:
-return avviso(_that);case _:
+return avviso(_that);case NotiziaApp_Progetti() when progetti != null:
+return progetti(_that);case NotiziaApp_Profili() when profili != null:
+return profili(_that);case NotiziaApp_Coordinatore() when coordinatore != null:
+return coordinatore(_that);case _:
   return orElse();
 
 }
@@ -81,7 +84,7 @@ return avviso(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( NotiziaApp_Collegamento value)  collegamento,required TResult Function( NotiziaApp_Sessioni value)  sessioni,required TResult Function( NotiziaApp_Attese value)  attese,required TResult Function( NotiziaApp_Schermo value)  schermo,required TResult Function( NotiziaApp_Avviso value)  avviso,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( NotiziaApp_Collegamento value)  collegamento,required TResult Function( NotiziaApp_Sessioni value)  sessioni,required TResult Function( NotiziaApp_Attese value)  attese,required TResult Function( NotiziaApp_Schermo value)  schermo,required TResult Function( NotiziaApp_Avviso value)  avviso,required TResult Function( NotiziaApp_Progetti value)  progetti,required TResult Function( NotiziaApp_Profili value)  profili,required TResult Function( NotiziaApp_Coordinatore value)  coordinatore,}){
 final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento():
@@ -89,7 +92,10 @@ return collegamento(_that);case NotiziaApp_Sessioni():
 return sessioni(_that);case NotiziaApp_Attese():
 return attese(_that);case NotiziaApp_Schermo():
 return schermo(_that);case NotiziaApp_Avviso():
-return avviso(_that);}
+return avviso(_that);case NotiziaApp_Progetti():
+return progetti(_that);case NotiziaApp_Profili():
+return profili(_that);case NotiziaApp_Coordinatore():
+return coordinatore(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -103,7 +109,7 @@ return avviso(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( NotiziaApp_Collegamento value)?  collegamento,TResult? Function( NotiziaApp_Sessioni value)?  sessioni,TResult? Function( NotiziaApp_Attese value)?  attese,TResult? Function( NotiziaApp_Schermo value)?  schermo,TResult? Function( NotiziaApp_Avviso value)?  avviso,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( NotiziaApp_Collegamento value)?  collegamento,TResult? Function( NotiziaApp_Sessioni value)?  sessioni,TResult? Function( NotiziaApp_Attese value)?  attese,TResult? Function( NotiziaApp_Schermo value)?  schermo,TResult? Function( NotiziaApp_Avviso value)?  avviso,TResult? Function( NotiziaApp_Progetti value)?  progetti,TResult? Function( NotiziaApp_Profili value)?  profili,TResult? Function( NotiziaApp_Coordinatore value)?  coordinatore,}){
 final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
@@ -111,7 +117,10 @@ return collegamento(_that);case NotiziaApp_Sessioni() when sessioni != null:
 return sessioni(_that);case NotiziaApp_Attese() when attese != null:
 return attese(_that);case NotiziaApp_Schermo() when schermo != null:
 return schermo(_that);case NotiziaApp_Avviso() when avviso != null:
-return avviso(_that);case _:
+return avviso(_that);case NotiziaApp_Progetti() when progetti != null:
+return progetti(_that);case NotiziaApp_Profili() when profili != null:
+return profili(_that);case NotiziaApp_Coordinatore() when coordinatore != null:
+return coordinatore(_that);case _:
   return null;
 
 }
@@ -128,14 +137,17 @@ return avviso(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult Function( List<SessioneApp> sessioni)?  sessioni,TResult Function( List<Attesa> attese)?  attese,TResult Function( SchermoApp? schermo)?  schermo,TResult Function( String testo)?  avviso,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult Function( List<SessioneApp> sessioni)?  sessioni,TResult Function( List<Attesa> attese)?  attese,TResult Function( SchermoApp? schermo)?  schermo,TResult Function( String testo)?  avviso,TResult Function( List<ProgettoApp> progetti)?  progetti,TResult Function( ProfiliApp profili)?  profili,TResult Function( CoordinatoreApp coordinatore)?  coordinatore,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
 return collegamento(_that.stato,_that.diretto,_that.messaggio);case NotiziaApp_Sessioni() when sessioni != null:
 return sessioni(_that.sessioni);case NotiziaApp_Attese() when attese != null:
 return attese(_that.attese);case NotiziaApp_Schermo() when schermo != null:
 return schermo(_that.schermo);case NotiziaApp_Avviso() when avviso != null:
-return avviso(_that.testo);case _:
+return avviso(_that.testo);case NotiziaApp_Progetti() when progetti != null:
+return progetti(_that.progetti);case NotiziaApp_Profili() when profili != null:
+return profili(_that.profili);case NotiziaApp_Coordinatore() when coordinatore != null:
+return coordinatore(_that.coordinatore);case _:
   return orElse();
 
 }
@@ -153,14 +165,17 @@ return avviso(_that.testo);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)  collegamento,required TResult Function( List<SessioneApp> sessioni)  sessioni,required TResult Function( List<Attesa> attese)  attese,required TResult Function( SchermoApp? schermo)  schermo,required TResult Function( String testo)  avviso,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)  collegamento,required TResult Function( List<SessioneApp> sessioni)  sessioni,required TResult Function( List<Attesa> attese)  attese,required TResult Function( SchermoApp? schermo)  schermo,required TResult Function( String testo)  avviso,required TResult Function( List<ProgettoApp> progetti)  progetti,required TResult Function( ProfiliApp profili)  profili,required TResult Function( CoordinatoreApp coordinatore)  coordinatore,}) {final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento():
 return collegamento(_that.stato,_that.diretto,_that.messaggio);case NotiziaApp_Sessioni():
 return sessioni(_that.sessioni);case NotiziaApp_Attese():
 return attese(_that.attese);case NotiziaApp_Schermo():
 return schermo(_that.schermo);case NotiziaApp_Avviso():
-return avviso(_that.testo);}
+return avviso(_that.testo);case NotiziaApp_Progetti():
+return progetti(_that.progetti);case NotiziaApp_Profili():
+return profili(_that.profili);case NotiziaApp_Coordinatore():
+return coordinatore(_that.coordinatore);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -174,14 +189,17 @@ return avviso(_that.testo);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult? Function( List<SessioneApp> sessioni)?  sessioni,TResult? Function( List<Attesa> attese)?  attese,TResult? Function( SchermoApp? schermo)?  schermo,TResult? Function( String testo)?  avviso,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult? Function( List<SessioneApp> sessioni)?  sessioni,TResult? Function( List<Attesa> attese)?  attese,TResult? Function( SchermoApp? schermo)?  schermo,TResult? Function( String testo)?  avviso,TResult? Function( List<ProgettoApp> progetti)?  progetti,TResult? Function( ProfiliApp profili)?  profili,TResult? Function( CoordinatoreApp coordinatore)?  coordinatore,}) {final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
 return collegamento(_that.stato,_that.diretto,_that.messaggio);case NotiziaApp_Sessioni() when sessioni != null:
 return sessioni(_that.sessioni);case NotiziaApp_Attese() when attese != null:
 return attese(_that.attese);case NotiziaApp_Schermo() when schermo != null:
 return schermo(_that.schermo);case NotiziaApp_Avviso() when avviso != null:
-return avviso(_that.testo);case _:
+return avviso(_that.testo);case NotiziaApp_Progetti() when progetti != null:
+return progetti(_that.progetti);case NotiziaApp_Profili() when profili != null:
+return profili(_that.profili);case NotiziaApp_Coordinatore() when coordinatore != null:
+return coordinatore(_that.coordinatore);case _:
   return null;
 
 }
@@ -529,6 +547,210 @@ class _$NotiziaApp_AvvisoCopyWithImpl<$Res>
   return _then(NotiziaApp_Avviso(
 testo: null == testo ? _self.testo : testo // ignore: cast_nullable_to_non_nullable
 as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class NotiziaApp_Progetti extends NotiziaApp {
+  const NotiziaApp_Progetti({required final  List<ProgettoApp> progetti}): _progetti = progetti,super._();
+  
+
+ final  List<ProgettoApp> _progetti;
+ List<ProgettoApp> get progetti {
+  if (_progetti is EqualUnmodifiableListView) return _progetti;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_progetti);
+}
+
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$NotiziaApp_ProgettiCopyWith<NotiziaApp_Progetti> get copyWith => _$NotiziaApp_ProgettiCopyWithImpl<NotiziaApp_Progetti>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NotiziaApp_Progetti&&const DeepCollectionEquality().equals(other._progetti, _progetti));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(_progetti));
+
+@override
+String toString() {
+  return 'NotiziaApp.progetti(progetti: $progetti)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $NotiziaApp_ProgettiCopyWith<$Res> implements $NotiziaAppCopyWith<$Res> {
+  factory $NotiziaApp_ProgettiCopyWith(NotiziaApp_Progetti value, $Res Function(NotiziaApp_Progetti) _then) = _$NotiziaApp_ProgettiCopyWithImpl;
+@useResult
+$Res call({
+ List<ProgettoApp> progetti
+});
+
+
+
+
+}
+/// @nodoc
+class _$NotiziaApp_ProgettiCopyWithImpl<$Res>
+    implements $NotiziaApp_ProgettiCopyWith<$Res> {
+  _$NotiziaApp_ProgettiCopyWithImpl(this._self, this._then);
+
+  final NotiziaApp_Progetti _self;
+  final $Res Function(NotiziaApp_Progetti) _then;
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? progetti = null,}) {
+  return _then(NotiziaApp_Progetti(
+progetti: null == progetti ? _self._progetti : progetti // ignore: cast_nullable_to_non_nullable
+as List<ProgettoApp>,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class NotiziaApp_Profili extends NotiziaApp {
+  const NotiziaApp_Profili({required this.profili}): super._();
+  
+
+ final  ProfiliApp profili;
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$NotiziaApp_ProfiliCopyWith<NotiziaApp_Profili> get copyWith => _$NotiziaApp_ProfiliCopyWithImpl<NotiziaApp_Profili>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NotiziaApp_Profili&&(identical(other.profili, profili) || other.profili == profili));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,profili);
+
+@override
+String toString() {
+  return 'NotiziaApp.profili(profili: $profili)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $NotiziaApp_ProfiliCopyWith<$Res> implements $NotiziaAppCopyWith<$Res> {
+  factory $NotiziaApp_ProfiliCopyWith(NotiziaApp_Profili value, $Res Function(NotiziaApp_Profili) _then) = _$NotiziaApp_ProfiliCopyWithImpl;
+@useResult
+$Res call({
+ ProfiliApp profili
+});
+
+
+
+
+}
+/// @nodoc
+class _$NotiziaApp_ProfiliCopyWithImpl<$Res>
+    implements $NotiziaApp_ProfiliCopyWith<$Res> {
+  _$NotiziaApp_ProfiliCopyWithImpl(this._self, this._then);
+
+  final NotiziaApp_Profili _self;
+  final $Res Function(NotiziaApp_Profili) _then;
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? profili = null,}) {
+  return _then(NotiziaApp_Profili(
+profili: null == profili ? _self.profili : profili // ignore: cast_nullable_to_non_nullable
+as ProfiliApp,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class NotiziaApp_Coordinatore extends NotiziaApp {
+  const NotiziaApp_Coordinatore({required this.coordinatore}): super._();
+  
+
+ final  CoordinatoreApp coordinatore;
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$NotiziaApp_CoordinatoreCopyWith<NotiziaApp_Coordinatore> get copyWith => _$NotiziaApp_CoordinatoreCopyWithImpl<NotiziaApp_Coordinatore>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NotiziaApp_Coordinatore&&(identical(other.coordinatore, coordinatore) || other.coordinatore == coordinatore));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,coordinatore);
+
+@override
+String toString() {
+  return 'NotiziaApp.coordinatore(coordinatore: $coordinatore)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $NotiziaApp_CoordinatoreCopyWith<$Res> implements $NotiziaAppCopyWith<$Res> {
+  factory $NotiziaApp_CoordinatoreCopyWith(NotiziaApp_Coordinatore value, $Res Function(NotiziaApp_Coordinatore) _then) = _$NotiziaApp_CoordinatoreCopyWithImpl;
+@useResult
+$Res call({
+ CoordinatoreApp coordinatore
+});
+
+
+
+
+}
+/// @nodoc
+class _$NotiziaApp_CoordinatoreCopyWithImpl<$Res>
+    implements $NotiziaApp_CoordinatoreCopyWith<$Res> {
+  _$NotiziaApp_CoordinatoreCopyWithImpl(this._self, this._then);
+
+  final NotiziaApp_Coordinatore _self;
+  final $Res Function(NotiziaApp_Coordinatore) _then;
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? coordinatore = null,}) {
+  return _then(NotiziaApp_Coordinatore(
+coordinatore: null == coordinatore ? _self.coordinatore : coordinatore // ignore: cast_nullable_to_non_nullable
+as CoordinatoreApp,
   ));
 }
 

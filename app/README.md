@@ -31,3 +31,16 @@ non accetta più architetture insieme nel controllo di Flutter 3.35.
 prova in `/tmp/jarvis-prova.*`, app vera su un simulatore o un emulatore dedicato creati per la
 prova, foto in `docs/immagini/telefono/`. Non tocca il custode, i dati o il portachiavi
 dell'utente. Su iOS usa Face ID del simulatore, su Android il PIN 1234 dell'emulatore.
+
+Dalla Fase 2 la prova porta anche l'app in sottofondo e consegna una notifica cifrata scritta
+dal ponte (`--push-su-file`): su iOS con `xcrun simctl push`, su Android con il ricevitore di
+debug `ProvaPush`. Dettagli e limiti nella spec, «Prova della Fase 2».
+
+## Notifiche vere
+
+- iOS: estensione `ios/Notifiche` (aggiunta al progetto con `strumenti/aggiungi_estensione.rb`),
+  chiave nel portachiavi condiviso `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa`.
+- Android: serve `android/app/google-services.json` del progetto Firebase dell'utente (nel
+  `.gitignore`); senza, l'app costruisce lo stesso e dice «notifiche Android non configurate».
+- Le credenziali per mandarle (chiave APNs .p8, account di servizio FCM) si inseriscono sul Mac
+  in Impostazioni → Telefono → Notifiche push. Passi completi nella spec.

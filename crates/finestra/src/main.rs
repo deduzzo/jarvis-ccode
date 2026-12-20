@@ -1102,7 +1102,8 @@ impl Finestra {
             | Evento::QrAbbinamento { .. }
             | Evento::DaConfermare { .. }
             | Evento::AbbinamentoChiuso { .. }
-            | Evento::Dispositivi { .. }) => {
+            | Evento::Dispositivi { .. }
+            | Evento::StatoPush { .. }) => {
                 if let Evento::QrAbbinamento { .. } = e
                     && let Some(p) = self.telefono_aperto.as_mut()
                 {

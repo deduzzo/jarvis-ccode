@@ -46,6 +46,16 @@ pub struct StatoTelefono {
     pub attese: Vec<Attesa>,
     pub esito: Option<Esito>,
     pub dispositivi: Vec<InfoDispositivo>,
+    /// Le notifiche push: credenziali presenti nel portachiavi del ponte e l'ultimo errore.
+    pub push: Push,
+}
+
+/// Lo stato delle notifiche push come lo racconta il ponte.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Push {
+    pub apns: bool,
+    pub fcm: bool,
+    pub errore: Option<String>,
 }
 
 impl StatoTelefono {
@@ -85,6 +95,10 @@ impl StatoTelefono {
             }
             Evento::Dispositivi { dispositivi } => {
                 self.dispositivi = dispositivi.clone();
+                false
+            }
+            Evento::StatoPush { apns, fcm, errore } => {
+                self.push = Push { apns: *apns, fcm: *fcm, errore: errore.clone() };
                 false
             }
             _ => false,
@@ -182,9 +196,70 @@ const SPIEGA: u32 = 0x9fb3d1;
 const ROSSO: u32 = 0xff8f8f;
 const VERDE: u32 = 0x7fd8a8;
 
+/// Team ID dello sviluppatore dell'app ufficiale: il predefinito del campo.
+pub const TEAM_PREDEFINITO: &str = "J9B2J29CRS";
+
+/// Espande `~/` con la cartella di casa.
+fn espandi(percorso: &str) -> std::path::PathBuf {
+    match (percorso.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(resto), Some(casa)) => std::path::Path::new(&casa).join(resto),
+        _ => std::path::PathBuf::from(percorso),
+    }
+}
+
+/// Legge le credenziali dai file indicati: un campo vuoto lascia quelle già salvate. Errori
+/// leggibili, senza mai il contenuto dei file.
+pub fn leggi_credenziali(
+    team: &str,
+    chiave_id: &str,
+    p8: &str,
+    sviluppo: bool,
+    fcm: &str,
+) -> Result<(Option<protocollo::CredenzialiApns>, Option<String>), String> {
+    let (team, chiave_id, p8, fcm) = (team.trim(), chiave_id.trim(), p8.trim(), fcm.trim());
+    let apns = if p8.is_empty() {
+        None
+    } else {
+        if team.is_empty() || chiave_id.is_empty() {
+            return Err("APNs: servono Team ID e Key ID".into());
+        }
+        let testo = std::fs::read_to_string(espandi(p8)).map_err(|e| format!("APNs: non riesco a leggere la chiave .p8 ({e})"))?;
+        if !testo.contains("-----BEGIN PRIVATE KEY-----") {
+            return Err("APNs: il file non è una chiave .p8 (PEM) scaricata da Apple".into());
+        }
+        Some(protocollo::CredenzialiApns { team: team.into(), chiave_id: chiave_id.into(), p8: testo, sviluppo })
+    };
+    let fcm = if fcm.is_empty() {
+        None
+    } else {
+        let testo = std::fs::read_to_string(espandi(fcm)).map_err(|e| format!("FCM: non riesco a leggere l'account di servizio ({e})"))?;
+        let v: serde_json::Value = serde_json::from_str(&testo).map_err(|_| "FCM: il file non è JSON".to_string())?;
+        if v.get("type").and_then(|t| t.as_str()) != Some("service_account") {
+            return Err("FCM: il JSON non è un account di servizio di Firebase".into());
+        }
+        Some(testo)
+    };
+    if apns.is_none() && fcm.is_none() {
+        return Err("Indica la chiave .p8 di APNs o l'account di servizio di FCM".into());
+    }
+    Ok((apns, fcm))
+}
+
+/// I campi delle credenziali push, creati al primo disegno.
+pub struct CampiPush {
+    pub team: Entity<InputState>,
+    pub chiave_id: Entity<InputState>,
+    pub p8: Entity<InputState>,
+    pub fcm: Entity<InputState>,
+}
+
 /// Il pannello del telefono aperto.
 #[derive(Default)]
 pub struct PannelloTelefono {
+    /// I campi delle notifiche push.
+    pub push: Option<CampiPush>,
+    /// «Sandbox»: l'app installata da Xcode usa i server di sviluppo di Apple.
+    pub sviluppo: bool,
     /// Il campo del relay, creato al primo disegno (serve la finestra), con la sua iscrizione.
     pub relay: Option<(Entity<InputState>, Subscription)>,
     /// Il dispositivo di cui si chiede la conferma della revoca (chiave).
@@ -198,7 +273,9 @@ pub struct PannelloTelefono {
 impl PannelloTelefono {
     /// Il campo del relay ha il fuoco: i tasti sono suoi.
     pub fn scrive(&self, window: &Window, cx: &App) -> bool {
-        self.relay.as_ref().is_some_and(|(s, _)| s.read(cx).focus_handle(cx).is_focused(window))
+        let fuoco = |s: &Entity<InputState>| s.read(cx).focus_handle(cx).is_focused(window);
+        self.relay.as_ref().is_some_and(|(s, _)| fuoco(s))
+            || self.push.as_ref().is_some_and(|c| [&c.team, &c.chiave_id, &c.p8, &c.fcm].into_iter().any(fuoco))
     }
 }
 
@@ -317,9 +394,121 @@ impl Finestra {
         }
     }
 
+    /// Crea i campi delle credenziali push alla prima apertura.
+    fn campi_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.telefono_aperto.as_ref() else { return };
+        if p.push.is_some() {
+            return;
+        }
+        let mut campo = |segnaposto: &'static str, valore: &str| {
+            let v = valore.to_string();
+            cx.new(|cx| InputState::new(window, cx).placeholder(segnaposto).default_value(v))
+        };
+        let c = CampiPush {
+            team: campo("Team ID", TEAM_PREDEFINITO),
+            chiave_id: campo("Key ID della chiave APNs", ""),
+            p8: campo("~/Downloads/AuthKey_XXXXXXXXXX.p8", ""),
+            fcm: campo("~/…/account-di-servizio.json", ""),
+        };
+        if let Some(p) = self.telefono_aperto.as_mut() {
+            p.push = Some(c);
+        }
+    }
+
+    /// Legge i file indicati e manda le credenziali al ponte (attraverso il custode). I campi dei
+    /// percorsi si svuotano: le credenziali stanno solo nel portachiavi del ponte.
+    fn salva_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.telefono_aperto.as_ref() else { return };
+        let Some(c) = p.push.as_ref() else { return };
+        let leggi = |s: &Entity<InputState>| s.read(cx).value().to_string();
+        let esito = leggi_credenziali(&leggi(&c.team), &leggi(&c.chiave_id), &leggi(&c.p8), p.sviluppo, &leggi(&c.fcm));
+        match esito {
+            Ok((apns, fcm)) => {
+                let (p8, json) = (c.p8.clone(), c.fcm.clone());
+                self.coll.manda(Richiesta::CredenzialiPush { apns, fcm });
+                p8.update(cx, |s, cx| s.set_value("", window, cx));
+                json.update(cx, |s, cx| s.set_value("", window, cx));
+                self.avviso = Some(("Credenziali mandate al ponte: le salva nel portachiavi.".into(), Instant::now()));
+            }
+            Err(e) => self.telefono.push.errore = Some(e),
+        }
+        cx.notify();
+    }
+
+    fn vista_push(&self, p: &PannelloTelefono, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.telefono;
+        let titolo = div().text_size(px(11.)).text_color(rgb(ACCENTO)).child("Notifiche push");
+        let spiega = div().text_size(px(12.)).text_color(rgb(SPIEGA)).child(
+            "Il Mac manda le notifiche direttamente ad Apple e a Google con le tue credenziali; il contenuto è cifrato con una chiave che conoscono solo il Mac e il telefono.",
+        );
+        let si_no = |b: bool| if b { "configurato" } else { "non configurato" };
+        let stato = div()
+            .text_size(px(12.))
+            .text_color(rgb(if t.push.apns || t.push.fcm { VERDE } else { SPIEGA }))
+            .child(format!("APNs (iPhone): {} · FCM (Android): {}", si_no(t.push.apns), si_no(t.push.fcm)));
+        let errore = t.push.errore.clone().map(|e| div().text_size(px(12.)).text_color(rgb(ROSSO)).child(e));
+        let etichetta = |s: &'static str| div().w(px(120.)).flex_none().text_size(px(12.)).text_color(rgb(SPIEGA)).child(s);
+        let riga = |e: &'static str, campo: AnyElement| div().flex().items_center().gap_2().child(etichetta(e)).child(div().flex_1().min_w_0().child(campo));
+        let campi = p.push.as_ref().map(|c| {
+            let sviluppo = p.sviluppo;
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(riga("Team ID", Input::new(&c.team).into_any_element()))
+                .child(riga("Key ID", Input::new(&c.chiave_id).into_any_element()))
+                .child(riga("Chiave .p8", Input::new(&c.p8).into_any_element()))
+                .child(
+                    div().flex().items_center().gap_2().child(etichetta("")).child(
+                        div()
+                            .id("sandbox-push")
+                            .role(gpui::Role::CheckBox)
+                            .aria_label("Sandbox (app di sviluppo)")
+                            .aria_toggled(if sviluppo { gpui::Toggled::True } else { gpui::Toggled::False })
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .child(format!("{} Sandbox (app installata da Xcode)", if sviluppo { "☑" } else { "☐" }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(p) = this.telefono_aperto.as_mut() {
+                                    p.sviluppo = !p.sviluppo;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(riga("Account FCM", Input::new(&c.fcm).into_any_element()))
+        });
+        let pulsanti = div()
+            .flex()
+            .gap_2()
+            .child(bottone("salva-push", "Salva nel portachiavi", 0x1f5f59).on_click(cx.listener(|this, _, window, cx| this.salva_push(window, cx))))
+            .child(bottone("prova-push", "Notifica di prova", 0x13223a).on_click(cx.listener(|this, _, _, cx| {
+                this.coll.manda(Richiesta::ProvaNotifica);
+                this.avviso = Some(("Notifica di prova chiesta al ponte.".into(), Instant::now()));
+                cx.notify();
+            })));
+        div()
+            .mx_5()
+            .mt_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(0x294366))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(titolo)
+            .child(spiega)
+            .children(campi)
+            .child(pulsanti)
+            .child(stato)
+            .children(errore)
+            .into_any_element()
+    }
+
     /// Il pannello del telefono e, sopra tutto, la conferma di un abbinamento e il suo esito.
     pub(crate) fn viste_telefono(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.campo_relay(window, cx);
+        self.campi_push(window, cx);
         self.sveglia_telefono(cx);
         let mut viste = Vec::new();
         viste.extend(self.vista_telefono(window, cx));
@@ -417,6 +606,7 @@ impl Finestra {
             ));
         let abbina = self.vista_qr(p, cx);
         let dispositivi = self.vista_dispositivi(p, cx);
+        let push = self.vista_push(p, cx);
         let pannello = div()
             .id("pannello-telefono")
             .role(gpui::Role::Dialog)
@@ -462,7 +652,8 @@ impl Finestra {
             .children(errore)
             .child(riga_relay)
             .child(abbina)
-            .child(dispositivi);
+            .child(dispositivi)
+            .child(push);
         let pannello = self.entra(pannello, ("entra-telefono", p.aperture), cx);
         Some(
             div()
@@ -809,6 +1000,43 @@ mod tests {
 
     fn disp(nome: &str) -> InfoDispositivo {
         InfoDispositivo { chiave: format!("k-{nome}"), nome: nome.into(), abbinato: 1, ultimo: None, diretto: None, collegato: false }
+    }
+
+    #[test]
+    fn stato_push_applicato() {
+        let mut s = StatoTelefono::default();
+        s.applica(&Evento::StatoPush { apns: true, fcm: false, errore: Some("APNs: 403".into()) });
+        assert_eq!(s.push, Push { apns: true, fcm: false, errore: Some("APNs: 403".into()) });
+    }
+
+    #[test]
+    fn credenziali_da_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p8 = d.path().join("AuthKey.p8");
+        std::fs::write(&p8, "-----BEGIN PRIVATE KEY-----\nMIG\n-----END PRIVATE KEY-----\n").unwrap();
+        let json = d.path().join("fcm.json");
+        std::fs::write(&json, r#"{"type":"service_account","project_id":"p"}"#).unwrap();
+        let (p8s, js) = (p8.to_string_lossy().into_owned(), json.to_string_lossy().into_owned());
+        let (a, f) = leggi_credenziali(" J9B2J29CRS ", "K1", &p8s, true, &js).unwrap();
+        let a = a.unwrap();
+        assert_eq!((a.team.as_str(), a.chiave_id.as_str(), a.sviluppo), ("J9B2J29CRS", "K1", true));
+        assert!(a.p8.contains("BEGIN PRIVATE KEY"));
+        assert!(f.unwrap().contains("service_account"));
+        // Solo FCM: APNs resta com'era.
+        assert_eq!(leggi_credenziali("", "", "", false, &js).unwrap().0, None);
+        // Errori leggibili.
+        let e = leggi_credenziali("T", "K", "/non/esiste.p8", false, "").unwrap_err();
+        assert!(e.starts_with("APNs: non riesco"), "{e}");
+        let e = leggi_credenziali("T", "K", &js, false, "").unwrap_err();
+        assert!(e.contains("non è una chiave .p8"), "{e}");
+        let e = leggi_credenziali("", "K", &p8s, false, "").unwrap_err();
+        assert!(e.contains("Team ID"), "{e}");
+        let e = leggi_credenziali("", "", "", false, &p8s).unwrap_err();
+        assert!(e.contains("non è JSON"), "{e}");
+        std::fs::write(&json, r#"{"type":"authorized_user"}"#).unwrap();
+        let e = leggi_credenziali("", "", "", false, &js).unwrap_err();
+        assert!(e.contains("account di servizio"), "{e}");
+        assert!(leggi_credenziali("", "", "", false, "").is_err());
     }
 
     #[test]

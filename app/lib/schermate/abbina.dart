@@ -83,6 +83,8 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
 
   @override
   void dispose() {
+    // Chiusa a metà (la X durante il codice): il tentativo nel nucleo si ferma davvero.
+    if (_fase == _Fase.inAttesa || _fase == _Fase.codice) widget.nucleo.annullaAbbinamento();
     _passi?.cancel();
     _indirizzo.dispose();
     _nome.dispose();

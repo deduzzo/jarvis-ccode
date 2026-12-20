@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:jarvis_ccode/custodia.dart';
+import 'package:jarvis_ccode/dettatura.dart';
+import 'package:jarvis_ccode/notifiche.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 
@@ -39,8 +41,14 @@ class CustodiaFinta implements Custodia {
   Uint8List? s;
   String? macSalvato;
 
+  /// Un portachiavi che non risponde (bloccato, guasto).
+  bool rotta = false;
+
   @override
-  Future<Uint8List?> segreto() async => s;
+  Future<Uint8List?> segreto() async {
+    if (rotta) throw Exception('portachiavi bloccato');
+    return s;
+  }
   @override
   Future<void> salvaSegreto(Uint8List x) async => s = x;
   @override
@@ -74,9 +82,15 @@ class NucleoFinto implements Nucleo {
   }
 
   @override
+  void annullaAbbinamento() => chiamate.add('annullaAbbinamento');
+
+  /// Se c'è, `collega` dà questo flusso al posto delle notizie.
+  Stream<NotiziaApp>? flussoCollega;
+
+  @override
   Stream<NotiziaApp> collega(List<int> segreto, String mac) {
     chiamate.add('collega($mac)');
-    return notizie.stream;
+    return flussoCollega ?? notizie.stream;
   }
 
   @override
@@ -113,9 +127,35 @@ class NucleoFinto implements Nucleo {
   void tieniFerma(BigInt id, bool ferma) => chiamate.add('ferma($id,$ferma)');
   @override
   void scorri(BigInt id, int righe) => chiamate.add('scorri($id,$righe)');
+  @override
+  void cerca(String testo) => chiamate.add('cerca($testo)');
+  @override
+  void chiediProfili() => chiamate.add('profili');
+  @override
+  void apriProfilo(String cartella, String profilo) => chiamate.add('apriProfilo($cartella,$profilo)');
+  @override
+  void apriLocale(String cartella, String modello) => chiamate.add('apriLocale($cartella,$modello)');
+  @override
+  void riprendi(BigInt id) => chiamate.add('riprendi($id)');
+  @override
+  void scegliCoordinatore(String modo, bool voce) => chiamate.add('coordinatore($modo,$voce)');
+  int _chiavi = 0;
+  @override
+  Uint8List nuovaChiaveNotifiche() => Uint8List.fromList(List.filled(32, 7 + _chiavi++));
+  @override
+  void registraNotifiche(String piattaforma, String token, List<int> chiave) => chiamate.add('registra($piattaforma,$token)');
+
+  /// Le notifiche «cifrate» delle prove: il blob è una chiave di questa mappa.
+  final notificheFinte = <String, NotificaApp>{};
+  @override
+  NotificaApp apriNotifica(List<int> chiave, String blob) {
+    final n = notificheFinte[blob];
+    if (n == null) throw Exception('notifica illeggibile');
+    return n;
+  }
 }
 
-SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'}) => SessioneApp(
+SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione', bool standby = false}) => SessioneApp(
       id: BigInt.from(id),
       nome: nome,
       cartella: '/Users/prova/$nome',
@@ -129,4 +169,54 @@ SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'
       cpu: 3.5,
       memoriaMb: 120,
       inPila: false,
+      inStandby: standby,
     );
+
+/// Una dettatura comandata dalla prova: `parla` manda il testo riconosciuto.
+class DettaturaFinta implements Dettatura {
+  bool pronta = true;
+  void Function(String, bool)? _suTesto;
+  bool get inAscolto => _suTesto != null;
+
+  @override
+  Future<bool> disponibile() async => pronta;
+  @override
+  Future<void> ascolta(void Function(String testo, bool finale) suTesto) async => _suTesto = suTesto;
+  @override
+  Future<void> ferma() async => _suTesto = null;
+
+  void parla(String testo, {bool finale = false}) {
+    _suTesto?.call(testo, finale);
+    if (finale) _suTesto = null;
+  }
+}
+
+class NotificheFinte implements Notifiche {
+  Uint8List? k;
+  bool permesso = true;
+  int richiestePermesso = 0;
+  int pulite = 0;
+  RispostaNotifica? primo;
+  final tocchi = StreamController<RispostaNotifica>.broadcast();
+
+  @override
+  Future<bool> chiediPermesso() async {
+    richiestePermesso++;
+    return permesso;
+  }
+
+  @override
+  Future<({String piattaforma, String token})?> token() async => (piattaforma: 'apns', token: 'tok');
+  @override
+  Future<String?> problema() async => null;
+  @override
+  Future<void> salvaChiave(Uint8List x) async => k = x;
+  @override
+  Future<Uint8List?> chiave() async => k;
+  @override
+  Stream<RispostaNotifica> get risposte => tocchi.stream;
+  @override
+  Future<RispostaNotifica?> iniziale() async => primo;
+  @override
+  Future<void> pulisci() async => pulite++;
+}

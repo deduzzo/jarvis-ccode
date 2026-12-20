@@ -46,6 +46,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
+  CoordinatoreApp dco_decode_box_autoadd_coordinatore_app(dynamic raw);
+
+  @protected
+  ProfiliApp dco_decode_box_autoadd_profili_app(dynamic raw);
+
+  @protected
   SchermoApp dco_decode_box_autoadd_schermo_app(dynamic raw);
 
   @protected
@@ -53,6 +59,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  CoordinatoreApp dco_decode_coordinatore_app(dynamic raw);
 
   @protected
   DomandaApp dco_decode_domanda_app(dynamic raw);
@@ -82,16 +94,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LineaApp> dco_decode_list_linea_app(dynamic raw);
 
   @protected
+  List<ModelloApp> dco_decode_list_modello_app(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<ProfiloApp> dco_decode_list_profilo_app(dynamic raw);
+
+  @protected
+  List<ProgettoApp> dco_decode_list_progetto_app(dynamic raw);
+
+  @protected
   List<SessioneApp> dco_decode_list_sessione_app(dynamic raw);
 
   @protected
   List<TrattoApp> dco_decode_list_tratto_app(dynamic raw);
+
+  @protected
+  ModelloApp dco_decode_modello_app(dynamic raw);
+
+  @protected
+  NotificaApp dco_decode_notifica_app(dynamic raw);
 
   @protected
   NotiziaApp dco_decode_notizia_app(dynamic raw);
@@ -112,7 +139,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
+  BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
   PassoAbbinamento dco_decode_passo_abbinamento(dynamic raw);
+
+  @protected
+  ProfiliApp dco_decode_profili_app(dynamic raw);
+
+  @protected
+  ProfiloApp dco_decode_profilo_app(dynamic raw);
+
+  @protected
+  ProgettoApp dco_decode_progetto_app(dynamic raw);
 
   @protected
   SchermoApp dco_decode_schermo_app(dynamic raw);
@@ -170,6 +209,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  CoordinatoreApp sse_decode_box_autoadd_coordinatore_app(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ProfiliApp sse_decode_box_autoadd_profili_app(SseDeserializer deserializer);
+
+  @protected
   SchermoApp sse_decode_box_autoadd_schermo_app(SseDeserializer deserializer);
 
   @protected
@@ -177,6 +224,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  CoordinatoreApp sse_decode_coordinatore_app(SseDeserializer deserializer);
 
   @protected
   DomandaApp sse_decode_domanda_app(SseDeserializer deserializer);
@@ -206,16 +259,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LineaApp> sse_decode_list_linea_app(SseDeserializer deserializer);
 
   @protected
+  List<ModelloApp> sse_decode_list_modello_app(SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<ProfiloApp> sse_decode_list_profilo_app(SseDeserializer deserializer);
+
+  @protected
+  List<ProgettoApp> sse_decode_list_progetto_app(SseDeserializer deserializer);
+
+  @protected
   List<SessioneApp> sse_decode_list_sessione_app(SseDeserializer deserializer);
 
   @protected
   List<TrattoApp> sse_decode_list_tratto_app(SseDeserializer deserializer);
+
+  @protected
+  ModelloApp sse_decode_modello_app(SseDeserializer deserializer);
+
+  @protected
+  NotificaApp sse_decode_notifica_app(SseDeserializer deserializer);
 
   @protected
   NotiziaApp sse_decode_notizia_app(SseDeserializer deserializer);
@@ -238,7 +306,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
   PassoAbbinamento sse_decode_passo_abbinamento(SseDeserializer deserializer);
+
+  @protected
+  ProfiliApp sse_decode_profili_app(SseDeserializer deserializer);
+
+  @protected
+  ProfiloApp sse_decode_profilo_app(SseDeserializer deserializer);
+
+  @protected
+  ProgettoApp sse_decode_progetto_app(SseDeserializer deserializer);
 
   @protected
   SchermoApp sse_decode_schermo_app(SseDeserializer deserializer);
@@ -301,6 +381,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_coordinatore_app(
+    CoordinatoreApp self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_profili_app(
+    ProfiliApp self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_schermo_app(
     SchermoApp self,
     SseSerializer serializer,
@@ -311,6 +403,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_coordinatore_app(
+    CoordinatoreApp self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_domanda_app(DomandaApp self, SseSerializer serializer);
@@ -343,11 +444,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_linea_app(List<LineaApp> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_modello_app(
+    List<ModelloApp> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_profilo_app(
+    List<ProfiloApp> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_progetto_app(
+    List<ProgettoApp> self,
     SseSerializer serializer,
   );
 
@@ -362,6 +481,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<TrattoApp> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_modello_app(ModelloApp self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_notifica_app(NotificaApp self, SseSerializer serializer);
 
   @protected
   void sse_encode_notizia_app(NotiziaApp self, SseSerializer serializer);
@@ -385,10 +510,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_passo_abbinamento(
     PassoAbbinamento self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_profili_app(ProfiliApp self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_profilo_app(ProfiloApp self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_progetto_app(ProgettoApp self, SseSerializer serializer);
 
   @protected
   void sse_encode_schermo_app(SchermoApp self, SseSerializer serializer);

@@ -73,7 +73,12 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::AnnullaAbbinamento
         | R::ConfermaAbbinamento { .. }
         | R::Dispositivi
-        | R::RevocaDispositivo { .. } => return false,
+        | R::RevocaDispositivo { .. }
+        // Le notifiche: la registrazione la intercetta il ponte prima del filtro, le credenziali
+        // e la prova stanno nella finestra.
+        | R::RegistraNotifiche { .. }
+        | R::CredenzialiPush { .. }
+        | R::ProvaNotifica => return false,
     };
     l >= serve
 }
@@ -83,7 +88,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
 pub fn evento_al_telefono(e: &Evento) -> bool {
     use Evento as E;
     match e {
-        E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } => false,
+        E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } | E::StatoPush { .. } => false,
         E::ModelliLocali { .. }
         | E::ResiduiDocker { .. }
         | E::DockerRimossi { .. }
@@ -192,6 +197,9 @@ mod tests {
             R::ConfermaAbbinamento { abbinamento: 1, si: true },
             R::Dispositivi,
             R::RevocaDispositivo { chiave: s() },
+            R::RegistraNotifiche { piattaforma: "apns".into(), token: s(), chiave: s() },
+            R::CredenzialiPush { apns: None, fcm: Some(s()) },
+            R::ProvaNotifica,
         ]
     }
 
@@ -204,6 +212,7 @@ mod tests {
             E::AbbinamentoChiuso { abbinamento: 1, esito: "e".into() },
             E::Dispositivi { dispositivi: vec![] },
             E::StatoTelefono { attivo: true, relay: String::new(), acceso: true, errore: None },
+            E::StatoPush { apns: true, fcm: false, errore: None },
         ];
         for e in no {
             assert!(!evento_al_telefono(&e), "{e:?}");

@@ -1,0 +1,121 @@
+import CryptoKit
+import os
+import Foundation
+import Security
+import UserNotifications
+
+/// Solo esiti, mai chiavi né contenuti.
+let registro = Logger(subsystem: "it.deduzzo.jarvisccode", category: "notifiche")
+
+// Usato sia dall'app sia dall'estensione delle notifiche.
+
+/// Il contenuto in chiaro (lo stesso JSON di `protocollo::notifica::ContenutoNotifica`).
+struct ContenutoNotifica: Decodable {
+  let tipo: String
+  let titolo: String
+  let testo: String
+  let sessione: UInt64
+  let numero: UInt64
+  let consentibile: Bool
+
+  private enum CodingKeys: String, CodingKey { case tipo, titolo, testo, sessione, numero, consentibile }
+
+  init(from d: Decoder) throws {
+    let c = try d.container(keyedBy: CodingKeys.self)
+    tipo = try c.decode(String.self, forKey: .tipo)
+    titolo = try c.decode(String.self, forKey: .titolo)
+    testo = try c.decode(String.self, forKey: .testo)
+    sessione = try c.decodeIfPresent(UInt64.self, forKey: .sessione) ?? 0
+    numero = try c.decodeIfPresent(UInt64.self, forKey: .numero) ?? 0
+    consentibile = try c.decodeIfPresent(Bool.self, forKey: .consentibile) ?? false
+  }
+
+  /// I pulsanti: Consenti e Nega solo per un permesso letto per intero, Nega per gli altri
+  /// permessi, «Apri» per il resto. Tutti aprono l'app, che chiede la biometria.
+  var categoria: String {
+    guard tipo == "permesso" else { return "JC_ATTESA" }
+    return consentibile ? "JC_CONSENTI" : "JC_PERMESSO"
+  }
+
+  /// Stesso dato aggiuntivo del Mac: un blob di un altro uso non si apre.
+  static let aad = Data("jarvis-ccode/notifica/1".utf8)
+
+  static func apri(_ blob: String, chiave: Data) -> ContenutoNotifica? {
+    guard chiave.count == 32, let dati = Data(base64Encoded: blob), dati.count > 28 else { return nil }
+    do {
+      let scatola = try ChaChaPoly.SealedBox(combined: dati)
+      let chiaro = try ChaChaPoly.open(scatola, using: SymmetricKey(data: chiave), authenticating: aad)
+      return try JSONDecoder().decode(ContenutoNotifica.self, from: chiaro)
+    } catch {
+      registro.notice("notifica non decifrata: \(String(describing: error), privacy: .public)")
+      return nil
+    }
+  }
+}
+
+/// La chiave delle notifiche nel portachiavi condiviso fra app ed estensione, leggibile dopo il
+/// primo sblocco e mai copiata in backup su un altro telefono.
+enum ChiaveNotifiche {
+  static let servizio = "it.deduzzo.jarvisccode.notifiche"
+  static let conto = "chiave"
+
+  /// `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa`, dall'Info.plist.
+  static var gruppo: String? {
+    Bundle.main.object(forInfoDictionaryKey: "GruppoPortachiavi") as? String
+  }
+
+  private static func base() -> [String: Any] {
+    var q: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: servizio,
+      kSecAttrAccount as String: conto,
+    ]
+    if let g = gruppo, !g.isEmpty { q[kSecAttrAccessGroup as String] = g }
+    return q
+  }
+
+  static func leggi() -> Data? {
+    var q = base()
+    q[kSecReturnData as String] = true
+    q[kSecMatchLimit as String] = kSecMatchLimitOne
+    var r: CFTypeRef?
+    let esito = SecItemCopyMatching(q as CFDictionary, &r)
+    guard esito == errSecSuccess else {
+      registro.notice("chiave delle notifiche non letta: \(esito, privacy: .public)")
+      return nil
+    }
+    return r as? Data
+  }
+
+  @discardableResult
+  static func salva(_ k: Data) -> Bool {
+    SecItemDelete(base() as CFDictionary)
+    var q = base()
+    q[kSecValueData as String] = k
+    q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    let esito = SecItemAdd(q as CFDictionary, nil)
+    if esito != errSecSuccess { registro.error("chiave delle notifiche non salvata: \(esito, privacy: .public)") }
+    return esito == errSecSuccess
+  }
+}
+
+/// Quello che fa l'estensione a ogni notifica: titolo, testo, gruppo e pulsanti dal blob decifrato,
+/// oppure il ripiego. Sta qui perché lo usa anche l'app (la prova completa lo esegue sul blob
+/// arrivato, visto che `simctl push` consegna senza passare dall'estensione).
+@discardableResult
+func preparaNotifica(_ c: UNMutableNotificationContent) -> Bool {
+  if let blob = c.userInfo["jc"] as? String,
+     let chiave = ChiaveNotifiche.leggi(),
+     let n = ContenutoNotifica.apri(blob, chiave: chiave) {
+    c.title = n.titolo
+    c.body = n.testo
+    c.threadIdentifier = "jc-\(n.sessione)"
+    c.categoryIdentifier = n.categoria
+    registro.notice("notifica decifrata")
+    return true
+  }
+  let conBlob = c.userInfo["jc"] is String ? "sì" : "no"
+  registro.notice("notifica col ripiego (blob: \(conBlob, privacy: .public))")
+  c.categoryIdentifier = "JC_ATTESA"
+  return false
+}

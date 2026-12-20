@@ -15,5 +15,7 @@
                 <data android:scheme="jarvisccode" android:host="abbina"/>
             </intent-filter>
         </activity>
+        <!-- Solo debug: la prova completa consegna la notifica scritta dal ponte. -->
+        <receiver android:name=".ProvaPush" android:exported="true"/>
     </application>
 </manifest>

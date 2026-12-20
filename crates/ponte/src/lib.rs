@@ -7,3 +7,5 @@ pub mod archivio;
 pub mod coda;
 pub mod dosatore;
 pub mod ponte;
+pub mod postino;
+pub mod vedetta;

@@ -1,7 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:local_auth/local_auth.dart';
 
-/// Dopo quanti minuti in background l'app chiede di nuovo lo sblocco.
+/// Dopo quanti minuti in background, o senza tocchi in primo piano, l'app chiede di nuovo lo
+/// sblocco.
 const minutiSblocco = 5;
 
 const _senzaProtezione = 'Imposta un codice o la biometria sul telefono';
@@ -40,7 +41,7 @@ class BiometriaVera implements Biometria {
 }
 
 /// Lo sblocco dell'app: chiuso all'avvio, si apre con la biometria, si richiude dopo
-/// [minutiSblocco] minuti in background.
+/// [minutiSblocco] minuti in background o senza tocchi sullo schermo.
 class Sblocco extends ChangeNotifier {
   Sblocco(this.biometria);
 
@@ -49,6 +50,7 @@ class Sblocco extends ChangeNotifier {
   bool _inCorso = false;
   String? _problema;
   DateTime? _via;
+  DateTime? _tocco;
 
   bool get aperto => _aperto;
 
@@ -96,9 +98,27 @@ class Sblocco extends ChangeNotifier {
     final via = _via;
     _via = null;
     if (via != null && _aperto && t.difference(via) > const Duration(minutes: minutiSblocco)) {
-      _aperto = false;
-      _problema = null;
-      notifyListeners();
+      _chiudi();
+      return;
     }
+    controlla(t);
+  }
+
+  /// L'utente ha toccato lo schermo: l'inattività riparte da qui.
+  void tocco(DateTime t) {
+    if (_aperto) _tocco = t;
+  }
+
+  /// Chiude se da più di [minutiSblocco] minuti nessuno tocca lo schermo, anche in primo piano.
+  void controlla(DateTime t) {
+    final ultimo = _tocco;
+    if (_aperto && _via == null && ultimo != null && t.difference(ultimo) > const Duration(minutes: minutiSblocco)) _chiudi();
+  }
+
+  void _chiudi() {
+    _aperto = false;
+    _problema = null;
+    _tocco = null;
+    notifyListeners();
   }
 }

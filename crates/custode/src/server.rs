@@ -1853,6 +1853,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::ConfermaAbbinamento { abbinamento, si } => st.telefono.comanda(ComandoPonte::Conferma { abbinamento, si }).err().map(errore),
         Richiesta::Dispositivi => st.telefono.comanda(ComandoPonte::Dispositivi).err().map(errore),
         Richiesta::RevocaDispositivo { chiave } => st.telefono.comanda(ComandoPonte::Revoca { chiave }).err().map(errore),
+        Richiesta::CredenzialiPush { apns, fcm } => st.telefono.comanda(ComandoPonte::Credenziali { apns, fcm }).err().map(errore),
+        Richiesta::ProvaNotifica => st.telefono.comanda(ComandoPonte::ProvaNotifica).err().map(errore),
+        // La intercetta il ponte: qui non arriva mai da un telefono vero.
+        Richiesta::RegistraNotifiche { .. } => Some(errore("le notifiche si registrano solo dal telefono, attraverso il ponte")),
         Richiesta::Rispondi { domanda, si } => {
             let Some(d) = st.domande.lock().unwrap().remove(&domanda) else {
                 return Some(errore("domanda già chiusa"));
@@ -2296,6 +2300,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 if !iscritti.iter().any(|x| Arc::ptr_eq(x, &c)) {
                     c.manda(&Evento::Sessioni { sessioni: st.elenco() });
                     c.manda(&st.telefono.stato());
+                    if let Some(e) = st.telefono.stato_push() {
+                        c.manda(&e);
+                    }
                     for e in ultime.values() {
                         c.manda(e);
                     }

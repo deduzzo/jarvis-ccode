@@ -178,6 +178,10 @@ pub enum ComandoPonte {
     Conferma { abbinamento: u64, si: bool },
     Dispositivi,
     Revoca { chiave: String },
+    /// Le credenziali push da salvare nel portachiavi del ponte; `None` lascia quelle che ci sono.
+    Credenziali { apns: Option<crate::CredenzialiApns>, fcm: Option<String> },
+    /// Una notifica di prova a ogni telefono registrato.
+    ProvaNotifica,
 }
 
 /// Dal ponte al custode, sul tubo di uscita del ponte: una riga JSON per notizia.
@@ -191,6 +195,8 @@ pub enum NotiziaPonte {
     AbbinamentoChiuso { abbinamento: u64, esito: String },
     Dispositivi { dispositivi: Vec<crate::InfoDispositivo> },
     Errore { messaggio: String },
+    /// Credenziali push presenti e l'ultimo errore d'invio.
+    StatoPush { apns: bool, fcm: bool, errore: Option<String> },
 }
 
 /// La prima riga del telefono sul canale.

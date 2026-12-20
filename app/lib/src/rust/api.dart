@@ -10,8 +10,8 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'stato.dart';
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cliente`, `con`, `identita`, `mac_da_salvare`, `manda`, `runtime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `abbinamento`, `cliente`, `con`, `identita`, `mac_da_salvare`, `manda`, `runtime`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 /// Una coppia di chiavi nuova per il telefono: 32 byte da tenere nel portachiavi.
 Uint8List nuovaIdentita() => RustLib.instance.api.crateApiNuovaIdentita();
@@ -33,6 +33,13 @@ Stream<PassoAbbinamento> abbina({
   url: url,
   nomeTelefono: nomeTelefono,
 );
+
+/// Interrompe l'abbinamento in corso (la schermata si chiude con la X): la connessione cade e il
+/// Mac vede «il telefono non c'è più». Niente se non ce n'è uno.
+void annullaAbbinamento() => RustLib.instance.api.crateApiAnnullaAbbinamento();
+
+/// `true` se un abbinamento è ancora in corso (per le prove).
+bool abbinamentoInCorso() => RustLib.instance.api.crateApiAbbinamentoInCorso();
 
 /// Si collega al Mac salvato e resta collegato (riconnessione automatica) fino a `scollega`.
 Stream<NotiziaApp> collega({required List<int> segreto, required String mac}) =>
@@ -104,9 +111,54 @@ void confermaDiscussione({required BigInt discussione, required bool si}) =>
       si: si,
     );
 
-/// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra.
+/// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
+/// ricollegamento si rimanda da sola.
 void tieniFerma({required BigInt id, required bool ferma}) =>
     RustLib.instance.api.crateApiTieniFerma(id: id, ferma: ferma);
+
+/// Cerca fra i progetti del Mac (come ⌘K): risponde `NotiziaApp::Progetti`.
+void cerca({required String testo}) =>
+    RustLib.instance.api.crateApiCerca(testo: testo);
+
+/// Chiede profili e modelli locali: risponde `NotiziaApp::Profili`.
+void chiediProfili() => RustLib.instance.api.crateApiChiediProfili();
+
+void apriProfilo({required String cartella, required String profilo}) => RustLib
+    .instance
+    .api
+    .crateApiApriProfilo(cartella: cartella, profilo: profilo);
+
+void apriLocale({required String cartella, required String modello}) => RustLib
+    .instance
+    .api
+    .crateApiApriLocale(cartella: cartella, modello: modello);
+
+/// Riporta una sessione dalla pila o dallo standby.
+void riprendi({required BigInt id}) =>
+    RustLib.instance.api.crateApiRiprendi(id: id);
+
+/// `modo`: `claude`, `codex` o `nessuno` (spento).
+void scegliCoordinatore({required String modo, required bool voce}) =>
+    RustLib.instance.api.crateApiScegliCoordinatore(modo: modo, voce: voce);
+
+/// Una chiave nuova per cifrare le notifiche: 32 byte da tenere nel portachiavi.
+Uint8List nuovaChiaveNotifiche() =>
+    RustLib.instance.api.crateApiNuovaChiaveNotifiche();
+
+/// Dove mandare le notifiche (`apns` o `fcm`) e con che chiave cifrarle: si manda al Mac adesso
+/// e a ogni collegamento.
+void registraNotifiche({
+  required String piattaforma,
+  required String token,
+  required List<int> chiave,
+}) => RustLib.instance.api.crateApiRegistraNotifiche(
+  piattaforma: piattaforma,
+  token: token,
+  chiave: chiave,
+);
+
+NotificaApp apriNotifica({required List<int> chiave, required String blob}) =>
+    RustLib.instance.api.crateApiApriNotifica(chiave: chiave, blob: blob);
 
 void scorri({required BigInt id, required int righe}) =>
     RustLib.instance.api.crateApiScorri(id: id, righe: righe);
@@ -142,6 +194,59 @@ class InvitoApp {
           diretti == other.diretti;
 }
 
+/// Il contenuto di una notifica, decifrato.
+class NotificaApp {
+  /// `permesso`, `domanda`, `proposta`, `apertura`, `revisione`, `discussione`, `prova`.
+  final String tipo;
+  final String titolo;
+  final String testo;
+  final BigInt sessione;
+  final String nome;
+  final BigInt numero;
+  final String strumento;
+  final String dettaglio;
+  final bool consentibile;
+
+  const NotificaApp({
+    required this.tipo,
+    required this.titolo,
+    required this.testo,
+    required this.sessione,
+    required this.nome,
+    required this.numero,
+    required this.strumento,
+    required this.dettaglio,
+    required this.consentibile,
+  });
+
+  @override
+  int get hashCode =>
+      tipo.hashCode ^
+      titolo.hashCode ^
+      testo.hashCode ^
+      sessione.hashCode ^
+      nome.hashCode ^
+      numero.hashCode ^
+      strumento.hashCode ^
+      dettaglio.hashCode ^
+      consentibile.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NotificaApp &&
+          runtimeType == other.runtimeType &&
+          tipo == other.tipo &&
+          titolo == other.titolo &&
+          testo == other.testo &&
+          sessione == other.sessione &&
+          nome == other.nome &&
+          numero == other.numero &&
+          strumento == other.strumento &&
+          dettaglio == other.dettaglio &&
+          consentibile == other.consentibile;
+}
+
 @freezed
 sealed class NotiziaApp with _$NotiziaApp {
   const NotiziaApp._();
@@ -157,6 +262,13 @@ sealed class NotiziaApp with _$NotiziaApp {
       NotiziaApp_Attese;
   const factory NotiziaApp.schermo({SchermoApp? schermo}) = NotiziaApp_Schermo;
   const factory NotiziaApp.avviso({required String testo}) = NotiziaApp_Avviso;
+  const factory NotiziaApp.progetti({required List<ProgettoApp> progetti}) =
+      NotiziaApp_Progetti;
+  const factory NotiziaApp.profili({required ProfiliApp profili}) =
+      NotiziaApp_Profili;
+  const factory NotiziaApp.coordinatore({
+    required CoordinatoreApp coordinatore,
+  }) = NotiziaApp_Coordinatore;
 }
 
 @freezed

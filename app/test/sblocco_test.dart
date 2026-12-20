@@ -44,4 +44,32 @@ void main() {
     b.risposta = false;
     expect(await s.conferma('Consenti Bash'), isFalse);
   });
+
+  test('inattivita_in_primo_piano_chiude', () async {
+    final s = Sblocco(BiometriaFinta());
+    await s.sblocca();
+    final t = DateTime(2026, 12, 20, 10);
+    s.tocco(t);
+    s.controlla(t.add(const Duration(minutes: 4, seconds: 59)));
+    expect(s.aperto, isTrue);
+    s.controlla(t.add(const Duration(minutes: 5, seconds: 1)));
+    expect(s.aperto, isFalse);
+  });
+
+  test('tocco_rimanda_la_chiusura', () async {
+    final s = Sblocco(BiometriaFinta());
+    await s.sblocca();
+    final t = DateTime(2026, 12, 20, 10);
+    s.tocco(t);
+    s.tocco(t.add(const Duration(minutes: 4)));
+    s.controlla(t.add(const Duration(minutes: 8)));
+    expect(s.aperto, isTrue);
+    s.controlla(t.add(const Duration(minutes: 9, seconds: 1)));
+    expect(s.aperto, isFalse);
+    // Da chiuso i tocchi non contano.
+    s.tocco(t.add(const Duration(minutes: 10)));
+    await s.sblocca();
+    s.controlla(t.add(const Duration(minutes: 20)));
+    expect(s.aperto, isTrue, reason: 'nessun tocco registrato dopo lo sblocco');
+  });
 }

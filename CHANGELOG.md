@@ -13,6 +13,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Telefono: le notifiche si decifrano sul telefono (su iPhone con un'estensione, su Android con il servizio di Firebase) e hanno i pulsanti «Consenti…» e «Nega»: aprono l'app, mostrano il comando per intero e chiedono Face ID, impronta o codice prima di rispondere.
+- Impostazioni → Telefono → Notifiche push: inserisci Team ID, Key ID e chiave .p8 di Apple (con «Sandbox» per l'app installata da Xcode) e l'account di servizio di Firebase; il Mac le tiene nel portachiavi e non le mostra più. «Notifica di prova» ne manda una a ogni telefono abbinato.
+- Telefono: nuova sessione con la scelta del profilo (★ il predefinito) e la ricerca dei progetti come con ⌘K; il coordinatore come una chat, con il suo schermo e il modo (spento, Claude, Codex); dettatura con il microfono che riempie il campo senza inviare; le sessioni in pila o in standby si riprendono con un tocco.
+- Notifiche sul telefono anche ad app chiusa: quando una sessione chiede un permesso o una risposta e nessuno risponde dal Mac per 20 secondi, il Mac manda una notifica cifrata da capo a capo con una chiave nota solo al Mac e al telefono. Il Mac le manda direttamente ad Apple (APNs) e a Google (FCM) con le tue credenziali, senza server di mezzo: Apple e Google vedono solo dati cifrati.
 - Il titolo della finestra mostra il nome per esteso: Jarvis CCode (Jarvis Coordinated Code).
 - L'app Jarvis CCode per iPhone e Android: si apre solo con Face ID, impronta o codice (e lo richiede dopo 5 minuti in background), si abbina al Mac con il QR, mostra le sessioni con la loro scheda, apre il terminale di una sessione per leggere e scrivere (con Esc, Tab, frecce e ⌃C), risponde a permessi, domande e proposte (Consenti chiede sempre la biometria) e si ricollega da sola. Sul telefono vero si abbina solo dallo scanner dell'app, e cambiare Mac chiede conferma e biometria.
 - Il telefono si accende dalle impostazioni: Jarvis CCode avvia il ponte per il telefono, lo riaccende se cade e lo ricorda ai riavvii. Di serie è spento.
@@ -21,6 +25,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
+- Telefono: l'app chiede di nuovo Face ID, impronta o codice anche quando resta aperta per 5 minuti senza tocchi, e in sfondo si scollega dal Mac (così il Mac sa di doverti mandare le notifiche).
 - Primo passo verso Windows e Linux: tutto ciò che dipende dal sistema (il collegamento tra la finestra e il custode, le misure di memoria e processore delle sessioni, la chiusura delle sessioni, l'apertura dei link nel browser) passa da un modulo unico. Sul Mac non cambia niente.
 - Jarvis CCode si compila e supera tutte le prove anche su Linux. Lì i revisori girano nella gabbia di bubblewrap (`bwrap`), che non lascia leggere chiavi e credenziali della casa; senza bubblewrap il revisore non parte e Jarvis CCode dice di installarlo. L'anteprima dei mockup dentro la finestra per ora c'è solo sul Mac: altrove il pannello mostra dove si trova la pagina, e scelta e risposta funzionano come sempre.
 - Su Linux la gabbia dei revisori è più stretta: il revisore non vede né tocca gli altri tuoi programmi, non raggiunge D-Bus e il portachiavi della sessione, e Jarvis CCode usa solo il bubblewrap di sistema (`/usr/bin/bwrap`, di root), mai uno trovato nel PATH.
@@ -28,7 +33,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - A ogni modifica Jarvis CCode si compila e si prova da solo su macOS, Linux e Windows, così le tre versioni restano allineate.
 
 ### Correzioni
+- Telefono: dopo «Consenti» dalla notifica non compare più «Questa richiesta sul Mac è già chiusa» quando il Mac era già collegato; «Invia» del coordinatore è spento finché il coordinatore è spento.
 
+- Telefono: se il portachiavi del telefono o il collegamento con il Mac danno errore, l'app lo dice e offre «Riprova» invece di restare vuota; il pulsante «+» non ha più l'ombra quadrata.
+- Telefono: «Tieni ferma» resta valido anche dopo che il collegamento cade e si riprende, e chiudere l'abbinamento con la X ferma davvero il tentativo in corso.
 - Sicurezza: «Consenti» dal telefono vale solo per il comando che hai letto. Se nel frattempo il Mac si è riavviato e allo stesso numero corrisponde un altro permesso, il sì viene rifiutato.
 - Telefono: una revoca fatta dalla finestra chiude subito il collegamento aperto di quel telefono.
 - Telefono: se il telefono se ne va mentre il Mac chiede la conferma dell'abbinamento, un «sì» dato dopo non lo abbina più.

@@ -1,7 +1,8 @@
 //! Prove del ponte: custode vero in una cartella temporanea, archivio in memoria, relay spento.
 
 use custode::{Comando, Config, Custode};
-use ponte::archivio::{Archivio, Dispositivo, Memoria};
+use ponte::archivio::{Archivio, Dispositivo, Memoria, RegistroPush};
+use ponte::postino::{Credenziali, Destinazione, ErrorePush, Futuro, Invio, Piattaforma};
 use ponte::ponte::{Avviso, DaConfermare, Opzioni, Ponte, Relay};
 use protocollo::telefono::InvitoQr;
 use protocollo::{Evento, Richiesta};
@@ -50,12 +51,53 @@ impl Archivio for Guastabile {
         self.ok()?;
         self.dentro.revoca(chiave)
     }
+    fn registra_push(&self, chiave: &str, p: Option<RegistroPush>) -> Result<bool, String> {
+        self.ok()?;
+        self.dentro.registra_push(chiave, p)
+    }
+    fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String> {
+        self.ok()?;
+        self.dentro.credenziali_push()
+    }
+    fn salva_credenziali_push(&self, dati: &[u8]) -> Result<(), String> {
+        self.ok()?;
+        self.dentro.salva_credenziali_push(dati)
+    }
+}
+
+/// Un postino finto: raccoglie le notifiche; con `scaduto` risponde «token scaduto».
+#[derive(Default)]
+struct Finto {
+    mandate: std::sync::Mutex<Vec<(Destinazione, String, String)>>,
+    scaduto: std::sync::atomic::AtomicBool,
+    credenziali: std::sync::Mutex<Credenziali>,
+}
+
+impl Invio for Finto {
+    fn manda<'a>(&'a self, d: &'a Destinazione, blob: &'a str, collasso: &'a str) -> Futuro<'a> {
+        Box::pin(async move {
+            if self.scaduto.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(ErrorePush::TokenScaduto);
+            }
+            self.mandate.lock().unwrap().push((d.clone(), blob.to_string(), collasso.to_string()));
+            Ok(())
+        })
+    }
+    fn imposta(&self, c: Credenziali) {
+        *self.credenziali.lock().unwrap() = c;
+    }
+    fn stato(&self) -> (bool, bool) {
+        let c = self.credenziali.lock().unwrap();
+        (c.apns.is_some(), c.fcm.is_some())
+    }
 }
 
 fn avvia_custode(dati: &Path) -> Custode {
+    // La sessione scrive id e segreto: servono per aprire un permesso come farebbe l'hook.
+    let comando = format!("echo \"$REGIA_SESSIONE $REGIA_SEGRETO\" >> '{}'; echo pronto; exec cat", dati.join("segreti").display());
     Custode::avvia(Config {
         dati: dati.to_path_buf(),
-        comando: Comando::Shell("echo pronto; exec cat".into()),
+        comando: Comando::Shell(comando),
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
         docker: None,
@@ -79,6 +121,7 @@ struct Banco {
     archivio: Arc<Guastabile>,
     conferme: Receiver<DaConfermare>,
     avvisi: tokio::sync::mpsc::UnboundedReceiver<Avviso>,
+    postino: Arc<Finto>,
 }
 
 async fn banco_con(validita: Duration) -> Banco {
@@ -86,19 +129,34 @@ async fn banco_con(validita: Duration) -> Banco {
 }
 
 async fn banco_pieno(validita: Duration, coda_byte: usize) -> Banco {
+    banco_tutto(validita, coda_byte, Duration::from_secs(20)).await
+}
+
+async fn banco_tutto(validita: Duration, coda_byte: usize, ritardo_notifiche: Duration) -> Banco {
     let dir = tempfile::tempdir().unwrap();
     let dati = dir.path().to_path_buf();
     let custode = Guardia(Some(avvia_custode(&dati)));
     let archivio = Arc::new(Guastabile::default());
+    let postino = Arc::new(Finto::default());
     let mut ponte = Ponte::avvia(
-        Opzioni { dati: dati.clone(), relay: Relay::Nessuno, nome_mac: "Mac di prova".into(), intervallo: Duration::from_millis(100), validita_invito: validita, coda_byte, porta: None },
+        Opzioni {
+            dati: dati.clone(),
+            relay: Relay::Nessuno,
+            nome_mac: "Mac di prova".into(),
+            intervallo: Duration::from_millis(100),
+            validita_invito: validita,
+            coda_byte,
+            porta: None,
+            ritardo_notifiche,
+            invio: postino.clone(),
+        },
         archivio.clone(),
     )
     .await
     .expect("avvio del ponte");
     let conferme = ponte.conferme().expect("conferme");
     let avvisi = ponte.avvisi().expect("avvisi");
-    Banco { _dir: dir, dati, custode, ponte, archivio, conferme, avvisi }
+    Banco { _dir: dir, dati, custode, ponte, archivio, conferme, avvisi, postino }
 }
 
 async fn banco() -> Banco {
@@ -550,7 +608,7 @@ async fn custodito_abbina_e_revoca() {
     let dir = tempfile::tempdir().unwrap();
     let mut custode = Guardia(Some(avvia_custode(dir.path())));
     let p = Ponte::avvia(
-        Opzioni { dati: dir.path().to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE, porta: None },
+        Opzioni { dati: dir.path().to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE, porta: None, ritardo_notifiche: Duration::from_secs(20), invio: Arc::new(Finto::default()) },
         Arc::new(Memoria::default()),
     )
     .await
@@ -750,7 +808,7 @@ async fn notizia(rx: &mut tokio::sync::mpsc::UnboundedReceiver<telefono::cliente
 }
 
 fn opzioni(dati: &Path, porta: Option<u16>) -> Opzioni {
-    Opzioni { dati: dati.to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE, porta }
+    Opzioni { dati: dati.to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE, porta, ritardo_notifiche: Duration::from_secs(20), invio: Arc::new(Finto::default()) }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -786,6 +844,18 @@ async fn cliente_si_riconnette() {
     let sid = v[0].id;
     c.guarda(sid);
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some());
+    // Notifiche registrate e una sessione (inesistente: il custode lo dice) tenuta ferma.
+    c.notifiche(Richiesta::RegistraNotifiche { piattaforma: "fcm".into(), token: "tok-1".into(), chiave: "11".repeat(32) });
+    c.tieni_ferma(999_999, true);
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Avviso(a) if a.contains("999999"))).await.is_some(), "ferma mandata");
+    let tel = id.chiave_pubblica();
+    for _ in 0..100 {
+        if archivio.dispositivi().iter().any(|d| d.push.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(archivio.registra_push(&tel, None).unwrap(), "notifiche registrate");
     // Il ponte si spegne e si riaccende (stesso archivio, stessa porta).
     p.ferma().await;
     assert!(notizia(&mut rx, Duration::from_secs(40), |n| matches!(n, Notizia::Collegamento { stato: SC::Riconnessione, .. })).await.is_some(), "riconnessione");
@@ -805,8 +875,27 @@ async fn cliente_si_riconnette() {
     assert!(notizia(&mut rx, Duration::from_secs(30), |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some(), "ricollegato");
     // Le attese di prima non valgono più: il telefono riceve un elenco nuovo, qui vuoto.
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Attese(v) if v.is_empty())).await.is_some(), "attese azzerate");
-    // Lo schermo guardato torna da solo.
-    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some(), "schermo riaperto");
+    // Lo schermo guardato torna da solo, e la ferma si rimanda (in un ordine qualsiasi).
+    let (mut schermo, mut ferma) = (false, false);
+    let fine = tokio::time::Instant::now() + S;
+    while !(schermo && ferma) {
+        let Ok(Some(n)) = tokio::time::timeout_at(fine, rx.recv()).await else { break };
+        match n {
+            Notizia::Schermo(Some(s)) if s.id == sid => schermo = true,
+            Notizia::Avviso(a) if a.contains("999999") => ferma = true,
+            _ => {}
+        }
+    }
+    assert!(schermo, "schermo riaperto");
+    assert!(ferma, "ferma rimandata");
+    // Le notifiche si rimandano da sole a ogni collegamento.
+    for _ in 0..200 {
+        if archivio.dispositivi().iter().any(|d| d.push.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(archivio.dispositivi()[0].push.as_ref().map(|p| p.token.as_str()), Some("tok-1"), "notifiche rimandate");
     // Un tasto arriva alla sessione: `cat` lo ripete sullo schermo.
     c.manda(Richiesta::Incolla { id: sid, testo: "eco-di-prova".into() });
     c.tasto(sid, telefono::tasti::Tasto::Invio);
@@ -835,5 +924,180 @@ async fn cliente_revocato() {
     // Nessun altro tentativo.
     assert!(notizia(&mut rx, Duration::from_secs(5), |n| matches!(n, Notizia::Collegamento { .. })).await.is_none());
     c.ferma().await;
+    b.chiudi().await;
+}
+
+// ---- Notifiche push ----
+
+/// Apre un permesso come l'hook di Claude: il canale resta aperto finché la decisione non arriva.
+async fn apri_permesso(dati: &Path, id: u64, comando: &str) -> tokio::net::UnixStream {
+    use tokio::io::AsyncWriteExt;
+    let mut segreto = None;
+    for _ in 0..100 {
+        if let Ok(t) = std::fs::read_to_string(dati.join("segreti")) {
+            segreto = t.lines().filter_map(|l| l.split_once(' ')).find(|(i, _)| *i == id.to_string()).map(|(_, s)| s.to_string());
+        }
+        if segreto.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let evento = serde_json::json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": comando } });
+    let r = Richiesta::Attendi { id, segreto: segreto.expect("segreto della sessione"), evento };
+    let mut s = tokio::net::UnixStream::connect(dati.join("segnali.sock")).await.unwrap();
+    s.write_all(format!("{}\n", serde_json::to_string(&r).unwrap()).as_bytes()).await.unwrap();
+    s
+}
+
+/// Abbina, apre una sessione e registra le notifiche. Restituisce canale, id della sessione e chiave.
+async fn con_notifiche(b: &mut Banco) -> (Canale, u64, [u8; 32], Identita) {
+    let (id, _, r) = b.abbina("iPhone", true).await;
+    let mut c = r.unwrap();
+    let cartella = b.dati.join("progetto");
+    std::fs::create_dir_all(&cartella).unwrap();
+    c.manda(&Richiesta::Apri { cartella }).await.unwrap();
+    let Some(Evento::Aperta { info }) = aspetta(&mut c, |e| matches!(e, Evento::Aperta { .. })).await else { panic!("nessuna sessione") };
+    let chiave = protocollo::notifica::nuova_chiave();
+    c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "a1b2c3".into(), chiave: hex::encode(chiave) }).await.unwrap();
+    for _ in 0..100 {
+        if b.archivio.dispositivi().iter().any(|d| d.push.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let p = b.archivio.dispositivi()[0].push.clone().expect("notifiche registrate");
+    assert_eq!((p.piattaforma, p.token.as_str()), (Piattaforma::Apns, "a1b2c3"));
+    (c, info.id, chiave, id)
+}
+
+/// Aspetta che il ponte veda il telefono scollegato.
+async fn scollegato(b: &Banco) {
+    for _ in 0..300 {
+        if b.ponte.dispositivi().iter().all(|d| !d.collegato) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("il telefono risulta ancora collegato");
+}
+
+async fn notifiche(b: &Banco, quante: usize) -> Vec<(Destinazione, String, String)> {
+    for _ in 0..300 {
+        if b.postino.mandate.lock().unwrap().len() >= quante {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    b.postino.mandate.lock().unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registra_e_notifica_solo_se_scollegato() {
+    let mut b = banco_tutto(Duration::from_secs(300), ponte::coda::CODA_BYTE, Duration::from_millis(800)).await;
+    let (c, id, chiave, _) = con_notifiche(&mut b).await;
+    // App aperta e collegata: niente push (il banner lo mostra l'app).
+    let _hook = apri_permesso(&b.dati, id, "ls -la").await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert!(b.postino.mandate.lock().unwrap().is_empty(), "nessuna push a un telefono collegato");
+    c.chiudi().await;
+    scollegato(&b).await;
+    // Il permesso aperto mentre era collegato gli arriva adesso che non guarda più l'app.
+    let v = notifiche(&b, 1).await;
+    let primo = protocollo::notifica::decifra(&chiave, &v[0].1).unwrap();
+    assert_eq!(primo.dettaglio, "ls -la");
+    let _hook2 = apri_permesso(&b.dati, id, "touch prova.txt").await;
+    let v = notifiche(&b, 2).await;
+    assert_eq!(v.len(), 2, "{v:?}");
+    let (dest, blob, collasso) = &v[1];
+    assert_eq!((dest.piattaforma, dest.token.as_str()), (Piattaforma::Apns, "a1b2c3"));
+    assert!(collasso.starts_with('r'));
+    assert!(!blob.contains("touch"));
+    let cont = protocollo::notifica::decifra(&chiave, blob).unwrap();
+    assert_eq!((cont.dettaglio.as_str(), cont.strumento.as_str(), cont.sessione, cont.consentibile), ("touch prova.txt", "Bash", id, true));
+    // Una volta sola per telefono.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(b.postino.mandate.lock().unwrap().len(), 2);
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registrazione_mai_al_custode() {
+    let mut b = banco().await;
+    let (mut c, _, _, _) = con_notifiche(&mut b).await;
+    // Il custode risponderebbe «solo dal telefono»: non deve mai vederla.
+    c.manda(&Richiesta::Elenco).await.unwrap();
+    let e = aspetta(&mut c, |e| matches!(e, Evento::Sessioni { .. } | Evento::Errore { .. })).await;
+    assert!(matches!(e, Some(Evento::Sessioni { .. })), "{e:?}");
+    // Un token che finirebbe nell'indirizzo di APNs con una «/»: rifiutato dal ponte.
+    c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "../x".into(), chiave: "00".repeat(32) }).await.unwrap();
+    let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!("nessun errore") };
+    assert!(messaggio.contains("token"), "{messaggio}");
+    c.manda(&Richiesta::RegistraNotifiche { piattaforma: "apns".into(), token: "ok".into(), chiave: "zz".into() }).await.unwrap();
+    let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!("nessun errore") };
+    assert!(messaggio.contains("chiave"), "{messaggio}");
+    // Quella buona resta.
+    assert_eq!(b.archivio.dispositivi()[0].push.as_ref().unwrap().token, "a1b2c3");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn token_scaduto_dimenticato() {
+    let mut b = banco_tutto(Duration::from_secs(300), ponte::coda::CODA_BYTE, Duration::from_millis(300)).await;
+    let (c, id, _, _) = con_notifiche(&mut b).await;
+    c.chiudi().await;
+    scollegato(&b).await;
+    b.postino.scaduto.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _hook = apri_permesso(&b.dati, id, "ls").await;
+    for _ in 0..200 {
+        if b.archivio.dispositivi()[0].push.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(b.archivio.dispositivi()[0].push.is_none(), "token scaduto dimenticato");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoca_dimentica_le_notifiche() {
+    let mut b = banco_tutto(Duration::from_secs(300), ponte::coda::CODA_BYTE, Duration::from_millis(300)).await;
+    let (c, id, _, tel) = con_notifiche(&mut b).await;
+    b.ponte.revoca(&tel.chiave_pubblica()).unwrap();
+    drop(c);
+    scollegato(&b).await;
+    let _hook = apri_permesso(&b.dati, id, "ls").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(b.postino.mandate.lock().unwrap().is_empty());
+    assert!(b.archivio.dispositivi().is_empty());
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn credenziali_dal_custode_nel_portachiavi() {
+    let b = banco().await;
+    assert_eq!(b.ponte.stato_push(), (false, false, None));
+    let e = b.ponte.credenziali(None, Some("non json".into())).unwrap_err();
+    assert!(e.contains("FCM"), "{e}");
+    assert!(b.archivio.credenziali_push().unwrap().is_none());
+    use base64::Engine as _;
+    let doc = ring::signature::EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &ring::rand::SystemRandom::new()).unwrap();
+    let p8 = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", base64::engine::general_purpose::STANDARD.encode(doc.as_ref()));
+    let apns = protocollo::CredenzialiApns { team: "J9B2J29CRS".into(), chiave_id: "K1".into(), p8, sviluppo: true };
+    b.ponte.credenziali(Some(apns), None).unwrap();
+    assert_eq!(b.ponte.stato_push(), (true, false, None));
+    let salvate: Credenziali = serde_json::from_slice(&b.archivio.credenziali_push().unwrap().unwrap()).unwrap();
+    assert_eq!(salvate.apns.unwrap().chiave_id, "K1");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prova_notifica_a_tutti() {
+    let mut b = banco().await;
+    let (_c, _, chiave, _) = con_notifiche(&mut b).await;
+    b.ponte.prova_notifica();
+    let v = notifiche(&b, 1).await;
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].2, "prova");
+    assert_eq!(protocollo::notifica::decifra(&chiave, &v[0].1).unwrap().tipo, protocollo::notifica::TipoNotifica::Prova);
     b.chiudi().await;
 }

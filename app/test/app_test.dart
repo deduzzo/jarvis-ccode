@@ -1,16 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jarvis_ccode/main.dart';
+import 'package:jarvis_ccode/nucleo.dart';
 
 import 'finti.dart';
 
 /// L'app abbinata e sbloccata, con un orologio che la prova sposta.
-Future<(BiometriaFinta, CustodiaFinta, void Function(Duration))> avviaAbbinata(WidgetTester t) async {
+Future<(BiometriaFinta, CustodiaFinta, void Function(Duration))> avviaAbbinata(WidgetTester t, {NucleoFinto? nucleo, CustodiaFinta? custodia}) async {
   final bio = BiometriaFinta();
-  final cus = CustodiaFinta(macSalvato: macProva);
+  final cus = custodia ?? CustodiaFinta(macSalvato: macProva);
   var ora = DateTime(2026, 12, 20, 10);
   await t.pumpWidget(JarvisApp(
-    nucleo: NucleoFinto(),
+    nucleo: nucleo ?? NucleoFinto(),
     custodia: cus,
     biometria: bio,
     link: const Stream.empty(),
@@ -72,5 +75,71 @@ void main() {
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await t.pumpAndSettle();
     expect(cus.macSalvato, isNull);
+  });
+
+  testWidgets('inattività in primo piano: dopo cinque minuti senza tocchi chiede lo sblocco', (t) async {
+    final (bio, _, avanti) = await avviaAbbinata(t);
+    avanti(const Duration(minutes: 4));
+    await t.pump(const Duration(seconds: 16));
+    expect(find.text('Sblocca').hitTestable(), findsNothing);
+    // Un tocco rimanda la chiusura.
+    await t.tap(find.text('Jarvis CCode'));
+    avanti(const Duration(minutes: 4));
+    await t.pump(const Duration(seconds: 16));
+    expect(find.text('Sblocca').hitTestable(), findsNothing);
+    bio.risposta = false;
+    avanti(const Duration(minutes: 2));
+    await t.pump(const Duration(seconds: 16));
+    await t.pumpAndSettle();
+    expect(find.text('Sblocca').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('portachiavi rotto: lo dice e si può riprovare', (t) async {
+    final cus = CustodiaFinta(macSalvato: macProva)..rotta = true;
+    final nuc = NucleoFinto();
+    await avviaAbbinata(t, nucleo: nuc, custodia: cus);
+    expect(find.textContaining('portachiavi'), findsOneWidget);
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')), isEmpty);
+    cus.rotta = false;
+    await t.tap(find.text('Riprova'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Nuova sessione'), findsOneWidget);
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')), hasLength(1));
+  });
+
+  testWidgets('errore del flusso: niente schermo vuoto, si riprova', (t) async {
+    final nuc = NucleoFinto();
+    final rotto = StreamController<NotiziaApp>();
+    nuc.flussoCollega = rotto.stream;
+    await avviaAbbinata(t, nucleo: nuc);
+    rotto.addError(Exception('nucleo fermo'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Collegamento interrotto'), findsOneWidget);
+    nuc.flussoCollega = null;
+    await t.tap(find.text('Riprova'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')), hasLength(2));
+    expect(find.textContaining('Collegamento interrotto'), findsNothing);
+  });
+
+  testWidgets('in sfondo il collegamento si chiude e al ritorno riparte', (t) async {
+    final nuc = NucleoFinto();
+    final (_, _, avanti) = await avviaAbbinata(t, nucleo: nuc);
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')), hasLength(1));
+    await inSfondo(t, avanti, const Duration(minutes: 1));
+    // La chiusura del flusso finto vuole un attimo di tempo reale; il nuovo avvio la aspetta.
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('scollega'));
+    expect(nuc.chiamate.lastIndexWhere((c) => c.startsWith('collega(')), greaterThan(nuc.chiamate.indexOf('scollega')), reason: 'si ricollega dopo, non prima');
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')), hasLength(2));
+    expect(find.text('Sblocca').hitTestable(), findsNothing, reason: 'un minuto non basta per richiudere');
+  });
+
+  testWidgets('il pulsante «+» è un cerchio senza ombra quadrata', (t) async {
+    await avviaAbbinata(t);
+    expect(find.byType(FloatingActionButton), findsNothing);
+    final c = t.widget<Container>(find.descendant(of: find.byTooltip('Nuova sessione'), matching: find.byType(Container)).first);
+    expect((c.decoration! as BoxDecoration).shape, BoxShape.circle);
   });
 }

@@ -1,8 +1,11 @@
 #!/bin/bash
-# La prova completa della Fase 1: custode di prova in una cartella temporanea, ponte senza relay
-# e con l'archivio in memoria (niente portachiavi del Mac), l'app sul simulatore iOS o
-# sull'emulatore Android che si sblocca, si abbina, apre una sessione, scrive nel terminale e
-# consente un permesso. Le foto finiscono in docs/immagini/telefono/.
+# La prova completa: custode di prova in una cartella temporanea, ponte senza relay e con
+# l'archivio in memoria (niente portachiavi del Mac), l'app sul simulatore iOS o sull'emulatore
+# Android che si sblocca, si abbina, apre una sessione, scrive nel terminale e consente un
+# permesso; poi va in sottofondo, il Mac apre un altro permesso, il ponte scrive la notifica
+# cifrata (invece di mandarla ad Apple o a Google) e lo script la consegna al sistema con
+# `xcrun simctl push` o con il ricevitore di debug di Android; l'app la decifra e la consente.
+# Le foto finiscono in docs/immagini/telefono/.
 #
 # uso: app/strumenti/prova-completa.sh ios|android
 #
@@ -19,16 +22,18 @@ adb="$sdk/platform-tools/adb"
 mkdir -p "$foto"
 
 T=$(mktemp -d /tmp/jarvis-prova.XXXXXX)
-mkdir -p "$T/dati" "$T/out" "$T/diari" "$T/progetto/jarvis-demo"
+mkdir -p "$T/dati" "$T/out" "$T/diari" "$T/progetto/jarvis-demo" "$T/push"
 # I diari del custode e del ponte di prova restano qui, mai in quelli dell'utente.
 export REGIA_DIARI="$T/diari"
 echo "cartella di prova: $T"
 pid_custode=""
 pid_banco=""
 pid_emulatore=""
+pid_consegna=""
 
 fine() {
   [ -n "$pid_banco" ] && kill "$pid_banco" 2>/dev/null
+  [ -n "$pid_consegna" ] && kill "$pid_consegna" 2>/dev/null
   [ -n "$pid_custode" ] && kill -TERM "$pid_custode" 2>/dev/null && wait "$pid_custode" 2>/dev/null
   [ -n "$pid_emulatore" ] && "$adb" -s emulator-5580 emu kill >/dev/null 2>&1
   [ "$piattaforma" = ios ] && [ -n "${udid:-}" ] && xcrun simctl shutdown "$udid" >/dev/null 2>&1
@@ -38,7 +43,14 @@ trap fine EXIT
 (cd "$qui" && cargo build -q -p custode -p ponte) || exit 1
 
 # Il custode di prova: la sessione scrive id e segreto in un file (servono al finto hook).
-REGIA_PONTE_ARGOMENTI="--archivio-di-prova --relay nessuno" \
+# Notifiche dopo 3 secondi (20 nell'uso reale), scritte su file invece che mandate.
+# HOME finta: la ricerca dei progetti guarda solo $T/casa/dev, mai le cartelle dell'utente.
+mkdir -p "$T/casa/dev"
+for p in jarvis-demo sito-vetrina app-ricette; do
+  mkdir -p "$T/casa/dev/$p"
+  echo "Progetto di prova $p per la prova completa." > "$T/casa/dev/$p/README.md"
+done
+HOME="$T/casa" REGIA_PONTE_ARGOMENTI="--archivio-di-prova --relay nessuno --ritardo-notifiche 3 --push-su-file $T/push" \
   "$qui/target/debug/regia-custode" --dati "$T/dati" \
   --comando-prova "echo \"\$REGIA_SESSIONE \$REGIA_SEGRETO\" >> $T/out/segreti; PS1='\$ ' exec bash --norc" \
   > "$T/custode.log" 2>&1 &
@@ -122,7 +134,7 @@ esegui_ios() {
   for _ in $(seq 480); do
     sleep 1
     righe=$(xcrun simctl spawn "$udid" log show --start "$inizio" --style compact \
-      --predicate 'process == "Runner" AND eventMessage CONTAINS "flutter:"' 2>/dev/null | grep 'flutter:')
+      --predicate '(process == "Runner" AND eventMessage CONTAINS "flutter:") OR subsystem == "it.deduzzo.jarvisccode"' 2>/dev/null | grep 'flutter:\|jarvisccode')
     n=$(printf '%s\n' "$righe" | grep -c .)
     if [ "$n" -gt "$visti" ]; then
       printf '%s\n' "$righe" | tail -n +$((visti + 1))
@@ -132,6 +144,45 @@ esegui_ios() {
   done
 }
 smetti_ios() { touch "$T/out/finito"; }
+
+# L'app in sottofondo: si apre un'altra app, il banco apre il permesso, la prima notifica scritta
+# dal ponte si consegna al sistema, poi l'app torna in primo piano.
+in_sfondo() {
+  if [ "$piattaforma" = ios ]; then
+    xcrun simctl launch "$udid" com.apple.Preferences >/dev/null 2>&1
+  else
+    "$adb" shell am start -a android.settings.SETTINGS >/dev/null 2>&1
+  fi
+  touch "$T/out/sfondo"
+  f=""
+  # Il ponte vede il telefono scollegato quando l'app chiude il collegamento o, se il sistema la
+  # sospende prima, alla scadenza della connessione: fino a tre minuti.
+  for _ in $(seq 360); do
+    f=$(ls "$T/push"/*.json 2>/dev/null | head -1)
+    [ -n "$f" ] && break
+    sleep 0.5
+  done
+  if [ -z "$f" ]; then echo "nessuna notifica scritta dal ponte"; return; fi
+  echo "notifica scritta dal ponte: $(basename "$f")"
+  if [ "$piattaforma" = ios ]; then
+    xcrun simctl push "$udid" it.deduzzo.jarvisccode "$f"
+  else
+    blob=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["message"]["data"]["jc"])' "$f")
+    collasso=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["message"]["data"]["collasso"])' "$f")
+    "$adb" shell am broadcast -n it.deduzzo.jarvisccode/it.deduzzo.jarvis_ccode.ProvaPush --es jc "'$blob'" --es collasso "$collasso" >/dev/null
+    sleep 2
+    "$adb" shell cmd statusbar expand-notifications
+    sleep 2
+    scatta "$foto/android-11b-notifica-di-sistema.png" && echo "foto: android-11b-notifica-di-sistema.png"
+    "$adb" shell cmd statusbar collapse
+  fi
+  sleep 3
+  if [ "$piattaforma" = ios ]; then
+    xcrun simctl launch "$udid" it.deduzzo.jarvisccode >/dev/null 2>&1
+  else
+    "$adb" shell am start -n it.deduzzo.jarvisccode/it.deduzzo.jarvis_ccode.MainActivity >/dev/null 2>&1
+  fi
+}
 smetti_android() { :; }
 
 esegui_android() {
@@ -145,9 +196,14 @@ esegui_"$piattaforma" 2>&1 |
     case "$riga" in
     *PROVA:foto:*)
       nome=${riga##*PROVA:foto:}
+      # Android: il permesso delle notifiche lo dà lo script, prima che l'app lo chieda.
+      [ "$piattaforma" = android ] && [ "$nome" = 01-sblocco ] &&
+        "$adb" shell pm grant it.deduzzo.jarvisccode android.permission.POST_NOTIFICATIONS 2>/dev/null
       scatta "$foto/$piattaforma-$nome.png" && echo "foto: $piattaforma-$nome.png"
       ;;
     *PROVA:sblocca*) sblocca & ;;
+    *PROVA:sfondo*) in_sfondo & pid_consegna=$! ;;
+    *PROVA:notifica:*) echo "notifica decifrata sul telefono: ${riga##*PROVA:notifica:}" ;;
     *PROVA:fine*)
       echo "app: fine della prova"
       touch "$T/out/passata"
@@ -172,5 +228,10 @@ cat "$T/banco.log"
 decisione=$(cat "$T/out/decisione" 2>/dev/null)
 echo "decisione arrivata all'hook: ${decisione:-nessuna}"
 case "$decisione" in *'"esito": "consenti"'*) ;; *) esito=1 ;; esac
+decisione2=$(cat "$T/out/decisione2" 2>/dev/null)
+echo "decisione dalla notifica: ${decisione2:-nessuna}"
+case "$decisione2" in *'"esito": "consenti"'*) ;; *) esito=1 ;; esac
+# Il contenuto delle notifiche non è mai in chiaro nei file per Apple/Google.
+if grep -l "build-di-prova" "$T/push"/*.json >/dev/null 2>&1; then echo "contenuto in chiaro nella notifica!"; esito=1; fi
 [ $esito = 0 ] && echo "PROVA RIUSCITA ($piattaforma)" || { echo "PROVA FALLITA ($piattaforma): log in $T"; trap - EXIT; fine; }
 exit $esito

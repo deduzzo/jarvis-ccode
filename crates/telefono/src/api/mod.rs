@@ -10,13 +10,19 @@ use protocollo::telefono::InvitoQr;
 use std::sync::{Mutex, OnceLock};
 
 pub use crate::cliente::StatoCollegamento;
-pub use crate::stato::{Attesa, DomandaApp, LineaApp, SchermoApp, SessioneApp, TrattoApp};
+pub use crate::stato::{Attesa, CoordinatoreApp, DomandaApp, LineaApp, ModelloApp, ProfiliApp, ProfiloApp, ProgettoApp, SchermoApp, SessioneApp, TrattoApp};
 
 use crate::frb_generated::StreamSink;
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("jarvis-rete").build().expect("runtime della rete"))
+}
+
+/// Il compito dell'abbinamento in corso: si ferma se l'utente chiude la schermata.
+fn abbinamento() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
+    static A: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
+    A.get_or_init(|| Mutex::new(None))
 }
 
 fn cliente() -> &'static Mutex<Option<Cliente>> {
@@ -81,7 +87,7 @@ fn mac_da_salvare(q: &InvitoQr) -> String {
 pub fn abbina(segreto: Vec<u8>, url: String, nome_telefono: String, passi: StreamSink<PassoAbbinamento>) -> anyhow::Result<()> {
     let id = identita(&segreto)?;
     let q = InvitoQr::da_url(&url).map_err(|e| anyhow::anyhow!("{e}"))?;
-    runtime().spawn(async move {
+    let compito = runtime().spawn(async move {
         let p2 = passi.clone();
         let esito = abbina_mac(&id, &q, &nome_telefono, move |c| {
             let _ = p2.add(PassoAbbinamento::Codice { codice: c.to_string() });
@@ -96,7 +102,25 @@ pub fn abbina(segreto: Vec<u8>, url: String, nome_telefono: String, passi: Strea
         };
         let _ = passi.add(passo);
     });
+    if let Some(vecchio) = abbinamento().lock().unwrap_or_else(|e| e.into_inner()).replace(compito) {
+        vecchio.abort();
+    }
     Ok(())
+}
+
+/// Interrompe l'abbinamento in corso (la schermata si chiude con la X): la connessione cade e il
+/// Mac vede «il telefono non c'è più». Niente se non ce n'è uno.
+#[frb(sync)]
+pub fn annulla_abbinamento() {
+    if let Some(c) = abbinamento().lock().unwrap_or_else(|e| e.into_inner()).take() {
+        c.abort();
+    }
+}
+
+/// `true` se un abbinamento è ancora in corso (per le prove).
+#[frb(sync)]
+pub fn abbinamento_in_corso() -> bool {
+    abbinamento().lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| !c.is_finished())
 }
 
 /// Che cosa arriva all'interfaccia dal collegamento.
@@ -107,6 +131,9 @@ pub enum NotiziaApp {
     Attese { attese: Vec<Attesa> },
     Schermo { schermo: Option<SchermoApp> },
     Avviso { testo: String },
+    Progetti { progetti: Vec<ProgettoApp> },
+    Profili { profili: ProfiliApp },
+    Coordinatore { coordinatore: CoordinatoreApp },
 }
 
 impl From<Notizia> for NotiziaApp {
@@ -117,6 +144,9 @@ impl From<Notizia> for NotiziaApp {
             Notizia::Attese(attese) => NotiziaApp::Attese { attese },
             Notizia::Schermo(schermo) => NotiziaApp::Schermo { schermo },
             Notizia::Avviso(testo) => NotiziaApp::Avviso { testo },
+            Notizia::Progetti(progetti) => NotiziaApp::Progetti { progetti },
+            Notizia::Profili(profili) => NotiziaApp::Profili { profili },
+            Notizia::Coordinatore(coordinatore) => NotiziaApp::Coordinatore { coordinatore },
         }
     }
 }
@@ -256,10 +286,86 @@ pub fn conferma_discussione(discussione: u64, si: bool) {
     manda(Richiesta::ConfermaDiscussione { discussione, si });
 }
 
-/// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra.
+/// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
+/// ricollegamento si rimanda da sola.
 #[frb(sync)]
 pub fn tieni_ferma(id: u64, ferma: bool) {
-    manda(Richiesta::Ferma { id, ferma });
+    con(|c| c.tieni_ferma(id, ferma));
+}
+
+/// Cerca fra i progetti del Mac (come ⌘K): risponde `NotiziaApp::Progetti`.
+#[frb(sync)]
+pub fn cerca(testo: String) {
+    manda(Richiesta::Cerca { testo });
+}
+
+/// Chiede profili e modelli locali: risponde `NotiziaApp::Profili`.
+#[frb(sync)]
+pub fn chiedi_profili() {
+    manda(Richiesta::ModelliLocali);
+}
+
+#[frb(sync)]
+pub fn apri_profilo(cartella: String, profilo: String) {
+    manda(Richiesta::ApriProfilo { cartella: cartella.into(), profilo });
+}
+
+#[frb(sync)]
+pub fn apri_locale(cartella: String, modello: String) {
+    manda(Richiesta::ApriLocale { cartella: cartella.into(), modello, compito: None });
+}
+
+/// Riporta una sessione dalla pila o dallo standby.
+#[frb(sync)]
+pub fn riprendi(id: u64) {
+    manda(Richiesta::Riprendi { id });
+}
+
+/// `modo`: `claude`, `codex` o `nessuno` (spento).
+#[frb(sync)]
+pub fn scegli_coordinatore(modo: String, voce: bool) {
+    let modo = match modo.as_str() {
+        "claude" => protocollo::ModoCoordinatore::Claude,
+        "codex" => protocollo::ModoCoordinatore::Codex,
+        _ => protocollo::ModoCoordinatore::Nessuno,
+    };
+    manda(Richiesta::ScegliCoordinatore { modo, voce });
+}
+
+/// Una chiave nuova per cifrare le notifiche: 32 byte da tenere nel portachiavi.
+#[frb(sync)]
+pub fn nuova_chiave_notifiche() -> Vec<u8> {
+    protocollo::notifica::nuova_chiave().to_vec()
+}
+
+/// Dove mandare le notifiche (`apns` o `fcm`) e con che chiave cifrarle: si manda al Mac adesso
+/// e a ogni collegamento.
+#[frb(sync)]
+pub fn registra_notifiche(piattaforma: String, token: String, chiave: Vec<u8>) {
+    let chiave = chiave.iter().map(|b| format!("{b:02x}")).collect();
+    con(|c| c.notifiche(Richiesta::RegistraNotifiche { piattaforma, token, chiave }));
+}
+
+/// Il contenuto di una notifica, decifrato.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotificaApp {
+    /// `permesso`, `domanda`, `proposta`, `apertura`, `revisione`, `discussione`, `prova`.
+    pub tipo: String,
+    pub titolo: String,
+    pub testo: String,
+    pub sessione: u64,
+    pub nome: String,
+    pub numero: u64,
+    pub strumento: String,
+    pub dettaglio: String,
+    pub consentibile: bool,
+}
+
+#[frb(sync)]
+pub fn apri_notifica(chiave: Vec<u8>, blob: String) -> anyhow::Result<NotificaApp> {
+    let c = protocollo::notifica::decifra(&chiave, &blob).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let tipo = serde_json::to_value(c.tipo).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    Ok(NotificaApp { tipo, titolo: c.titolo, testo: c.testo, sessione: c.sessione, nome: c.nome, numero: c.numero, strumento: c.strumento, dettaglio: c.dettaglio, consentibile: c.consentibile })
 }
 
 #[frb(sync)]
@@ -278,6 +384,33 @@ mod tests {
         assert_eq!((i.nome.as_str(), i.diretti, i.nodo_breve.len()), ("Mac di prova", 1, 10));
         let e = leggi_invito("https://x".into()).unwrap_err().to_string();
         assert!(e.contains("non è un invito"), "{e}");
+    }
+
+    #[test]
+    fn apri_notifica_decifra() {
+        let k = nuova_chiave_notifiche();
+        let c = protocollo::notifica::ContenutoNotifica::permesso(7, 3, "alfa", "Bash", "ls", true);
+        let k32: [u8; 32] = k.clone().try_into().unwrap();
+        let blob = protocollo::notifica::cifra(&k32, &c).unwrap();
+        let n = apri_notifica(k, blob.clone()).unwrap();
+        assert_eq!((n.tipo.as_str(), n.numero, n.sessione, n.dettaglio.as_str(), n.consentibile), ("permesso", 7, 3, "ls", true));
+        assert!(apri_notifica(nuova_chiave_notifiche(), blob).is_err());
+    }
+
+    #[test]
+    fn annulla_abbinamento_ferma_il_compito() {
+        // Un Mac che non risponde: il compito resterebbe in attesa per 30 secondi.
+        let q = InvitoQr { v: 1, nodo: Identita::nuova().chiave_pubblica(), relay: None, ind: vec!["127.0.0.1:9".into()], invito: "i".into(), nome: "Mac".into(), n0: false };
+        let segreto = nuova_identita();
+        let id = identita(&segreto).unwrap();
+        let compito = runtime().spawn(async move {
+            let _ = abbina_mac(&id, &q, "x", |_| {}).await;
+        });
+        *abbinamento().lock().unwrap() = Some(compito);
+        assert!(abbinamento_in_corso());
+        annulla_abbinamento();
+        assert!(!abbinamento_in_corso());
+        annulla_abbinamento();
     }
 
     #[test]
