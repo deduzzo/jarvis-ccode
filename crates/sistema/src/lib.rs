@@ -3,6 +3,7 @@
 
 pub mod cartelle;
 pub mod file;
+pub mod gabbia;
 pub mod ipc;
 pub mod link;
 pub mod processi;

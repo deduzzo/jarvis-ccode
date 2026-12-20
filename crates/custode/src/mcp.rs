@@ -63,6 +63,15 @@ fn schema(proprieta: Value, richiesti: &[&str]) -> Value {
 /// Gli strumenti del coordinatore, eseguiti dal custode.
 pub fn strumenti_coordinatore() -> Vec<Value> {
     let id = json!({ "type": "integer", "description": "Id della sessione (da elenca_sessioni)" });
+    let (revisori, tipi, disponibilita) = if cfg!(windows) {
+        (json!(["codex"]), json!(["avversariale", "strumenti"]), "Su Windows è disponibile solo Codex (OpenAI).")
+    } else {
+        (
+            json!(["codex", "glm"]),
+            json!(["avversariale", "sicurezza", "strumenti"]),
+            "Revisori disponibili: codex (OpenAI) e glm (Z.ai). Solo glm accetta il tipo «sicurezza» (segreti, iniezioni, permessi, dati personali), da usare periodicamente e dopo modifiche sensibili.",
+        )
+    };
     vec![
         json!({ "name": "elenca_sessioni", "description": "Le sessioni aperte e in standby: id, nome, cartella, stato, attesa (da quanti secondi aspetta un prompt o l'utente; null se lavora), scheda (compito, attività, consiglio, tag), richieste aperte.", "inputSchema": schema(json!({}), &[]) }),
         json!({ "name": "leggi_schermo", "description": "Le ultime righe del terminale di una sessione, senza la riga del prompt (quello che l'utente sta scrivendo non si legge).", "inputSchema": schema(json!({ "id": id, "righe": { "type": "integer", "description": "Quante righe (al più 200, predefinito 60)" } }), &["id"]) }),
@@ -73,7 +82,19 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
         json!({ "name": "riprendi", "description": "Riprende una sessione in standby.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "porta_in_primo_piano", "description": "Mostra una sessione all'utente: nel mosaico la sua tessera si ingrandisce e si colora per qualche secondo. Non diventa attiva e non prende la tastiera (la sceglie l'utente con un clic); una sessione nella pila o in standby resta ferma. Al più una richiesta ogni 2 secondi. Usala quando una sessione ha bisogno dell'utente.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "apri_sessione", "description": "Apre una sessione su un progetto della cartella dei progetti. In sola lettura (predefinito) apre subito, per informarsi; in scrittura chiede all'utente.", "inputSchema": schema(json!({ "progetto": { "type": "string" }, "sola_lettura": { "type": "boolean" }, "motivo": { "type": "string" } }), &["progetto"]) }),
-        json!({ "name": "chiedi_revisione", "description": "Chiede la revisione del progetto di una sessione a un modello di un altro fornitore (codex: OpenAI; glm: Z.ai), in sola lettura. Tipi: «avversariale» (prova a rompere le modifiche recenti: usala sui passaggi delicati), «sicurezza» (segreti, iniezioni, permessi, dati personali: periodica e dopo modifiche sensibili; solo glm, Codex le rifiuta), «strumenti» (uso di rtk e degli altri strumenti, skill consigliate). La prima revisione di un progetto con un revisore la conferma l'utente, perché il codice esce dal Mac. Una alla volta per progetto; quando è pronta ricevi un avviso.", "inputSchema": schema(json!({ "id": id, "revisore": { "type": "string", "enum": ["codex", "glm"] }, "tipo": { "type": "string", "enum": ["avversariale", "sicurezza", "strumenti"] }, "focus": { "type": "string", "description": "Su che cosa concentrarsi (file, funzione, rischio)" }, "motivo": { "type": "string", "description": "Perché ora, in una riga" } }), &["id", "revisore", "tipo", "motivo"]) }),
+        json!({
+            "name": "chiedi_revisione",
+            "description": format!("Chiede la revisione in sola lettura del progetto di una sessione a un modello di un altro fornitore. {disponibilita} \
+                Usa «avversariale» per mettere alla prova le modifiche recenti nei passaggi delicati e «strumenti» per valutare l'uso di rtk e degli altri strumenti e suggerire skill. \
+                L'utente conferma la prima revisione per progetto e revisore perché il codice esce dal computer. Una alla volta per progetto. Quando è pronta ricevi un avviso."),
+            "inputSchema": schema(json!({
+                "id": id,
+                "revisore": { "type": "string", "enum": revisori },
+                "tipo": { "type": "string", "enum": tipi },
+                "focus": { "type": "string", "description": "Su che cosa concentrarsi (file, funzione, rischio)" },
+                "motivo": { "type": "string", "description": "Perché ora, in una riga" }
+            }), &["id", "revisore", "tipo", "motivo"])
+        }),
         json!({ "name": "modelli_locali", "description": "I modelli locali disponibili in Unsloth Studio (sul Mac), i caricati per primi: id, nome, quantizzazione, contesto. Servono per apri_sessione_locale.", "inputSchema": schema(json!({}), &[]) }),
         json!({ "name": "apri_sessione_locale", "description": "Apre una sessione di Claude Code che usa un modello locale (marcata «locale» nella tessera) su un progetto, e le dà il primo compito appena è pronta. Jarvis CCode carica il modello ottimizzato (cache KV quantizzata, uno slot per sessione): la prima volta può volerci un minuto, e il primo turno è lento (il modello legge il prompt di sistema). Le sessioni locali le guidi tu: verifica ogni turno e dai la direttiva successiva con dai_direttiva.", "inputSchema": schema(json!({ "progetto": { "type": "string" }, "modello": { "type": "string", "description": "Id da modelli_locali" }, "profilo": { "type": "string", "description": "In alternativa al modello: un profilo da profili (anche «Codex» per una sessione Codex)" }, "compito": { "type": "string", "description": "Il primo compito: piccolo e verificabile" } }), &["progetto", "compito"]) }),
         json!({ "name": "profili", "description": "I profili con cui si aprono le sessioni: Claude (account Anthropic dell'utente), Codex, e quelli salvati (Unsloth Studio o server compatibile con l'API di Anthropic, per esempio un'IA aziendale). Le chiavi non si vedono. Dice anche il predefinito delle sessioni nuove e i file di impostazioni dei profili server.", "inputSchema": schema(json!({}), &[]) }),
@@ -288,11 +309,23 @@ mod tests {
     fn strumenti_del_coordinatore() {
         let v = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
         let Azione::Rispondi(r) = azione_come(&v, Ruolo::Coordinatore) else { panic!() };
-        let nomi: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let strumenti = r["result"]["tools"].as_array().unwrap();
+        let nomi: Vec<&str> = strumenti.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "ritira_proposta", "standby", "riprendi", "porta_in_primo_piano", "apri_sessione", "chiedi_revisione", "leggi_revisione"] {
             assert!(nomi.contains(&n), "{n} in {nomi:?}");
         }
         assert!(!nomi.contains(&"mostra_mockup"));
+        let revisione = strumenti.iter().find(|t| t["name"] == "chiedi_revisione").unwrap();
+        let proprieta = &revisione["inputSchema"]["properties"];
+        let descrizione = revisione["description"].as_str().unwrap().to_lowercase();
+        if cfg!(windows) {
+            assert_eq!(proprieta["revisore"]["enum"], json!(["codex"]));
+            assert_eq!(proprieta["tipo"]["enum"], json!(["avversariale", "strumenti"]));
+            assert!(!descrizione.contains("glm") && !descrizione.contains("sicurezza"));
+        } else {
+            assert_eq!(proprieta["revisore"]["enum"], json!(["codex", "glm"]));
+            assert_eq!(proprieta["tipo"]["enum"], json!(["avversariale", "sicurezza", "strumenti"]));
+        }
         let c = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"leggi_schermo","arguments":{"id":4}}}).to_string();
         assert_eq!(
             azione_come(&c, Ruolo::Coordinatore),

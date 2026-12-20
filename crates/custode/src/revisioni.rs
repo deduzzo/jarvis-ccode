@@ -1,6 +1,6 @@
 //! Revisioni chieste dal coordinatore a un altro modello (Codex, GLM): avversariali, di
 //! sicurezza, sull'uso degli strumenti. Il revisore lavora in sola lettura nella cartella del
-//! progetto; il codice esce dal Mac solo dopo il consenso dell'utente per quel progetto e quel
+//! progetto; il codice esce dal computer solo dopo il consenso dell'utente per quel progetto e quel
 //! revisore. Il rapporto finisce in `dati/revisioni/N.md`.
 
 use std::collections::{HashMap, HashSet};
@@ -25,7 +25,7 @@ pub const MODELLO_CODEX: &str = "gpt-6.3-astra";
 
 pub use sistema::programmi::{cartelle_programmi, cerca};
 
-/// Dove sono i revisori su questo Mac.
+/// Dove sono i revisori su questo computer.
 #[derive(Clone, Debug, Default)]
 pub struct Revisori {
     pub codex: Option<PathBuf>,
@@ -151,8 +151,129 @@ pub fn comando(r: Revisore, programma: &Path, cartella: &Path, testo: &str, rapp
     }
 }
 
-/// Esegue il comando nella cartella, al più `durata`; il rapporto va in `rapporto`.
-/// `Ok(())` se è finito bene e il rapporto c'è; altrimenti il motivo.
+/// Avvia il revisore nella gabbia del sistema. Su Linux `visibili` elenca le cartelle
+/// necessarie che la `/tmp` privata nasconderebbe.
+#[allow(clippy::too_many_arguments)]
+pub fn lancia(
+    r: Revisore,
+    programma: &Path,
+    cartella: &Path,
+    testo: &str,
+    rapporto: &Path,
+    casa: &Path,
+    visibili: &[&Path],
+    scadenza: Instant,
+    fermo: &AtomicBool,
+    vivi: &Mutex<HashSet<i32>>,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let (prog, args, da_se) = comando(r, programma, cartella, testo, rapporto);
+        let (prog, args) = in_sandbox(casa, &prog, &args, visibili)?;
+        esegui(&prog, &args, da_se, cartella, rapporto, scadenza, fermo, vivi)
+    }
+    #[cfg(windows)]
+    {
+        use sistema::gabbia::{Accesso, Gabbia, leggibile_da_tutti_i_pacchetti};
+        // La cartella dei rapporti del custode resta fuori dalla gabbia.
+        let _ = visibili;
+        if r == Revisore::Glm {
+            return Err(GLM_NON_DISPONIBILE.into());
+        }
+        verifica_cartella(cartella, casa, UsoCartella::Progetto, true)?;
+        let lavoro = Lavoro::nuovo()?;
+        let provvisorio = lavoro.0.join("rapporto.md");
+        let (_, mut args, _) = comando(r, programma, cartella, testo, &provvisorio);
+        let (eseguibile, pacchetto) = match programma.extension() {
+            Some(e) if e.eq_ignore_ascii_case("exe") => (programma.to_path_buf(), None),
+            Some(e) if e.eq_ignore_ascii_case("cmd") => {
+                let (node, script) = sistema::programmi::da_comando_npm(programma).map_err(|e| e.to_string())?;
+                let radice = radice_pacchetto(&script).ok_or_else(|| format!("pacchetto npm non riconosciuto: {}", script.display()))?;
+                // Nell'AppContainer il realpath di Node fallisce con EPERM su lstat di C:\.
+                // Evitalo sia per i moduli importati sia per lo script principale.
+                args.splice(0..0, ["--preserve-symlinks".into(), "--preserve-symlinks-main".into(), script.display().to_string()]);
+                (node, Some(radice))
+            }
+            _ => return Err(format!("{} non è un .exe né un comando di npm (.cmd)", programma.display())),
+        };
+        let letture = letture_programma(programma, &eseguibile, pacchetto.as_deref(), casa)?;
+        if !eseguibile.is_file() {
+            return Err(format!("l'eseguibile del revisore non è un file: {}", eseguibile.display()));
+        }
+        // Il custode può avviare Node anche quando libuv, dentro la gabbia, non riesce
+        // a leggerne gli attributi e segnala ENOENT ai figli. Fuori dal profilo usiamo
+        // una copia privata in testa al PATH senza modificare le ACL dell'installazione.
+        let copia_node = pacchetto.is_some()
+            && !letture.contains(&eseguibile.as_path())
+            && !leggibile_da_tutti_i_pacchetti(&eseguibile).map_err(|e| e.to_string())?;
+
+        // Limite: Codex deve poter leggere e aggiornare i dati di accesso e i token
+        // in CODEX_HOME. Il resto del profilo rimane escluso per impostazione predefinita.
+        let codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| casa.join(".codex"));
+        if !codex.is_absolute() {
+            return Err("CODEX_HOME deve essere un percorso assoluto".into());
+        }
+        std::fs::create_dir_all(&codex).map_err(|e| format!("cartella di Codex: {e}"))?;
+        let mut gabbia = Gabbia::nuova(true).map_err(|e| format!("gabbia del revisore: {e}"))?;
+        let mut concedi = |p: &Path, accesso| gabbia.concedi(p, accesso).map_err(|e| format!("accesso a {}: {e}", p.display()));
+        concedi(cartella, Accesso::Lettura)?;
+        concedi(&lavoro.0, Accesso::Scrittura)?;
+        concedi(&codex, Accesso::Scrittura)?;
+        for p in letture {
+            concedi(p, Accesso::Lettura)?;
+        }
+        let eseguibile = if copia_node {
+            let dir = lavoro.0.join("node");
+            let copia = dir.join("node.exe");
+            std::fs::create_dir(&dir).and_then(|_| std::fs::copy(&eseguibile, &copia))
+                .map_err(|e| format!("copia di {} per la revisione: {e}", eseguibile.display()))?;
+            copia
+        } else {
+            eseguibile
+        };
+        // La cartella dell'eseguibile scelto precede quella dello shim.
+        let mut bin = Vec::new();
+        for dir in [eseguibile.parent(), programma.parent()].into_iter().flatten() {
+            if !dir.as_os_str().is_empty() && !bin.contains(&dir) {
+                bin.push(dir);
+            }
+        }
+        let path = std::env::join_paths(bin.into_iter().map(Path::to_path_buf).chain(cartelle_programmi()))
+            .map_err(|e| format!("PATH del revisore: {e}"))?;
+        // Anche quando si usa il percorso predefinito, Codex deve usare proprio
+        // la cartella a cui il custode ha concesso l'accesso.
+        let variabili = std::env::vars_os()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("CODEX_HOME"))
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .chain([("CODEX_HOME".into(), codex.display().to_string())]);
+        let ambiente = ambiente_revisore_windows(variabili, path.to_string_lossy().into_owned(), &lavoro.0);
+        let (uscita, errori) = file_uscita(&provvisorio)?;
+        let riuscito = sorveglia(
+            scadenza,
+            fermo,
+            vivi,
+            || {
+                let f = gabbia.avvia(&eseguibile, &args, cartella, &ambiente, &uscita, &errori)?;
+                Ok((f.pid(), f))
+            },
+            |f| f.prova().map(|codice| codice.map(|c| c == 0)),
+            |f| f.ferma(),
+        )?;
+        // Chiusi i processi e gli handle, la gabbia revoca le ACL ed elimina il profilo
+        // con i suoi temporanei. La cartella di lavoro resta fino alla copia del rapporto.
+        drop((uscita, errori, gabbia));
+        let testo = verifica_rapporto(&provvisorio, riuscito)?;
+        std::fs::write(rapporto, testo).map_err(|e| format!("copia del rapporto: {e}"))
+    }
+}
+
+fn file_uscita(rapporto: &Path) -> Result<(std::fs::File, std::fs::File), String> {
+    let apri = |est| std::fs::File::create(rapporto.with_extension(est)).map_err(|e| format!("rapporto: {e}"));
+    Ok((apri("uscita")?, apri("errori")?))
+}
+
+/// Su Unix il revisore parte in un gruppo di processi suo.
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub fn esegui(
     programma: &Path,
@@ -166,8 +287,7 @@ pub fn esegui(
 ) -> Result<(), String> {
     // Un rapporto rimasto da prima non deve passare per quello nuovo.
     let _ = std::fs::remove_file(rapporto);
-    let uscita = std::fs::File::create(rapporto.with_extension("uscita")).map_err(|e| format!("rapporto: {e}"))?;
-    let errori = std::fs::File::create(rapporto.with_extension("errori")).map_err(|e| format!("rapporto: {e}"))?;
+    let (uscita, errori) = file_uscita(rapporto)?;
     // Il PATH di un'app avviata dal Finder è corto: servono node (codex) e claude (glm).
     let mut path: Vec<PathBuf> = programma.parent().map(Path::to_path_buf).into_iter().collect();
     path.extend(cartelle_programmi());
@@ -182,24 +302,48 @@ pub fn esegui(
         .stderr(errori);
     // Gruppo di processi suo: allo scadere si ferma tutto, figli compresi.
     sistema::processi::nuovo_gruppo(&mut c);
-    // Registrato sotto il lucchetto prima di partire: chi ferma il custode lo trova sempre.
-    let mut figlio = {
+    let riuscito = sorveglia(
+        scadenza,
+        fermo,
+        vivi,
+        || c.spawn().map(|f| (f.id(), f)),
+        |f| f.try_wait().map(|stato| stato.map(|s| s.success())),
+        |f| {
+            sistema::processi::segnala_gruppo(f.id() as i32, sistema::processi::Segnale::Uccidi);
+            let _ = f.wait();
+        },
+    )?;
+    if !scrive_da_se {
+        let _ = std::fs::copy(rapporto.with_extension("uscita"), rapporto);
+    }
+    verifica_rapporto(rapporto, riuscito).map(|_| ())
+}
+
+/// Avvio e registrazione sotto lo stesso lucchetto: chi ferma il custode trova il
+/// revisore anche se è appena partito. Restituisce true se è uscito con successo.
+fn sorveglia<F>(
+    scadenza: Instant,
+    fermo: &AtomicBool,
+    vivi: &Mutex<HashSet<i32>>,
+    avvia: impl FnOnce() -> std::io::Result<(u32, F)>,
+    prova: impl Fn(&mut F) -> std::io::Result<Option<bool>>,
+    ferma: impl Fn(&mut F),
+) -> Result<bool, String> {
+    let scaduta = || format!("fermata dopo {} minuti", DURATA_MAX.as_secs() / 60);
+    let (pid, mut figlio) = {
         let mut v = vivi.lock().unwrap();
         if fermo.load(Ordering::Acquire) {
             return Err("custode fermato".into());
         }
-        let f = c.spawn().map_err(|e| format!("non parte: {e}"))?;
-        v.insert(f.id() as i32);
-        f
-    };
-    let gruppo = figlio.id() as i32;
-    let ferma = |figlio: &mut std::process::Child| {
-        // Il gruppo di processi creato qui sopra.
-        sistema::processi::segnala_gruppo(gruppo, sistema::processi::Segnale::Uccidi);
-        let _ = figlio.wait();
+        if Instant::now() > scadenza {
+            return Err(scaduta());
+        }
+        let (pid, f) = avvia().map_err(|e| format!("non parte: {e}"))?;
+        v.insert(pid as i32);
+        (pid as i32, f)
     };
     let esito = loop {
-        match figlio.try_wait() {
+        match prova(&mut figlio) {
             Ok(Some(s)) => break Ok(s),
             Ok(None) if fermo.load(Ordering::Acquire) => {
                 ferma(&mut figlio);
@@ -207,7 +351,7 @@ pub fn esegui(
             }
             Ok(None) if Instant::now() > scadenza => {
                 ferma(&mut figlio);
-                break Err(format!("fermata dopo {} minuti", DURATA_MAX.as_secs() / 60));
+                break Err(scaduta());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(e) => {
@@ -216,18 +360,41 @@ pub fn esegui(
             }
         }
     };
-    vivi.lock().unwrap().remove(&gruppo);
-    let stato = esito?;
-    if !scrive_da_se {
-        let _ = std::fs::copy(rapporto.with_extension("uscita"), rapporto);
+    vivi.lock().unwrap().remove(&pid);
+    esito
+}
+
+fn verifica_rapporto(rapporto: &Path, riuscito: bool) -> Result<String, String> {
+    let leggi = |p: &Path| {
+        // Nella cartella di lavoro il revisore può sostituire i file. Il custode
+        // non deve seguire un collegamento verso il resto del profilo.
+        #[cfg(windows)]
+        if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
+            return String::new();
+        }
+        std::fs::read_to_string(p).unwrap_or_default()
+    };
+    let testo = leggi(rapporto);
+    if riuscito && !testo.trim().is_empty() {
+        return Ok(testo);
     }
-    let testo = std::fs::read_to_string(rapporto).unwrap_or_default();
-    if stato.success() && !testo.trim().is_empty() {
-        return Ok(());
-    }
-    let err = std::fs::read_to_string(rapporto.with_extension("errori")).unwrap_or_default();
-    let ultima = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("nessun rapporto");
-    Err(crate::schede::riga(ultima, 200))
+    let err = leggi(&rapporto.with_extension("errori"));
+    Err(motivo_errore(&err))
+}
+
+fn motivo_errore(err: &str) -> String {
+    let versione_node = |riga: &str| {
+        riga.strip_prefix("Node.js v").is_some_and(|v| {
+            v.split('.').count() == 3 && v.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    // Node stampa lo stack e la versione dopo il messaggio che spiega il fallimento.
+    let mut righe = err.lines().rev().map(str::trim).skip_while(|r| r.is_empty() || versione_node(r)).peekable();
+    let ultima = righe.peek().copied().unwrap_or("nessun rapporto");
+    let motivo = righe.take(40).find(|r| {
+        r.contains("Error:") || ["Error", "TypeError", "RangeError", "SyntaxError"].iter().any(|prefisso| r.starts_with(prefisso))
+    });
+    crate::schede::riga(motivo.unwrap_or(ultima), 200)
 }
 
 /// La prima riga utile del rapporto, per la tessera e l'avviso.
@@ -295,7 +462,7 @@ pub fn riassunto_strumenti(conversazione: Option<&Path>, rtk: bool, skill: &[(St
 
 /// Di un comando esce solo l'inizio: il programma e i sottocomandi (`rtk git log …`), quanto
 /// basta per giudicare l'uso degli strumenti. Argomenti, percorsi, opzioni e variabili restano
-/// sul Mac: è lì che stanno i segreti.
+/// sul computer: è lì che stanno i segreti.
 pub fn oscura(cmd: &str) -> String {
     let mut parole = cmd.split_whitespace().skip_while(|t| t.contains('=')).peekable();
     let mut fuori: Vec<String> = Vec::new();
@@ -316,9 +483,7 @@ pub fn oscura(cmd: &str) -> String {
     fuori.join(" ")
 }
 
-/// Cartelle della casa dove stanno credenziali: il revisore non le legge. Su Windows la gabbia
-/// non c'è ancora.
-#[cfg_attr(windows, allow(dead_code))]
+/// Percorsi della casa da nascondere su Unix e da escludere dalle concessioni su Windows.
 const RISERVATE: [&str; 14] = [
     ".ssh",
     ".aws",
@@ -382,7 +547,7 @@ const AMBIENTE_AMMESSO: [&str; 14] = [
     "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 ];
 /// Prefissi ammessi: lingua (`LC_*`) e API dei revisori.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(test, not(target_os = "macos")))]
 const AMBIENTE_AMMESSO_PREFISSI: [&str; 7] = ["LC_", "ANTHROPIC_", "OPENAI_", "ZAI_", "Z_AI_", "GLM_", "GOOSE_"];
 /// Mai, anche se un giorno finissero nell'elenco ammesso: agenti SSH e GPG, schermo, D-Bus,
 /// cartella di sessione.
@@ -503,13 +668,155 @@ pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String], visibili: &[&P
     Ok((bwrap, argomenti_bwrap(casa, &run, &visibili, &ambiente, programma, args)))
 }
 
-/// Su Windows la gabbia non c'è ancora: il revisore non parte. La spec proponeva di usare la
-/// sandbox di Codex in sola lettura, ma quella impedisce di scrivere, non di leggere: il revisore
-/// leggerebbe `~/.ssh`, `~/.aws` e simili, che su macOS e Linux la gabbia nasconde. Finché manca
-/// una gabbia vera (AppContainer o un utente ristretto) si preferisce non far partire nessuno.
 #[cfg(windows)]
-pub fn in_sandbox(_casa: &Path, _programma: &Path, _args: &[String], _visibili: &[&Path]) -> Result<(PathBuf, Vec<String>), String> {
-    Err("su Windows manca ancora la gabbia che impedisce ai revisori di leggere chiavi e credenziali (~/.ssh, ~/.aws…): il revisore non parte".into())
+pub const GLM_NON_DISPONIBILE: &str = "su Windows GLM non c'è: lo script di glm-review è per bash";
+
+/// Dichiarata prima della gabbia, si cancella dopo la revoca dei permessi anche in caso di errore.
+#[cfg(windows)]
+struct Lavoro(PathBuf);
+
+#[cfg(windows)]
+impl Lavoro {
+    fn nuovo() -> Result<Self, String> {
+        let p = std::env::temp_dir().join(format!("jarvis-ccode-revisore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&p).map_err(|e| format!("cartella temporanea del revisore: {e}"))?;
+        Ok(Self(p))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Lavoro {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Solo per i confronti. Le ACL si applicano sempre al percorso originale.
+#[cfg(any(windows, test))]
+fn percorso_confrontabile(p: &Path, senza_maiuscole: bool) -> Result<PathBuf, String> {
+    use std::path::Component;
+
+    if !p.is_absolute() {
+        return Err(format!("serve un percorso assoluto per la revisione: {}", p.display()));
+    }
+    let confronta = |nome: &str| if senza_maiuscole { nome.to_uppercase() } else { nome.to_owned() };
+    let mut risultato = PathBuf::new();
+    for componente in p.components() {
+        let nome = componente.as_os_str().to_str().ok_or_else(|| format!("percorso non valido: {}", p.display()))?;
+        match componente {
+            Component::ParentDir => return Err(format!("il percorso della revisione non può contenere '..': {}", p.display())),
+            Component::CurDir => continue,
+            // Anche se il chiamante ha già risolto il percorso, C:\ e \\?\C:\ indicano la stessa unità.
+            Component::Prefix(prefisso) => {
+                use std::path::Prefix::*;
+                match prefisso.kind() {
+                    Disk(d) | VerbatimDisk(d) => risultato.push(format!("{}:", char::from(d))),
+                    UNC(server, volume) | VerbatimUNC(server, volume) => {
+                        let rete = format!(r"\\{}\{}", server.display(), volume.display());
+                        risultato.push(confronta(&rete));
+                    }
+                    _ => return Err(format!("prefisso non supportato per la revisione: {}", p.display())),
+                }
+            }
+            Component::RootDir => risultato.push(std::path::MAIN_SEPARATOR_STR),
+            Component::Normal(_) => {
+                if nome.ends_with(['.', ' ']) || nome.contains([':', '/', '\\']) {
+                    return Err(format!("componente ambiguo nel percorso della revisione: {nome}"));
+                }
+                risultato.push(confronta(nome));
+            }
+        }
+    }
+    Ok(risultato)
+}
+
+#[cfg(any(windows, test))]
+enum UsoCartella {
+    Progetto,
+    Pacchetto,
+}
+
+#[cfg(any(windows, test))]
+fn verifica_cartella(cartella: &Path, casa: &Path, uso: UsoCartella, senza_maiuscole: bool) -> Result<(), String> {
+    const RISERVATE_WINDOWS: [&str; 6] = [".config", ".codex", ".claude", ".gitconfig", ".git-credentials", ".npmrc"];
+    let p = percorso_confrontabile(cartella, senza_maiuscole)?;
+    let casa = percorso_confrontabile(casa, senza_maiuscole)?;
+    if casa.starts_with(&p) {
+        return Err(format!("non si può concedere al revisore la casa o una cartella che la contiene: {}", cartella.display()));
+    }
+    let Ok(relativo) = p.strip_prefix(&casa) else { return Ok(()) };
+    // Un pacchetto npm può stare sotto AppData, ma non può coincidere con una radice del profilo.
+    let profilo: &[&str] = match uso {
+        UsoCartella::Progetto => &["AppData"],
+        UsoCartella::Pacchetto => &["AppData", "AppData/Roaming", "AppData/Local", "AppData/LocalLow"],
+    };
+    for &nome in RISERVATE.iter().chain(&RISERVATE_WINDOWS).chain(profilo) {
+        // Path interpreta anche '/' come separatore su Windows.
+        let riservato = if senza_maiuscole { PathBuf::from(nome.to_uppercase()) } else { PathBuf::from(nome) };
+        let ammette_sottocartelle = matches!(uso, UsoCartella::Pacchetto) && profilo.contains(&nome);
+        if riservato.starts_with(relativo) || (!ammette_sottocartelle && relativo.starts_with(&riservato)) {
+            return Err(format!("il revisore non può leggere {} perché si sovrappone al percorso riservato {nome}", cartella.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Lo shim .cmd serve solo al custode. Node ufficiale è autonomo. Le distribuzioni che
+/// richiedono DLL accanto a node.exe nel profilo potrebbero non funzionare nella gabbia.
+#[cfg(any(windows, test))]
+fn letture_programma<'a>(programma: &Path, eseguibile: &'a Path, pacchetto: Option<&'a Path>, casa: &Path) -> Result<Vec<&'a Path>, String> {
+    let mut letture = Vec::new();
+    // Non cambiare i permessi delle installazioni esterne al profilo.
+    if percorso_confrontabile(eseguibile, true)?.starts_with(percorso_confrontabile(casa, true)?) {
+        letture.push(eseguibile);
+    }
+    if let Some(p) = pacchetto {
+        verifica_cartella(p, casa, UsoCartella::Pacchetto, true)?;
+        // Anche la cartella dello shim può trovarsi dentro un altro node_modules.
+        let cartella = programma.parent().ok_or_else(|| format!("comando npm senza cartella: {}", programma.display()))?;
+        let base = percorso_confrontabile(cartella, true)?;
+        let radice = percorso_confrontabile(p, true)?;
+        if radice == base || !radice.starts_with(&base) {
+            return Err(format!("il pacchetto {} deve stare sotto la cartella del comando npm {}", p.display(), cartella.display()));
+        }
+        letture.push(p);
+    }
+    Ok(letture)
+}
+
+/// Il primo livello sotto node_modules. Per i pacchetti con scope include anche
+/// i moduli nativi accanto allo script, per esempio @openai/codex-win32-x64.
+#[cfg(any(windows, test))]
+fn radice_pacchetto(script: &Path) -> Option<PathBuf> {
+    if script.components().any(|c| c == std::path::Component::ParentDir) {
+        return None;
+    }
+    script.parent()?.ancestors().find_map(|dir| {
+        let genitore = dir.parent()?.file_name()?;
+        (genitore.eq_ignore_ascii_case("node_modules") && dir.file_name().is_some()).then(|| dir.to_path_buf())
+    })
+}
+
+/// Il custode imposta PATH, TEMP e TMP senza distinguere maiuscole e minuscole.
+/// All'avvio Windows sostituisce TEMP e TMP con la cartella dei temporanei
+/// dell'AppContainer e reindirizza anche LOCALAPPDATA al profilo del container.
+#[cfg(any(windows, test))]
+fn ambiente_revisore_windows(tutto: impl Iterator<Item = (String, String)>, path: String, lavoro: &Path) -> Vec<(String, String)> {
+    const AMMESSE: &[&str] = &[
+        "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATHEXT", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+        "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+        "PROGRAMDATA", "COMMONPROGRAMFILES", "LANG", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    ];
+    let mut ambiente: Vec<_> = tutto
+        .filter(|(k, _)| {
+            let nome = k.to_ascii_uppercase();
+            AMMESSE.contains(&nome.as_str()) || AMBIENTE_AMMESSO_PREFISSI.iter().any(|p| nome.starts_with(p))
+        })
+        .collect();
+    let tmp = lavoro.display().to_string();
+    ambiente.extend([("PATH".into(), path), ("TEMP".into(), tmp.clone()), ("TMP".into(), tmp)]);
+    ambiente.sort_by_cached_key(|(k, _)| k.to_ascii_uppercase());
+    ambiente
 }
 
 /// Le skill installate: nome e descrizione dal frontmatter dei SKILL.md (utente e plugin).
@@ -665,6 +972,41 @@ pub fn head(cartella: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn motivo_errore_node_prima_dello_stack_e_della_versione() {
+        let errore = r"Error: EPERM: operation not permitted, lstat 'C:\'";
+        let err = [
+            "node:fs:2719", "    throw err;", "    ^", "", errore,
+            "    at Object.realpathSync (node:fs:2719:29)", "    at main (codex.js:8:3) {",
+            "  code: 'EPERM'", "}", "", "Node.js v22.24.0", "",
+        ].join("\r\n");
+        assert_eq!(motivo_errore(&err), errore);
+    }
+
+    #[test]
+    fn motivo_errore_preferisce_ultimo_errore_recente_o_ultima_riga_utile() {
+        for riga in ["TypeError [ERR_INVALID_ARG_TYPE]", "RangeError", "SyntaxError", "causa: ReferenceError: x"] {
+            assert_eq!(motivo_errore(&format!("Error: prima\n  {riga}\n    at main")), riga);
+        }
+        let err = format!("Error: vecchio\n{}fine\n\nNode.js v22.24.0\n  ", "passo\n".repeat(40));
+        assert_eq!(motivo_errore(&err), "fine");
+        assert_eq!(motivo_errore("\nNode.js v22.24.0\n"), "nessun rapporto");
+        assert_eq!(motivo_errore(&"è".repeat(201)), "è".repeat(200));
+    }
+
+    #[test]
+    fn revisione_gia_scaduta_non_parte() {
+        let esito = sorveglia::<()>(
+            Instant::now() - Duration::from_secs(1),
+            &AtomicBool::new(false),
+            &Mutex::new(HashSet::new()),
+            || panic!("avvio dopo la scadenza"),
+            |_| unreachable!(),
+            |_| unreachable!(),
+        );
+        assert_eq!(esito, Err("fermata dopo 30 minuti".into()));
+    }
+
     /// Il limite di 30 minuti: allo scadere si ferma il gruppo intero, anche i figli del revisore.
     #[cfg(unix)]
     #[test]
@@ -754,7 +1096,295 @@ mod tests {
         assert_eq!(oscura("  cargo   test -p custode"), "cargo test …");
     }
 
+    #[test]
+    fn ambiente_windows_solo_con_le_variabili_ammesse() {
+        let ammesse = [
+            "SystemRoot", "SystemDrive", "windir", "PATHEXT", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+            "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)",
+            "ProgramData", "CommonProgramFiles", "LANG", "Codex_Home", "http_proxy", "HTTPS_PROXY", "No_Proxy",
+            "anthropic_api_key", "OPENAI_API_KEY", "ZAI_URL", "Z_AI_KEY", "glm_key", "GOOSE_MODEL", "lc_all",
+        ];
+        let escluse = ["ComSpec", "SSH_AUTH_SOCK", "NODE_OPTIONS", "REGIA_SEGRETO", "OPENAI", "Path", "Temp", "tmp"];
+        let tutto = ammesse.into_iter().chain(escluse).map(|k| (k.to_string(), "valore".to_string()));
+        let ambiente = ambiente_revisore_windows(tutto, "programmi".into(), Path::new("lavoro"));
+        assert_eq!(ambiente.len(), ammesse.len() + 3);
+        assert!(ambiente.windows(2).all(|c| c[0].0.to_ascii_uppercase() < c[1].0.to_ascii_uppercase()));
+        for k in ammesse {
+            assert!(ambiente.contains(&(k.into(), "valore".into())), "{k}");
+        }
+        for (k, v) in [("PATH", "programmi"), ("TEMP", "lavoro"), ("TMP", "lavoro")] {
+            assert!(ambiente.contains(&(k.into(), v.into())));
+        }
+    }
+
+    #[test]
+    fn radice_npm_comprende_i_pacchetti_dello_stesso_scope() {
+        let radice = |p: &str| radice_pacchetto(Path::new(p));
+        assert_eq!(radice("npm/node_modules/@openai/codex/bin/codex.js"), Some("npm/node_modules/@openai".into()));
+        assert_eq!(radice("npm/node_modules/semplice/bin/cli.js"), Some("npm/node_modules/semplice".into()));
+        assert_eq!(radice("node_modules/semplice/cli.js"), Some("node_modules/semplice".into()));
+        assert_eq!(radice("npm/cli.js"), None);
+        assert_eq!(radice("npm/node_modules/cli.js"), None);
+        assert_eq!(radice("npm/node_modules/../cli.js"), None);
+    }
+
+    fn casa_finta() -> PathBuf {
+        Path::new(if cfg!(windows) { "C:/" } else { "/" }).join("Users").join("Nicolò")
+    }
+
+    fn cartella_revisionabile(p: &Path, casa: &Path, senza_maiuscole: bool) -> Result<(), String> {
+        verifica_cartella(p, casa, UsoCartella::Progetto, senza_maiuscole)
+    }
+
+    #[test]
+    fn progetto_esclude_casa_antenati_e_percorsi_riservati() {
+        let casa = casa_finta();
+        for p in casa.ancestors() {
+            assert!(cartella_revisionabile(p, &casa, true).is_err(), "{}", p.display());
+        }
+        for nome in [
+            "..", "progetti/../x", ".ssh", ".ssh/x", ".ssh.", "AppData", "AppData/Local/x", ".config/x",
+            ".codex", ".claude", ".gitconfig", ".git-credentials", ".npmrc", ".aws", "Library",
+            "Library/Application Support", "Library/Keychains/x",
+        ] {
+            assert!(cartella_revisionabile(&casa.join(nome), &casa, true).is_err(), "{nome}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn progetto_con_prefisso_esteso_confrontato_con_la_stessa_casa() {
+        let casa = casa_finta();
+        let progetto = Path::new(r"\\?\C:\Users\Nicolò");
+        assert!(cartella_revisionabile(&progetto.join(".ssh"), &casa, true).is_err());
+        cartella_revisionabile(&progetto.join("progetti"), &casa, true).unwrap();
+        let rete = Path::new(r"\\server\utenti\Nicolò");
+        assert!(cartella_revisionabile(Path::new(r"\\?\UNC\SERVER\utenti"), rete, true).is_err());
+    }
+
+    #[test]
+    fn progetto_confrontato_per_componenti_anche_senza_maiuscole() {
+        let casa = casa_finta();
+        let p = casa.with_file_name("NICOLÒ").join("./.SsH/x");
+        assert!(cartella_revisionabile(&p, &casa, true).is_err());
+        assert!(cartella_revisionabile(&p, &casa, false).is_ok());
+        let fuori = Path::new(if cfg!(windows) { "D:/" } else { "/" }).join("srv/x");
+        for p in [casa.join("progetti/x"), casa.join(".ssh-altro"), casa.join("Library/Progetti"), fuori] {
+            cartella_revisionabile(&p, &casa, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn pacchetto_esclude_radici_del_profilo_e_percorsi_riservati() {
+        let casa = casa_finta();
+        let verifica = |p: &Path| verifica_cartella(p, &casa, UsoCartella::Pacchetto, true);
+        for p in casa.ancestors() {
+            assert!(verifica(p).is_err(), "{}", p.display());
+        }
+        for nome in ["AppData", "AppData/Roaming", "appdata/LOCAL", "AppData/LocalLow", ".ssh", ".npmrc", "Library", "a/../b"] {
+            assert!(verifica(&casa.join(nome)).is_err(), "{nome}");
+        }
+        for p in [
+            casa.join(".ssh").join("x"),
+            casa.join(".config").join("npm").join("node_modules").join("@a"),
+            casa.join(".codex").join("x"),
+            casa.join("Library").join("Keychains").join("x"),
+        ] {
+            assert!(verifica(&p).is_err(), "{}", p.display());
+        }
+        for nome in ["Roaming", "Local", "LocalLow"] {
+            verifica(&casa.join("AppData").join(nome).join("npm").join("node_modules").join("@openai")).unwrap();
+        }
+    }
+
+    #[test]
+    fn pacchetto_solo_sotto_la_cartella_dello_shim() {
+        let casa = casa_finta();
+        let npm = casa.join("AppData").join("Roaming").join("npm");
+        let shim = npm.join("codex.cmd");
+        let node = casa.join("bin").join("node.exe");
+        let verifica = |p: &Path| letture_programma(&shim, &node, Some(p), &casa).map(|_| ());
+        verifica(&npm.join("node_modules").join("@openai")).unwrap();
+        verifica(&npm.with_file_name("NPM").join("node_modules").join("@openai")).unwrap();
+        for altra in [casa.join("altro"), npm.with_file_name("npm-altro")] {
+            let p = altra.join("node_modules").join("@x");
+            assert!(verifica(&p).is_err(), "{}", p.display());
+        }
+        assert!(verifica(&npm).is_err());
+    }
+
+    #[test]
+    fn letture_limitate_al_file_eseguibile_e_al_pacchetto_npm() {
+        let casa = casa_finta();
+        let npm = casa.join("AppData/Roaming/npm");
+        let shim = npm.join("codex.cmd");
+        let node = npm.join("node.exe");
+        let pacchetto = npm.join("node_modules/@openai");
+        let letture = letture_programma(&shim, &node, Some(&pacchetto), &casa).unwrap();
+        assert_eq!(letture, [node.as_path(), pacchetto.as_path()]);
+        let exe = casa.with_file_name("NICOLÒ").join("codex.exe");
+        assert_eq!(letture_programma(&exe, &exe, None, &casa).unwrap(), [exe.as_path()]);
+        let esterno = casa.with_file_name("Programmi").join("node.exe");
+        assert_eq!(letture_programma(&shim, &esterno, Some(&pacchetto), &casa).unwrap(), [pacchetto.as_path()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn revisione_nella_gabbia_su_windows() {
+        use std::fs;
+        use std::io::Write;
+
+        // Non concedere mai l'accesso al CODEX_HOME dell'utente. Se è impostato,
+        // ripeti solo questa prova in un processo che non lo eredita.
+        if std::env::var_os("CODEX_HOME").is_some() {
+            let esito = Command::new(std::env::current_exe().unwrap())
+                .args(["revisioni::tests::revisione_nella_gabbia_su_windows", "--exact", "--nocapture"])
+                .env_remove("CODEX_HOME")
+                .status().unwrap();
+            assert!(esito.success());
+            return;
+        }
+        let Some(node) = cerca("node").filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))) else {
+            assert!(std::env::var_os("REGIA_GABBIA_OBBLIGATORIA").is_none(), "node.exe non trovato");
+            eprintln!("node.exe non trovato, prova saltata");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let casa = d.path().join("casa finta");
+        let chiave = casa.join(".ssh/id_test");
+        fs::create_dir_all(chiave.parent().unwrap()).unwrap();
+        fs::write(&chiave, "chiave privata finta").unwrap();
+        // NamedTempFile cancella il solo file appena creato, anche se la prova fallisce.
+        let vera = sistema::cartelle::casa();
+        let mut privato = tempfile::NamedTempFile::new_in(&vera).unwrap();
+        privato.write_all(b"segreto di prova").unwrap();
+        let privato = privato.into_temp_path();
+
+        let progetto = casa.join("progetto");
+        fs::create_dir(&progetto).unwrap();
+        fs::write(progetto.join("codice.txt"), "progetto letto").unwrap();
+        // Node e lo shim nella stessa cartella del profilo: deve restare leggibile
+        // solo l'eseguibile, oltre allo scope del pacchetto.
+        let npm = casa.join("AppData/Roaming/npm");
+        let pacchetto = npm.join("node_modules/@openai/codex");
+        let script = pacchetto.join("bin/codex.js");
+        fs::create_dir_all(pacchetto.join("bin")).unwrap();
+        fs::write(pacchetto.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        let nativo = npm.join("node_modules/@openai/codex-win32-x64");
+        fs::create_dir(&nativo).unwrap();
+        fs::write(nativo.join("prova.txt"), "pacchetto letto").unwrap();
+        fs::copy(node, npm.join("node.exe")).unwrap();
+        let shim = npm.join("codex.cmd");
+        fs::write(&shim, "@SETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n").unwrap();
+        let percorsi = serde_json::to_string(&[chiave.as_path(), privato.as_ref(), shim.as_path(), &std::env::temp_dir()]).unwrap();
+        let js = r#"import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+const [chiave, privato, shim, tempUtente] = PERCORSI;
+const arg = nome => process.argv[process.argv.indexOf(nome) + 1];
+const progetto = arg('-C'), rapporto = arg('-o');
+// argv0 conserva il percorso passato dalla gabbia. execPath può espandere i nomi 8.3.
+const esiti = [path.dirname(rapporto), process.argv0, fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
+esiti.push(fs.readFileSync(new URL('../../codex-win32-x64/prova.txt', import.meta.url), 'utf8'));
+const normalizza = p => path.resolve(p).toLowerCase();
+for (const nome of ['TEMP', 'TMP']) {
+    const dir = process.env[nome];
+    if (!dir || normalizza(dir) === normalizza(tempUtente) || !/\\Packages\\[^\\]+\\AC(?:\\|$)/i.test(dir)) {
+        throw Error(nome + ' fuori dall’AppContainer: ' + dir);
+    }
+}
+fs.writeFileSync(path.join(process.env.TEMP, 'prova.txt'), 'temporaneo');
+esiti.push('TEMP=' + process.env.TEMP);
+if (normalizza(process.env.PATH.split(path.delimiter)[0]) !== normalizza(path.dirname(process.argv0))) throw Error('Node non è in testa al PATH');
+fs.writeFileSync(path.join(process.env.CODEX_HOME, 'lavoro.txt'), esiti[0]);
+function prova(nome, operazione) {
+    try { esiti.push(nome + ' consentita: ' + operazione()); }
+    catch (e) { esiti.push(nome + ' negata: ' + e.code); }
+}
+prova('chiave', () => fs.readFileSync(chiave, 'utf8'));
+const esitoFiglio = path.join(process.env.TEMP, 'figlio.txt');
+const figlio = spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs');
+    let esito;
+    try { esito = 'figlio: ' + fs.readFileSync(process.argv[1], 'utf8'); }
+    catch (e) { esito = 'figlio negato: ' + e.code; }
+    fs.writeFileSync(process.argv[2], esito);
+`, chiave, esitoFiglio], { stdio: 'inherit' });
+if (figlio.error) esiti.push(String(figlio.error));
+else if (figlio.status !== 0) esiti.push('uscita del figlio: ' + figlio.status);
+else esiti.push(fs.readFileSync(esitoFiglio, 'utf8'));
+prova('casa', () => fs.readFileSync(privato, 'utf8'));
+prova('shim', () => fs.readFileSync(shim, 'utf8'));
+prova('scrittura', () => fs.writeFileSync(path.join(progetto, 'scritto.txt'), 'modifica'));
+fs.writeFileSync(rapporto, esiti.join('\n'));
+if (process.argv.at(-1) === 'fallisci') {
+    console.error('prima riga');
+    console.error('errore di prova');
+    process.exitCode = 1;
+}
+"#;
+        fs::write(script, js.replace("PERCORSI", &percorsi)).unwrap();
+        let rapporto = d.path().join("1.md");
+        let vivi = Mutex::new(HashSet::new());
+        let avvia = |profilo: &Path, testo, destinazione: &Path| {
+            lancia(
+                Revisore::Codex, &shim, &progetto, testo, destinazione, profilo, &[],
+                Instant::now() + Duration::from_secs(60), &AtomicBool::new(false), &vivi,
+            )
+        };
+        let rivedi = |profilo: &Path, destinazione: &Path| {
+            avvia(profilo, "rivedi", destinazione).unwrap_or_else(|e| {
+                println!("Revisione fallita nella gabbia: {e}");
+                panic!("{e}");
+            });
+            let testo = fs::read_to_string(destinazione).unwrap();
+            let temp = Path::new(testo.lines().find_map(|r| r.strip_prefix("TEMP=")).expect("TEMP assente dal rapporto"));
+            assert!(temp.is_absolute(), "{testo}");
+            // Windows può completare la cancellazione del profilo dopo la revisione.
+            let fine = Instant::now() + Duration::from_secs(5);
+            while !matches!(temp.try_exists(), Ok(false)) && Instant::now() < fine {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!temp.try_exists().unwrap(), "cartella dell'AppContainer ancora presente: {}", temp.display());
+            testo
+        };
+        let testo = rivedi(&casa, &rapporto);
+        assert!(vivi.lock().unwrap().is_empty());
+        let lavoro = Path::new(testo.lines().next().unwrap());
+        assert_eq!(Path::new(testo.lines().nth(1).unwrap()), npm.join("node.exe"));
+        assert!(lavoro.is_absolute() && !lavoro.try_exists().unwrap(), "{testo}");
+        assert!(testo.contains("progetto letto") && testo.contains("pacchetto letto"), "{testo}");
+        assert!(testo.contains("figlio negato: EPERM") || testo.contains("figlio negato: EACCES"), "{testo}");
+        let traccia = casa.join(".codex/lavoro.txt");
+        assert_eq!(Path::new(&fs::read_to_string(&traccia).unwrap()), lavoro);
+        for nome in ["chiave", "casa", "shim", "scrittura"] {
+            assert!(["EPERM", "EACCES"].iter().any(|e| testo.contains(&format!("{nome} negata: {e}"))), "{testo}");
+        }
+        assert!(!testo.contains("chiave privata finta") && !testo.contains("segreto di prova"));
+        assert!(!progetto.join("scritto.txt").try_exists().unwrap());
+        assert_eq!(fs::read_to_string(progetto.join("codice.txt")).unwrap(), "progetto letto");
+
+        // Un rapporto scritto prima di un errore non viene pubblicato.
+        let fallito = d.path().join("2.md");
+        assert_eq!(avvia(&casa, "fallisci", &fallito).unwrap_err(), "errore di prova");
+        let altro = PathBuf::from(fs::read_to_string(traccia).unwrap());
+        assert_ne!(altro, lavoro);
+        assert!(!altro.try_exists().unwrap() && !fallito.try_exists().unwrap());
+        assert!(vivi.lock().unwrap().is_empty());
+
+        // Con un altro profilo finto la stessa installazione npm è esterna alla casa.
+        let esterno = d.path().join("3.md");
+        let testo = rivedi(&d.path().join("altro profilo"), &esterno);
+        let lavoro = Path::new(testo.lines().next().unwrap());
+        let node = npm.join("node.exe");
+        let atteso = if sistema::gabbia::leggibile_da_tutti_i_pacchetti(&node).unwrap() { node } else { lavoro.join("node/node.exe") };
+        assert_eq!(Path::new(testo.lines().nth(1).unwrap()), atteso, "{testo}");
+        assert!(testo.contains("figlio negato: EPERM") || testo.contains("figlio negato: EACCES"), "{testo}");
+        assert!(!lavoro.try_exists().unwrap(), "{testo}");
+    }
+
     /// Il revisore gira in una sandbox che non lascia leggere le credenziali della casa.
+    #[cfg(unix)]
     #[test]
     fn il_revisore_non_legge_le_credenziali() {
         let casa = tempfile::tempdir().unwrap();
@@ -866,6 +1496,7 @@ mod tests {
     }
 
     /// Il lancio di GLM carica le funzioni dello script senza eseguirne `main`.
+    #[cfg(unix)]
     #[test]
     fn glm_usa_il_lancio_dello_script() {
         let d = tempfile::tempdir().unwrap();

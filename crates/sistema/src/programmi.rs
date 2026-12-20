@@ -106,17 +106,27 @@ pub fn da_comando_npm(cmd: &std::path::Path) -> std::io::Result<(PathBuf, PathBu
     };
     let testo = std::fs::read_to_string(cmd).map_err(|_| rifiuto())?;
     let cartella = cmd.parent().ok_or_else(rifiuto)?;
-    let script = testo
-        .split('"')
-        .filter_map(|pezzo| pezzo.strip_prefix("%dp0%\\").or_else(|| pezzo.strip_prefix("%~dp0\\")))
-        .find(|r| [".js", ".mjs", ".cjs"].iter().any(|e| r.to_ascii_lowercase().ends_with(e)) && !r.contains('%'))
-        .map(|r| cartella.join(r.replace('\\', std::path::MAIN_SEPARATOR_STR)))
-        .filter(|p| p.is_file())
-        .ok_or_else(rifiuto)?;
+    let script = script_npm(cartella, &testo).filter(|p| p.is_file()).ok_or_else(rifiuto)?;
     // Come lo shim: il node.exe accanto, se c'è, altrimenti quello del sistema.
     let accanto = cartella.join("node.exe");
     let node = if accanto.is_file() { accanto } else { cerca("node").filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))).unwrap_or_else(|| "node.exe".into()) };
     Ok((node, script))
+}
+
+#[cfg(any(windows, test))]
+fn script_npm(cartella: &std::path::Path, testo: &str) -> Option<PathBuf> {
+    use std::path::Component;
+
+    let r = testo
+        .split('"')
+        .filter_map(|pezzo| pezzo.strip_prefix("%dp0%\\").or_else(|| pezzo.strip_prefix("%~dp0\\")))
+        .find(|r| [".js", ".mjs", ".cjs"].iter().any(|e| r.to_ascii_lowercase().ends_with(e)) && !r.contains('%'))?;
+    // Anche su Unix riconosciamo i separatori e i prefissi di unità Windows prima di join.
+    let relativo = PathBuf::from(r.replace('\\', std::path::MAIN_SEPARATOR_STR));
+    if r.contains(':') || relativo.components().any(|c| matches!(c, Component::Prefix(_) | Component::RootDir | Component::ParentDir)) {
+        return None;
+    }
+    Some(cartella.join(relativo))
 }
 
 /// Il programma c'è: nelle cartelle dei programmi o, se lì manca, nel PATH della shell di login
@@ -252,6 +262,17 @@ mod prove {
         // La shell dichiarata ma assente non si usa.
         assert_eq!(shell_tra(Some("/opt/x/zsh".into()), senza_zsh), PathBuf::from("/bin/bash"));
         assert_eq!(shell_tra(None, |_| false), PathBuf::from("/bin/sh"));
+    }
+
+    #[test]
+    fn comando_npm_accetta_solo_script_relativi_alla_cartella_dello_shim() {
+        let cartella = PathBuf::from("profilo").join("npm");
+        let script = |r: &str| script_npm(&cartella, &format!("\"%_prog%\" \"%dp0%\\{r}\" %*"));
+        assert_eq!(script(r"node_modules\pkg\cli.js"), Some(cartella.join("node_modules").join("pkg").join("cli.js")));
+        for r in [r"..\x.js", "pkg/../x.js", r"C:\x.js", "C:x.js", r"\\server\share\x.js", r"\x.js", "/x.js"] {
+            assert_eq!(script(r), None, "{r}");
+        }
+        assert_eq!(script_npm(&cartella, r#""%_prog%" "%~dp0\..\x.js" %*"#), None);
     }
 
     #[test]

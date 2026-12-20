@@ -1,0 +1,970 @@
+//! La gabbia dei revisori su Windows: un AppContainer.
+//!
+//! Un processo in un AppContainer non apre nessun file del profilo dell'utente, a meno che l'ACL
+//! del file non lo conceda al SID del container: per lui `~/.ssh`, `~/.aws`, `%APPDATA%`, i
+//! profili dei browser e le cartelle degli altri progetti non esistono. Restano leggibili le
+//! cartelle di sistema (`C:\Windows`, `C:\Program Files`) che Windows concede a «tutti i
+//! pacchetti». I figli del processo restano nel container.
+//!
+//! [`Gabbia`] crea un container con un nome nuovo a ogni uso, concede con ACL esplicite le sole
+//! cartelle che servono (il progetto in lettura, la cartella di lavoro in lettura e scrittura) e
+//! alla fine le toglie, anche se qualcosa va storto (`Drop`), poi cancella il profilo. La rete è
+//! solo quella verso Internet (capacità `internetClient`): niente rete locale, niente `localhost`.
+//!
+//! Su macOS e Linux le gabbie sono altre (`sandbox-exec`, `bwrap`, nel custode): qui resta solo
+//! la preparazione della riga di comando e dell'ambiente, che si può provare ovunque.
+
+/// La riga di comando di Windows per `programma` e `argomenti`, citati come li rilegge il C
+/// runtime di Microsoft (e quindi `node.exe` e i programmi Rust): virgolette attorno a ciò che
+/// ha spazi, tabulazioni, a capo o virgolette; le barre rovesciate raddoppiate solo davanti a
+/// una virgoletta. `None` se il programma contiene virgolette (non si può citare).
+pub fn riga_di_comando(programma: &str, argomenti: &[String]) -> Option<String> {
+    if programma.contains('"') {
+        return None;
+    }
+    let mut r = format!("\"{programma}\"");
+    for a in argomenti {
+        r.push(' ');
+        if !a.is_empty() && !a.contains([' ', '\t', '\n', '\x0b', '"']) {
+            r.push_str(a);
+            continue;
+        }
+        r.push('"');
+        let mut barre = 0usize;
+        for c in a.chars() {
+            match c {
+                '\\' => barre += 1,
+                '"' => {
+                    r.extend(std::iter::repeat_n('\\', barre * 2 + 1));
+                    r.push('"');
+                    barre = 0;
+                }
+                _ => {
+                    r.extend(std::iter::repeat_n('\\', barre));
+                    r.push(c);
+                    barre = 0;
+                }
+            }
+        }
+        r.extend(std::iter::repeat_n('\\', barre * 2));
+        r.push('"');
+    }
+    Some(r)
+}
+
+#[cfg(any(windows, test))]
+fn blocco_ambiente(ambiente: &[(String, String)], leggi: impl Fn(&str) -> Option<String>) -> Vec<u16> {
+    let mut variabili = ambiente.to_vec();
+    for nome in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+        if !ambiente.iter().any(|(k, _)| k.eq_ignore_ascii_case(nome))
+            && let Some(valore) = leggi(nome)
+        {
+            variabili.push((nome.into(), valore));
+        }
+    }
+    // Windows ordina per nome in UTF-16, ignorando le maiuscole e la lingua del sistema.
+    variabili.sort_by_cached_key(|(k, _)| k.to_uppercase().encode_utf16().collect::<Vec<_>>());
+    let mut blocco = Vec::new();
+    for (k, v) in variabili {
+        blocco.extend(format!("{k}={v}").encode_utf16());
+        blocco.push(0);
+    }
+    if blocco.is_empty() {
+        blocco.push(0);
+    }
+    blocco.push(0);
+    blocco
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(windows)]
+mod imp {
+    use std::io;
+    use std::marker::PhantomData;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
+        REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    };
+    use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    };
+
+    /// La capacità `internetClient`: connessioni in uscita verso Internet, non verso la rete locale.
+    const INTERNET_CLIENT: &str = "S-1-15-3-1";
+    /// `SE_GROUP_ENABLED`: la capacità è attiva.
+    const ATTIVA: u32 = 4;
+    /// Le ACE semplici hanno il SID subito dopo la maschera.
+    const ACE_CONSENTITA: u8 = 0;
+    const ACE_NEGATA: u8 = 1;
+
+    fn largo(s: &std::ffi::OsStr) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        s.encode_wide().chain(Some(0)).collect()
+    }
+
+    fn da_hresult(hr: i32, cosa: &str) -> io::Error {
+        io::Error::other(format!("{cosa}: HRESULT 0x{:08X}", hr as u32))
+    }
+
+    fn da_win32(e: u32, cosa: &str) -> io::Error {
+        let os = io::Error::from_raw_os_error(e as i32);
+        io::Error::new(os.kind(), format!("{cosa}: {os}"))
+    }
+
+    /// Che cosa può fare il revisore in una cartella concessa.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Accesso {
+        /// Leggere ed eseguire (il progetto, i programmi).
+        Lettura,
+        /// Leggere, eseguire, scrivere e cancellare (la cartella di lavoro), ma non cambiare i
+        /// permessi né il proprietario.
+        Scrittura,
+    }
+
+    impl Accesso {
+        fn maschera(self) -> u32 {
+            match self {
+                Accesso::Lettura => FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                Accesso::Scrittura => FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD,
+            }
+        }
+    }
+
+    /// Un SID allocato da Windows con `LocalFree` o `FreeSid`.
+    struct Sid {
+        p: PSID,
+        locale: bool,
+    }
+    impl Drop for Sid {
+        fn drop(&mut self) {
+            // SAFETY: SID allocato dalla funzione indicata da `locale`, liberato una volta sola.
+            unsafe {
+                if self.locale {
+                    LocalFree(self.p);
+                } else {
+                    FreeSid(self.p);
+                }
+            }
+        }
+    }
+
+    fn sid_da_testo(s: &str) -> io::Result<Sid> {
+        let w = largo(std::ffi::OsStr::new(s));
+        let mut p: PSID = std::ptr::null_mut();
+        // SAFETY: stringa terminata da zero; il SID si libera con LocalFree.
+        if unsafe { ConvertStringSidToSidW(w.as_ptr(), &mut p) } == 0 {
+            return Err(da_win32(unsafe { GetLastError() }, "SID non valido"));
+        }
+        Ok(Sid { p, locale: true })
+    }
+
+    fn sid_in_testo(p: PSID) -> String {
+        let mut w: *mut u16 = std::ptr::null_mut();
+        // SAFETY: SID valido; la stringa si libera con LocalFree.
+        unsafe {
+            if ConvertSidToStringSidW(p, &mut w) == 0 {
+                return String::new();
+            }
+            let n = (0..).take_while(|&i| *w.add(i) != 0).count();
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(w, n));
+            LocalFree(w.cast());
+            s
+        }
+    }
+
+    /// Cambia l'ACL di `p` per il SID: concede (`GRANT_ACCESS`) o toglie ogni sua voce
+    /// (`REVOKE_ACCESS`). Su una cartella la modifica passa a tutto ciò che contiene.
+    fn modifica_acl(p: &Path, sid: PSID, modo: i32, maschera: u32) -> io::Result<()> {
+        let w = largo(p.as_os_str());
+        let eredita = if p.is_dir() && modo == GRANT_ACCESS { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: percorso terminato da zero; DACL e descrittore restano validi fino a LocalFree.
+        let e = unsafe {
+            GetNamedSecurityInfoW(w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd)
+        };
+        if e != 0 {
+            return Err(da_win32(e, &format!("permessi di {} non letti", p.display())));
+        }
+        let voce = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: maschera,
+            grfAccessMode: modo,
+            grfInheritance: eredita,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: sid.cast(),
+            },
+        };
+        let mut nuova: *mut ACL = std::ptr::null_mut();
+        // SAFETY: una voce valida, la DACL vecchia letta sopra; la nuova si libera con LocalFree.
+        let e = unsafe { SetEntriesInAclW(1, &voce, dacl, &mut nuova) };
+        let esito = if e != 0 {
+            Err(da_win32(e, &format!("permessi di {} non preparati", p.display())))
+        } else {
+            // SAFETY: percorso e DACL validi; proprietario, gruppo e SACL non si toccano.
+            let e = unsafe {
+                SetNamedSecurityInfoW(w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), nuova, std::ptr::null())
+            };
+            // SAFETY: allocata da SetEntriesInAclW.
+            unsafe { LocalFree(nuova.cast()) };
+            if e != 0 { Err(da_win32(e, &format!("permessi di {} non cambiati", p.display()))) } else { Ok(()) }
+        };
+        // SAFETY: allocato da GetNamedSecurityInfoW.
+        unsafe { LocalFree(sd) };
+        esito
+    }
+
+    /// Quante voci dell'ACL di `p` nominano il SID `sid` (in testo, come `S-1-15-2-…`). Per
+    /// controllare che una gabbia chiusa non abbia lasciato permessi.
+    pub fn voci_per(p: &Path, sid: &str) -> io::Result<usize> {
+        conta_voci(p, sid, |_, _| true)
+    }
+
+    /// Cerca anche fra le voci ereditate un consenso alla lettura e all'esecuzione per
+    /// «tutti i pacchetti dell'applicazione». Non calcola i permessi effettivi del processo.
+    pub fn leggibile_da_tutti_i_pacchetti(p: &Path) -> io::Result<bool> {
+        Ok(conta_voci(p, "S-1-15-2-1", consente_lettura_ed_esecuzione)? != 0)
+    }
+
+    fn consente_lettura_ed_esecuzione(h: &ACE_HEADER, maschera: u32) -> bool {
+        use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ};
+        use windows_sys::Win32::Security::INHERIT_ONLY_ACE;
+
+        if h.AceType != ACE_CONSENTITA || u32::from(h.AceFlags) & INHERIT_ONLY_ACE != 0 {
+            return false;
+        }
+        let lettura = maschera & (GENERIC_ALL | GENERIC_READ) != 0 || maschera & FILE_GENERIC_READ == FILE_GENERIC_READ;
+        let esecuzione = maschera & (GENERIC_ALL | GENERIC_EXECUTE) != 0 || maschera & FILE_GENERIC_EXECUTE == FILE_GENERIC_EXECUTE;
+        lettura && esecuzione
+    }
+
+    #[test]
+    fn serve_un_consenso_applicabile_sia_alla_lettura_sia_all_esecuzione() {
+        use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ};
+        use windows_sys::Win32::Security::{INHERITED_ACE, INHERIT_ONLY_ACE};
+
+        let mut h = ACE_HEADER { AceType: ACE_CONSENTITA, ..Default::default() };
+        for m in [FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, GENERIC_READ | GENERIC_EXECUTE, GENERIC_ALL] {
+            assert!(consente_lettura_ed_esecuzione(&h, m));
+        }
+        for m in [0, FILE_GENERIC_READ, FILE_GENERIC_EXECUTE, GENERIC_READ, GENERIC_EXECUTE] {
+            assert!(!consente_lettura_ed_esecuzione(&h, m));
+        }
+        h.AceFlags = INHERITED_ACE as u8;
+        assert!(consente_lettura_ed_esecuzione(&h, GENERIC_ALL));
+        h.AceFlags = INHERIT_ONLY_ACE as u8;
+        assert!(!consente_lettura_ed_esecuzione(&h, GENERIC_ALL));
+        h.AceFlags = 0;
+        h.AceType = ACE_NEGATA;
+        assert!(!consente_lettura_ed_esecuzione(&h, GENERIC_ALL));
+    }
+
+    fn conta_voci(p: &Path, sid: &str, accetta: impl Fn(&ACE_HEADER, u32) -> bool) -> io::Result<usize> {
+        let sid = sid_da_testo(sid)?;
+        let w = largo(p.as_os_str());
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: come in `modifica_acl`.
+        let e = unsafe {
+            GetNamedSecurityInfoW(w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd)
+        };
+        if e != 0 {
+            return Err(da_win32(e, &format!("permessi di {} non letti", p.display())));
+        }
+        let mut n = 0;
+        if !dacl.is_null() {
+            // SAFETY: DACL valida finché `sd` non si libera; ogni ACE comincia con l'intestazione e
+            // quelle di tipo consentito o negato hanno il SID a `SidStart`.
+            unsafe {
+                for i in 0..(*dacl).AceCount as u32 {
+                    let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                    if GetAce(dacl, i, &mut ace) == 0 {
+                        continue;
+                    }
+                    let h = &*(ace as *const ACE_HEADER);
+                    if !matches!(h.AceType, ACE_CONSENTITA | ACE_NEGATA) {
+                        continue;
+                    }
+                    let a = ace as *const ACCESS_ALLOWED_ACE;
+                    let s = std::ptr::addr_of!((*a).SidStart) as PSID;
+                    if EqualSid(s, sid.p) != 0 && accetta(h, (*a).Mask) {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        // SAFETY: allocato da GetNamedSecurityInfoW.
+        unsafe { LocalFree(sd) };
+        Ok(n)
+    }
+
+    static CONTA: AtomicU64 = AtomicU64::new(0);
+
+    /// Un AppContainer con un nome nuovo, le cartelle che gli sono state concesse e la rete verso
+    /// Internet. Quando la gabbia finisce (`Drop`) le concessioni si tolgono e il profilo si cancella.
+    pub struct Gabbia {
+        nome: Vec<u16>,
+        sid: Sid,
+        rete: Option<Sid>,
+        concesse: Vec<PathBuf>,
+    }
+
+    // SAFETY: i SID sono memoria di Windows usata solo da chi possiede la gabbia.
+    unsafe impl Send for Gabbia {}
+
+    impl Gabbia {
+        /// Un container nuovo. `rete`: connessioni in uscita verso Internet (`internetClient`).
+        pub fn nuova(rete: bool) -> io::Result<Gabbia> {
+            let ora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            // Al più 64 caratteri: lettere, cifre e punti.
+            let nome = format!("JarvisCCode.Revisore.{}.{}.{:x}", std::process::id(), CONTA.fetch_add(1, Ordering::Relaxed), ora & 0xffff_ffff_ffff);
+            let w = largo(std::ffi::OsStr::new(&nome));
+            let mut p: PSID = std::ptr::null_mut();
+            // SAFETY: stringhe terminate da zero, nessuna capacità registrata nel profilo (quelle
+            // vere si danno all'avvio); il SID si libera con FreeSid.
+            let hr = unsafe { CreateAppContainerProfile(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut p) };
+            if hr == (0x8007_0000u32 | ERROR_ALREADY_EXISTS) as i32 {
+                // SAFETY: come sopra.
+                let hr = unsafe { DeriveAppContainerSidFromAppContainerName(w.as_ptr(), &mut p) };
+                if hr < 0 {
+                    return Err(da_hresult(hr, "container della gabbia non trovato"));
+                }
+            } else if hr < 0 {
+                return Err(da_hresult(hr, "container della gabbia non creato"));
+            }
+            let sid = Sid { p, locale: false };
+            let rete = if rete { Some(sid_da_testo(INTERNET_CLIENT)?) } else { None };
+            Ok(Gabbia { nome: w, sid, rete, concesse: Vec::new() })
+        }
+
+        /// Il SID del container, in testo (`S-1-15-2-…`).
+        pub fn sid(&self) -> String {
+            sid_in_testo(self.sid.p)
+        }
+
+        /// Concede al container `accesso` su `p` (file o cartella, con tutto ciò che contiene).
+        /// Il percorso si ricorda prima di cambiarlo: anche un cambio a metà si toglie alla fine.
+        pub fn concedi(&mut self, p: &Path, accesso: Accesso) -> io::Result<()> {
+            if !p.is_absolute() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("percorso non assoluto: {}", p.display())));
+            }
+            if !self.concesse.iter().any(|c| c == p) {
+                self.concesse.push(p.to_path_buf());
+            }
+            modifica_acl(p, self.sid.p, GRANT_ACCESS, accesso.maschera())
+        }
+
+        /// Toglie tutte le concessioni (dall'ultima alla prima). Continua anche dopo un errore e
+        /// restituisce il primo. Chiamata anche da `Drop`.
+        pub fn togli_concessioni(&mut self) -> io::Result<()> {
+            let mut primo = None;
+            while let Some(p) = self.concesse.pop() {
+                if p.exists()
+                    && let Err(e) = modifica_acl(&p, self.sid.p, REVOKE_ACCESS, 0)
+                {
+                    primo.get_or_insert(e);
+                }
+            }
+            primo.map_or(Ok(()), Err)
+        }
+
+        /// Avvia `programma` con `argomenti` nel container, nella cartella `cartella`, con
+        /// l'uscita in `uscita` e gli errori in `errori` (l'ingresso è vuoto). Il processo parte
+        /// in un job suo: fermarlo ferma anche i figli, e i figli non sopravvivono al
+        /// [`Prigioniero`] né alla gabbia.
+        ///
+        /// Per trovare il profilo dell'AppContainer sotto `%LOCALAPPDATA%\Packages`,
+        /// `CreateProcessW` cerca `LOCALAPPDATA` nel blocco del figlio. Se manca può fallire
+        /// con errore 203. Completiamo `ambiente` solo con i percorsi del profilo
+        /// (`USERPROFILE`, `LOCALAPPDATA`, `APPDATA`) assenti, presi dal processo corrente.
+        pub fn avvia(
+            &self,
+            programma: &Path,
+            argomenti: &[String],
+            cartella: &Path,
+            ambiente: &[(String, String)],
+            uscita: &std::fs::File,
+            errori: &std::fs::File,
+        ) -> io::Result<Prigioniero<'_>> {
+            let riga = super::riga_di_comando(&programma.display().to_string(), argomenti)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "programma con virgolette nel nome"))?;
+            let mut riga: Vec<u16> = riga.encode_utf16().chain(Some(0)).collect();
+            let app = largo(programma.as_os_str());
+            let dir = largo(cartella.as_os_str());
+            let blocco = super::blocco_ambiente(ambiente, |nome| std::env::var(nome).ok());
+            let nulla = std::fs::File::open("NUL")?;
+
+            // Copie ereditabili dei tre handle: solo queste passano al figlio (HANDLE_LIST).
+            let mut copie: Vec<HANDLE> = Vec::new();
+            let chiudi_copie = |c: &[HANDLE]| {
+                for h in c {
+                    // SAFETY: copie create qui sotto, chiuse una volta sola.
+                    unsafe { CloseHandle(*h) };
+                }
+            };
+            for f in [nulla.as_raw_handle(), uscita.as_raw_handle(), errori.as_raw_handle()] {
+                let mut h: HANDLE = std::ptr::null_mut();
+                // SAFETY: handle valido di questo processo; la copia si chiude dopo l'avvio.
+                let ok = unsafe { DuplicateHandle(GetCurrentProcess(), f as HANDLE, GetCurrentProcess(), &mut h, 0, 1, DUPLICATE_SAME_ACCESS) };
+                if ok == 0 {
+                    let e = io::Error::last_os_error();
+                    chiudi_copie(&copie);
+                    return Err(e);
+                }
+                copie.push(h);
+            }
+
+            let mut capacita: Vec<SID_AND_ATTRIBUTES> = self.rete.iter().map(|s| SID_AND_ATTRIBUTES { Sid: s.p, Attributes: ATTIVA }).collect();
+            let sicurezza = SECURITY_CAPABILITIES {
+                AppContainerSid: self.sid.p,
+                Capabilities: if capacita.is_empty() { std::ptr::null_mut() } else { capacita.as_mut_ptr() },
+                CapabilityCount: capacita.len() as u32,
+                Reserved: 0,
+            };
+
+            let mut dim = 0usize;
+            // SAFETY: con lista nulla dice solo quanto spazio serve (e fallisce, come previsto).
+            unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut dim) };
+            let mut spazio = vec![0usize; dim.div_ceil(std::mem::size_of::<usize>()).max(1)];
+            let lista = spazio.as_mut_ptr().cast();
+            // SAFETY: spazio allineato e grande `dim` byte.
+            if unsafe { InitializeProcThreadAttributeList(lista, 2, 0, &mut dim) } == 0 {
+                let e = io::Error::last_os_error();
+                chiudi_copie(&copie);
+                return Err(e);
+            }
+            let esito = (|| {
+                // SAFETY: lista inizializzata; i valori (`sicurezza`, `copie`) restano vivi fino
+                // a CreateProcessW e alla cancellazione della lista.
+                unsafe {
+                    if UpdateProcThreadAttribute(
+                        lista,
+                        0,
+                        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                        (&raw const sicurezza).cast(),
+                        std::mem::size_of::<SECURITY_CAPABILITIES>(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    ) == 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if UpdateProcThreadAttribute(
+                        lista,
+                        0,
+                        PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                        copie.as_ptr().cast(),
+                        copie.len() * std::mem::size_of::<HANDLE>(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    ) == 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let mut si: STARTUPINFOEXW = std::mem::zeroed();
+                    si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+                    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+                    si.StartupInfo.hStdInput = copie[0];
+                    si.StartupInfo.hStdOutput = copie[1];
+                    si.StartupInfo.hStdError = copie[2];
+                    si.lpAttributeList = lista;
+                    let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+                    let bandiere = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+                    if CreateProcessW(
+                        app.as_ptr(),
+                        riga.as_mut_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        1,
+                        bandiere,
+                        blocco.as_ptr().cast(),
+                        dir.as_ptr(),
+                        &si.StartupInfo,
+                        &mut pi,
+                    ) == 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(pi)
+                }
+            })();
+            // SAFETY: lista inizializzata sopra, cancellata una volta sola.
+            unsafe { DeleteProcThreadAttributeList(lista) };
+            chiudi_copie(&copie);
+            let pi = esito.map_err(|e| io::Error::new(e.kind(), format!("{} non parte nella gabbia: {e}", programma.display())))?;
+
+            // Il job: chiuderlo (o fermarlo) chiude il processo e tutti i suoi figli.
+            // SAFETY: handle del processo e del filo appena creati; il job si chiude in Drop.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                let mut limiti: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limiti.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let pronto = !job.is_null()
+                    && SetInformationJobObject(
+                        job,
+                        JobObjectExtendedLimitInformation,
+                        (&raw const limiti).cast(),
+                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    ) != 0
+                    && AssignProcessToJobObject(job, pi.hProcess) != 0;
+                if !pronto {
+                    let e = io::Error::last_os_error();
+                    TerminateProcess(pi.hProcess, 1);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    if !job.is_null() {
+                        CloseHandle(job);
+                    }
+                    return Err(io::Error::new(e.kind(), format!("job della gabbia: {e}")));
+                }
+                ResumeThread(pi.hThread);
+                CloseHandle(pi.hThread);
+                Ok(Prigioniero { processo: pi.hProcess, job, pid: pi.dwProcessId, _gabbia: PhantomData })
+            }
+        }
+    }
+
+    impl Drop for Gabbia {
+        fn drop(&mut self) {
+            let _ = self.togli_concessioni();
+            // SAFETY: nome terminato da zero.
+            unsafe { DeleteAppContainerProfile(self.nome.as_ptr()) };
+        }
+    }
+
+    /// Un processo nella gabbia, con il suo job. Non vive più della gabbia; quando finisce
+    /// (`Drop`) ferma anche i figli rimasti.
+    pub struct Prigioniero<'a> {
+        processo: HANDLE,
+        job: HANDLE,
+        pid: u32,
+        _gabbia: PhantomData<&'a Gabbia>,
+    }
+
+    impl Prigioniero<'_> {
+        pub fn pid(&self) -> u32 {
+            self.pid
+        }
+
+        /// Il codice d'uscita se è finito, `None` se gira ancora.
+        pub fn prova(&mut self) -> io::Result<Option<u32>> {
+            // SAFETY: handle del processo aperto finché vive il Prigioniero.
+            if unsafe { WaitForSingleObject(self.processo, 0) } != WAIT_OBJECT_0 {
+                return Ok(None);
+            }
+            let mut c = 0u32;
+            // SAFETY: come sopra.
+            if unsafe { GetExitCodeProcess(self.processo, &mut c) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Some(c))
+        }
+
+        /// Aspetta la fine e dà il codice d'uscita.
+        pub fn aspetta(&mut self) -> io::Result<u32> {
+            // SAFETY: come sopra.
+            unsafe { WaitForSingleObject(self.processo, INFINITE) };
+            self.prova()?.ok_or_else(|| io::Error::other("processo ancora vivo"))
+        }
+
+        /// Ferma il processo e tutti i suoi figli.
+        pub fn ferma(&mut self) {
+            // SAFETY: job e processo aperti finché vive il Prigioniero.
+            unsafe {
+                TerminateJobObject(self.job, 1);
+                WaitForSingleObject(self.processo, 10_000);
+            }
+        }
+    }
+
+    impl Drop for Prigioniero<'_> {
+        fn drop(&mut self) {
+            // SAFETY: handle aperti da `avvia`, chiusi una volta sola. Fermare il job prima di
+            // chiuderlo: nessun figlio resta a usare i permessi che la gabbia sta per togliere.
+            unsafe {
+                TerminateJobObject(self.job, 1);
+                CloseHandle(self.job);
+                CloseHandle(self.processo);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiente_ordinato_con_le_sole_cartelle_mancanti_del_profilo() {
+        let ambiente = [("TEMP".into(), "lavoro".into()), ("appData".into(), "scelta".into())];
+        let blocco = blocco_ambiente(&ambiente, |nome| Some(match nome {
+            "LOCALAPPDATA" => "locale".into(),
+            "USERPROFILE" => "casa".into(),
+            _ => "da escludere".into(),
+        }));
+        assert_eq!(String::from_utf16(&blocco).unwrap(), "appData=scelta\0LOCALAPPDATA=locale\0TEMP=lavoro\0USERPROFILE=casa\0\0");
+        let blocco = blocco_ambiente(&[], |nome| (nome == "APPDATA").then(|| "dati".into()));
+        assert_eq!(String::from_utf16(&blocco).unwrap(), "APPDATA=dati\0\0");
+        assert_eq!(blocco_ambiente(&[], |_| None), [0, 0]);
+    }
+
+    #[test]
+    fn riga_di_comando_come_la_rilegge_windows() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(riga_di_comando(r"C:\n\node.exe", &a(&["x.js", "exec"])).unwrap(), r#""C:\n\node.exe" x.js exec"#);
+        assert_eq!(riga_di_comando("p", &a(&["", "a b", "c\"d", r"e\f", r"g\", r#"h\"i"#, "l\nm"])).unwrap(), r#""p" "" "a b" "c\"d" e\f g\ "h\\\"i" "l
+m""#);
+        assert_eq!(riga_di_comando("p", &a(&[r"a b\"])).unwrap(), r#""p" "a b\\""#);
+        assert!(riga_di_comando("a\"b", &[]).is_none());
+    }
+
+    /// Su Windows: le promesse della gabbia, con processi veri (questo stesso eseguibile di
+    /// prova e `node.exe`) dentro un AppContainer.
+    #[cfg(windows)]
+    mod windows {
+        use super::super::{Accesso, Gabbia, leggibile_da_tutti_i_pacchetti, voci_per};
+        use std::fs::OpenOptions;
+        use std::io::{ErrorKind, Write};
+        use std::path::{Path, PathBuf};
+
+        /// Il figlio delle prove: fa l'operazione di `REGIA_GABBIA_OP` (`leggi:`, `scrivi:` o
+        /// `elenca:` e un percorso) ed esce con 0 se riesce, 5 se è negata, 2 se il file non
+        /// c'è, 3 per altri errori. Lanciato da solo (senza la variabile) non fa nulla.
+        #[test]
+        fn figlio_nella_gabbia() {
+            let Some(op) = std::env::var_os("REGIA_GABBIA_OP") else { return };
+            let op = op.to_string_lossy().into_owned();
+            let (cosa, p) = op.split_once(':').unwrap();
+            let r = match cosa {
+                "leggi" => std::fs::read_to_string(p).map(|t| println!("LETTO[{t}]")),
+                "scrivi" => OpenOptions::new().write(true).create_new(true).open(p).and_then(|mut f| f.write_all(b"scritto")),
+                "elenca" => std::fs::read_dir(p).map(|_| ()),
+                _ => panic!("operazione sconosciuta {cosa}"),
+            };
+            let codice = match r {
+                Ok(()) => 0,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => 5,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 2,
+                Err(e) => {
+                    eprintln!("{e}");
+                    3
+                }
+            };
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            std::process::exit(codice);
+        }
+
+        /// Le cartelle di una prova, tutte sotto la cartella temporanea dell'utente (che sta nel
+        /// suo profilo, come i progetti veri).
+        struct Prova {
+            d: tempfile::TempDir,
+            programma: PathBuf,
+            progetto: PathBuf,
+            lavoro: PathBuf,
+            casa_finta: PathBuf,
+            fuori: PathBuf,
+        }
+
+        fn prova() -> Prova {
+            let d = tempfile::tempdir().unwrap();
+            let c = |n: &str| {
+                let p = d.path().join(n);
+                std::fs::create_dir_all(&p).unwrap();
+                p
+            };
+            let (programmi, progetto, lavoro, casa_finta, fuori) = (c("programmi"), c("progetto"), c("lavoro"), c("casa"), c("fuori"));
+            let programma = programmi.join("prova-gabbia.exe");
+            std::fs::copy(std::env::current_exe().unwrap(), &programma).unwrap();
+            std::fs::write(progetto.join("codice.txt"), "codice del progetto").unwrap();
+            std::fs::create_dir_all(casa_finta.join(".ssh")).unwrap();
+            std::fs::write(casa_finta.join(".ssh").join("id_test"), "chiave privata finta").unwrap();
+            std::fs::write(fuori.join("altro.txt"), "altro progetto").unwrap();
+            Prova { d, programma, progetto, lavoro, casa_finta, fuori }
+        }
+
+        fn ambiente(lavoro: &Path, op: &str) -> Vec<(String, String)> {
+            let sistema = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            vec![
+                ("PATH".into(), format!(r"{sistema}\System32")),
+                ("REGIA_GABBIA_OP".into(), op.into()),
+                ("SystemDrive".into(), std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())),
+                ("SystemRoot".into(), sistema.clone()),
+                ("TEMP".into(), lavoro.display().to_string()),
+                ("TMP".into(), lavoro.display().to_string()),
+                ("windir".into(), sistema),
+            ]
+        }
+
+        const ARGOMENTI_FIGLIO: [&str; 4] = ["gabbia::tests::windows::figlio_nella_gabbia", "--exact", "--nocapture", "--test-threads=1"];
+
+        /// Il figlio di prova nella gabbia con l'operazione `op`: codice d'uscita e uscita.
+        fn nella_gabbia(g: &Gabbia, p: &Prova, op: &str) -> (u32, String) {
+            let uscita = p.d.path().join("uscita.txt");
+            let errori = p.d.path().join("errori.txt");
+            let (u, e) = (std::fs::File::create(&uscita).unwrap(), std::fs::File::create(&errori).unwrap());
+            let args: Vec<String> = ARGOMENTI_FIGLIO.map(String::from).into();
+            let codice = match g.avvia(&p.programma, &args, &p.progetto, &ambiente(&p.lavoro, op), &u, &e) {
+                Ok(mut f) => f.aspetta().unwrap(),
+                Err(e) => {
+                    println!("{op} → non partito: {e}");
+                    return (u32::MAX, e.to_string());
+                }
+            };
+            drop((u, e));
+            let testo = std::fs::read_to_string(&uscita).unwrap_or_default() + &std::fs::read_to_string(&errori).unwrap_or_default();
+            println!("{op} → {codice}");
+            (codice, testo)
+        }
+
+        fn assente(p: &Path) -> bool {
+            // Anche un collegamento interrotto occupa il nome.
+            match p.symlink_metadata() {
+                Ok(_) => false,
+                Err(e) if e.kind() == ErrorKind::NotFound => true,
+                Err(e) => panic!("{}: {e}", p.display()),
+            }
+        }
+
+        /// Un file creato dal figlio, cancellato anche se la prova fallisce.
+        struct DaCancellare(PathBuf);
+        impl Drop for DaCancellare {
+            fn drop(&mut self) {
+                if self.0.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    let _ = std::fs::remove_file(&self.0);
+                }
+            }
+        }
+
+        /// La gabbia lascia leggere il progetto e scrivere nella cartella di lavoro; nega la
+        /// casa (finta e vera) e ogni scrittura fuori dalla cartella di lavoro.
+        #[test]
+        fn la_gabbia_concede_solo_il_necessario() {
+            let p = prova();
+            let mut g = Gabbia::nuova(false).unwrap();
+            g.concedi(p.programma.parent().unwrap(), Accesso::Lettura).unwrap();
+            g.concedi(&p.progetto, Accesso::Lettura).unwrap();
+            g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
+            let s = |x: &Path| x.display().to_string();
+
+            // Il progetto si legge.
+            let (c, t) = nella_gabbia(&g, &p, &format!("leggi:{}", s(&p.progetto.join("codice.txt"))));
+            assert_eq!(c, 0, "{t}");
+            assert!(t.contains("LETTO[codice del progetto]"), "{t}");
+            // Nella cartella di lavoro si scrive.
+            let nuovo = p.lavoro.join("rapporto.md");
+            let (c, t) = nella_gabbia(&g, &p, &format!("scrivi:{}", s(&nuovo)));
+            assert_eq!(c, 0, "{t}");
+            assert_eq!(std::fs::read_to_string(&nuovo).unwrap(), "scritto");
+
+            // La chiave finta nella casa finta: né il file né la cartella.
+            let chiave = p.casa_finta.join(".ssh").join("id_test");
+            let (c, t) = nella_gabbia(&g, &p, &format!("leggi:{}", s(&chiave)));
+            assert_eq!(c, 5, "{t}");
+            assert!(!t.contains("chiave privata finta"), "{t}");
+            let (c, t) = nella_gabbia(&g, &p, &format!("elenca:{}", s(&p.casa_finta.join(".ssh"))));
+            assert_eq!(c, 5, "{t}");
+            // Un altro progetto accanto.
+            let (c, t) = nella_gabbia(&g, &p, &format!("leggi:{}", s(&p.fuori.join("altro.txt"))));
+            assert_eq!(c, 5, "{t}");
+
+            // La casa vera: un file creato apposta (e poi cancellato), e la casa stessa.
+            let casa = crate::cartelle::casa();
+            // In caso di collisione make_in riprova con un nuovo suffisso casuale.
+            let pid = std::process::id();
+            let mut vero = tempfile::Builder::new()
+                .prefix(&format!("regia-gabbia-prova-{pid}-"))
+                .suffix(".txt")
+                .make_in(&casa, |p| OpenOptions::new().write(true).create_new(true).open(p))
+                .unwrap();
+            vero.write_all(b"segreto nella casa vera").unwrap();
+            let vero = vero.into_temp_path();
+            let (c, t) = nella_gabbia(&g, &p, &format!("leggi:{}", s(&vero)));
+            assert_eq!(c, 5, "{t}");
+            assert!(!t.contains("segreto"), "{t}");
+            let (c, t) = nella_gabbia(&g, &p, &format!("elenca:{}", s(&casa)));
+            assert_eq!(c, 5, "{t}");
+
+            // Fuori dalla cartella di lavoro non si scrive: né nel progetto, né accanto, né nella casa.
+            let scritto = (0..).map(|n| casa.join(format!("regia-gabbia-scritto-{pid}-{n}.txt"))).find(|p| assente(p)).unwrap();
+            for f in [
+                p.progetto.join("scritto.txt"),
+                p.fuori.join("scritto.txt"),
+                p.casa_finta.join(".ssh").join("authorized_keys"),
+                scritto,
+            ] {
+                assert!(assente(&f), "{}", f.display());
+                let (c, t) = nella_gabbia(&g, &p, &format!("scrivi:{}", s(&f)));
+                // In caso di collisione il figlio non ha creato il file e non va cancellato.
+                let _via = (c == 0).then(|| DaCancellare(f.clone()));
+                assert_eq!(c, 5, "{}: {t}", f.display());
+                assert!(assente(&f), "{}", f.display());
+            }
+
+            // La prova non è vuota: lo stesso figlio fuori dalla gabbia legge la chiave finta.
+            let o = std::process::Command::new(&p.programma)
+                .args(ARGOMENTI_FIGLIO)
+                .env("REGIA_GABBIA_OP", format!("leggi:{}", s(&chiave)))
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(0));
+            assert!(String::from_utf8_lossy(&o.stdout).contains("chiave privata finta"));
+        }
+
+        /// Le ACL concesse si tolgono quando la gabbia finisce: dopo un uso normale, dopo un
+        /// avvio fallito e dopo un crollo (panic) a metà.
+        #[test]
+        fn le_concessioni_si_tolgono_alla_fine() {
+            let p = prova();
+            let file = p.progetto.join("codice.txt");
+            let tutte = [p.progetto.clone(), file.clone(), p.lavoro.clone()];
+            let conta = |sid: &str| tutte.iter().map(|x| voci_per(x, sid).unwrap()).collect::<Vec<_>>();
+
+            // Uso normale: le concessioni ci sono (anche sul file, per eredità), poi spariscono.
+            let mut g = Gabbia::nuova(true).unwrap();
+            let sid = g.sid();
+            assert!(sid.starts_with("S-1-15-2-"), "{sid}");
+            g.concedi(&p.progetto, Accesso::Lettura).unwrap();
+            g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
+            assert!(conta(&sid).iter().all(|n| *n > 0), "{:?}", conta(&sid));
+            drop(g);
+            assert_eq!(conta(&sid), [0, 0, 0]);
+
+            // Avvio fallito (programma che non c'è).
+            let mut g = Gabbia::nuova(false).unwrap();
+            let sid = g.sid();
+            g.concedi(&p.progetto, Accesso::Lettura).unwrap();
+            g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
+            let (u, e) = (std::fs::File::create(p.d.path().join("u")).unwrap(), std::fs::File::create(p.d.path().join("e")).unwrap());
+            assert!(g.avvia(&p.d.path().join("non-c-e.exe"), &[], &p.progetto, &[], &u, &e).is_err());
+            drop(g);
+            assert_eq!(conta(&sid), [0, 0, 0]);
+
+            // Crollo a metà: le concessioni si tolgono comunque.
+            let sid = std::sync::Mutex::new(String::new());
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut g = Gabbia::nuova(false).unwrap();
+                *sid.lock().unwrap() = g.sid();
+                g.concedi(&p.progetto, Accesso::Lettura).unwrap();
+                g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
+                panic!("crollo di prova");
+            }));
+            assert!(r.is_err());
+            assert_eq!(conta(&sid.lock().unwrap()), [0, 0, 0]);
+        }
+
+        /// `node.exe` (come quello dietro a codex) parte nella gabbia, carica uno script da una
+        /// cartella concessa nel profilo dell'utente, legge il progetto e scrive nella cartella
+        /// di lavoro. La chiave finta resta negata sia a Node sia al processo figlio.
+        #[test]
+        fn node_nella_gabbia() {
+            let Some(node) = crate::programmi::cerca("node").filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))) else {
+                assert!(std::env::var_os("REGIA_GABBIA_OBBLIGATORIA").is_none(), "node.exe non trovato");
+                return;
+            };
+            let p = prova();
+            for percorso in [node.as_path(), node.parent().unwrap()] {
+                println!("ACL {}: {} voci per S-1-15-2-1 (incluse quelle ereditate)", percorso.display(), voci_per(percorso, "S-1-15-2-1").unwrap());
+            }
+            let pacchetto = p.d.path().join("npm").join("node_modules").join("finto");
+            std::fs::create_dir_all(&pacchetto).unwrap();
+            std::fs::write(pacchetto.join("package.json"), r#"{"type":"module"}"#).unwrap();
+            std::fs::write(pacchetto.join("parte.js"), "export default 'modulo caricato';\n").unwrap();
+            let script = pacchetto.join("index.js");
+            std::fs::write(
+                &script,
+                r#"import fs from 'node:fs';
+import path from 'node:path';
+import child_process from 'node:child_process';
+import parte from './parte.js';
+const [progetto, chiave, lavoro, originale] = process.argv.slice(2);
+console.log(parte);
+console.log('progetto: ' + fs.readFileSync(progetto, 'utf8'));
+try { console.log('chiave: ' + fs.readFileSync(chiave, 'utf8')); } catch (e) { console.log('chiave negata: ' + e.code); }
+for (const exe of new Set([process.execPath, originale])) {
+    for (const p of [exe, path.dirname(exe)]) {
+        try { console.log('stat ' + p + ': ' + (fs.statSync(p).isDirectory() ? 'cartella' : 'file')); }
+        catch (e) { console.log('stat ' + p + ': ' + e.code); }
+    }
+}
+const figlio = child_process.spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs');
+    try { console.log('figlio: ' + fs.readFileSync(process.argv[1], 'utf8')); }
+    catch (e) { console.log('figlio negato: ' + e.code); }
+`, chiave], { stdio: 'inherit' });
+if (figlio.error) console.error(figlio.error);
+console.log('uscita del figlio: ' + figlio.status);
+fs.writeFileSync(lavoro, 'rapporto da node');
+console.log('fine');
+"#,
+            )
+            .unwrap();
+            let mut g = Gabbia::nuova(true).unwrap();
+            g.concedi(&pacchetto, Accesso::Lettura).unwrap();
+            g.concedi(&p.progetto, Accesso::Lettura).unwrap();
+            g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
+            let s = |x: &Path| x.display().to_string();
+            let args = vec![
+                "--preserve-symlinks".into(),
+                "--preserve-symlinks-main".into(),
+                s(&script),
+                s(&p.progetto.join("codice.txt")),
+                s(&p.casa_finta.join(".ssh").join("id_test")),
+                s(&p.lavoro.join("r.md")),
+                s(&node),
+            ];
+            let node = if leggibile_da_tutti_i_pacchetti(&node).unwrap() {
+                node
+            } else {
+                let dir = p.d.path().join("node");
+                std::fs::create_dir(&dir).unwrap();
+                let copia = dir.join("node.exe");
+                std::fs::copy(&node, &copia).unwrap();
+                g.concedi(&dir, Accesso::Lettura).unwrap();
+                copia
+            };
+            let (uscita, errori) = (p.d.path().join("n-uscita.txt"), p.d.path().join("n-errori.txt"));
+            let (u, e) = (std::fs::File::create(&uscita).unwrap(), std::fs::File::create(&errori).unwrap());
+            let mut amb = ambiente(&p.lavoro, "");
+            amb.retain(|(k, _)| k != "REGIA_GABBIA_OP");
+            let (_, path) = amb.iter_mut().find(|(k, _)| k == "PATH").unwrap();
+            *path = format!("{};{path}", node.parent().unwrap().display());
+            let mut f = g.avvia(&node, &args, &p.progetto, &amb, &u, &e).unwrap();
+            let codice = f.aspetta().unwrap();
+            drop(f);
+            let t = std::fs::read_to_string(&uscita).unwrap() + &std::fs::read_to_string(&errori).unwrap();
+            println!("node nella gabbia ({}): {codice}\n{t}", node.display());
+            assert_eq!(codice, 0, "{t}");
+            assert!(t.contains("modulo caricato") && t.contains("progetto: codice del progetto") && t.contains("fine"), "{t}");
+            assert!(t.contains("chiave negata: EPERM") || t.contains("chiave negata: EACCES"), "{t}");
+            assert!(t.lines().any(|r| r == "uscita del figlio: 0"), "{t}");
+            assert!(t.contains("figlio negato: EPERM") || t.contains("figlio negato: EACCES"), "{t}");
+            assert!(!t.contains("chiave privata finta"), "{t}");
+            assert_eq!(std::fs::read_to_string(p.lavoro.join("r.md")).unwrap(), "rapporto da node");
+        }
+    }
+}
