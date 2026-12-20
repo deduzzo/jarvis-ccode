@@ -3073,3 +3073,29 @@ fn memorie_del_confine_salvate_e_riusate() {
     assert!(testo.contains("--memoria -salvata") && !testo.contains("--memoria -private") && testo.matches("--memoria").count() == 1, "{testo}");
     cu.ferma();
 }
+
+/// `porta_in_primo_piano` chiede alla finestra di mostrare la sessione; `elenca_sessioni` dice da
+/// quanto aspetta.
+#[test]
+fn primo_piano_e_attesa_dal_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let attesa = |c: &str| {
+        let v = strumento(d.path(), k, c, "elenca_sessioni", serde_json::json!({})).unwrap();
+        v["sessioni"].as_array().unwrap().iter().find(|x| x["id"] == s).unwrap()["attesa"].clone()
+    };
+    assert!(attesa(&seg_k).is_null(), "non ancora in attesa");
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(attesa(&seg_k).as_u64().is_some_and(|x| x >= 1), "{}", attesa(&seg_k));
+    strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": s})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PrimoPiano { id } if *id == s)).is_some());
+    assert!(strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": k})).is_err(), "non il coordinatore");
+    assert!(strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": 999})).is_err());
+    cu.ferma();
+}

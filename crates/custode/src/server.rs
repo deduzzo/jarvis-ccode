@@ -2177,6 +2177,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 st.ordina(Ordine::Tutti(Evento::Scheda { id, scheda }));
             }
             let dopo = stato.sintesi();
+            s.segna_sintesi(prima, dopo);
             match evento.get("hook_event_name").and_then(|v| v.as_str()) {
                 Some("UserPromptSubmit") => st.avvisi.lock().unwrap().nuovo_turno(id),
                 Some("PostToolUseFailure") => st.avvisi.lock().unwrap().errore_strumento(id),

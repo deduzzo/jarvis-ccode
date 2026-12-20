@@ -171,6 +171,8 @@ pub struct Sessione {
     pub ferme: Mutex<std::collections::HashSet<usize>>,
     /// Una persona ha scritto dall'ultimo prompt inviato: forse c'è una bozza nella riga.
     pub bozza: AtomicBool,
+    /// Da quando la sessione aspetta (un prompt o l'utente): `None` se lavora o non si sa.
+    pub attesa_da: Mutex<Option<std::time::Instant>>,
     /// Durante una consegna di Jarvis CCode i tasti delle persone si tengono qui e si scrivono dopo:
     /// così la cancellazione di una consegna fallita non tocca il loro testo.
     trattenuti: Mutex<Option<Vec<Trattenuto>>>,
@@ -451,6 +453,7 @@ impl Sessione {
             uscita_annunciata: AtomicBool::new(false),
             ferme: Mutex::new(Default::default()),
             bozza: AtomicBool::new(false),
+            attesa_da: Mutex::new(None),
             trattenuti: Mutex::new(None),
             libera: a.libero.is_some(),
             coordinatore: matches!(a.ruolo, Ruolo::Coordinatore(_)),
@@ -461,6 +464,19 @@ impl Sessione {
             // In ripresa l'id è già quello della conversazione Codex.
             uuid_codex: Mutex::new((a.codex && a.riprendi && !a.uuid.is_empty()).then(|| a.uuid.to_string())),
         })
+    }
+
+    /// Dopo un evento degli hook: se la sintesi cambia, l'attesa ricomincia (o finisce).
+    pub fn segna_sintesi(&self, prima: protocollo::Sintesi, dopo: protocollo::Sintesi) {
+        use protocollo::Sintesi;
+        if prima != dopo {
+            *self.attesa_da.lock().unwrap() = matches!(dopo, Sintesi::AspettaTe | Sintesi::AspettaPrompt).then(std::time::Instant::now);
+        }
+    }
+
+    /// Da quanti secondi la sessione aspetta; `None` se non aspetta.
+    pub fn attesa_s(&self) -> Option<u64> {
+        self.attesa_da.lock().unwrap().map(|t| t.elapsed().as_secs())
     }
 
     /// L'id con cui riprendere la conversazione: per Codex quello di Codex (vuoto se non ancora noto).

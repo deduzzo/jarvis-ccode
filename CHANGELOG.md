@@ -11,6 +11,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Il coordinatore può portarti in primo piano una sessione che ha bisogno di te; se stai scrivendo in un'altra tessera non sposta niente e ti mostra un avviso.
+- Il coordinatore sa da quanto tempo ogni sessione aspetta un prompt o una tua risposta.
+
 ### Miglioramenti
 
 - Ogni sessione modifica solo i file della sua cartella: Claude Code rifiuta di scrivere in un altro progetto (Codex resta nel sandbox del progetto). Per lavorare su un altro progetto serve un'altra sessione.

@@ -908,6 +908,18 @@ impl Finestra {
         coordinatore_vista::da_fare(&sessioni, &self.standby.tutte(), &self.schede)
     }
 
+    /// Il coordinatore chiede di mostrare una sessione. Mentre l'utente scrive in una tessera
+    /// (tenuta ferma dal primo tasto all'Invio) non si sposta niente: i tasti finirebbero in un
+    /// terminale che non ha scelto. Allora solo un avviso.
+    fn primo_piano_dal_coordinatore(&mut self, id: u64) {
+        let Some(nome) = self.tessere.iter().find(|t| t.info.id == id && !t.info.coordinatore).map(|t| t.info.nome.clone()) else { return };
+        if self.fermo.scrive_altrove(id) {
+            self.avviso = Some((format!("Il coordinatore vorrebbe mostrarti «{nome}»: finisci di scrivere e cliccala quando vuoi."), Instant::now()));
+        } else {
+            self.porta_avanti(id);
+        }
+    }
+
     /// In primo piano, anche se era nella pila.
     fn porta_avanti(&mut self, id: u64) {
         if self.pila.contiene(id) {
@@ -1080,6 +1092,7 @@ impl Finestra {
             Evento::PropostaChiusa { proposta, .. } => {
                 self.proposte.remove(&proposta);
             }
+            Evento::PrimoPiano { id } => self.primo_piano_dal_coordinatore(id),
             Evento::StatoCoordinatore { modo, voce, id } => {
                 if self.coord.2.is_some() && id != self.coord.2 && self.attivo == self.coord.2 {
                     self.attivo = None;

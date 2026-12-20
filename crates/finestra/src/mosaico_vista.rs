@@ -34,6 +34,11 @@ impl Fermo {
         *self = Fermo::default();
     }
 
+    /// L'utente sta scrivendo in una tessera diversa da `id`: niente deve spostare il primo piano.
+    pub fn scrive_altrove(&self, id: u64) -> bool {
+        self.ferma.is_some_and(|f| f.id != id) || self.in_attesa.is_some_and(|f| f != id)
+    }
+
     /// Dopo una disposizione: completa una ferma rimasta in attesa.
     pub fn disposta(&mut self, rett_di: impl Fn(u64) -> Option<Rett>) {
         if let Some(id) = self.in_attesa.take() {
@@ -90,6 +95,20 @@ pub fn colore_memoria(mb: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn primo_piano_non_sposta_chi_scrive() {
+        let mut f = Fermo::default();
+        assert!(!f.scrive_altrove(2));
+        f.tasto(1, Some(Rett { x: 0., y: 0., w: 10., h: 10. }), false);
+        assert!(f.scrive_altrove(2));
+        assert!(!f.scrive_altrove(1));
+        f.tasto(1, None, true);
+        assert!(!f.scrive_altrove(2), "dopo l'Invio si può");
+        f.tasto(3, None, false);
+        assert!(f.scrive_altrove(2), "anche col primo tasto in attesa");
+    }
+
     use super::*;
     use mosaico::{Posto, disponi};
 

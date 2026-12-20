@@ -146,6 +146,13 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             crate::server::metti_in_standby(st, &s, mb as u32);
             Ok(json!({ "id": s.id, "standby": true }))
         }
+        "porta_in_primo_piano" => {
+            // La finestra la porta in primo piano solo se l'utente non sta scrivendo in
+            // un'altra tessera: i tasti non devono finire in un terminale che non ha scelto.
+            let s = di_lavoro(st, numero(a, "id")?)?;
+            st.ordina(Ordine::Tutti(Evento::PrimoPiano { id: s.id }));
+            Ok(json!({ "id": s.id, "nota": "Chiesto alla finestra: se l'utente sta scrivendo in un'altra sessione resta dov'è e vede un avviso." }))
+        }
         "riprendi" => {
             let id = numero(a, "id")?;
             match crate::server::riprendi_standby(st, id, None) {
@@ -317,6 +324,7 @@ fn elenca(st: &Condiviso) -> Value {
             "sola_lettura": s.sola_lettura,
             "locale": s.locale.as_ref().map(|l| l.modello.clone()),
             "programma": if s.codex { "codex" } else if s.goose { "goose" } else { "claude" },
+            "attesa": s.attesa_s(),
             "richieste_aperte": richieste,
             "mockup_da_vedere": mockup,
             "scheda": scheda,
@@ -340,7 +348,8 @@ fn elenca(st: &Condiviso) -> Value {
 pub fn istruzioni() -> String {
     "Sei il coordinatore di Jarvis CCode, l'app che tiene aperte molte sessioni di Claude Code in un mosaico. \
      Aiuti l'utente a non perdere il filo: chi ha finito, chi aspetta, che cosa fa ciascuna sessione. \
-     Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni; leggi_schermo (ultime righe \
+     Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni (con «attesa»: da quanti secondi una sessione aspetta); \
+     porta_in_primo_piano (mostra all'utente una sessione nel mosaico, quando la deve guardare lui); leggi_schermo (ultime righe \
      di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
      nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); ritira_proposta \
      (quando una proposta è superata); standby e \

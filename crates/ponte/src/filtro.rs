@@ -99,6 +99,8 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
     use Evento as E;
     match e {
         E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } | E::StatoPush { .. } => false,
+        // Riguarda il mosaico del Mac: un telefono di una versione precedente non lo conosce.
+        E::PrimoPiano { .. } => false,
         E::ModelliLocali { .. }
         | E::ResiduiDocker { .. }
         | E::DockerRimossi { .. }
