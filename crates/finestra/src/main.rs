@@ -588,6 +588,30 @@ impl Finestra {
                         }),
                     )
             }))
+            // Il ponte del telefono: acceso o spento con un clic, come nelle impostazioni.
+            .child({
+                let (testo, colore, aiuto) = telefono_vista::etichetta_ponte(&self.telefono);
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(colore))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x1d3a63)))
+                    .child(testo)
+                    .id("ponte-telefono")
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(aiuto.into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.ricerca = None;
+                            this.da_fare_aperto = false;
+                            this.interruttore_telefono(cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+            })
             .child(
                 div()
                     .flex_none()
@@ -1228,8 +1252,8 @@ impl Finestra {
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
-            // Per il telefono: la finestra non le chiede.
-            Evento::Risposte { .. } | Evento::Rapporto { .. } => {}
+            // Per il telefono: la finestra non le chiede, e mostra già da sé uscite e coordinatore.
+            Evento::Risposte { .. } | Evento::Rapporto { .. } | Evento::UscitaConErrore { .. } | Evento::CoordinatoreFermo { .. } | Evento::Anteprime { .. } => {}
             // Il telefono: lo mostrano il pannello del telefono e la conferma degli abbinamenti.
             // Il ridisegno lo chiede chi consegna gli arrivi, dopo ogni lotto.
             e @ (Evento::StatoTelefono { .. }
@@ -2323,6 +2347,14 @@ impl Render for Finestra {
                     ultimo,
                     diretto,
                     collegato,
+                    azioni: if collegato {
+                        vec![
+                            protocollo::AzioneDispositivo { quando: ora - 60, testo: "ha scritto 42 caratteri in jarvis-code".into() },
+                            protocollo::AzioneDispositivo { quando: ora - 300, testo: "ha consentito Bash in jarvis-code".into() },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
                 };
                 let mut eventi = vec![
                     Evento::StatoTelefono { attivo: true, relay: String::new(), acceso: true, errore: None },

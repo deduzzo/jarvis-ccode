@@ -33,6 +33,9 @@ class Collegamento extends ChangeNotifier {
   List<RevisioneApp> revisioni = const [];
   List<MockupApp> mockup = const [];
 
+  /// Le anteprime degli schermi per il mosaico, per sessione (le ultime arrivate).
+  Map<BigInt, AnteprimaApp> anteprime = const {};
+
   /// La chat del coordinatore: le ultime voci lette dalla sua conversazione.
   List<VoceApp> voci = const [];
   BigInt? vociDi;
@@ -139,6 +142,7 @@ class Collegamento extends ChangeNotifier {
     mockup = const [];
     revisioni = const [];
     risorse = null;
+    anteprime = const {};
     notifyListeners();
     _chiusura = _chiusura.then((_) async {
       // Prima il nucleo: in sottofondo il sistema può sospendere l'app da un momento all'altro,
@@ -196,6 +200,8 @@ class Collegamento extends ChangeNotifier {
         erroreVoci = errore;
       case NotiziaApp_Rapporto(:final revisione, :final testo):
         rapporti[revisione] = testo;
+      case NotiziaApp_Anteprime(:final anteprime):
+        this.anteprime = {for (final a in anteprime) a.id: a};
     }
     notifyListeners();
   }

@@ -31,6 +31,12 @@ pub struct Dispositivo {
     /// Dove e come mandargli le notifiche, se le ha chieste.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<RegistroPush>,
+    /// L'ultimo collegamento (secondi dall'epoca Unix), ricordato fra un'accensione e l'altra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultimo: Option<u64>,
+    /// L'ultimo collegamento era diretto (`true`) o attraverso il relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diretto: Option<bool>,
 }
 
 /// Le notifiche di un telefono: piattaforma, token del sistema e chiave per cifrarle.
@@ -73,6 +79,8 @@ pub trait Archivio: Send + Sync {
     /// Dimentica le notifiche del dispositivo solo se il token è ancora `token` (scaduto): una
     /// registrazione nuova arrivata nel frattempo resta. `true` se dimenticate.
     fn dimentica_push(&self, chiave: &str, token: &str) -> Result<bool, String>;
+    /// Ricorda l'ultimo collegamento del dispositivo; `false` se non c'è.
+    fn visto(&self, chiave: &str, quando: u64, diretto: Option<bool>) -> Result<bool, String>;
     /// Le credenziali push (JSON), se salvate.
     fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String>;
     fn salva_credenziali_push(&self, dati: &[u8]) -> Result<(), String>;
@@ -280,6 +288,18 @@ impl<V: Voci> Archivio for Sigillato<V> {
         self.salva(&v)?;
         Ok(true)
     }
+    fn visto(&self, chiave: &str, quando: u64, diretto: Option<bool>) -> Result<bool, String> {
+        let _g = self.tieni();
+        let mut v = self.elenco()?;
+        let Some(d) = v.iter_mut().find(|d| d.chiave == chiave) else { return Ok(false) };
+        if d.ultimo == Some(quando) && d.diretto == diretto {
+            return Ok(true);
+        }
+        d.ultimo = Some(quando);
+        d.diretto = diretto.or(d.diretto);
+        self.salva(&v)?;
+        Ok(true)
+    }
     fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String> {
         let _g = self.tieni();
         self.voci.leggi(VOCE_PUSH)
@@ -461,7 +481,25 @@ mod tests {
     use super::*;
 
     fn disp(chiave: &str, nome: &str) -> Dispositivo {
-        Dispositivo { chiave: chiave.into(), nome: nome.into(), livello: Livello::Completo, abbinato: 1, push: None }
+        Dispositivo { chiave: chiave.into(), nome: nome.into(), livello: Livello::Completo, abbinato: 1, push: None, ultimo: None, diretto: None }
+    }
+
+    #[test]
+    fn ultimo_collegamento_dopo_un_riavvio() {
+        let m = Memoria::default();
+        m.aggiungi(disp("k1", "iPhone")).unwrap();
+        assert!(m.visto("k1", 1700, Some(true)).unwrap());
+        assert!(!m.visto("altro", 1700, None).unwrap());
+        // Un riavvio del ponte rilegge le stesse voci.
+        let dopo = Sigillato::nuovo(m.voci().clone());
+        let d = &dopo.dispositivi()[0];
+        assert_eq!((d.ultimo, d.diretto), (Some(1700), Some(true)));
+        // Senza sapere come si è collegato, resta l'ultimo modo noto.
+        dopo.visto("k1", 1800, None).unwrap();
+        assert_eq!((dopo.dispositivi()[0].ultimo, dopo.dispositivi()[0].diretto), (Some(1800), Some(true)));
+        // Un elenco salvato da una versione senza questi campi si legge ancora.
+        let vecchio: Dispositivo = serde_json::from_str(r#"{"chiave":"k","nome":"n","livello":"completo","abbinato":1}"#).unwrap();
+        assert_eq!((vecchio.ultimo, vecchio.diretto), (None, None));
     }
 
     #[test]

@@ -29,6 +29,18 @@ pub struct SessioneApp {
     pub appesi: u32,
     /// Container Docker del suo progetto attivi.
     pub docker: bool,
+    /// Allarme: il contesto della conversazione è pieno a questa percentuale (dall'85%).
+    pub contesto_pct: Option<u8>,
+    /// Allarme: lavora senza progressi da questi minuti (da 10).
+    pub bloccata_min: Option<u32>,
+}
+
+/// L'anteprima dello schermo di una sessione, per il mosaico: le ultime righe scritte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnteprimaApp {
+    pub id: u64,
+    pub cols: u16,
+    pub linee: Vec<LineaApp>,
 }
 
 /// Memoria del Mac e delle sessioni.
@@ -190,6 +202,8 @@ pub struct Cambi {
     pub risposte: Option<(u64, Vec<VoceApp>, Option<String>)>,
     /// Il testo di un rapporto chiesto.
     pub rapporto: Option<(u64, String)>,
+    /// Le anteprime degli schermi chieste per il mosaico.
+    pub anteprime: Option<Vec<AnteprimaApp>>,
     /// Dopo un ricollegamento: le richieste da rimandare (schermo, ferme) alle sessioni rimaste
     /// le stesse.
     pub rimanda: Vec<protocollo::Richiesta>,
@@ -205,6 +219,8 @@ struct Sessione {
     memoria_mb: u32,
     appesi: u32,
     docker: bool,
+    contesto_pct: Option<u8>,
+    bloccata_min: Option<u32>,
 }
 
 /// Lo schermo come arriva dal custode: linee e tratti in caratteri.
@@ -423,6 +439,21 @@ impl StatoApp {
                     c.sessioni = true;
                 }
             }
+            Evento::Attenzione { id, contesto_pct, bloccata_min } => {
+                if let Some(s) = self.sessioni.get_mut(&id) {
+                    c.sessioni = (s.contesto_pct, s.bloccata_min) != (contesto_pct, bloccata_min);
+                    (s.contesto_pct, s.bloccata_min) = (contesto_pct, bloccata_min);
+                }
+            }
+            Evento::Anteprime { anteprime } => {
+                c.anteprime = Some(
+                    anteprime
+                        .into_iter()
+                        .filter(|a| self.sessioni.contains_key(&a.id))
+                        .map(|a| AnteprimaApp { id: a.id, cols: a.cols, linee: a.linee.iter().map(linea_app).collect() })
+                        .collect(),
+                );
+            }
             Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, .. } => {
                 let r = RisorseApp { memoria_gb, libera_pct, sessioni_mb, mcp_mb };
                 c.risorse = self.risorse.as_ref() != Some(&r);
@@ -613,6 +644,8 @@ impl StatoApp {
                     in_standby: false,
                     appesi: s.appesi,
                     docker: s.docker,
+                    contesto_pct: s.contesto_pct,
+                    bloccata_min: s.bloccata_min,
                 })
             })
             .collect();
@@ -639,6 +672,8 @@ impl StatoApp {
                 in_standby: true,
                 appesi: 0,
                 docker: false,
+                contesto_pct: None,
+                bloccata_min: None,
             });
         }
         let peso = |s: &SessioneApp| match (s.tipo.as_str(), s.sintesi.as_str()) {
@@ -741,6 +776,36 @@ mod tests {
         assert!(c.avviso.unwrap().contains("si è chiusa"));
         assert_eq!(s.guardata(), None);
         assert!(s.sessioni().is_empty());
+    }
+
+    #[test]
+    fn allarmi_della_sessione() {
+        let mut s = StatoApp::default();
+        s.applica(Evento::Sessioni { sessioni: vec![info(3, "alfa", Sintesi::InProduzione)] });
+        assert_eq!((s.sessioni()[0].contesto_pct, s.sessioni()[0].bloccata_min), (None, None));
+        assert!(s.applica(Evento::Attenzione { id: 3, contesto_pct: Some(91), bloccata_min: None }).sessioni);
+        assert!(!s.applica(Evento::Attenzione { id: 3, contesto_pct: Some(91), bloccata_min: None }).sessioni, "uguale: niente da ridisegnare");
+        s.applica(Evento::Attenzione { id: 3, contesto_pct: Some(92), bloccata_min: Some(12) });
+        assert_eq!((s.sessioni()[0].contesto_pct, s.sessioni()[0].bloccata_min), (Some(92), Some(12)));
+        // Finiti gli allarmi: si tolgono.
+        assert!(s.applica(Evento::Attenzione { id: 3, contesto_pct: None, bloccata_min: None }).sessioni);
+        assert_eq!((s.sessioni()[0].contesto_pct, s.sessioni()[0].bloccata_min), (None, None));
+        // Di una sessione che non c'è: ignorato.
+        assert!(!s.applica(Evento::Attenzione { id: 9, contesto_pct: Some(99), bloccata_min: None }).sessioni);
+    }
+
+    #[test]
+    fn anteprime_del_mosaico() {
+        let mut s = StatoApp::default();
+        s.applica(Evento::Sessioni { sessioni: vec![info(3, "alfa", Sintesi::InProduzione)] });
+        let linea = Linea { t: "è ok".into(), s: vec![protocollo::Tratto { da: 1, a: 4, fg: 7, bg: None, grassetto: false }] };
+        let c = s.applica(Evento::Anteprime {
+            anteprime: vec![protocollo::Anteprima { id: 3, cols: 40, linee: vec![linea] }, protocollo::Anteprima { id: 8, cols: 40, linee: vec![] }],
+        });
+        let a = c.anteprime.expect("anteprime");
+        assert_eq!(a.len(), 1, "solo le sessioni note");
+        assert_eq!((a[0].id, a[0].cols, a[0].linee[0].testo.as_str()), (3, 40, "è ok"));
+        assert_eq!((a[0].linee[0].tratti[0].da, a[0].linee[0].tratti[0].a), (1, 4));
     }
 
     #[test]

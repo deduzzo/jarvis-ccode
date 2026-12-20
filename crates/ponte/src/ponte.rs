@@ -95,6 +95,24 @@ pub enum Avviso {
     Push,
 }
 
+/// Quanto passa almeno fra due scritture dell'ultimo collegamento nel portachiavi: un telefono che
+/// entra ed esce dall'app non riscrive l'elenco ogni volta.
+const RICORDA_VISTO: u64 = 600;
+
+/// Ricorda nel portachiavi l'ultimo collegamento di `chiave`, se quello salvato è vecchio (o
+/// `sempre`, alla chiusura di un collegamento lungo).
+fn ricorda_visto(c: &Condiviso, chiave: &str, breve: &str, diretto: Option<bool>, sempre: bool) {
+    let ora = adesso();
+    let salvato = c.archivio.cerca(chiave).ok().flatten().and_then(|d| d.ultimo.map(|u| (u, d.diretto)));
+    let recente = salvato.is_some_and(|(u, d)| ora.saturating_sub(u) < RICORDA_VISTO && (diretto.is_none() || d == diretto));
+    if recente && !sempre {
+        return;
+    }
+    if let Err(e) = c.archivio.visto(chiave, ora, diretto) {
+        protocollo::guaio!("telefono {breve}: ultimo collegamento non salvato ({e})");
+    }
+}
+
 /// Quando e come si è collegato un telefono l'ultima volta, in questa accensione.
 #[derive(Clone, Copy, Default)]
 struct Visto {
@@ -293,7 +311,8 @@ impl Ponte {
             .into_iter()
             .map(|d| {
                 let aperte = collegati.get(&d.chiave).map(|v| v.as_slice()).unwrap_or_default();
-                let visto = visti.get(&d.chiave).copied();
+                // Di questa accensione, se c'è; altrimenti quello ricordato nel portachiavi.
+                let visto = visti.get(&d.chiave).copied().or(d.ultimo.map(|ultimo| Visto { ultimo, diretto: d.diretto }));
                 InfoDispositivo {
                     collegato: !aperte.is_empty(),
                     diretto: aperte.iter().find_map(diretto).or(visto.and_then(|v| v.diretto)),
@@ -301,6 +320,7 @@ impl Ponte {
                     chiave: d.chiave,
                     nome: d.nome,
                     abbinato: d.abbinato,
+                    azioni: Vec::new(),
                 }
             })
             .collect()
@@ -458,7 +478,7 @@ async fn servi(c: Arc<Condiviso>, inc: Incoming) {
                 return;
             }
             // Decisione dell'utente: ogni telefono abbinato ha il controllo completo.
-            if let Err(e) = c.archivio.aggiungi(Dispositivo { chiave: chiave.clone(), nome, livello: Livello::Completo, abbinato: adesso(), push: None }) {
+            if let Err(e) = c.archivio.aggiungi(Dispositivo { chiave: chiave.clone(), nome, livello: Livello::Completo, abbinato: adesso(), push: None, ultimo: None, diretto: None }) {
                 protocollo::guaio!("abbinamento non salvato: {e}");
                 esito("il Mac non è riuscito a salvare l'abbinamento");
                 return rifiuta(&conn, send, &breve, "il Mac non è riuscito a salvare l'abbinamento").await;
@@ -715,7 +735,9 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     if !matches!(c.archivio.cerca(&chiave), Ok(Some(_))) {
         conn.close(2u32.into(), b"revocato");
     }
-    blocca(&c.visti).insert(chiave.clone(), Visto { ultimo: adesso(), diretto: diretto(&conn) });
+    let inizio = adesso();
+    blocca(&c.visti).insert(chiave.clone(), Visto { ultimo: inizio, diretto: diretto(&conn) });
+    ricorda_visto(&c, &chiave, &breve, diretto(&conn), false);
     c.avvisa(Avviso::Dispositivi);
     protocollo::nota!("telefono {breve}: collegato (livello {livello:?})");
 
@@ -732,7 +754,10 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     });
     let (tx_cu, rx_cu) = coda::coda(c.coda_byte);
     let ricordo = Arc::new(Mutex::new(Ricordo::default()));
-    let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone()));
+    // Chi è, per il custode: registra da quale telefono arriva ogni risposta.
+    let nome = c.archivio.cerca(&chiave).ok().flatten().map(|d| d.nome).unwrap_or_default();
+    let provenienza = riga(&Richiesta::Provenienza { chiave: chiave.clone(), nome });
+    let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone(), provenienza));
 
     let pagine = Arc::new(tokio::sync::Semaphore::new(PAGINE_INSIEME));
     let chiusura = loop {
@@ -828,8 +853,18 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     if let Some(v) = blocca(&c.collegati).get_mut(&chiave) {
         v.retain(|x| x.stable_id() != conn.stable_id());
     }
-    if let Some(v) = blocca(&c.visti).get_mut(&chiave) {
-        v.ultimo = adesso();
+    let fine = {
+        let mut visti = blocca(&c.visti);
+        visti.get_mut(&chiave).map(|v| {
+            v.ultimo = adesso();
+            v.diretto
+        })
+    };
+    // Un collegamento lungo: alla chiusura si ricorda quando è finito.
+    if let Some(d) = fine
+        && adesso().saturating_sub(inizio) >= RICORDA_VISTO
+    {
+        ricorda_visto(&c, &chiave, &breve, d, true);
     }
     c.avvisa(Avviso::Dispositivi);
     protocollo::nota!("telefono {breve}: scollegato");
@@ -990,7 +1025,17 @@ impl Ricordo {
 
 /// La connessione al custode per un telefono: si iscrive, inoltra, e se il custode cade riprova
 /// ogni mezzo secondo, si iscrive di nuovo e torna a guardare la stessa sessione.
-async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: Ricevente, tx_tel: Mittente, lento: Arc<tokio::sync::Notify>, breve: String, ricordo: Arc<Mutex<Ricordo>>) {
+#[allow(clippy::too_many_arguments)]
+async fn collega_custode(
+    sock: PathBuf,
+    intervallo: Duration,
+    mut rx_cu: Ricevente,
+    tx_tel: Mittente,
+    lento: Arc<tokio::sync::Notify>,
+    breve: String,
+    ricordo: Arc<Mutex<Ricordo>>,
+    provenienza: String,
+) {
     let mut avvisato = false;
     loop {
         let s = match connetti_custode(&sock).await {
@@ -1008,7 +1053,8 @@ async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: Riceven
         let (rd, mut wr) = tokio::io::split(s);
         let mut rd = LettoreRighe::nuovo(rd, RIGA_MAX);
         blocca(&ricordo).iscritto();
-        if wr.write_all(riga(&Richiesta::Iscriviti).as_bytes()).await.is_err() {
+        // Prima la provenienza: ogni richiesta del telefono arriva dopo, già legata a lui.
+        if wr.write_all(provenienza.as_bytes()).await.is_err() || wr.write_all(riga(&Richiesta::Iscriviti).as_bytes()).await.is_err() {
             tokio::time::sleep(RIPROVA_CUSTODE).await;
             continue;
         }

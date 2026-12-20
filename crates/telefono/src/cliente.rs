@@ -44,6 +44,7 @@ pub enum Notizia {
     Mockup(Vec<MockupApp>),
     Risposte { id: u64, voci: Vec<VoceApp>, errore: Option<String> },
     Rapporto { revisione: u64, testo: String },
+    Anteprime(Vec<crate::stato::AnteprimaApp>),
 }
 
 enum Comando {
@@ -250,6 +251,9 @@ async fn ciclo_dentro(id: Identita, mut mac: InvitoQr, mut rx: mpsc::UnboundedRe
                         }
                         if let Some((revisione, testo)) = c.rapporto {
                             uscita(Notizia::Rapporto { revisione, testo });
+                        }
+                        if let Some(a) = c.anteprime {
+                            uscita(Notizia::Anteprime(a));
                         }
                     }
                 },

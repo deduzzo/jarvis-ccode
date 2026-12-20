@@ -155,6 +155,46 @@ void main() {
     expect(statoDi(2, 'Pronta'), findsOneWidget);
   });
 
+  testWidgets('nella prova: allarmi, ricerca e mosaico con le anteprime', (t) async {
+    await avvia(t);
+    await entra(t);
+    expect(find.text('◔ contesto al 88%'), findsOneWidget);
+    expect(find.text('⏸ ferma da 12 min'), findsOneWidget);
+    await t.enterText(find.byKey(const ValueKey('cerca-sessioni')), 'ricette');
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('s4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('s2')), findsNothing);
+    await t.tap(find.byKey(const ValueKey('cerca-vuota')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('vista-mosaico')));
+    await passi(t, 5);
+    await t.pumpAndSettle();
+    for (final id in [1, 2, 3, 4]) {
+      expect(find.byKey(ValueKey('tessera-$id')), findsOneWidget, reason: 'tessera $id');
+      expect(find.byKey(ValueKey('anteprima-$id')), findsOneWidget, reason: 'anteprima $id');
+    }
+    expect(find.byKey(const ValueKey('tessera-5')), findsNothing, reason: 'lo standby resta nella sua sezione');
+    expect(find.text('◔ 88%'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('tessera-3')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('api-prenotazioni'), findsWidgets);
+  });
+
+  test('le anteprime della prova sono le ultime righe di ogni sessione viva', () async {
+    final p = NucleoProva(battito: null, pausa: const Duration(hours: 1));
+    final notizie = <NotiziaApp>[];
+    final flusso = p.collega(const [], '').listen(notizie.add);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    p.anteprime();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final a = notizie.whereType<NotiziaApp_Anteprime>().last.anteprime;
+    expect(a.map((x) => x.id.toInt()), [1, 2, 3, 4]);
+    expect(a.every((x) => x.linee.length <= 12 && x.linee.isNotEmpty), isTrue);
+    expect(a.every((x) => x.linee.last.testo.trim().isNotEmpty), isTrue, reason: 'niente righe vuote in fondo');
+    expect(a.firstWhere((x) => x.id == BigInt.two).linee.map((l) => l.testo).join('\n'), contains('Vuoi procedere?'));
+    await flusso.cancel();
+  });
+
   testWidgets('Nega toglie la richiesta e la sessione aspetta istruzioni', (t) async {
     final (bio, _, _) = await avvia(t);
     await entra(t);

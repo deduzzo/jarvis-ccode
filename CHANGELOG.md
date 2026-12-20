@@ -15,10 +15,16 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Il comando `regia` ha le stesse operazioni che il coordinatore usa dentro Jarvis CCode: `regia sessioni`, `schermo`, `scheda`, `proponi`, `standby`, `riprendi`, `primo-piano`, `apri-sessione`, `revisione`, `direttiva`, le domande fra sessioni e i mockup (`regia aiuto` le elenca). Funzionano solo dentro una sessione di Jarvis CCode e con gli stessi limiti: nessuna approva un permesso, e quelle del coordinatore valgono solo dal coordinatore.
 - Se la versione di Claude Code installata non è quella con cui Jarvis CCode è stato provato (oggi la 2.1.353), all'avvio compare un avviso nella fascia in basso, una volta sola; lo riceve anche il coordinatore e resta nel diario. Più nuova o più vecchia, qualcosa potrebbe comportarsi in modo diverso.
+- Telefono: arriva una notifica quando una sessione si chiude da sola con un errore e quando il coordinatore si ferma e non si riapre più da solo. Come le altre è cifrata e dice solo il nome della sessione e il codice d'uscita, mai quello che c'era sullo schermo.
+- Impostazioni → Telefono: sotto ogni telefono abbinato si leggono le sue ultime azioni («ha consentito Bash in jarvis-code, oggi alle 14:02», «ha scritto 42 caratteri in api»), mai il contenuto. Il diario del Mac dice per ogni risposta a un permesso o a una domanda se è arrivata dal Mac o da quale telefono.
+- Telefono: in cima all'elenco delle sessioni c'è un campo per cercarle per nome, progetto, compito o tag, e un interruttore passa dall'elenco al mosaico: una griglia compatta con l'anteprima dello schermo di ogni sessione, aggiornata ogni pochi secondi; un tocco apre il terminale. Funziona anche in «Prova senza Mac».
+- Telefono: la scheda di una sessione mostra gli allarmi del Mac, «◔ contesto al 87%» quando il contesto supera l'85% e «⏸ ferma da 12 min» quando lavora da 10 minuti senza progressi.
 
 ### Miglioramenti
 
 - A ogni modifica del codice un controllo automatico verifica che nessuna dipendenza abbia una licenza GPL o comunque non permessa: Jarvis CCode resta libero da codice GPL.
+- Impostazioni → Telefono: l'«ultimo collegamento» di ogni telefono resta anche dopo un riavvio del Mac o del ponte.
+- Mac: nella barra in alto c'è l'interruttore del ponte del telefono («📱 acceso», «📱 spento» o quanti telefoni sono collegati): un clic lo accende o lo spegne, senza aprire le impostazioni.
 
 ### Correzioni
 

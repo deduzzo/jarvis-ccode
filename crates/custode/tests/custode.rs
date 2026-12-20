@@ -3358,3 +3358,96 @@ fn primo_piano_e_attesa_dal_coordinatore() {
     assert!(e.as_ref().is_err_and(|e| e.contains("ferma")), "{e:?}");
     cu.ferma();
 }
+
+/// Le azioni dei telefoni nel file del custode (`telefono-azioni.json`), per chiave.
+fn azioni_salvate(dati: &Path) -> std::collections::HashMap<String, Vec<protocollo::AzioneDispositivo>> {
+    std::fs::read(dati.join("telefono-azioni.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+#[test]
+fn risposta_dal_telefono_registrata_per_dispositivo() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    // La connessione del ponte per un telefono: prima chi è, poi le richieste.
+    let mut tel = Cliente::nuovo(d.path());
+    tel.manda(&Richiesta::Provenienza { chiave: "k-iphone".into(), nome: "iPhone di prova".into() });
+    tel.manda(&Richiesta::Iscriviti);
+    // Un'altra provenienza sulla stessa connessione non cambia chi è.
+    tel.manda(&Richiesta::Provenienza { chiave: "k-intruso".into(), nome: "altro".into() });
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("touch prova.txt"));
+    let info = richiesta_aperta(&mut c);
+    tel.manda(&Richiesta::ConsentiLetto { richiesta: info.richiesta, impronta: protocollo::impronta_permesso(id, "Bash", "touch prova.txt") });
+    assert!(filo.join().unwrap().contains(r#""behavior":"allow""#));
+    tel.manda(&Richiesta::Incolla { id, testo: "ciao".into() });
+    let fine = Instant::now() + S;
+    let mut azioni = Vec::new();
+    while Instant::now() < fine {
+        azioni = azioni_salvate(d.path()).remove("k-iphone").unwrap_or_default();
+        if azioni.len() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let nome = d.path().file_name().unwrap().to_string_lossy().into_owned();
+    let testi: Vec<&str> = azioni.iter().map(|a| a.testo.as_str()).collect();
+    assert_eq!(testi, vec![format!("ha scritto 4 caratteri in {nome}"), format!("ha consentito Bash in {nome}")], "la più recente per prima");
+    assert!(azioni.iter().all(|a| a.quando > 1_700_000_000));
+    assert!(!testi.iter().any(|t| t.contains("touch") || t.contains("ciao")), "mai il contenuto");
+    assert!(!azioni_salvate(d.path()).contains_key("k-intruso"));
+    // Dal Mac la risposta non finisce fra le azioni dei telefoni.
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let info = richiesta_aperta(&mut c);
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: false });
+    filo.join().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(azioni_salvate(d.path()).values().map(Vec::len).sum::<usize>(), 2);
+    cu.ferma();
+}
+
+#[test]
+fn uscita_con_errore_annunciata() {
+    let d = tempfile::tempdir().unwrap();
+    // Il programma della sessione esce da solo con il codice 3 appena riceve una riga.
+    let cu = avvia(d.path(), "read x; exit 3");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri_sotto(&mut c, d.path(), "rotta");
+    tasti(&mut c, id, "via\r");
+    match c.aspetta(S, |e| matches!(e, Evento::UscitaConErrore { .. } | Evento::Uscita { .. })) {
+        Some(Evento::UscitaConErrore { id: x, codice }) => assert_eq!((x, codice), (id, 3)),
+        altro => panic!("{altro:?}"),
+    }
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    // Chiusa dall'utente: nessun errore, anche se il programma esce con un segnale.
+    let chiusa = apri_sotto(&mut c, d.path(), "chiusa");
+    c.manda(&Richiesta::Chiudi { id: chiusa });
+    assert!(matches!(c.aspetta(S, |e| matches!(e, Evento::UscitaConErrore { .. } | Evento::Uscita { .. })), Some(Evento::Uscita { id: x }) if x == chiusa));
+    cu.ferma();
+}
+
+#[test]
+fn anteprime_di_tutte_le_sessioni() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo prima-riga; echo $REGIA_SESSIONE-fine; cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "alfa");
+    let b = apri_sotto(&mut c, d.path(), "beta");
+    let fine = Instant::now() + S;
+    loop {
+        c.manda(&Richiesta::Anteprime);
+        if let Some(Evento::Anteprime { anteprime }) = c.aspetta(Duration::from_millis(500), |e| matches!(e, Evento::Anteprime { .. })) {
+            let di = |id: u64| anteprime.iter().find(|x| x.id == id).map(|x| x.linee.iter().map(|l| l.t.clone()).collect::<Vec<_>>());
+            if let (Some(la), Some(lb)) = (di(a), di(b))
+                && la.last().is_some_and(|l| l.contains(&format!("{a}-fine")))
+                && lb.last().is_some_and(|l| l.contains(&format!("{b}-fine")))
+            {
+                assert!(la.len() <= custode::server::ANTEPRIMA_RIGHE);
+                assert!(anteprime.iter().all(|x| x.cols <= custode::server::ANTEPRIMA_COLONNE));
+                break;
+            }
+        }
+        assert!(Instant::now() < fine, "anteprime mai arrivate");
+    }
+    cu.ferma();
+}

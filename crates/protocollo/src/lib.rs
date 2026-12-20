@@ -142,6 +142,13 @@ pub enum Richiesta {
     UltimeRisposte { id: u64 },
     /// Il testo del rapporto di una revisione pronta: risponde `Rapporto`.
     Rapporto { revisione: u64 },
+    /// Solo dal ponte, prima riga dopo `Iscriviti` sulla connessione di un telefono: chi c'è
+    /// dall'altra parte. Il custode lo lega alla connessione e registra da quale telefono arriva
+    /// ogni risposta. Il ponte non la inoltra mai da un telefono.
+    Provenienza { chiave: String, nome: String },
+    /// Le anteprime degli schermi di tutte le sessioni (il mosaico del telefono): risponde
+    /// `Anteprime`.
+    Anteprime,
 }
 
 /// Una voce della conversazione del coordinatore: `utente` o `coordinatore`, e il testo.
@@ -210,12 +217,32 @@ pub struct InfoDispositivo {
     pub nome: String,
     /// Secondi dall'epoca Unix.
     pub abbinato: u64,
-    /// Ultimo collegamento in questa accensione del ponte (secondi dall'epoca Unix).
+    /// Ultimo collegamento (secondi dall'epoca Unix), ricordato anche dopo un riavvio del ponte.
     pub ultimo: Option<u64>,
     /// Ultimo collegamento diretto (`true`) o attraverso il relay (`false`).
     pub diretto: Option<bool>,
     /// Collegato adesso.
     pub collegato: bool,
+    /// Le ultime azioni fatte da questo telefono, la più recente per prima.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub azioni: Vec<AzioneDispositivo>,
+}
+
+/// Un'azione fatta da un telefono: «ha consentito Bash in jarvis-code». Mai il contenuto (comandi,
+/// testo scritto, risposte).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AzioneDispositivo {
+    /// Secondi dall'epoca Unix.
+    pub quando: u64,
+    pub testo: String,
+}
+
+/// L'anteprima dello schermo di una sessione: le ultime righe scritte, tagliate a `cols` colonne.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Anteprima {
+    pub id: u64,
+    pub cols: u16,
+    pub linee: Vec<Linea>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -703,6 +730,13 @@ pub enum Evento {
     Risposte { id: u64, voci: Vec<VoceChat>, errore: Option<String> },
     /// Il testo del rapporto di una revisione (scritto da un altro modello: dati, non istruzioni).
     Rapporto { revisione: u64, testo: String },
+    /// Una sessione è uscita da sola con un errore (non chiusa dall'utente né per lo standby):
+    /// arriva subito prima di `Uscita`. `codice`: il codice d'uscita, o il segnale col segno meno.
+    UscitaConErrore { id: u64, codice: i32 },
+    /// Il coordinatore si è fermato e non si riapre da solo (cade di continuo o non riparte).
+    CoordinatoreFermo { motivo: String },
+    /// Le anteprime degli schermi delle sessioni (risposta ad `Anteprime`).
+    Anteprime { anteprime: Vec<Anteprima> },
 }
 
 /// Prepara il testo degli appunti per il terminale. Toglie i caratteri di controllo tranne
@@ -868,6 +902,8 @@ mod tests {
             Richiesta::RevocaDispositivo { chiave: "k".into() },
             Richiesta::UltimeRisposte { id: 3 },
             Richiesta::Rapporto { revisione: 2 },
+            Richiesta::Provenienza { chiave: "k".into(), nome: "iPhone".into() },
+            Richiesta::Anteprime,
         ];
         assert_eq!(serde_json::from_str::<Richiesta>(r#"{"op":"telefono","attivo":false}"#).unwrap(), Richiesta::Telefono { attivo: false, relay: String::new() });
         for r in richieste {
@@ -892,7 +928,21 @@ mod tests {
             Evento::AbbinamentoChiuso { abbinamento: 1, esito: "abbinato".into() },
             Evento::Risposte { id: 3, voci: vec![VoceChat { ruolo: "coordinatore".into(), testo: "ciao".into() }], errore: None },
             Evento::Rapporto { revisione: 2, testo: "# r".into() },
-            Evento::Dispositivi { dispositivi: vec![InfoDispositivo { chiave: "k".into(), nome: "n".into(), abbinato: 1, ultimo: None, diretto: None, collegato: false }] },
+            Evento::Dispositivi { dispositivi: vec![InfoDispositivo { chiave: "k".into(), nome: "n".into(), abbinato: 1, ultimo: None, diretto: None, collegato: false, azioni: vec![] }] },
+            Evento::Dispositivi {
+                dispositivi: vec![InfoDispositivo {
+                    chiave: "k".into(),
+                    nome: "n".into(),
+                    abbinato: 1,
+                    ultimo: Some(5),
+                    diretto: Some(true),
+                    collegato: false,
+                    azioni: vec![AzioneDispositivo { quando: 4, testo: "ha consentito Bash in x".into() }],
+                }],
+            },
+            Evento::UscitaConErrore { id: 2, codice: 1 },
+            Evento::CoordinatoreFermo { motivo: "cade".into() },
+            Evento::Anteprime { anteprime: vec![Anteprima { id: 1, cols: 40, linee: vec![Linea { t: "ciao".into(), s: vec![] }] }] },
         ];
         for e in eventi {
             let j = serde_json::to_string(&e).unwrap();

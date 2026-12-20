@@ -37,6 +37,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  AnteprimaApp dco_decode_anteprima_app(dynamic raw);
+
+  @protected
   Attesa dco_decode_attesa(dynamic raw);
 
   @protected
@@ -67,6 +70,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
+
+  @protected
   CoordinatoreApp dco_decode_coordinatore_app(dynamic raw);
 
   @protected
@@ -86,6 +92,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<AnteprimaApp> dco_decode_list_anteprima_app(dynamic raw);
 
   @protected
   List<Attesa> dco_decode_list_attesa(dynamic raw);
@@ -157,6 +166,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
+
+  @protected
   PassoAbbinamento dco_decode_passo_abbinamento(dynamic raw);
 
   @protected
@@ -224,6 +236,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  AnteprimaApp sse_decode_anteprima_app(SseDeserializer deserializer);
+
+  @protected
   Attesa sse_decode_attesa(SseDeserializer deserializer);
 
   @protected
@@ -256,6 +271,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
   CoordinatoreApp sse_decode_coordinatore_app(SseDeserializer deserializer);
 
   @protected
@@ -275,6 +293,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<AnteprimaApp> sse_decode_list_anteprima_app(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<Attesa> sse_decode_list_attesa(SseDeserializer deserializer);
@@ -350,6 +373,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
   PassoAbbinamento sse_decode_passo_abbinamento(SseDeserializer deserializer);
 
   @protected
@@ -422,6 +448,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_anteprima_app(AnteprimaApp self, SseSerializer serializer);
+
+  @protected
   void sse_encode_attesa(Attesa self, SseSerializer serializer);
 
   @protected
@@ -464,6 +493,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_coordinatore_app(
     CoordinatoreApp self,
     SseSerializer serializer,
@@ -486,6 +518,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_anteprima_app(
+    List<AnteprimaApp> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_attesa(List<Attesa> self, SseSerializer serializer);
@@ -585,6 +623,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_passo_abbinamento(

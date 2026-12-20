@@ -191,6 +191,10 @@ void main() {
   });
 
   testWidgets('riprendi dalla pila e dallo standby', (t) async {
+    // Un telefono alto: con il campo di ricerca la sezione «In standby» scende più in basso.
+    t.view.physicalSize = const Size(1200, 3000);
+    t.view.devicePixelRatio = 1.5;
+    addTearDown(t.view.reset);
     final (nuc, c, _) = await mostra(t);
     final pila = SessioneApp(
       id: BigInt.from(5),
@@ -272,5 +276,99 @@ void ultimoEvento() {
     expect(find.text('Riconnessione…'), findsOneWidget);
     expect(find.text('aggiornato 2 min fa'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
+  });
+
+  test('la ricerca filtra per nome, progetto, compito e tag, senza accenti', () {
+    final tutte = [
+      sessioneProva(1, 'negozio-web', compito: 'Aggiunge il carrello'),
+      sessioneProva(2, 'api-prenotazioni', compito: 'Sposta le query'),
+      sessioneProva(3, 'app-ricette', compito: 'Traduce l\'app in inglese, più veloce'),
+    ];
+    List<String> nomi(String t) => filtraSessioni(tutte, t).map((s) => s.nome).toList();
+    expect(nomi(''), ['negozio-web', 'api-prenotazioni', 'app-ricette']);
+    expect(nomi('  '), hasLength(3));
+    expect(nomi('API'), ['api-prenotazioni']);
+    expect(nomi('carrello'), ['negozio-web']);
+    expect(nomi('/Users/prova/app'), ['app-ricette']);
+    expect(nomi('piu'), ['app-ricette'], reason: 'senza accenti');
+    expect(nomi('app inglese'), ['app-ricette'], reason: 'ogni parola');
+    expect(nomi('rust'), hasLength(3), reason: 'anche i tag');
+    expect(nomi('nessuna'), isEmpty);
+  });
+
+  testWidgets('ricerca fra le sessioni nell\'elenco', (t) async {
+    final (_, c, _) = await mostra(t);
+    await t.enterText(find.byKey(const ValueKey('cerca-sessioni')), 'bet');
+    await t.pumpAndSettle();
+    expect(find.text('alfa'), findsNothing);
+    expect(find.text('beta'), findsOneWidget);
+    await t.enterText(find.byKey(const ValueKey('cerca-sessioni')), 'zeta');
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('nessuna-trovata')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('cerca-vuota')));
+    await t.pumpAndSettle();
+    expect(find.text('alfa'), findsOneWidget);
+    expect(find.text('beta'), findsOneWidget);
+    // Una sessione nuova che non corrisponde resta fuori finché si cerca.
+    await t.enterText(find.byKey(const ValueKey('cerca-sessioni')), 'alfa');
+    c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa'), sessioneProva(2, 'beta'), sessioneProva(3, 'gamma')]));
+    await t.pumpAndSettle();
+    expect(find.text('gamma'), findsNothing);
+  });
+
+  testWidgets('allarmi di contesto e di sessione ferma nella scheda', (t) async {
+    final (_, c, _) = await mostra(t);
+    expect(find.byKey(const ValueKey('allarme-contesto-1')), findsNothing);
+    c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa', contestoPct: 91), sessioneProva(2, 'beta', bloccataMin: 12)]));
+    await t.pumpAndSettle();
+    expect(find.text('◔ contesto al 91%'), findsOneWidget);
+    expect(find.text('⏸ ferma da 12 min'), findsOneWidget);
+    expect(find.byKey(const ValueKey('allarme-bloccata-1')), findsNothing);
+    c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa'), sessioneProva(2, 'beta')]));
+    await t.pumpAndSettle();
+    expect(find.textContaining('contesto al'), findsNothing);
+    expect(find.textContaining('ferma da'), findsNothing);
+  });
+
+  testWidgets('mosaico: anteprime chieste mentre si vede, tocco apre il terminale', (t) async {
+    final (nuc, c, _) = await mostra(t);
+    expect(nuc.chiamate.where((x) => x == 'anteprime'), isEmpty, reason: 'nell\'elenco non si chiedono');
+    await t.tap(find.byKey(const ValueKey('vista-mosaico')));
+    await t.pump();
+    expect(nuc.chiamate.where((x) => x == 'anteprime'), hasLength(1));
+    c.applica(NotiziaApp.anteprime(anteprime: [
+      AnteprimaApp(id: BigInt.one, cols: 40, linee: const [LineaApp(testo: '● Eseguo i test', tratti: [])]),
+    ]));
+    c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa', sintesi: 'aspetta_te', contestoPct: 90), sessioneProva(2, 'beta')]));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tessera-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tessera-2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('anteprima-1')), findsOneWidget);
+    expect(find.text('◔ 90%'), findsOneWidget);
+    // Senza anteprima: l'attività al suo posto.
+    expect(find.descendant(of: find.byKey(const ValueKey('tessera-2')), matching: find.text('legge i file')), findsOneWidget);
+    // Ogni pochi secondi si chiedono di nuovo.
+    await t.pump(const Duration(seconds: 4));
+    expect(nuc.chiamate.where((x) => x == 'anteprime'), hasLength(2));
+    // La ricerca vale anche nel mosaico.
+    await t.enterText(find.byKey(const ValueKey('cerca-sessioni')), 'beta');
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tessera-1')), findsNothing);
+    await t.tap(find.byKey(const ValueKey('tessera-2')));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('guarda(2)'));
+    // Con il terminale sopra non si chiede niente.
+    final prima = nuc.chiamate.where((x) => x == 'anteprime').length;
+    await t.pump(const Duration(seconds: 9));
+    expect(nuc.chiamate.where((x) => x == 'anteprime').length, prima);
+    // Di nuovo all'elenco: il timer si ferma.
+    Navigator.of(t.element(find.byType(SchermataSessioni, skipOffstage: false))).pop();
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('vista-elenco')));
+    await t.pumpAndSettle();
+    final dopo = nuc.chiamate.where((x) => x == 'anteprime').length;
+    await t.pump(const Duration(seconds: 9));
+    expect(nuc.chiamate.where((x) => x == 'anteprime').length, dopo);
+    expect(find.byKey(const ValueKey('s2')), findsOneWidget);
   });
 }

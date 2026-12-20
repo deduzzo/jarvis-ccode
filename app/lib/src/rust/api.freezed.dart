@@ -55,7 +55,7 @@ extension NotiziaAppPatterns on NotiziaApp {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( NotiziaApp_Collegamento value)?  collegamento,TResult Function( NotiziaApp_Sessioni value)?  sessioni,TResult Function( NotiziaApp_Attese value)?  attese,TResult Function( NotiziaApp_Schermo value)?  schermo,TResult Function( NotiziaApp_Avviso value)?  avviso,TResult Function( NotiziaApp_Progetti value)?  progetti,TResult Function( NotiziaApp_Profili value)?  profili,TResult Function( NotiziaApp_Coordinatore value)?  coordinatore,TResult Function( NotiziaApp_Relay value)?  relay,TResult Function( NotiziaApp_Risorse value)?  risorse,TResult Function( NotiziaApp_Revisioni value)?  revisioni,TResult Function( NotiziaApp_Mockup value)?  mockup,TResult Function( NotiziaApp_Risposte value)?  risposte,TResult Function( NotiziaApp_Rapporto value)?  rapporto,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( NotiziaApp_Collegamento value)?  collegamento,TResult Function( NotiziaApp_Sessioni value)?  sessioni,TResult Function( NotiziaApp_Attese value)?  attese,TResult Function( NotiziaApp_Schermo value)?  schermo,TResult Function( NotiziaApp_Avviso value)?  avviso,TResult Function( NotiziaApp_Progetti value)?  progetti,TResult Function( NotiziaApp_Profili value)?  profili,TResult Function( NotiziaApp_Coordinatore value)?  coordinatore,TResult Function( NotiziaApp_Relay value)?  relay,TResult Function( NotiziaApp_Risorse value)?  risorse,TResult Function( NotiziaApp_Revisioni value)?  revisioni,TResult Function( NotiziaApp_Mockup value)?  mockup,TResult Function( NotiziaApp_Risposte value)?  risposte,TResult Function( NotiziaApp_Rapporto value)?  rapporto,TResult Function( NotiziaApp_Anteprime value)?  anteprime,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
@@ -72,7 +72,8 @@ return risorse(_that);case NotiziaApp_Revisioni() when revisioni != null:
 return revisioni(_that);case NotiziaApp_Mockup() when mockup != null:
 return mockup(_that);case NotiziaApp_Risposte() when risposte != null:
 return risposte(_that);case NotiziaApp_Rapporto() when rapporto != null:
-return rapporto(_that);case _:
+return rapporto(_that);case NotiziaApp_Anteprime() when anteprime != null:
+return anteprime(_that);case _:
   return orElse();
 
 }
@@ -90,7 +91,7 @@ return rapporto(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( NotiziaApp_Collegamento value)  collegamento,required TResult Function( NotiziaApp_Sessioni value)  sessioni,required TResult Function( NotiziaApp_Attese value)  attese,required TResult Function( NotiziaApp_Schermo value)  schermo,required TResult Function( NotiziaApp_Avviso value)  avviso,required TResult Function( NotiziaApp_Progetti value)  progetti,required TResult Function( NotiziaApp_Profili value)  profili,required TResult Function( NotiziaApp_Coordinatore value)  coordinatore,required TResult Function( NotiziaApp_Relay value)  relay,required TResult Function( NotiziaApp_Risorse value)  risorse,required TResult Function( NotiziaApp_Revisioni value)  revisioni,required TResult Function( NotiziaApp_Mockup value)  mockup,required TResult Function( NotiziaApp_Risposte value)  risposte,required TResult Function( NotiziaApp_Rapporto value)  rapporto,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( NotiziaApp_Collegamento value)  collegamento,required TResult Function( NotiziaApp_Sessioni value)  sessioni,required TResult Function( NotiziaApp_Attese value)  attese,required TResult Function( NotiziaApp_Schermo value)  schermo,required TResult Function( NotiziaApp_Avviso value)  avviso,required TResult Function( NotiziaApp_Progetti value)  progetti,required TResult Function( NotiziaApp_Profili value)  profili,required TResult Function( NotiziaApp_Coordinatore value)  coordinatore,required TResult Function( NotiziaApp_Relay value)  relay,required TResult Function( NotiziaApp_Risorse value)  risorse,required TResult Function( NotiziaApp_Revisioni value)  revisioni,required TResult Function( NotiziaApp_Mockup value)  mockup,required TResult Function( NotiziaApp_Risposte value)  risposte,required TResult Function( NotiziaApp_Rapporto value)  rapporto,required TResult Function( NotiziaApp_Anteprime value)  anteprime,}){
 final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento():
@@ -107,7 +108,8 @@ return risorse(_that);case NotiziaApp_Revisioni():
 return revisioni(_that);case NotiziaApp_Mockup():
 return mockup(_that);case NotiziaApp_Risposte():
 return risposte(_that);case NotiziaApp_Rapporto():
-return rapporto(_that);}
+return rapporto(_that);case NotiziaApp_Anteprime():
+return anteprime(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -121,7 +123,7 @@ return rapporto(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( NotiziaApp_Collegamento value)?  collegamento,TResult? Function( NotiziaApp_Sessioni value)?  sessioni,TResult? Function( NotiziaApp_Attese value)?  attese,TResult? Function( NotiziaApp_Schermo value)?  schermo,TResult? Function( NotiziaApp_Avviso value)?  avviso,TResult? Function( NotiziaApp_Progetti value)?  progetti,TResult? Function( NotiziaApp_Profili value)?  profili,TResult? Function( NotiziaApp_Coordinatore value)?  coordinatore,TResult? Function( NotiziaApp_Relay value)?  relay,TResult? Function( NotiziaApp_Risorse value)?  risorse,TResult? Function( NotiziaApp_Revisioni value)?  revisioni,TResult? Function( NotiziaApp_Mockup value)?  mockup,TResult? Function( NotiziaApp_Risposte value)?  risposte,TResult? Function( NotiziaApp_Rapporto value)?  rapporto,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( NotiziaApp_Collegamento value)?  collegamento,TResult? Function( NotiziaApp_Sessioni value)?  sessioni,TResult? Function( NotiziaApp_Attese value)?  attese,TResult? Function( NotiziaApp_Schermo value)?  schermo,TResult? Function( NotiziaApp_Avviso value)?  avviso,TResult? Function( NotiziaApp_Progetti value)?  progetti,TResult? Function( NotiziaApp_Profili value)?  profili,TResult? Function( NotiziaApp_Coordinatore value)?  coordinatore,TResult? Function( NotiziaApp_Relay value)?  relay,TResult? Function( NotiziaApp_Risorse value)?  risorse,TResult? Function( NotiziaApp_Revisioni value)?  revisioni,TResult? Function( NotiziaApp_Mockup value)?  mockup,TResult? Function( NotiziaApp_Risposte value)?  risposte,TResult? Function( NotiziaApp_Rapporto value)?  rapporto,TResult? Function( NotiziaApp_Anteprime value)?  anteprime,}){
 final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
@@ -138,7 +140,8 @@ return risorse(_that);case NotiziaApp_Revisioni() when revisioni != null:
 return revisioni(_that);case NotiziaApp_Mockup() when mockup != null:
 return mockup(_that);case NotiziaApp_Risposte() when risposte != null:
 return risposte(_that);case NotiziaApp_Rapporto() when rapporto != null:
-return rapporto(_that);case _:
+return rapporto(_that);case NotiziaApp_Anteprime() when anteprime != null:
+return anteprime(_that);case _:
   return null;
 
 }
@@ -155,7 +158,7 @@ return rapporto(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult Function( List<SessioneApp> sessioni)?  sessioni,TResult Function( List<Attesa> attese)?  attese,TResult Function( SchermoApp? schermo)?  schermo,TResult Function( String testo)?  avviso,TResult Function( List<ProgettoApp> progetti)?  progetti,TResult Function( ProfiliApp profili)?  profili,TResult Function( CoordinatoreApp coordinatore)?  coordinatore,TResult Function( String mac)?  relay,TResult Function( RisorseApp risorse)?  risorse,TResult Function( List<RevisioneApp> revisioni)?  revisioni,TResult Function( List<MockupApp> mockup)?  mockup,TResult Function( BigInt id,  List<VoceApp> voci,  String? errore)?  risposte,TResult Function( BigInt revisione,  String testo)?  rapporto,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult Function( List<SessioneApp> sessioni)?  sessioni,TResult Function( List<Attesa> attese)?  attese,TResult Function( SchermoApp? schermo)?  schermo,TResult Function( String testo)?  avviso,TResult Function( List<ProgettoApp> progetti)?  progetti,TResult Function( ProfiliApp profili)?  profili,TResult Function( CoordinatoreApp coordinatore)?  coordinatore,TResult Function( String mac)?  relay,TResult Function( RisorseApp risorse)?  risorse,TResult Function( List<RevisioneApp> revisioni)?  revisioni,TResult Function( List<MockupApp> mockup)?  mockup,TResult Function( BigInt id,  List<VoceApp> voci,  String? errore)?  risposte,TResult Function( BigInt revisione,  String testo)?  rapporto,TResult Function( List<AnteprimaApp> anteprime)?  anteprime,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
 return collegamento(_that.stato,_that.diretto,_that.messaggio);case NotiziaApp_Sessioni() when sessioni != null:
@@ -171,7 +174,8 @@ return risorse(_that.risorse);case NotiziaApp_Revisioni() when revisioni != null
 return revisioni(_that.revisioni);case NotiziaApp_Mockup() when mockup != null:
 return mockup(_that.mockup);case NotiziaApp_Risposte() when risposte != null:
 return risposte(_that.id,_that.voci,_that.errore);case NotiziaApp_Rapporto() when rapporto != null:
-return rapporto(_that.revisione,_that.testo);case _:
+return rapporto(_that.revisione,_that.testo);case NotiziaApp_Anteprime() when anteprime != null:
+return anteprime(_that.anteprime);case _:
   return orElse();
 
 }
@@ -189,7 +193,7 @@ return rapporto(_that.revisione,_that.testo);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)  collegamento,required TResult Function( List<SessioneApp> sessioni)  sessioni,required TResult Function( List<Attesa> attese)  attese,required TResult Function( SchermoApp? schermo)  schermo,required TResult Function( String testo)  avviso,required TResult Function( List<ProgettoApp> progetti)  progetti,required TResult Function( ProfiliApp profili)  profili,required TResult Function( CoordinatoreApp coordinatore)  coordinatore,required TResult Function( String mac)  relay,required TResult Function( RisorseApp risorse)  risorse,required TResult Function( List<RevisioneApp> revisioni)  revisioni,required TResult Function( List<MockupApp> mockup)  mockup,required TResult Function( BigInt id,  List<VoceApp> voci,  String? errore)  risposte,required TResult Function( BigInt revisione,  String testo)  rapporto,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( StatoCollegamento stato,  bool? diretto,  String messaggio)  collegamento,required TResult Function( List<SessioneApp> sessioni)  sessioni,required TResult Function( List<Attesa> attese)  attese,required TResult Function( SchermoApp? schermo)  schermo,required TResult Function( String testo)  avviso,required TResult Function( List<ProgettoApp> progetti)  progetti,required TResult Function( ProfiliApp profili)  profili,required TResult Function( CoordinatoreApp coordinatore)  coordinatore,required TResult Function( String mac)  relay,required TResult Function( RisorseApp risorse)  risorse,required TResult Function( List<RevisioneApp> revisioni)  revisioni,required TResult Function( List<MockupApp> mockup)  mockup,required TResult Function( BigInt id,  List<VoceApp> voci,  String? errore)  risposte,required TResult Function( BigInt revisione,  String testo)  rapporto,required TResult Function( List<AnteprimaApp> anteprime)  anteprime,}) {final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento():
 return collegamento(_that.stato,_that.diretto,_that.messaggio);case NotiziaApp_Sessioni():
@@ -205,7 +209,8 @@ return risorse(_that.risorse);case NotiziaApp_Revisioni():
 return revisioni(_that.revisioni);case NotiziaApp_Mockup():
 return mockup(_that.mockup);case NotiziaApp_Risposte():
 return risposte(_that.id,_that.voci,_that.errore);case NotiziaApp_Rapporto():
-return rapporto(_that.revisione,_that.testo);}
+return rapporto(_that.revisione,_that.testo);case NotiziaApp_Anteprime():
+return anteprime(_that.anteprime);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -219,7 +224,7 @@ return rapporto(_that.revisione,_that.testo);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult? Function( List<SessioneApp> sessioni)?  sessioni,TResult? Function( List<Attesa> attese)?  attese,TResult? Function( SchermoApp? schermo)?  schermo,TResult? Function( String testo)?  avviso,TResult? Function( List<ProgettoApp> progetti)?  progetti,TResult? Function( ProfiliApp profili)?  profili,TResult? Function( CoordinatoreApp coordinatore)?  coordinatore,TResult? Function( String mac)?  relay,TResult? Function( RisorseApp risorse)?  risorse,TResult? Function( List<RevisioneApp> revisioni)?  revisioni,TResult? Function( List<MockupApp> mockup)?  mockup,TResult? Function( BigInt id,  List<VoceApp> voci,  String? errore)?  risposte,TResult? Function( BigInt revisione,  String testo)?  rapporto,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( StatoCollegamento stato,  bool? diretto,  String messaggio)?  collegamento,TResult? Function( List<SessioneApp> sessioni)?  sessioni,TResult? Function( List<Attesa> attese)?  attese,TResult? Function( SchermoApp? schermo)?  schermo,TResult? Function( String testo)?  avviso,TResult? Function( List<ProgettoApp> progetti)?  progetti,TResult? Function( ProfiliApp profili)?  profili,TResult? Function( CoordinatoreApp coordinatore)?  coordinatore,TResult? Function( String mac)?  relay,TResult? Function( RisorseApp risorse)?  risorse,TResult? Function( List<RevisioneApp> revisioni)?  revisioni,TResult? Function( List<MockupApp> mockup)?  mockup,TResult? Function( BigInt id,  List<VoceApp> voci,  String? errore)?  risposte,TResult? Function( BigInt revisione,  String testo)?  rapporto,TResult? Function( List<AnteprimaApp> anteprime)?  anteprime,}) {final _that = this;
 switch (_that) {
 case NotiziaApp_Collegamento() when collegamento != null:
 return collegamento(_that.stato,_that.diretto,_that.messaggio);case NotiziaApp_Sessioni() when sessioni != null:
@@ -235,7 +240,8 @@ return risorse(_that.risorse);case NotiziaApp_Revisioni() when revisioni != null
 return revisioni(_that.revisioni);case NotiziaApp_Mockup() when mockup != null:
 return mockup(_that.mockup);case NotiziaApp_Risposte() when risposte != null:
 return risposte(_that.id,_that.voci,_that.errore);case NotiziaApp_Rapporto() when rapporto != null:
-return rapporto(_that.revisione,_that.testo);case _:
+return rapporto(_that.revisione,_that.testo);case NotiziaApp_Anteprime() when anteprime != null:
+return anteprime(_that.anteprime);case _:
   return null;
 
 }
@@ -1207,6 +1213,78 @@ class _$NotiziaApp_RapportoCopyWithImpl<$Res>
 revisione: null == revisione ? _self.revisione : revisione // ignore: cast_nullable_to_non_nullable
 as BigInt,testo: null == testo ? _self.testo : testo // ignore: cast_nullable_to_non_nullable
 as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class NotiziaApp_Anteprime extends NotiziaApp {
+  const NotiziaApp_Anteprime({required final  List<AnteprimaApp> anteprime}): _anteprime = anteprime,super._();
+  
+
+ final  List<AnteprimaApp> _anteprime;
+ List<AnteprimaApp> get anteprime {
+  if (_anteprime is EqualUnmodifiableListView) return _anteprime;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_anteprime);
+}
+
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$NotiziaApp_AnteprimeCopyWith<NotiziaApp_Anteprime> get copyWith => _$NotiziaApp_AnteprimeCopyWithImpl<NotiziaApp_Anteprime>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is NotiziaApp_Anteprime&&const DeepCollectionEquality().equals(other._anteprime, _anteprime));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(_anteprime));
+
+@override
+String toString() {
+  return 'NotiziaApp.anteprime(anteprime: $anteprime)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $NotiziaApp_AnteprimeCopyWith<$Res> implements $NotiziaAppCopyWith<$Res> {
+  factory $NotiziaApp_AnteprimeCopyWith(NotiziaApp_Anteprime value, $Res Function(NotiziaApp_Anteprime) _then) = _$NotiziaApp_AnteprimeCopyWithImpl;
+@useResult
+$Res call({
+ List<AnteprimaApp> anteprime
+});
+
+
+
+
+}
+/// @nodoc
+class _$NotiziaApp_AnteprimeCopyWithImpl<$Res>
+    implements $NotiziaApp_AnteprimeCopyWith<$Res> {
+  _$NotiziaApp_AnteprimeCopyWithImpl(this._self, this._then);
+
+  final NotiziaApp_Anteprime _self;
+  final $Res Function(NotiziaApp_Anteprime) _then;
+
+/// Create a copy of NotiziaApp
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? anteprime = null,}) {
+  return _then(NotiziaApp_Anteprime(
+anteprime: null == anteprime ? _self._anteprime : anteprime // ignore: cast_nullable_to_non_nullable
+as List<AnteprimaApp>,
   ));
 }
 
