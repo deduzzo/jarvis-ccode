@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-20 15:18
+
 ### Novità
 
 - Aprendo le Novità (clic sulla versione in alto) Jarvis CCode controlla subito se c'è una versione nuova: se c'è compare «Aggiorna», altrimenti «Hai l'ultima versione».
