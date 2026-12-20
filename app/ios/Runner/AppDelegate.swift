@@ -78,15 +78,23 @@ import UserNotifications
     case "iniziale":
       r(iniziale)
       iniziale = nil
-    #if DEBUG
-      case "consegnate":
-        // Solo nelle build di prova: le notifiche nel centro notifiche, con il titolo messo
-        // dall'estensione (prova che l'ha decifrata) e il blob.
-        UNUserNotificationCenter.current().getDeliveredNotifications { ns in
-          let v = ns.map { ["titolo": $0.request.content.title, "blob": $0.request.content.userInfo["jc"] as? String ?? ""] }
-          DispatchQueue.main.async { r(v) }
+    case "consegnate":
+      // Per la prova completa: le notifiche nel centro notifiche con il titolo mostrato, il blob
+      // cifrato e il titolo che ne ricava il codice dell'estensione (`simctl push` consegna
+      // senza passare dall'estensione). Niente che il centro notifiche non mostri già.
+      UNUserNotificationCenter.current().getDeliveredNotifications { ns in
+        let v = ns.map { n -> [String: String] in
+          let c = (n.request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
+          preparaNotifica(c)
+          return [
+            "titolo": n.request.content.title,
+            "blob": n.request.content.userInfo["jc"] as? String ?? "",
+            "estensione": c.title,
+            "categoria": c.categoryIdentifier,
+          ]
         }
-    #endif
+        DispatchQueue.main.async { r(v) }
+      }
     case "pulisci":
       UNUserNotificationCenter.current().removeAllDeliveredNotifications()
       r(nil)
@@ -148,6 +156,21 @@ import UserNotifications
     // L'app riceve il tocco subito se è viva; altrimenti lo chiede con `iniziale` dopo lo sblocco.
     iniziale = tocco
     canale?.invokeMethod("risposta", arguments: tocco)
+  }
+
+  /// Qualche secondo in più in sottofondo: l'app chiude il collegamento con il Mac prima di essere
+  /// sospesa, così il Mac sa subito di doverle mandare le notifiche.
+  override func applicationDidEnterBackground(_ application: UIApplication) {
+    super.applicationDidEnterBackground(application)
+    var compito = UIBackgroundTaskIdentifier.invalid
+    let fine = {
+      if compito != .invalid {
+        application.endBackgroundTask(compito)
+        compito = .invalid
+      }
+    }
+    compito = application.beginBackgroundTask(withName: "chiudi-collegamento", expirationHandler: fine)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: fine)
   }
 
   override func applicationWillResignActive(_ application: UIApplication) {

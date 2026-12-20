@@ -73,19 +73,16 @@ def notifica():
     while not os.path.exists(os.path.join(out, "sfondo")):
         time.sleep(0.3)
     s, f = collega("custode.sock")
-    for _ in range(120):
-        manda(s, {"op": "dispositivi"})
-        e = {}
-        for riga in f:
-            e = json.loads(riga)
-            if e.get("ev") == "dispositivi":
-                break
+    manda(s, {"op": "iscriviti"})
+    manda(s, {"op": "dispositivi"})
+    # L'elenco arriva a ogni collegamento e scollegamento di un telefono.
+    for riga in f:
+        e = json.loads(riga)
+        if e.get("ev") != "dispositivi":
+            continue
         elenco = e.get("dispositivi") or []
         if elenco and not any(d.get("collegato") for d in elenco):
             break
-        time.sleep(0.5)
-    else:
-        print("banco: il telefono risulta ancora collegato", flush=True)
     s.close()
     print("banco: telefono scollegato, apro il permesso da notificare", flush=True)
     permesso(ultima[0], "rm -rf build-di-prova", "decisione2")

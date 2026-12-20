@@ -38,6 +38,11 @@ class _SchermataNotificaState extends State<SchermataNotifica> {
   void initState() {
     super.initState();
     widget.collegamento.addListener(_cambio);
+    // Se il Mac è già collegato la richiesta si guarda subito: aperta ora vuol dire che, quando
+    // sparirà, è perché qualcuno l'ha risposta, non perché era già chiusa.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _cambio();
+    });
   }
 
   @override

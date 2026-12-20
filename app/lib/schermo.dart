@@ -63,7 +63,8 @@ class CampoConVoce extends StatefulWidget {
 
   final TextEditingController controller;
   final FocusNode? focusNode;
-  final VoidCallback onInvia;
+  /// `null`: niente a cui mandare (per esempio il coordinatore spento), «Invia» spento.
+  final VoidCallback? onInvia;
   final String suggerimento;
   final Dettatura? dettatura;
 
@@ -113,7 +114,7 @@ class _CampoConVoceState extends State<CampoConVoce> {
         child: TextField(
           controller: widget.controller,
           focusNode: widget.focusNode,
-          onSubmitted: (_) => widget.onInvia(),
+          onSubmitted: (_) => widget.onInvia?.call(),
           textInputAction: TextInputAction.send,
           autocorrect: false,
           enableSuggestions: false,

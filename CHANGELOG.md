@@ -33,6 +33,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - A ogni modifica Jarvis CCode si compila e si prova da solo su macOS, Linux e Windows, così le tre versioni restano allineate.
 
 ### Correzioni
+- Telefono: dopo «Consenti» dalla notifica non compare più «Questa richiesta sul Mac è già chiusa» quando il Mac era già collegato; «Invia» del coordinatore è spento finché il coordinatore è spento.
 
 - Telefono: se il portachiavi del telefono o il collegamento con il Mac danno errore, l'app lo dice e offre «Riprova» invece di restare vuota; il pulsante «+» non ha più l'ombra quadrata.
 - Telefono: «Tieni ferma» resta valido anche dopo che il collegamento cade e si riprende, e chiudere l'abbinamento con la X ferma davvero il tentativo in corso.

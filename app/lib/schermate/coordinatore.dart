@@ -119,7 +119,7 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
             child: CampoConVoce(
               controller: _testo,
-              onInvia: _invia,
+              onInvia: id == null ? null : _invia,
               dettatura: widget.dettatura,
               suggerimento: id == null ? 'Coordinatore spento' : 'Chiedi al coordinatore…',
             ),

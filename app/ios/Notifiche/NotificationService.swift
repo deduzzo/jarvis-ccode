@@ -1,4 +1,5 @@
 import UserNotifications
+import os
 
 /// Decifra le notifiche di Jarvis CCode prima che compaiano. Apple consegna solo il ripiego
 /// («Jarvis CCode» / «Una sessione ti aspetta») e un blob cifrato con la chiave nota a Mac e
@@ -15,16 +16,7 @@ final class NotificationService: UNNotificationServiceExtension {
     let c = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
     consegna = contentHandler
     contenuto = c
-    if let blob = request.content.userInfo["jc"] as? String,
-       let chiave = ChiaveNotifiche.leggi(),
-       let n = ContenutoNotifica.apri(blob, chiave: chiave) {
-      c.title = n.titolo
-      c.body = n.testo
-      c.threadIdentifier = "jc-\(n.sessione)"
-      c.categoryIdentifier = n.categoria
-    } else {
-      c.categoryIdentifier = "JC_ATTESA"
-    }
+    preparaNotifica(c)
     contentHandler(c)
     consegna = nil
   }

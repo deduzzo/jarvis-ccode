@@ -109,8 +109,11 @@ class Collegamento extends ChangeNotifier {
     schermo = null;
     notifyListeners();
     _chiusura = _chiusura.then((_) async {
+      // Prima il nucleo: in sottofondo il sistema può sospendere l'app da un momento all'altro,
+      // e il Mac deve vedere subito il telefono scollegato (per mandargli le notifiche).
+      final scollega = nucleo.scollega();
       await f?.cancel();
-      await nucleo.scollega();
+      await scollega;
     });
     return _chiusura;
   }

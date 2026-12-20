@@ -1,6 +1,11 @@
 import CryptoKit
+import os
 import Foundation
 import Security
+import UserNotifications
+
+/// Solo esiti, mai chiavi né contenuti.
+let registro = Logger(subsystem: "it.deduzzo.jarvisccode", category: "notifiche")
 
 // Usato sia dall'app sia dall'estensione delle notifiche.
 
@@ -42,6 +47,7 @@ struct ContenutoNotifica: Decodable {
       let chiaro = try ChaChaPoly.open(scatola, using: SymmetricKey(data: chiave), authenticating: aad)
       return try JSONDecoder().decode(ContenutoNotifica.self, from: chiaro)
     } catch {
+      registro.notice("notifica non decifrata: \(String(describing: error), privacy: .public)")
       return nil
     }
   }
@@ -73,7 +79,11 @@ enum ChiaveNotifiche {
     q[kSecReturnData as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitOne
     var r: CFTypeRef?
-    guard SecItemCopyMatching(q as CFDictionary, &r) == errSecSuccess else { return nil }
+    let esito = SecItemCopyMatching(q as CFDictionary, &r)
+    guard esito == errSecSuccess else {
+      registro.notice("chiave delle notifiche non letta: \(esito, privacy: .public)")
+      return nil
+    }
     return r as? Data
   }
 
@@ -83,6 +93,29 @@ enum ChiaveNotifiche {
     var q = base()
     q[kSecValueData as String] = k
     q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    let esito = SecItemAdd(q as CFDictionary, nil)
+    if esito != errSecSuccess { registro.error("chiave delle notifiche non salvata: \(esito, privacy: .public)") }
+    return esito == errSecSuccess
   }
+}
+
+/// Quello che fa l'estensione a ogni notifica: titolo, testo, gruppo e pulsanti dal blob decifrato,
+/// oppure il ripiego. Sta qui perché lo usa anche l'app (la prova completa lo esegue sul blob
+/// arrivato, visto che `simctl push` consegna senza passare dall'estensione).
+@discardableResult
+func preparaNotifica(_ c: UNMutableNotificationContent) -> Bool {
+  if let blob = c.userInfo["jc"] as? String,
+     let chiave = ChiaveNotifiche.leggi(),
+     let n = ContenutoNotifica.apri(blob, chiave: chiave) {
+    c.title = n.titolo
+    c.body = n.testo
+    c.threadIdentifier = "jc-\(n.sessione)"
+    c.categoryIdentifier = n.categoria
+    registro.notice("notifica decifrata")
+    return true
+  }
+  let conBlob = c.userInfo["jc"] is String ? "sì" : "no"
+  registro.notice("notifica col ripiego (blob: \(conBlob, privacy: .public))")
+  c.categoryIdentifier = "JC_ATTESA"
+  return false
 }

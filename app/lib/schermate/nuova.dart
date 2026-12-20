@@ -105,7 +105,7 @@ class _SchermataNuovaState extends State<SchermataNuova> {
                         ),
                     ]),
                   if (profili?.errore != null)
-                    Padding(padding: const EdgeInsets.only(top: 6), child: Text(profili!.errore!, style: const TextStyle(color: Colori.ambra, fontSize: 12))),
+                    Padding(padding: const EdgeInsets.only(top: 6), child: Text('Modelli locali: ${profili!.errore!}', style: const TextStyle(color: Colori.ambra, fontSize: 12))),
                   const SizedBox(height: 20),
                   TextField(
                     controller: _cerca,

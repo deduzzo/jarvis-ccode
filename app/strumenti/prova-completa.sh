@@ -44,7 +44,13 @@ trap fine EXIT
 
 # Il custode di prova: la sessione scrive id e segreto in un file (servono al finto hook).
 # Notifiche dopo 3 secondi (20 nell'uso reale), scritte su file invece che mandate.
-REGIA_PONTE_ARGOMENTI="--archivio-di-prova --relay nessuno --ritardo-notifiche 3 --push-su-file $T/push" \
+# HOME finta: la ricerca dei progetti guarda solo $T/casa/dev, mai le cartelle dell'utente.
+mkdir -p "$T/casa/dev"
+for p in jarvis-demo sito-vetrina app-ricette; do
+  mkdir -p "$T/casa/dev/$p"
+  echo "Progetto di prova $p per la prova completa." > "$T/casa/dev/$p/README.md"
+done
+HOME="$T/casa" REGIA_PONTE_ARGOMENTI="--archivio-di-prova --relay nessuno --ritardo-notifiche 3 --push-su-file $T/push" \
   "$qui/target/debug/regia-custode" --dati "$T/dati" \
   --comando-prova "echo \"\$REGIA_SESSIONE \$REGIA_SEGRETO\" >> $T/out/segreti; PS1='\$ ' exec bash --norc" \
   > "$T/custode.log" 2>&1 &
@@ -128,7 +134,7 @@ esegui_ios() {
   for _ in $(seq 480); do
     sleep 1
     righe=$(xcrun simctl spawn "$udid" log show --start "$inizio" --style compact \
-      --predicate 'process == "Runner" AND eventMessage CONTAINS "flutter:"' 2>/dev/null | grep 'flutter:')
+      --predicate '(process == "Runner" AND eventMessage CONTAINS "flutter:") OR subsystem == "it.deduzzo.jarvisccode"' 2>/dev/null | grep 'flutter:\|jarvisccode')
     n=$(printf '%s\n' "$righe" | grep -c .)
     if [ "$n" -gt "$visti" ]; then
       printf '%s\n' "$righe" | tail -n +$((visti + 1))
@@ -149,7 +155,9 @@ in_sfondo() {
   fi
   touch "$T/out/sfondo"
   f=""
-  for _ in $(seq 120); do
+  # Il ponte vede il telefono scollegato quando l'app chiude il collegamento o, se il sistema la
+  # sospende prima, alla scadenza della connessione: fino a tre minuti.
+  for _ in $(seq 360); do
     f=$(ls "$T/push"/*.json 2>/dev/null | head -1)
     [ -n "$f" ] && break
     sleep 0.5

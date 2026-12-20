@@ -84,6 +84,30 @@ void main() {
     expect(bio.motivi.last, contains('Bash'));
   });
 
+  testWidgets('già collegato: consentita, la pagina si chiude senza dire «già chiusa»', (t) async {
+    final (nuc, notif, _) = await avvia(t);
+    collegato(nuc, attese: [attesaVera]);
+    await t.pumpAndSettle();
+    notif.tocchi.add(const RispostaNotifica(azione: 'consenti', blob: 'blob-permesso'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(PulsanteNeon, 'Consenti').last);
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('consenti(7)'));
+    nuc.notizie.add(const NotiziaApp.attese(attese: []));
+    await t.pumpAndSettle();
+    expect(find.text('Questa richiesta sul Mac è già chiusa'), findsNothing);
+    expect(find.text('rm -rf build'), findsNothing, reason: 'la pagina si è chiusa');
+  });
+
+  testWidgets('già collegato e richiesta già chiusa: lo dice', (t) async {
+    final (nuc, notif, _) = await avvia(t);
+    collegato(nuc);
+    await t.pumpAndSettle();
+    notif.tocchi.add(const RispostaNotifica(azione: 'consenti', blob: 'blob-permesso'));
+    await t.pumpAndSettle();
+    expect(find.text('Questa richiesta sul Mac è già chiusa'), findsOneWidget);
+  });
+
   testWidgets('nega dalla notifica aspetta il collegamento', (t) async {
     final (nuc, notif, _) = await avvia(t);
     notif.tocchi.add(const RispostaNotifica(azione: 'nega', blob: 'blob-permesso'));

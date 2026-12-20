@@ -9,6 +9,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/main.dart';
 import 'package:jarvis_ccode/notifiche.dart';
+import 'package:jarvis_ccode/schermate/nuova.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 import 'package:jarvis_ccode/terminale_pittore.dart';
@@ -58,6 +59,30 @@ void segnale(String s) {
 
 const canale = MethodChannel('jarvis/notifiche');
 
+/// Le notifiche vere, ma il centro notifiche non si svuota al ritorno finché la prova non ha
+/// letto quella arrivata.
+class NotificheDellaProva implements Notifiche {
+  final vere = NotificheNative(provvisorie: true);
+  bool tieni = true;
+
+  @override
+  Future<bool> chiediPermesso() => vere.chiediPermesso();
+  @override
+  Future<({String piattaforma, String token})?> token() => vere.token();
+  @override
+  Future<String?> problema() => vere.problema();
+  @override
+  Future<void> salvaChiave(Uint8List k) => vere.salvaChiave(k);
+  @override
+  Future<Uint8List?> chiave() => vere.chiave();
+  @override
+  Stream<RispostaNotifica> get risposte => vere.risposte;
+  @override
+  Future<RispostaNotifica?> iniziale() => vere.iniziale();
+  @override
+  Future<void> pulisci() => tieni ? Future.value() : vere.pulisci();
+}
+
 /// Il tocco su un pulsante della notifica, come lo riporta la parte nativa.
 void toccaNotifica(String azione, String blob) {
   ServicesBinding.instance.channelBuffers.push(
@@ -77,13 +102,14 @@ void main() {
     await caricaNucleo();
     // Si parte da zero: nessun Mac salvato da una prova precedente.
     await CustodiaPortachiavi().dimentica();
+    final notifiche = NotificheDellaProva();
     await t.pumpWidget(JarvisApp(
       nucleo: NucleoRust(),
       custodia: CustodiaPortachiavi(),
       biometria: BiometriaVera(),
       link: const Stream.empty(),
       fotocamera: false,
-      notifiche: NotificheNative(provvisorie: true),
+      notifiche: notifiche,
     ));
     await pausa(t, 1500);
     await foto(t, '01-sblocco');
@@ -104,8 +130,13 @@ void main() {
     await foto(t, '04-collegato');
 
     await t.tap(find.byTooltip('Nuova sessione'));
-    await pausa(t, 600);
-    await t.enterText(find.widgetWithText(TextField, 'Cartella sul Mac'), cartella);
+    final campoCartella = find.widgetWithText(TextField, 'Cartella sul Mac');
+    await aspetta(t, find.text('Cerca un progetto'), cosa: 'la pagina della nuova sessione');
+    // Il tempo di avere i profili dal Mac: si apre con il predefinito (qui Claude).
+    await aspetta(t, find.byType(ChoiceChip), cosa: 'i profili');
+    await t.scrollUntilVisible(campoCartella, 200,
+        scrollable: find.descendant(of: find.byType(SchermataNuova), matching: find.byType(Scrollable)).first);
+    await t.enterText(campoCartella, cartella);
     await t.tap(find.text('Apri'));
     final nome = cartella.split('/').where((x) => x.isNotEmpty).last;
     await aspetta(t, find.text(nome), cosa: 'la sessione nuova');
@@ -162,7 +193,7 @@ void main() {
     final stati = <AppLifecycleState>[];
     final osserva = AppLifecycleListener(onStateChange: stati.add);
     segnale('sfondo');
-    final limite = DateTime.now().add(const Duration(minutes: 3));
+    final limite = DateTime.now().add(const Duration(minutes: 5));
     while (!(stati.contains(AppLifecycleState.paused) && stati.last == AppLifecycleState.resumed)) {
       if (DateTime.now().isAfter(limite)) fail('l\'app non torna in primo piano: $stati');
       await t.pump(const Duration(milliseconds: 250));
@@ -170,16 +201,20 @@ void main() {
     osserva.dispose();
     await pausa(t, 1500);
 
-    // La notifica è nel centro notifiche, con il titolo decifrato sul telefono.
+    // La notifica è nel centro notifiche e il telefono la decifra. Su Android la mostra già
+    // decifrata il servizio; su iOS `simctl push` consegna senza passare dall'estensione, e il
+    // titolo lo ricava lo stesso codice dell'estensione, eseguito dall'app sul blob arrivato.
+    String decifrato(Map<Object?, Object?> n) => '${n['estensione'] ?? n['titolo']}';
     List<Map<Object?, Object?>> consegnate = const [];
     final entro = DateTime.now().add(const Duration(seconds: 20));
-    while (consegnate.where((n) => '${n['titolo']}'.contains('permesso per Bash')).isEmpty) {
+    while (consegnate.where((n) => decifrato(n).contains('permesso per Bash')).isEmpty) {
       if (DateTime.now().isAfter(entro)) fail('notifica non decifrata dal telefono: $consegnate');
       consegnate = (await canale.invokeListMethod<Map<Object?, Object?>>('consegnate')) ?? const [];
       await pausa(t, 500);
     }
-    final n = consegnate.firstWhere((n) => '${n['titolo']}'.contains('permesso per Bash'));
-    segnale('notifica:${n['titolo']}');
+    final n = consegnate.firstWhere((n) => decifrato(n).contains('permesso per Bash'));
+    segnale('notifica:${decifrato(n)} · mostrata come «${n['titolo']}» · ${n['categoria'] ?? ''}');
+    notifiche.tieni = false;
 
     // «Consenti…» dalla notifica: il comando decifrato per intero, poi la biometria.
     toccaNotifica('consenti', '${n['blob']}');
@@ -196,6 +231,10 @@ void main() {
     }
     await pausa(t, 1000);
     await foto(t, '13-dopo-la-notifica');
+    // iOS accende la semantica da sé (per Face ID) e ne tiene un SemanticsHandle che la prova
+    // non ha aperto: lo si spegne qui, altrimenti a fine prova risulta «attivo».
+    t.binding.platformDispatcher.semanticsEnabledTestValue = false;
+    addTearDown(t.binding.platformDispatcher.clearSemanticsEnabledTestValue);
     segnale('fine');
   }, timeout: const Timeout(Duration(minutes: 10)));
 }

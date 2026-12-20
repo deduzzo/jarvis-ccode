@@ -170,12 +170,24 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
 
   /// Chiave (creata al primo giro), permesso e token: il Mac li riceve a ogni collegamento. Le
   /// notifiche sono un di più: se qualcosa manca l'app funziona lo stesso.
+  static bool _uguali(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   Future<void> _preparaNotifiche() async {
     try {
       var k = await widget.notifiche.chiave();
       if (k == null || k.length != 32) {
         k = widget.nucleo.nuovaChiaveNotifiche();
         await widget.notifiche.salvaChiave(k);
+        // Una chiave che il portachiavi non ha tenuto non si manda al Mac: le notifiche
+        // arriverebbero illeggibili.
+        final salvata = await widget.notifiche.chiave();
+        if (salvata == null || !_uguali(salvata, k)) return;
       }
       if (!await widget.notifiche.chiediPermesso()) return;
       final t = await widget.notifiche.token();
