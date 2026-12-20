@@ -162,6 +162,8 @@ Se qualcosa non va, il diario è la prima cosa da guardare e da allegare a una s
 
 ## Scorciatoie
 
+Su Linux e Windows al posto del tasto Comando del Mac c'è **Ctrl+Maiusc**, come nei terminali di quei sistemi: Ctrl da solo resta alle sessioni (Ctrl+C interrompe, Ctrl+W cancella la parola). Fanno eccezione Ctrl+clic, Ctrl+, per le impostazioni, Ctrl+F nell'editor, Ctrl+più e Ctrl+meno per la grandezza del testo e F1 per la guida; nei campi di testo (ricerca, nome di un progetto) Ctrl+V incolla. Dentro l'app questa guida mostra già i tasti del tuo sistema.
+
 | Tasti | Azione |
 | --- | --- |
 | ⌘K | Cerca progetti e sessioni |

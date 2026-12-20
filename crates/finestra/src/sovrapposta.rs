@@ -366,7 +366,7 @@ impl Finestra {
                             cx.notify();
                         })));
                 } else {
-                    let (testo, errore) = nota.clone().unwrap_or_else(|| ("⌘S salva · ⌘F cerca · ⌘W o ✕ chiude".into(), false));
+                    let (testo, errore) = nota.clone().unwrap_or_else(|| (crate::scorciatoie::etichetta("⌘S salva · ⌘F cerca · ⌘W o ✕ chiude").into_owned(), false));
                     piede = piede.child(div().flex_1().text_color(rgb(if errore { 0xff8f8f } else { 0x9fb0c8 })).child(testo));
                 }
                 let corpo = div()
@@ -392,7 +392,7 @@ impl Finestra {
                     .flex_1()
                     .min_h_0()
                     .px_4()
-                    .child(gpui_component::text::TextView::markdown("guida", GUIDA).selectable(true).scrollable(true).size_full())
+                    .child(gpui_component::text::TextView::markdown("guida", crate::scorciatoie::etichetta(GUIDA).into_owned()).selectable(true).scrollable(true).size_full())
                     .into_any_element(),
             ),
             Sopra::Novita => (
@@ -456,7 +456,7 @@ impl Finestra {
                 let nome = self.libero.as_ref().map(|t| t.info.nome.clone()).unwrap_or_default();
                 (
                     format!("Terminale libero · {nome}"),
-                    "Il comando parte solo con il tuo Invio · ✕ nasconde · ⌘W chiude".into(),
+                    crate::scorciatoie::etichetta("Il comando parte solo con il tuo Invio · ✕ nasconde · ⌘W chiude").into_owned().into(),
                     corpo,
                 )
             }

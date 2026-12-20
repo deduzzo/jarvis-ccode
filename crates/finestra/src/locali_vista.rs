@@ -243,7 +243,7 @@ impl Finestra {
                     ))
                 }))
                 .child(div().px_3().pb_1().text_size(px(12.)).text_color(rgb(0x9fb3d1)).child(
-                    "Con che cosa parte la sessione. ★ sceglie il profilo di ⌘N. I profili per un server (per esempio un'IA aziendale) li aggiunge il coordinatore: dagli indirizzo e modello. I modelli locali valgono solo per quella sessione e il coordinatore ne verifica ogni turno.",
+                    crate::scorciatoie::etichetta("Con che cosa parte la sessione. ★ sceglie il profilo di ⌘N. I profili per un server (per esempio un'IA aziendale) li aggiunge il coordinatore: dagli indirizzo e modello. I modelli locali valgono solo per quella sessione e il coordinatore ne verifica ogni turno.").into_owned(),
                 ))
                 .child(div().flex_1().overflow_hidden().pb_2().children(profili).children(stato.map(|s| div().px_3().py_2().text_color(rgb(0xc8d3e6)).child(s))).children(righe))
                 .into_any_element(),

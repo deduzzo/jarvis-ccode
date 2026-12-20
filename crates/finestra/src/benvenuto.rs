@@ -349,7 +349,7 @@ impl Finestra {
             .flex()
             .flex_col()
             .child(div().px_6().pt_3().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(titolo))
-            .child(div().px_6().pt_1().pb_4().text_size(px(13.)).text_color(rgb(SPIEGA)).child(spiega))
+            .child(div().px_6().pt_1().pb_4().text_size(px(13.)).text_color(rgb(SPIEGA)).child(crate::scorciatoie::etichetta(spiega).into_owned()))
             .child(contenuto)
             .child(div().px_6().pt_5().pb_5().flex().items_center().justify_between().gap_2().child(piede));
         let corpo = if self.movimento_ridotto(cx) {
