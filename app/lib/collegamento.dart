@@ -7,9 +7,16 @@ import 'nucleo.dart';
 
 /// Lo stato del collegamento con il Mac, come lo vede l'interfaccia.
 class Collegamento extends ChangeNotifier {
-  Collegamento(this.nucleo);
+  Collegamento(this.nucleo, {DateTime Function()? orologio}) : adesso = orologio ?? DateTime.now;
 
   final Nucleo nucleo;
+
+  /// L'ora di adesso (le prove la decidono loro).
+  final DateTime Function() adesso;
+
+  /// Quando è arrivato l'ultimo evento dal Mac: resta anche da scollegati, così si vede da
+  /// quanto il telefono non sa niente (in sfondo su iOS restano solo le notifiche).
+  DateTime? ultimoEvento;
   StreamSubscription<NotiziaApp>? _flusso;
 
   StatoCollegamento? stato;
@@ -76,6 +83,8 @@ class Collegamento extends ChangeNotifier {
 
   void avvia(List<int> segreto, String mac) {
     final giro = ++_giro;
+    // Un altro Mac: l'ora dell'ultimo evento era di quello di prima.
+    if (_mac != null && nodoDi(_mac!) != nodoDi(mac)) ultimoEvento = null;
     _attivo = true;
     _segreto = segreto;
     _mac = mac;
@@ -143,6 +152,8 @@ class Collegamento extends ChangeNotifier {
 
   @visibleForTesting
   void applica(NotiziaApp n) {
+    // Gli stati del collegamento diversi da «collegato» li decide il telefono, non il Mac.
+    if (n is! NotiziaApp_Collegamento || n.stato == StatoCollegamento.collegato) ultimoEvento = adesso();
     switch (n) {
       case NotiziaApp_Collegamento(:final stato, :final diretto, :final messaggio):
         this.stato = stato;

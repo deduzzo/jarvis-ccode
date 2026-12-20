@@ -440,12 +440,63 @@ class BarraCollegamento extends StatelessWidget {
                 Text(c.errore!, style: const TextStyle(color: Colori.ambra, fontSize: 12), maxLines: 3, overflow: TextOverflow.ellipsis)
               else if (c.messaggio.isNotEmpty && c.stato != StatoCollegamento.collegato)
                 Text(c.messaggio, style: const TextStyle(color: Colori.tenue, fontSize: 12), maxLines: 2, overflow: TextOverflow.ellipsis),
+              if (c.ultimoEvento != null) UltimoEvento(collegamento: c),
             ]),
           ),
           if (revocato) PulsanteVetro(testo: 'Abbina di nuovo', onPressed: () => onAbbinaDiNuovo()),
           if (!revocato && c.errore != null) PulsanteVetro(testo: 'Riprova', onPressed: c.riprova),
         ]),
       ),
+    );
+  }
+}
+
+/// «aggiornato 12 s fa»: da quanto è arrivato l'ultimo evento dal Mac.
+String quantoFa(DateTime quando, DateTime ora) {
+  final d = ora.difference(quando);
+  String due(int n) => n.toString().padLeft(2, '0');
+  final alle = '${due(quando.hour)}:${due(quando.minute)}';
+  if (d.inSeconds < 5) return 'aggiornato adesso';
+  if (d.inSeconds < 60) return 'aggiornato ${d.inSeconds} s fa';
+  if (d.inMinutes < 60) return 'aggiornato ${d.inMinutes} min fa';
+  final stessoGiorno = quando.year == ora.year && quando.month == ora.month && quando.day == ora.day;
+  return stessoGiorno ? 'aggiornato alle $alle' : 'aggiornato il ${due(quando.day)}/${due(quando.month)} alle $alle';
+}
+
+/// L'ora dell'ultimo evento ricevuto, discreta, ridisegnata ogni secondo.
+class UltimoEvento extends StatefulWidget {
+  const UltimoEvento({super.key, required this.collegamento});
+
+  final Collegamento collegamento;
+
+  @override
+  State<UltimoEvento> createState() => _UltimoEventoState();
+}
+
+class _UltimoEventoState extends State<UltimoEvento> {
+  Timer? _passo;
+
+  @override
+  void initState() {
+    super.initState();
+    _passo = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _passo?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.collegamento;
+    final quando = c.ultimoEvento;
+    if (quando == null) return const SizedBox.shrink();
+    return Text(
+      quantoFa(quando, c.adesso()),
+      key: const ValueKey('ultimo-evento'),
+      style: const TextStyle(color: Colori.tenue, fontSize: 11),
     );
   }
 }

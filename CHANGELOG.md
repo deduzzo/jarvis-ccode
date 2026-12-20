@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Telefono: sotto lo stato del collegamento si legge quando è arrivato l'ultimo aggiornamento dal Mac («aggiornato 12 s fa»), anche da scollegati: così si capisce se quello che vedi è recente.
+
 ### Miglioramenti
 
 - Telefono: un telefono abbinato che manda troppe richieste in poco tempo viene frenato dal Mac. Le richieste in più non vengono eseguite e il telefono riceve l'avviso di rallentare, ma resta collegato.

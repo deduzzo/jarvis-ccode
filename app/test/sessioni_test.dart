@@ -36,6 +36,8 @@ Future<(NucleoFinto, Collegamento, BiometriaFinta)> mostra(WidgetTester t) async
 }
 
 void main() {
+  ultimoEvento();
+
   testWidgets('elenco e stato del collegamento', (t) async {
     final (_, c, _) = await mostra(t);
     expect(find.text('alfa'), findsOneWidget);
@@ -221,5 +223,54 @@ void main() {
     await t.pumpAndSettle();
     expect(nuc.chiamate, contains('riprendi(6)'));
     expect(nuc.chiamate.where((c) => c.startsWith('guarda')), isEmpty);
+  });
+}
+
+void ultimoEvento() {
+  test('quanto fa l\'ultimo evento', () {
+    final ora = DateTime(2026, 12, 20, 14, 30, 0);
+    expect(quantoFa(ora, ora), 'aggiornato adesso');
+    expect(quantoFa(ora.subtract(const Duration(seconds: 12)), ora), 'aggiornato 12 s fa');
+    expect(quantoFa(ora.subtract(const Duration(minutes: 3, seconds: 5)), ora), 'aggiornato 3 min fa');
+    expect(quantoFa(DateTime(2026, 12, 20, 9, 5), ora), 'aggiornato alle 09:05');
+    expect(quantoFa(DateTime(2026, 12, 19, 22, 7), ora), 'aggiornato il 19/12 alle 22:07');
+    // Un orologio che torna indietro non dà tempi negativi.
+    expect(quantoFa(ora.add(const Duration(seconds: 30)), ora), 'aggiornato adesso');
+  });
+
+  test('il collegamento ricorda l\'ora dell\'ultimo evento', () {
+    var ora = DateTime(2026, 12, 20, 14, 30, 0);
+    final c = Collegamento(NucleoFinto(), orologio: () => ora);
+    expect(c.ultimoEvento, isNull);
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
+    expect(c.ultimoEvento, ora);
+    ora = ora.add(const Duration(seconds: 40));
+    c.applica(const NotiziaApp.sessioni(sessioni: []));
+    expect(c.ultimoEvento, ora);
+    // La riconnessione la decide il telefono: non è un evento arrivato dal Mac.
+    final prima = ora;
+    ora = ora.add(const Duration(seconds: 40));
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.riconnessione, diretto: null, messaggio: 'Mac spento'));
+    expect(c.ultimoEvento, prima);
+  });
+
+  testWidgets('ora dell\'ultimo evento nella barra, anche da scollegati', (t) async {
+    var ora = DateTime(2026, 12, 20, 14, 30, 0);
+    final c = Collegamento(NucleoFinto(), orologio: () => ora);
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: ListenableBuilder(listenable: c, builder: (_, _) => BarraCollegamento(collegamento: c, onAbbinaDiNuovo: () async {})))));
+    expect(find.textContaining('aggiornato'), findsNothing, reason: 'nessun evento ancora');
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
+    await t.pumpAndSettle();
+    expect(find.text('aggiornato adesso'), findsOneWidget);
+    // Il tempo passa senza eventi: la scritta si aggiorna da sola.
+    ora = ora.add(const Duration(seconds: 12));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('aggiornato 12 s fa'), findsOneWidget);
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.riconnessione, diretto: null, messaggio: 'Mac spento'));
+    ora = ora.add(const Duration(minutes: 2));
+    await t.pumpAndSettle(const Duration(seconds: 1));
+    expect(find.text('Riconnessione…'), findsOneWidget);
+    expect(find.text('aggiornato 2 min fa'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
   });
 }
