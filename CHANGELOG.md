@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.3] - 2026-12-20 16:14
+
 ### Novità
 
 - Configurazione iniziale al primo avvio su un Mac: prima la cartella dei progetti, poi il coordinatore (Claude o ChatGPT/Codex, con quale dei due è installato), poi i progetti da aprire subito o uno nuovo. Chi usava già Jarvis CCode non la vede; si rifà dal menu Aiuto → «Rifai la configurazione iniziale…».
