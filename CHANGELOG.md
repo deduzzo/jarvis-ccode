@@ -26,7 +26,6 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Miglioramenti
 
 - La tessera che hai ingrandito resta in primo piano anche se scrivi altrove. Per sospenderla, riportala prima al mosaico con ⤡.
-
 - Il telefono ricorda il filtro scelto, apre le notifiche sul Mac di origine e mostra nel riquadro e nella Live Activity il totale delle attese.
 - Sui telefoni stretti i pulsanti dei mockup, le opzioni del coordinatore e i messaggi di abbinamento vanno a capo quando serve.
 
