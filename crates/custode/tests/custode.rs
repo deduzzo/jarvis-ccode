@@ -2989,3 +2989,29 @@ fn regia_confine_nega_fuori() {
     assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(prova(&p.join("a.rs"), &["--sola-lettura"]).contains("\"deny\""));
 }
+
+/// `leggi_schermo` non restituisce il riquadro di input di Claude Code con la bozza dell'utente.
+#[test]
+fn leggi_schermo_senza_bozza() {
+    let d = tempfile::tempdir().unwrap();
+    let bordo = "─".repeat(30);
+    let cmd = format!("echo SEGRETO=$REGIA_SEGRETO; printf 'OUTPUT-VISIBILE\\n{bordo}\\n❯ BOZZA-SEGRETA\\n{bordo}\\n  ? for shortcuts\\n'; exec cat");
+    let cu = avvia(d.path(), &cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let fine = Instant::now() + S;
+    let testo = loop {
+        let v = strumento(d.path(), k, &seg_k, "leggi_schermo", serde_json::json!({"id": s})).unwrap();
+        let t = v["testo"].as_str().unwrap().to_string();
+        if t.contains("OUTPUT-VISIBILE") || Instant::now() > fine {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(testo.contains("OUTPUT-VISIBILE"), "{testo}");
+    assert!(!testo.contains("BOZZA-SEGRETA") && !testo.contains("for shortcuts"), "{testo}");
+    assert!(testo.contains("riga del prompt omessa"), "{testo}");
+    cu.ferma();
+}
