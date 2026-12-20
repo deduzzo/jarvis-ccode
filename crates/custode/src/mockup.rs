@@ -2,7 +2,7 @@
 //! finisce o la sessione esce. Risponde solo l'utente, dalla finestra.
 
 use protocollo::{EsitoMockup, InfoMockup, Variante};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub const VARIANTI_MAX: usize = 8;
@@ -45,6 +45,16 @@ pub fn controlla(varianti: &[Variante], cartella: &Path) -> Result<Vec<Variante>
     Ok(v)
 }
 
+/// Il prompt per la sessione ripresa con l'esito di un mockup rimasto aperto al riavvio.
+pub fn testo_dopo_riavvio(m: &InfoMockup, esito: &EsitoMockup) -> String {
+    let cosa = match esito {
+        EsitoMockup::Approvato { variante } => format!("approvo la variante «{variante}»"),
+        EsitoMockup::Modifica { variante, commento } => format!("sulla variante «{variante}» vorrei queste modifiche: {}", pulito(commento, COMMENTO_MAX, false)),
+        EsitoMockup::Rimandato => "rimando la decisione, per ora non fare nulla".to_string(),
+    };
+    format!("{} mi avevi mostrato un mockup («{}»): {cosa}.", crate::richieste::DOPO_RIAVVIO, m.domanda)
+}
+
 /// Il commento dell'utente, ripulito.
 pub fn commento(esito: EsitoMockup) -> EsitoMockup {
     match esito {
@@ -60,6 +70,9 @@ pub fn commento(esito: EsitoMockup) -> EsitoMockup {
 pub struct Registro {
     aperti: BTreeMap<u64, InfoMockup>,
     prossimo: u64,
+    /// Tornati dal file dopo un riavvio: nessuna chiamata li aspetta, l'esito va alla sessione
+    /// ripresa come prompt.
+    ripristinati: BTreeSet<u64>,
 }
 
 impl Registro {
@@ -80,23 +93,64 @@ impl Registro {
         if variante.is_some_and(|v| !m.varianti.iter().any(|x| &x.nome == v)) {
             return Err("variante sconosciuta".into());
         }
+        self.ripristinati.remove(&n);
         Ok(self.aperti.remove(&n).expect("appena letto").id)
     }
 
     pub fn chiudi(&mut self, n: u64) -> bool {
+        self.ripristinati.remove(&n);
         self.aperti.remove(&n).is_some()
     }
 
     pub fn chiudi_sessione(&mut self, id: u64) -> Vec<u64> {
         let via: Vec<u64> = self.aperti.values().filter(|m| m.id == id).map(|m| m.mockup).collect();
         for n in &via {
-            self.aperti.remove(n);
+            self.chiudi(*n);
+        }
+        via
+    }
+
+    /// Dopo un riavvio del custode: tornano i mockup delle sessioni riprese (`cartelle`, per id),
+    /// con gli indirizzi controllati di nuovo. La chiamata che li aspettava è finita con la sessione;
+    /// l'esito lo riceverà come prompt la sessione ripresa. Restituisce i numeri ripristinati.
+    pub fn ripristina(&mut self, salvati: &[InfoMockup], cartelle: &HashMap<u64, std::path::PathBuf>) -> Vec<u64> {
+        let mut fatti = Vec::new();
+        for m in salvati {
+            self.prossimo = self.prossimo.max(m.mockup);
+            let Some(cartella) = cartelle.get(&m.id) else { continue };
+            let Ok(varianti) = controlla(&m.varianti, cartella) else { continue };
+            if self.aperti.contains_key(&m.mockup) || self.di_sessione(m.id) {
+                continue;
+            }
+            let info = InfoMockup { mockup: m.mockup, id: m.id, domanda: pulito(&m.domanda, DOMANDA_MAX, false), varianti };
+            self.aperti.insert(m.mockup, info);
+            self.ripristinati.insert(m.mockup);
+            fatti.push(m.mockup);
+        }
+        fatti
+    }
+
+    /// La sessione e la domanda di un mockup ripristinato ancora aperto.
+    pub fn ripristinato(&self, n: u64) -> Option<InfoMockup> {
+        self.ripristinati.contains(&n).then(|| self.aperti.get(&n).cloned()).flatten()
+    }
+
+    /// Chiude i ripristinati della sessione: è andata avanti (un prompt, un mockup nuovo).
+    pub fn chiudi_ripristinati(&mut self, id: u64) -> Vec<u64> {
+        let via: Vec<u64> = self.aperti.values().filter(|m| m.id == id && self.ripristinati.contains(&m.mockup)).map(|m| m.mockup).collect();
+        for n in &via {
+            self.chiudi(*n);
         }
         via
     }
 
     pub fn di_sessione(&self, id: u64) -> bool {
-        self.aperti.values().any(|m| m.id == id)
+        self.di_sessione_da(id, true)
+    }
+
+    /// Come `di_sessione`; senza `ripristinati` conta solo quelli che una chiamata aspetta.
+    pub fn di_sessione_da(&self, id: u64, ripristinati: bool) -> bool {
+        self.aperti.values().any(|m| m.id == id && (ripristinati || !self.ripristinati.contains(&m.mockup)))
     }
 
     pub fn info(&self) -> Vec<InfoMockup> {
@@ -146,6 +200,32 @@ mod tests {
         assert_eq!(r.rispondi(m.mockup, &EsitoMockup::Approvato { variante: "A".into() }), Ok(3));
         assert!(r.rispondi(m.mockup, &EsitoMockup::Rimandato).is_err());
         assert!(!r.di_sessione(3));
+    }
+
+    #[test]
+    fn ripristinati_dopo_il_riavvio() {
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().canonicalize().unwrap();
+        let mut r = Registro::default();
+        let buono = r.apri(1, "Quale?", vec![Variante { nome: "A".into(), url: "http://localhost:5173/".into() }]);
+        let senza_sessione = r.apri(2, "Quale?", vec![Variante { nome: "A".into(), url: "http://localhost/".into() }]);
+        let fuori = InfoMockup { mockup: 9, id: 3, domanda: "x".into(), varianti: vec![Variante { nome: "A".into(), url: "https://example.com/".into() }] };
+        let mut salvati = r.info();
+        salvati.push(fuori);
+        let salvati: Vec<InfoMockup> = serde_json::from_str(&serde_json::to_string(&salvati).unwrap()).unwrap();
+        let cartelle: HashMap<u64, std::path::PathBuf> = [(1, c.clone()), (3, c.clone())].into_iter().collect();
+        let mut nuovo = Registro::default();
+        assert_eq!(nuovo.ripristina(&salvati, &cartelle), vec![buono.mockup], "né senza sessione né con un indirizzo non ammesso");
+        assert!(nuovo.di_sessione(1) && !nuovo.di_sessione(2));
+        assert_eq!(nuovo.ripristinato(buono.mockup).map(|m| m.domanda), Some("Quale?".into()));
+        assert!(nuovo.apri(4, "Altro?", vec![]).mockup > senza_sessione.mockup.max(9), "numeri nuovi");
+        assert_eq!(nuovo.rispondi(buono.mockup, &EsitoMockup::Approvato { variante: "A".into() }), Ok(1));
+        assert!(nuovo.ripristinato(buono.mockup).is_none());
+        nuovo.ripristina(&salvati, &cartelle);
+        assert_eq!(nuovo.chiudi_ripristinati(1), vec![buono.mockup]);
+        assert!(nuovo.chiudi_ripristinati(4).is_empty(), "i mockup nuovi restano");
+        let t = testo_dopo_riavvio(&buono, &EsitoMockup::Modifica { variante: "A".into(), commento: "più\ngrande".into() });
+        assert!(t.contains("Quale?") && t.contains("«A»") && t.contains("più grande") && !t.contains('\n'), "{t}");
     }
 
     #[test]

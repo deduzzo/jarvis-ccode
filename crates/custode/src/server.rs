@@ -296,6 +296,9 @@ pub struct Condiviso {
     pub attese_domande: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<String, String>>>>,
     /// Sessioni a cui si sta scrivendo una domanda.
     pub consegne_domande: Mutex<std::collections::HashSet<u64>>,
+    /// Richieste e mockup aperti fotografati all'inizio dell'arresto: le chiusure dovute
+    /// all'arresto non devono cancellarli dal file.
+    pub aperte_all_arresto: Mutex<Option<(Vec<crate::richieste::Salvata>, Vec<protocollo::InfoMockup>)>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -413,8 +416,18 @@ impl Condiviso {
                     uuid: c.uuid.clone(),
                 })
             },
+            richieste: Vec::new(),
+            mockup: Vec::new(),
         };
         let mut stato = stato;
+        let congelate = self.aperte_all_arresto.lock().unwrap().clone();
+        (stato.richieste, stato.mockup) = match congelate {
+            Some(c) => c,
+            None => {
+                let richieste = self.richieste.lock().unwrap().salvate();
+                (richieste, self.mockup.lock().unwrap().info())
+            }
+        };
         {
             let schede = self.schede.lock().unwrap();
             let ids = stato.sessioni.iter().map(|s| s.id).chain(stato.standby.iter().map(|v| v.sessione.id));
@@ -426,7 +439,18 @@ impl Condiviso {
     }
 
     pub fn ordina(&self, o: Ordine) {
+        // Richieste e mockup aperti o chiusi: il file di stato li segue al prossimo giro.
+        if let Ordine::Tutti(Evento::RichiestaAperta { .. } | Evento::RichiestaChiusa { .. } | Evento::MockupAperto { .. } | Evento::MockupChiuso { .. }) = &o {
+            self.schede_da_salvare.store(true, Ordering::Release);
+        }
         let _ = self.ordini.lock().unwrap().send(o);
+    }
+
+    /// Fotografa richieste e mockup aperti: da qui in poi il file li conserva così.
+    pub fn congela_aperte(&self) {
+        let richieste = self.richieste.lock().unwrap().salvate();
+        let mockup = self.mockup.lock().unwrap().info();
+        *self.aperte_all_arresto.lock().unwrap() = Some((richieste, mockup));
     }
 
     /// Apre una sessione (non ancora pubblicata: la pubblica il regista con `Ordine::Aperta`).
@@ -757,14 +781,20 @@ pub fn libera_per_prompt(st: &Condiviso, s: &Sessione) -> bool {
 /// Può ricevere un prompt (anche in coda a un turno in corso). Un lucchetto alla volta: in
 /// un'espressione unica i temporanei resterebbero presi insieme, nell'ordine opposto agli hook.
 pub fn ricevibile(st: &Condiviso, s: &Sessione) -> bool {
+    ricevibile_con(st, s, true)
+}
+
+/// Come `ricevibile`; con `contano_ripristinate` falso non fermano le domande e i mockup rimasti
+/// dal riavvio (le loro risposte arrivano proprio così, una dopo l'altra).
+fn ricevibile_con(st: &Condiviso, s: &Sessione, contano_ripristinate: bool) -> bool {
     if s.occupata() || s.uscita() || s.bozza.load(Ordering::Acquire) {
         return false;
     }
-    let richieste = st.richieste.lock().unwrap().ha_aperte(s.id);
+    let richieste = st.richieste.lock().unwrap().ha_aperte_da(s.id, contano_ripristinate);
     if richieste {
         return false;
     }
-    let mockup = st.mockup.lock().unwrap().di_sessione(s.id);
+    let mockup = st.mockup.lock().unwrap().di_sessione_da(s.id, contano_ripristinate);
     if mockup {
         return false;
     }
@@ -1908,6 +1938,19 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         }
         Richiesta::RispondiMockup { mockup, esito } => {
             let esito = crate::mockup::commento(esito);
+            let ripristinato = st.mockup.lock().unwrap().ripristinato(mockup);
+            if let Some(info) = ripristinato {
+                // Rimasto dal riavvio: l'esito va alla sessione ripresa come prompt.
+                let risposta = st.mockup.lock().unwrap().rispondi(mockup, &esito);
+                return Some(match risposta {
+                    Ok(id) => {
+                        st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup, risposto: true }));
+                        consegna_dopo_riavvio(st, id, crate::mockup::testo_dopo_riavvio(&info, &esito));
+                        Evento::Fatto
+                    }
+                    Err(m) => errore(m),
+                });
+            }
             if !st.attese_mockup.lock().unwrap().contains_key(&mockup) {
                 return Some(errore("mockup già chiuso"));
             }
@@ -2130,6 +2173,12 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             stato.applica(&evento);
             let superate = st.richieste.lock().unwrap().chiudi_per_evento(id, &evento);
             chiudi_richieste(st, &superate);
+            // L'utente ha ripreso a scrivere: i mockup rimasti dal riavvio non valgono più.
+            if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") && !crate::richieste::prompt_dopo_riavvio(&evento) {
+                for n in st.mockup.lock().unwrap().chiudi_ripristinati(id) {
+                    st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
+                }
+            }
             if let Some(c) = st.pila.lock().unwrap().attivita(id, Instant::now()) {
                 st.ordina(Ordine::Pila(id, c));
             }
@@ -2200,6 +2249,9 @@ fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_j
     fatto(st, id, &cosa);
     let (tx, rx) = std::sync::mpsc::channel();
     let ora = Instant::now();
+    // Una richiesta nuova: quelle rimaste dal riavvio non valgono più.
+    let vecchie = st.richieste.lock().unwrap().chiudi_ripristinate(id);
+    chiudi_richieste(st, &vecchie);
     let n = {
         let mut reg = st.richieste.lock().unwrap();
         let n = reg.apri(id, tipo.clone(), ora)?;
@@ -2254,6 +2306,10 @@ fn attendi_mockup(
         if s.uscita_annunciata.load(Ordering::Acquire) {
             return Err("la sessione è uscita".into());
         }
+        // Un mockup nuovo prende il posto di quello rimasto dal riavvio.
+        for n in reg.chiudi_ripristinati(s.id) {
+            st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
+        }
         if reg.di_sessione(s.id) {
             return Err("c'è già un mockup aperto per questa sessione".into());
         }
@@ -2283,7 +2339,11 @@ fn attendi_mockup(
 
 /// Risposta dalla finestra: vale la prima, entro la scadenza, del tipo giusto, finché qualcuno la
 /// aspetta.
-fn risposta_dell_utente(st: &Condiviso, n: u64, esito: protocollo::Esito) -> Evento {
+fn risposta_dell_utente(st: &Arc<Condiviso>, n: u64, esito: protocollo::Esito) -> Evento {
+    let ripristinata = st.richieste.lock().unwrap().ripristinata(n);
+    if let Some((id, tipo)) = ripristinata {
+        return risposta_dopo_riavvio(st, n, id, &tipo, esito);
+    }
     if !st.attese.lock().unwrap().contains_key(&n) {
         return errore("richiesta già chiusa");
     }
@@ -2297,6 +2357,44 @@ fn risposta_dell_utente(st: &Condiviso, n: u64, esito: protocollo::Esito) -> Eve
         }
         Err(m) => errore(m),
     }
+}
+
+/// Risposta a una domanda rimasta aperta al riavvio: nessun hook la aspetta più, va alla sessione
+/// ripresa come prompt.
+fn risposta_dopo_riavvio(st: &Arc<Condiviso>, n: u64, id: u64, tipo: &protocollo::TipoRichiesta, esito: protocollo::Esito) -> Evento {
+    let protocollo::Esito::Risposte { risposte } = &esito else { return errore("risposta non adatta alla richiesta") };
+    let Some(testo) = crate::richieste::testo_dopo_riavvio(tipo, risposte) else { return errore("risposta non adatta alla richiesta") };
+    if let Err(m) = st.richieste.lock().unwrap().rispondi(n, esito.clone(), Instant::now()) {
+        return errore(m);
+    }
+    st.ordina(Ordine::Tutti(Evento::RichiestaChiusa { richiesta: n }));
+    consegna_dopo_riavvio(st, id, testo);
+    Evento::Fatto
+}
+
+/// Quanto si aspetta che la sessione ripresa possa ricevere la risposta data dopo un riavvio.
+const ATTESA_CONSEGNA_DOPO_RIAVVIO: Duration = Duration::from_secs(300);
+
+/// Scrive `testo` come prompt alla sessione appena può riceverlo (è ripartita, è ferma sul
+/// prompt, nessun'altra consegna in corso), entro `ATTESA_CONSEGNA_DOPO_RIAVVIO`.
+fn consegna_dopo_riavvio(st: &Arc<Condiviso>, id: u64, testo: String) {
+    let st = st.clone();
+    thread::spawn(move || {
+        let fine = Instant::now() + ATTESA_CONSEGNA_DOPO_RIAVVIO;
+        while Instant::now() < fine && !st.fine.load(Ordering::Acquire) {
+            let Some(s) = st.trova(id) else { break };
+            let libera = || ricevibile_con(&st, &s, false) && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt;
+            if libera() && st.consegne_domande.lock().unwrap().insert(id) {
+                let scritto = s.consegna(&testo, libera, Duration::from_millis(400));
+                st.consegne_domande.lock().unwrap().remove(&id);
+                if scritto {
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        protocollo::guaio!("risposta data dopo il riavvio non consegnata alla sessione {id}");
+    });
 }
 
 /// Richieste già tolte dal registro: sblocca chi le aspetta, senza decisione, e lo annuncia.

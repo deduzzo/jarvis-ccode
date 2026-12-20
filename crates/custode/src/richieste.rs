@@ -2,7 +2,8 @@
 //! chiusura quando la sessione riparte o esce. Nessuna logica di decisione: risponde solo l'utente.
 
 use protocollo::{DomandaClaude, Esito, TipoRichiesta};
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub const SCADENZA: Duration = Duration::from_secs(60);
@@ -23,6 +24,17 @@ struct Aperta {
     sessione: u64,
     tipo: TipoRichiesta,
     da: Instant,
+    /// Tornata dal file dopo un riavvio del custode: nessun hook la aspetta più, la risposta va
+    /// alla sessione ripresa come prompt. Non scade e non la chiude la ripresa della sessione.
+    ripristinata: bool,
+}
+
+/// Una richiesta aperta come sta nel file di stato.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Salvata {
+    pub richiesta: u64,
+    pub sessione: u64,
+    pub tipo: TipoRichiesta,
 }
 
 #[derive(Default)]
@@ -37,14 +49,14 @@ impl Registro {
             return None;
         }
         self.prossima += 1;
-        self.aperte.insert(self.prossima, Aperta { sessione, tipo, da: ora });
+        self.aperte.insert(self.prossima, Aperta { sessione, tipo, da: ora, ripristinata: false });
         Some(self.prossima)
     }
 
     /// La risposta dell'utente: vale solo la prima, entro la scadenza. Restituisce la sessione.
     pub fn rispondi(&mut self, n: u64, esito: Esito, ora: Instant) -> Result<u64, String> {
         let a = self.aperte.get(&n).ok_or("richiesta già chiusa")?;
-        if ora.duration_since(a.da) > SCADENZA {
+        if !a.ripristinata && ora.duration_since(a.da) > SCADENZA {
             // Resta nel registro: la toglie chi la aspetta o la pulizia, e lo annuncia.
             return Err("richiesta scaduta".into());
         }
@@ -71,7 +83,8 @@ impl Registro {
 
     /// Le richieste scadute, tolte dal registro.
     pub fn scadute(&mut self, ora: Instant) -> Vec<u64> {
-        let via: Vec<u64> = self.aperte.iter().filter(|(_, a)| ora.duration_since(a.da) > SCADENZA).map(|(n, _)| *n).collect();
+        let via: Vec<u64> =
+            self.aperte.iter().filter(|(_, a)| !a.ripristinata && ora.duration_since(a.da) > SCADENZA).map(|(n, _)| *n).collect();
         for n in &via {
             self.aperte.remove(n);
         }
@@ -108,6 +121,12 @@ impl Registro {
             .iter()
             .filter(|(_, a)| a.sessione == sessione)
             .filter(|(_, a)| {
+                // Una ripristinata la chiude solo l'utente che riprende a scrivere o la fine della
+                // sessione: la ripartenza con `--resume` manda SessionStart e non risponde a nulla.
+                // Né la chiude la consegna di un'altra risposta rimasta dal riavvio.
+                if a.ripristinata {
+                    return nome == "SessionEnd" || (nome == "UserPromptSubmit" && !prompt_dopo_riavvio(e));
+                }
                 tutte
                     || match &a.tipo {
                         TipoRichiesta::Domanda { .. } => domanda,
@@ -126,8 +145,51 @@ impl Registro {
         self.aperte.remove(&n).is_some()
     }
 
+    /// Le aperte, per il file di stato.
+    pub fn salvate(&self) -> Vec<Salvata> {
+        self.aperte.iter().map(|(n, a)| Salvata { richiesta: *n, sessione: a.sessione, tipo: a.tipo.clone() }).collect()
+    }
+
+    /// Dopo un riavvio del custode. Tornano solo le domande delle sessioni riprese (`vive`). I
+    /// permessi si scartano: la decisione arriva a Claude solo dall'hook che la aspettava, e
+    /// quell'hook è finito con la sua sessione (o, se il custode è caduto, ha già lasciato decidere
+    /// il terminale). Riproporli farebbe consentire qualcosa che nessuno eseguirà. Restituisce i
+    /// numeri ripristinati.
+    pub fn ripristina(&mut self, salvate: &[Salvata], vive: &HashSet<u64>, ora: Instant) -> Vec<u64> {
+        let mut fatte = Vec::new();
+        for s in salvate {
+            self.prossima = self.prossima.max(s.richiesta);
+            let domanda = matches!(&s.tipo, TipoRichiesta::Domanda { domande } if !domande.is_empty());
+            if !domanda || !vive.contains(&s.sessione) || self.aperte.contains_key(&s.richiesta) {
+                continue;
+            }
+            self.aperte.insert(s.richiesta, Aperta { sessione: s.sessione, tipo: s.tipo.clone(), da: ora, ripristinata: true });
+            fatte.push(s.richiesta);
+        }
+        fatte
+    }
+
+    /// Sessione e tipo di una richiesta ripristinata ancora aperta.
+    pub fn ripristinata(&self, n: u64) -> Option<(u64, TipoRichiesta)> {
+        self.aperte.get(&n).filter(|a| a.ripristinata).map(|a| (a.sessione, a.tipo.clone()))
+    }
+
+    /// Chiude le ripristinate della sessione: è andata avanti (una richiesta nuova).
+    pub fn chiudi_ripristinate(&mut self, sessione: u64) -> Vec<u64> {
+        let via: Vec<u64> = self.aperte.iter().filter(|(_, a)| a.sessione == sessione && a.ripristinata).map(|(n, _)| *n).collect();
+        for n in &via {
+            self.aperte.remove(n);
+        }
+        via
+    }
+
     pub fn ha_aperte(&self, sessione: u64) -> bool {
-        self.aperte.values().any(|a| a.sessione == sessione)
+        self.ha_aperte_da(sessione, true)
+    }
+
+    /// Come `ha_aperte`; senza `ripristinate` conta solo quelle che un hook aspetta.
+    pub fn ha_aperte_da(&self, sessione: u64, ripristinate: bool) -> bool {
+        self.aperte.values().any(|a| a.sessione == sessione && (ripristinate || !a.ripristinata))
     }
 
     /// Le aperte come le vede la finestra.
@@ -142,6 +204,25 @@ impl Registro {
             })
             .collect()
     }
+}
+
+/// Il prompt per la sessione ripresa con le risposte a una domanda rimasta aperta al riavvio.
+/// `None` se non è una domanda o le risposte non corrispondono.
+pub fn testo_dopo_riavvio(tipo: &TipoRichiesta, risposte: &[String]) -> Option<String> {
+    let TipoRichiesta::Domanda { domande } = tipo else { return None };
+    if domande.is_empty() || domande.len() != risposte.len() {
+        return None;
+    }
+    let coppie: Vec<String> = domande.iter().zip(risposte).map(|(d, r)| format!("«{}» → «{}»", pulito(&d.testo), pulito(r))).collect();
+    Some(format!("{DOPO_RIAVVIO} mi avevi fatto una domanda; le mie risposte: {}. Continua da qui.", coppie.join("; ")))
+}
+
+/// L'inizio dei prompt con le risposte date dopo un riavvio.
+pub const DOPO_RIAVVIO: &str = "[Jarvis CCode] Prima del riavvio di Jarvis CCode";
+
+/// L'evento è il prompt con una risposta data dopo il riavvio (non l'utente che riprende a scrivere)?
+pub fn prompt_dopo_riavvio(e: &serde_json::Value) -> bool {
+    e["prompt"].as_str().is_some_and(|p| p.trim_start().starts_with(DOPO_RIAVVIO))
 }
 
 /// Testo venuto dalla sessione: senza caratteri di controllo, accorciato.
@@ -312,6 +393,64 @@ mod tests {
         assert_eq!(r.chiudi_per_evento(1, &stesso), vec![a]);
         let b = r.apri(1, permesso(), t).unwrap();
         assert_eq!(r.chiudi_per_evento(1, &json!({"hook_event_name": "Stop"})), vec![b]);
+    }
+
+    fn domanda() -> TipoRichiesta {
+        TipoRichiesta::Domanda {
+            domande: vec![DomandaClaude { testo: "Quale database?".into(), intestazione: "DB".into(), opzioni: vec!["Postgres".into(), "SQLite".into()], multipla: false }],
+        }
+    }
+
+    /// Dopo un riavvio: i permessi si scartano, le domande delle sessioni riprese tornano.
+    #[test]
+    fn salvate_e_ripristinate() {
+        let t = Instant::now();
+        let mut r = Registro::default();
+        let p = r.apri(1, permesso(), t).unwrap();
+        let d = r.apri(1, domanda(), t).unwrap();
+        let persa = r.apri(2, domanda(), t).unwrap();
+        let salvate = r.salvate();
+        assert_eq!(salvate.iter().map(|s| s.richiesta).collect::<Vec<_>>(), vec![p, d, persa]);
+        let json = serde_json::to_string(&salvate).unwrap();
+        let lette: Vec<Salvata> = serde_json::from_str(&json).unwrap();
+        let mut nuovo = Registro::default();
+        let vive = [1].into_iter().collect();
+        assert_eq!(nuovo.ripristina(&lette, &vive, t), vec![d], "il permesso e la sessione non ripresa no");
+        assert!(nuovo.ha_aperte(1) && !nuovo.ha_aperte(2));
+        assert_eq!(nuovo.ripristinata(d), Some((1, domanda())));
+        assert_eq!(nuovo.ripristinata(p), None);
+        // I numeri nuovi non riusano quelli di prima.
+        assert!(nuovo.apri(3, permesso(), t).unwrap() > persa);
+    }
+
+    /// Una domanda ripristinata non scade (il terminale non la mostra più) e non la chiude la
+    /// ripresa della sessione; la chiude un prompt dell'utente o una richiesta nuova.
+    #[test]
+    fn ripristinata_vive_fino_alla_risposta() {
+        let t = Instant::now();
+        let s = vec![Salvata { richiesta: 5, sessione: 1, tipo: domanda() }];
+        let mut r = Registro::default();
+        r.ripristina(&s, &[1].into_iter().collect(), t);
+        let tardi = t + Duration::from_secs(600);
+        assert!(r.scadute(tardi).is_empty());
+        assert!(r.chiudi_per_evento(1, &json!({"hook_event_name": "SessionStart"})).is_empty());
+        assert!(r.chiudi_per_evento(1, &json!({"hook_event_name": "Stop"})).is_empty());
+        let risposte = Esito::Risposte { risposte: vec!["SQLite".into()] };
+        assert_eq!(r.rispondi(5, risposte.clone(), tardi), Ok(1));
+        r.ripristina(&s, &[1].into_iter().collect(), t);
+        let nostro = testo_dopo_riavvio(&domanda(), &["SQLite".into()]).unwrap();
+        assert!(r.chiudi_per_evento(1, &json!({"hook_event_name": "UserPromptSubmit", "prompt": nostro})).is_empty(), "la consegna di un'altra risposta no");
+        assert_eq!(r.chiudi_per_evento(1, &json!({"hook_event_name": "UserPromptSubmit"})), vec![5]);
+        r.ripristina(&s, &[1].into_iter().collect(), t);
+        assert_eq!(r.chiudi_ripristinate(1), vec![5]);
+        assert!(!r.ha_aperte(1));
+    }
+
+    #[test]
+    fn testo_della_risposta_dopo_il_riavvio() {
+        let t = testo_dopo_riavvio(&domanda(), &["SQLite".into()]).unwrap();
+        assert!(t.contains("Quale database?") && t.contains("SQLite") && !t.contains('\n'), "{t}");
+        assert!(testo_dopo_riavvio(&permesso(), &[]).is_none());
     }
 
     #[test]
