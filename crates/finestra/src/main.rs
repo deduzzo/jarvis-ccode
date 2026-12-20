@@ -1163,6 +1163,9 @@ impl Finestra {
             e @ (Evento::RichiestaAperta { .. } | Evento::RichiestaChiusa { .. }) => self.richieste.evento(&e, Instant::now()),
             e @ (Evento::Standby { .. } | Evento::FuoriStandby { .. }) => self.standby.evento(&e),
             Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb, residui_docker } => {
+                // Solo per le foto: residui Docker finti, senza creare container.
+                #[cfg(feature = "foto")]
+                let residui_docker = std::env::var("REGIA_PROVA_RESIDUI").ok().and_then(|n| n.parse().ok()).unwrap_or(residui_docker);
                 self.risorse = Some(Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb, residui_docker });
             }
             // Solo per `regia attendi` e `regia mcp`.
@@ -2143,6 +2146,22 @@ impl Render for Finestra {
             static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 self.apri_novita(window, cx);
+            }
+        }
+        // Solo per le foto: apre il file nell'editor, lo cambia sul disco e salva, per vedere la
+        // scelta «Sovrascrivi» / «Ricarica dal disco».
+        #[cfg(feature = "foto")]
+        if let Ok(f) = std::env::var("REGIA_PROVA_CONFLITTO")
+            && let Some(id) = self.tessere.first().map(|t| t.info.id)
+        {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let p = std::path::PathBuf::from(&f);
+                let nome = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if self.apri_file(id, p.clone(), nome, Some(1), window, cx) {
+                    let _ = std::fs::write(&p, "cambiato da un altro programma\n");
+                    self.salva_editor(cx);
+                }
             }
         }
         // Solo per le foto: mostra la proposta di SoX.
