@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.9] - 2026-12-20 21:44
+
 ### Novità
 
 - Jarvis CCode è software libero con licenza MIT: chiunque può usarlo, modificarlo e ridistribuirlo.
