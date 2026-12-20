@@ -3,10 +3,12 @@
 // qui per fare le foto e per sbloccare (Face ID o PIN) al momento giusto.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/main.dart';
+import 'package:jarvis_ccode/notifiche.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 import 'package:jarvis_ccode/terminale_pittore.dart';
@@ -49,10 +51,28 @@ List<String> righeDelTerminale(WidgetTester t) {
   return (t.widget<CustomPaint>(p).painter! as PittoreTerminale).schermo.linee.map((l) => l.testo).toList();
 }
 
+void segnale(String s) {
+  // ignore: avoid_print
+  print('PROVA:$s');
+}
+
+const canale = MethodChannel('jarvis/notifiche');
+
+/// Il tocco su un pulsante della notifica, come lo riporta la parte nativa.
+void toccaNotifica(String azione, String blob) {
+  ServicesBinding.instance.channelBuffers.push(
+    'jarvis/notifiche',
+    const StandardMethodCodec().encodeMethodCall(MethodCall('risposta', {'azione': azione, 'blob': blob})),
+    (_) {},
+  );
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('prova completa', (t) async {
+  // Senza semantica: altrimenti a fine prova resta attivo un SemanticsHandle e la prova fallisce
+  // dopo «PROVA:fine».
+  testWidgets(semanticsEnabled: false, 'prova completa', (t) async {
     expect(url, startsWith('jarvisccode://abbina'), reason: 'passa --dart-define=URL=…');
     await caricaNucleo();
     // Si parte da zero: nessun Mac salvato da una prova precedente.
@@ -63,6 +83,7 @@ void main() {
       biometria: BiometriaVera(),
       link: const Stream.empty(),
       fotocamera: false,
+      notifiche: NotificheNative(provvisorie: true),
     ));
     await pausa(t, 1500);
     await foto(t, '01-sblocco');
@@ -119,7 +140,62 @@ void main() {
     }
     await pausa(t, 1000);
     await foto(t, '09-consentito');
-    // ignore: avoid_print
-    print('PROVA:fine');
-  }, timeout: const Timeout(Duration(minutes: 6)));
+
+    // Nuova sessione con profili e ricerca.
+    await t.tap(find.byTooltip('Nuova sessione'));
+    await aspetta(t, find.text('Cerca un progetto'), cosa: 'la pagina della nuova sessione');
+    await pausa(t, 2500);
+    await foto(t, '10-nuova');
+    await t.pageBack();
+    await pausa(t, 800);
+
+    // Il coordinatore a chat (spento nel custode di prova).
+    await t.tap(find.byTooltip('Coordinatore'));
+    await aspetta(t, find.text('Spento'), cosa: 'la pagina del coordinatore');
+    await pausa(t, 1000);
+    await foto(t, '11-coordinatore');
+    await t.pageBack();
+    await pausa(t, 800);
+
+    // L'app va in sottofondo (lo script apre le Impostazioni): il Mac apre un permesso, la
+    // vedetta del ponte scrive la notifica cifrata e lo script la consegna al sistema.
+    final stati = <AppLifecycleState>[];
+    final osserva = AppLifecycleListener(onStateChange: stati.add);
+    segnale('sfondo');
+    final limite = DateTime.now().add(const Duration(minutes: 3));
+    while (!(stati.contains(AppLifecycleState.paused) && stati.last == AppLifecycleState.resumed)) {
+      if (DateTime.now().isAfter(limite)) fail('l\'app non torna in primo piano: $stati');
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    osserva.dispose();
+    await pausa(t, 1500);
+
+    // La notifica è nel centro notifiche, con il titolo decifrato sul telefono.
+    List<Map<Object?, Object?>> consegnate = const [];
+    final entro = DateTime.now().add(const Duration(seconds: 20));
+    while (consegnate.where((n) => '${n['titolo']}'.contains('permesso per Bash')).isEmpty) {
+      if (DateTime.now().isAfter(entro)) fail('notifica non decifrata dal telefono: $consegnate');
+      consegnate = (await canale.invokeListMethod<Map<Object?, Object?>>('consegnate')) ?? const [];
+      await pausa(t, 500);
+    }
+    final n = consegnate.firstWhere((n) => '${n['titolo']}'.contains('permesso per Bash'));
+    segnale('notifica:${n['titolo']}');
+
+    // «Consenti…» dalla notifica: il comando decifrato per intero, poi la biometria.
+    toccaNotifica('consenti', '${n['blob']}');
+    await aspetta(t, find.text('rm -rf build-di-prova'), cosa: 'il permesso della notifica');
+    await aspetta(t, find.widgetWithText(PulsanteNeon, 'Consenti'), cosa: 'Consenti nella notifica');
+    await pausa(t, 1500);
+    await foto(t, '12-notifica');
+    await t.tap(find.widgetWithText(PulsanteNeon, 'Consenti').last);
+    sblocca();
+    final chiusa = DateTime.now().add(const Duration(seconds: 30));
+    while (find.text('rm -rf build-di-prova').evaluate().isNotEmpty) {
+      if (DateTime.now().isAfter(chiusa)) fail('il permesso della notifica non si chiude');
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    await pausa(t, 1000);
+    await foto(t, '13-dopo-la-notifica');
+    segnale('fine');
+  }, timeout: const Timeout(Duration(minutes: 10)));
 }

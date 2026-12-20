@@ -4,7 +4,9 @@
 Accende il telefono, chiede un QR e scrive l'indirizzo in OUT/url; quando il telefono chiede di
 abbinarsi conferma il codice (come farebbe l'utente sulla finestra); quando nel terminale di una
 sessione compare «ciao» apre un permesso di prova come farebbe l'hook di Claude e scrive in
-OUT/decisione la risposta data dal telefono.
+OUT/decisione la risposta data dal telefono. Quando compare OUT/sfondo (l'app è in sottofondo)
+aspetta che il ponte veda il telefono scollegato e apre un secondo permesso, che arriva al
+telefono come notifica; la risposta va in OUT/decisione2.
 
 uso: banco_mac.py DATI OUT
 """
@@ -47,23 +49,46 @@ def segreto_di(id_):
     raise SystemExit(f"segreto della sessione {id_} mai arrivato")
 
 
-def permesso(id_):
+def permesso(id_, comando="touch prova-dal-telefono.txt", file="decisione"):
     s, f = collega("segnali.sock")
     evento = {
         "hook_event_name": "PermissionRequest",
         "tool_name": "Bash",
-        "tool_input": {"command": "touch prova-dal-telefono.txt"},
+        "tool_input": {"command": comando},
     }
     manda(s, {"op": "attendi", "id": id_, "segreto": segreto_di(id_), "evento": evento})
     for riga in f:
         e = json.loads(riga)
         if e.get("ev") == "decisione":
-            scrivi("decisione", json.dumps(e.get("esito")))
+            scrivi(file, json.dumps(e.get("esito")))
             print("banco: decisione", e.get("esito"), flush=True)
             return
         if e.get("ev") == "errore":
-            scrivi("decisione", "errore: " + e.get("messaggio", ""))
+            scrivi(file, "errore: " + e.get("messaggio", ""))
             return
+
+
+def notifica():
+    """L'app è in sottofondo: appena il ponte la vede scollegata, un permesso da notificare."""
+    while not os.path.exists(os.path.join(out, "sfondo")):
+        time.sleep(0.3)
+    s, f = collega("custode.sock")
+    for _ in range(120):
+        manda(s, {"op": "dispositivi"})
+        e = {}
+        for riga in f:
+            e = json.loads(riga)
+            if e.get("ev") == "dispositivi":
+                break
+        elenco = e.get("dispositivi") or []
+        if elenco and not any(d.get("collegato") for d in elenco):
+            break
+        time.sleep(0.5)
+    else:
+        print("banco: il telefono risulta ancora collegato", flush=True)
+    s.close()
+    print("banco: telefono scollegato, apro il permesso da notificare", flush=True)
+    permesso(ultima[0], "rm -rf build-di-prova", "decisione2")
 
 
 s, f = collega("custode.sock")
@@ -71,6 +96,8 @@ manda(s, {"op": "iscriviti"})
 manda(s, {"op": "telefono", "attivo": True, "relay": ""})
 qr_chiesto = False
 permesso_aperto = set()
+ultima = [None]
+threading.Thread(target=notifica, daemon=True).start()
 for riga in f:
     e = json.loads(riga)
     ev = e.get("ev")
@@ -99,6 +126,7 @@ for riga in f:
     elif ev == "aperta":
         id_ = e["info"]["id"]
         print("banco: sessione aperta", id_, e["info"]["nome"], flush=True)
+        ultima[0] = id_
         manda(s, {"op": "schermo", "id": id_})
     elif ev == "righe":
         id_ = e["id"]

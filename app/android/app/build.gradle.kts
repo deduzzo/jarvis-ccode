@@ -1,3 +1,17 @@
+// Con google-services.json (progetto Firebase dell'utente) Google consegna le notifiche; senza,
+// l'app dice «notifiche Android non configurate» e il resto funziona.
+val conFirebase = file("google-services.json").exists()
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        if (File(projectDir, "google-services.json").exists()) classpath("com.google.gms:google-services:4.4.2")
+    }
+}
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -39,3 +53,9 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("com.google.firebase:firebase-messaging:25.0.1")
+}
+
+if (conFirebase) apply(plugin = "com.google.gms.google-services")

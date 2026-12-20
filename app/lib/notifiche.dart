@@ -69,7 +69,8 @@ class NotificheAssenti implements Notifiche {
 
 /// Il canale `jarvis/notifiche` verso la parte nativa (AppDelegate su iOS, MainActivity su Android).
 class NotificheNative implements Notifiche {
-  NotificheNative() {
+  /// `provvisorie`: solo nella prova completa, il permesso senza la domanda del sistema.
+  NotificheNative({this.provvisorie = false}) {
     _canale.setMethodCallHandler((c) async {
       if (c.method == 'risposta') {
         final r = _leggi(c.arguments);
@@ -78,6 +79,7 @@ class NotificheNative implements Notifiche {
     });
   }
 
+  final bool provvisorie;
   static const _canale = MethodChannel('jarvis/notifiche');
   final _risposte = StreamController<RispostaNotifica>.broadcast();
 
@@ -91,7 +93,7 @@ class NotificheNative implements Notifiche {
   @override
   Future<bool> chiediPermesso() async {
     try {
-      return await _canale.invokeMethod<bool>('chiediPermesso') ?? false;
+      return await _canale.invokeMethod<bool>('chiediPermesso', {'provvisorio': provvisorie}) ?? false;
     } on PlatformException {
       return false;
     } on MissingPluginException {
