@@ -35,6 +35,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Su Windows, macOS e Linux ogni revisione con Codex usa una cartella temporanea privata e non può più modificare le tue impostazioni di Codex.
+- La prova completa sul telefono aspetta che il terminale sia aperto prima di scrivere, così non confonde più il comando con la ricerca fra le sessioni.
 - In una pagina aperta da una notifica vedi gli errori del Mac anche se è escluso dal filtro. Se manca il collegamento, il testo da inviare resta nel campo.
 - Il terminale aperto da una notifica conserva la bozza quando torni all’app dopo una breve pausa e verifica che la sessione sia ancora nello stesso progetto.
 - Se tocchi una notifica di una sessione in standby, puoi riprenderla sul Mac di origine prima di aprire il terminale.

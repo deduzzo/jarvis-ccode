@@ -46,10 +46,14 @@ void sblocca() {
   print('PROVA:sblocca');
 }
 
+final schermo = find.descendant(
+  of: find.byKey(const ValueKey('schermo')),
+  matching: find.byWidgetPredicate((w) => w is CustomPaint && w.painter is PittoreTerminale),
+);
+
 List<String> righeDelTerminale(WidgetTester t) {
-  final p = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is PittoreTerminale);
-  if (p.evaluate().isEmpty) return const [];
-  return (t.widget<CustomPaint>(p).painter! as PittoreTerminale).schermo.linee.map((l) => l.testo).toList();
+  if (schermo.evaluate().isEmpty) return const [];
+  return (t.widget<CustomPaint>(schermo).painter! as PittoreTerminale).schermo.linee.map((l) => l.testo).toList();
 }
 
 void segnale(String s) {
@@ -117,10 +121,15 @@ void main() {
     await foto(t, '05-sessione');
 
     await t.tap(find.text(nome));
-    await aspetta(t, find.byWidgetPredicate((w) => w is CustomPaint && w.painter is PittoreTerminale), cosa: 'lo schermo');
-    await t.tap(find.byType(TextField));
-    await t.enterText(find.byType(TextField), 'echo ciao');
-    await t.tap(find.text('Invia'));
+    await aspetta(t, schermo, cosa: 'lo schermo del terminale');
+    // Il Mac può già aver mandato lo schermo mentre l’elenco sta ancora uscendo di scena.
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cerca-sessioni')), findsNothing);
+    final scrivi = find.byKey(const ValueKey('scrivi-terminale'));
+    final campo = find.descendant(of: scrivi, matching: find.byType(TextField));
+    await t.tap(campo.hitTestable());
+    await t.enterText(campo, 'echo ciao');
+    await t.tap(find.descendant(of: scrivi, matching: find.text('Invia')));
     final fine = DateTime.now().add(const Duration(seconds: 20));
     while (!righeDelTerminale(t).any((r) => r.trim() == 'ciao')) {
       if (DateTime.now().isAfter(fine)) fail('«ciao» non compare: ${righeDelTerminale(t)}');

@@ -223,6 +223,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
             child: CampoConVoce(
+              key: const ValueKey('scrivi-terminale'),
               controller: _testo,
               focusNode: _fuoco,
               onInvia: _invia,
