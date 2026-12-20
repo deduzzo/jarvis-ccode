@@ -2960,7 +2960,7 @@ fn avvia_con_revisori(dati: &Path, codex: Option<std::path::PathBuf>) -> Custode
         rec: None,
         brew: None,
         sox_necessario: false,
-        revisori: custode::revisioni::Revisori { codex, glm: None },
+        revisori: custode::revisioni::Revisori { codex, codex_home: dati.canonicalize().unwrap().join("codex-finto"), glm: None },
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),

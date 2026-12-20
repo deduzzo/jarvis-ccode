@@ -13,10 +13,8 @@ alacritty_terminal = "0.26.0"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
-
-[dev-dependencies]
 tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
 
 # Le prove d'insieme usano script di shell e segnali: girano su macOS e Linux.
 [target.'cfg(unix)'.dev-dependencies]
