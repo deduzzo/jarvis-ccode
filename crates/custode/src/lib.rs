@@ -514,6 +514,7 @@ impl Custode {
             locali: Default::default(),
             codex: Default::default(),
             goose: Default::default(),
+            memorie: Default::default(),
             ottimizzati: Default::default(),
             carico_locale: Default::default(),
             compiti_iniziali: Default::default(),
@@ -577,6 +578,10 @@ impl Custode {
             if let Some(g) = &s.goose {
                 st.goose.lock().unwrap().insert(s.id, (g.clone(), s.goose_impronta.clone().unwrap_or_default()));
             }
+            // Senza memorie salvate (stato di una versione vecchia) il confine resta stretto:
+            // solo la memoria della cartella, senza leggere il repository.
+            let m = s.memorie.clone().unwrap_or_else(|| vec![hook::nome_progetto_claude(&s.cartella)]);
+            st.memorie.lock().unwrap().insert(s.id, m);
         }
         for (id, k) in &salvato.schede {
             st.schede.lock().unwrap().metti(*id, k.clone());

@@ -229,6 +229,9 @@ pub struct Condiviso {
     pub codex: Mutex<HashSet<u64>>,
     /// Le sessioni Goose, con il nome del loro profilo, anche in standby.
     pub goose: Mutex<HashMap<u64, (String, String)>>,
+    /// Le cartelle della memoria di Claude Code consentite a ciascuna sessione, decise alla sua
+    /// creazione e salvate con lei.
+    pub memorie: Mutex<HashMap<u64, Vec<String>>>,
     /// I modelli già caricati da Jarvis CCode con i parametri ottimizzati.
     pub ottimizzati: Mutex<std::collections::HashSet<String>>,
     /// Un caricamento di modello locale alla volta.
@@ -400,7 +403,7 @@ impl Condiviso {
                     .filter(|s| !standby.contains_key(&s.id) && !s.libera && !s.coordinatore)
                     .map(|s| {
                         let g = self.goose.lock().unwrap().get(&s.id).cloned();
-                        crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0) }
+                        crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: self.memorie.lock().unwrap().get(&s.id).cloned() }
                     })
                     .collect()
             },
@@ -442,7 +445,9 @@ impl Condiviso {
         let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
         let consentiti: &[&str] = if coordinatore { &["mcp__regia"] } else { &["mcp__regia__mostra_mockup"] };
         // Ogni sessione di lavoro modifica solo la sua cartella; in sola lettura nemmeno quella.
-        let confini = hook::Confini { cartella: (!coordinatore).then_some(cartella), sola_lettura: ruolo == Ruolo::SolaLettura };
+        // Le memorie si calcolano alla creazione; alla ripresa valgono quelle salvate.
+        let memorie = if coordinatore { Vec::new() } else { self.memorie.lock().unwrap().entry(id).or_insert_with(|| hook::memorie_di_claude(cartella)).clone() };
+        let confini = hook::Confini { cartella: (!coordinatore).then_some(cartella), sola_lettura: ruolo == Ruolo::SolaLettura, memorie: &memorie };
         let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti, confini)?;
         let locale = self.locali.lock().unwrap().get(&id).cloned();
         let ambiente = match &locale {
@@ -1483,7 +1488,7 @@ pub fn ferma_senza_compiti(st: &Condiviso, s: &Sessione) -> bool {
 pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
     let g = st.goose.lock().unwrap().get(&s.id).cloned();
     let voce = crate::stato_file::InStandby {
-        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0) },
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: st.memorie.lock().unwrap().get(&s.id).cloned() },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };

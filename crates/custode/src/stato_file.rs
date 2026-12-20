@@ -22,6 +22,10 @@ pub struct SessioneSalvata {
     pub goose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goose_impronta: Option<String>,
+    /// Le cartelle della memoria di Claude Code che la sessione può scrivere, decise alla sua
+    /// creazione (vedi `hook::memorie_di_claude`): alla ripresa non si ricalcolano.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memorie: Option<Vec<String>>,
 }
 
 /// Il coordinatore da riavviare con il custode.
@@ -104,7 +108,7 @@ mod tests_concorrenza {
                 std::thread::spawn(move || {
                     let s = StatoFile {
                         prossimo_id: i,
-                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false, locale: None, codex: false, goose: None, goose_impronta: None }).collect(),
+                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false, locale: None, codex: false, goose: None, goose_impronta: None, memorie: None }).collect(),
                         ..Default::default()
                     };
                     for _ in 0..30 {

@@ -43,6 +43,9 @@ pub struct Confini<'a> {
     pub cartella: Option<&'a Path>,
     /// Nessuna modifica, nemmeno dentro la cartella.
     pub sola_lettura: bool,
+    /// Le cartelle della memoria automatica consentite (`memorie_di_claude`), calcolate una
+    /// volta alla creazione della sessione e riusate alla ripresa.
+    pub memorie: &'a [String],
 }
 
 /// Le regole di permesso che negano, nel formato di Claude Code.
@@ -89,7 +92,7 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], co
                 confine.push_str(" --sola-lettura");
             }
             // Solo lettere, cifre e `-`: niente da proteggere per la shell.
-            for m in memorie_di_claude(cartella) {
+            for m in confini.memorie.iter().filter(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
                 confine.push_str(&format!(" --memoria {m}"));
             }
             voci.push(serde_json::json!({ "matcher": STRUMENTI_DI_MODIFICA.join("|"), "hooks": [{ "type": "command", "command": confine, "timeout": 5 }] }));
@@ -142,7 +145,7 @@ fn risolvi(p: &Path) -> Option<PathBuf> {
 
 /// Il nome della cartella di Claude Code in `~/.claude/projects` per un percorso: ogni carattere
 /// che non è una lettera o una cifra ASCII diventa `-` (`/Users/a/my.app` → `-Users-a-my-app`).
-fn nome_progetto_claude(p: &Path) -> String {
+pub fn nome_progetto_claude(p: &Path) -> String {
     p.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
@@ -161,12 +164,14 @@ fn radice_git(cartella: &Path) -> Option<PathBuf> {
         if !m.is_file() {
             return None;
         }
-        return Some(radice_worktree(d, &g).unwrap_or_else(|| d.to_path_buf()));
+        return Some(radice_worktree(cartella, d, &g).unwrap_or_else(|| d.to_path_buf()));
     }
     None
 }
 
-fn radice_worktree(d: &Path, g: &Path) -> Option<PathBuf> {
+/// Una radice dentro la cartella stessa non vale: la sessione potrebbe aver costruito lì un
+/// `<x>/.git/worktrees/<n>/gitdir` finto che punta indietro al suo `.git`.
+fn radice_worktree(cartella: &Path, d: &Path, g: &Path) -> Option<PathBuf> {
     let t = std::fs::read_to_string(g).ok()?;
     let dir = PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
     let dir = std::fs::canonicalize(if dir.is_absolute() { dir } else { d.join(dir) }).ok()?;
@@ -175,13 +180,16 @@ fn radice_worktree(d: &Path, g: &Path) -> Option<PathBuf> {
     if worktrees.file_name()? != "worktrees" || git.file_name()? != ".git" || !std::fs::symlink_metadata(git).ok()?.is_dir() {
         return None;
     }
+    if git.starts_with(std::fs::canonicalize(cartella).ok()?) {
+        return None;
+    }
     let indietro = PathBuf::from(std::fs::read_to_string(dir.join("gitdir")).ok()?.trim());
     (std::fs::canonicalize(indietro).ok()? == std::fs::canonicalize(g).ok()?).then(|| git.parent().map(Path::to_path_buf))?
 }
 
 /// I nomi delle cartelle di Claude Code (in `~/.claude/projects`) dove la sessione può scrivere la
-/// memoria automatica. Si calcolano una volta, all'apertura della sessione: quello che la sessione
-/// scrive dopo (un `.git` finto, per esempio) non allarga il confine.
+/// memoria automatica. Si calcolano una volta, alla creazione della sessione, e si salvano con
+/// lei: quello che la sessione scrive dopo (un `.git` finto, per esempio) non allarga il confine.
 pub fn memorie_di_claude(cartella: &Path) -> Vec<String> {
     let mut v = vec![nome_progetto_claude(cartella)];
     v.extend(radice_git(cartella).map(|r| nome_progetto_claude(&r)));
@@ -383,7 +391,8 @@ mod tests {
     fn confine_della_cartella_nelle_impostazioni() {
         let d = tempfile::tempdir().unwrap();
         let progetto = d.path().join("progetto");
-        let c = Confini { cartella: Some(&progetto), sola_lettura: false };
+        let m = vec!["-tmp-progetto".to_string(), "x; rm".to_string()];
+        let c = Confini { cartella: Some(&progetto), sola_lettura: false, memorie: &m };
         let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &["mcp__regia__mostra_mockup"], c).unwrap());
         assert_eq!(v["permissions"]["blockWritesOutsideWorkingDirectories"], true);
         assert!(v["permissions"].get("deny").is_none(), "{v}");
@@ -391,7 +400,8 @@ mod tests {
         let h = pre.iter().find(|x| x.to_string().contains("confine")).expect("hook del confine");
         assert_eq!(h["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
         let cmd = h["hooks"][0]["command"].as_str().unwrap();
-        assert!(cmd.starts_with(&format!("'/x/regia' confine '{}' --memoria ", progetto.display())), "{cmd}");
+        // Un nome che non è solo lettere, cifre e `-` non arriva alla shell.
+        assert_eq!(cmd, format!("'/x/regia' confine '{}' --memoria -tmp-progetto", progetto.display()));
         // Il coordinatore resta com'era.
         let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &["mcp__regia"], Confini::default()).unwrap());
         assert!(v["permissions"].get("blockWritesOutsideWorkingDirectories").is_none());
@@ -401,7 +411,7 @@ mod tests {
     #[test]
     fn sola_lettura_nega_gli_strumenti_di_modifica() {
         let d = tempfile::tempdir().unwrap();
-        let c = Confini { cartella: Some(d.path()), sola_lettura: true };
+        let c = Confini { cartella: Some(d.path()), sola_lettura: true, memorie: &[] };
         let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &[], c).unwrap());
         let deny: Vec<&str> = v["permissions"]["deny"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
         for r in ["Edit", "Write", "NotebookEdit", "Edit(//**)"] {
@@ -498,6 +508,14 @@ mod tests {
         std::fs::write(d.join("x/worktrees/wt/gitdir"), format!("{}\n", p.join(".git").display())).unwrap();
         std::fs::write(p.join(".git"), format!("gitdir: {}\n", d.join("x/worktrees/wt").display())).unwrap();
         assert!(!memorie_di_claude(&p).contains(&nome_progetto_claude(&d)));
+        // Una struttura finta dentro la cartella, che punta indietro al suo `.git`: non vale.
+        let q = d.join("q");
+        let finto = q.join("x/.git/worktrees/n");
+        std::fs::create_dir_all(&finto).unwrap();
+        std::fs::write(q.join(".git"), format!("gitdir: {}\n", finto.display())).unwrap();
+        std::fs::write(finto.join("gitdir"), format!("{}\n", q.join(".git").display())).unwrap();
+        let m = memorie_di_claude(&q);
+        assert_eq!(m, vec![nome_progetto_claude(&q)], "{m:?}");
     }
 
     #[test]

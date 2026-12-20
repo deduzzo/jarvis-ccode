@@ -3038,3 +3038,38 @@ fn standby_del_coordinatore_aspetta_i_sottoagenti() {
     strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s})).unwrap();
     cu.ferma();
 }
+
+/// Le memorie di Claude consentite si decidono alla creazione della sessione e si salvano: alla
+/// ripresa valgono quelle salvate, non si ricalcolano dal filesystem.
+#[test]
+fn memorie_del_confine_salvate_e_riusate() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("progetto");
+    std::fs::create_dir_all(&p).unwrap();
+    let stato = d.path().join("stato.json");
+    let id = {
+        let cu = avvia(d.path(), "exec cat");
+        let mut c = Cliente::nuovo(d.path());
+        let id = apri(&mut c, &p);
+        cu.ferma();
+        id
+    };
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&stato).unwrap()).unwrap();
+    let s = v["sessioni"].as_array_mut().unwrap().iter_mut().find(|s| s["id"] == id).expect("sessione salvata");
+    assert!(s["memorie"].as_array().is_some_and(|m| !m.is_empty()), "{s}");
+    s["memorie"] = serde_json::json!(["-salvata"]);
+    std::fs::write(&stato, serde_json::to_vec(&v).unwrap()).unwrap();
+    let cu = avvia(d.path(), "exec cat");
+    let f = d.path().join(format!("sessioni/{id}/impostazioni.json"));
+    let fine = Instant::now() + S;
+    let mut testo = String::new();
+    while Instant::now() < fine {
+        testo = std::fs::read_to_string(&f).unwrap_or_default();
+        if testo.contains("--memoria -salvata") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(testo.contains("--memoria -salvata") && !testo.contains("--memoria -private") && testo.matches("--memoria").count() == 1, "{testo}");
+    cu.ferma();
+}
