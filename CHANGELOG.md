@@ -14,6 +14,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Il telefono si accende dalle impostazioni: Jarvis CCode avvia il ponte per il telefono, lo riaccende se cade e lo ricorda ai riavvii. Di serie è spento.
+- Impostazioni → Telefono: accendi il ponte per il telefono, abbina un telefono con il QR e il codice di conferma, vedi i telefoni abbinati con l'ultimo collegamento e revocali.
 - Prima prova del collegamento dal telefono: `jarvis-ponte` e `telefono-prova` si abbinano con un QR e un codice di conferma, direttamente o attraverso un relay. Non è ancora nell'app.
 
 ### Miglioramenti
