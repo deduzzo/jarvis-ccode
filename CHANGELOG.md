@@ -15,12 +15,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Anche su Windows puoi chiedere a Codex di rivedere il progetto in sola lettura, in un ambiente isolato dalle tue chiavi SSH e dagli altri progetti.
 
+### Correzioni
+
+- Se il QR tarda più di 20 secondi, ora puoi riprovare. Spegnere il ponte non genera più un falso errore nel diario.
+
 ## [v0.5.10] - 2026-12-20 22:31
 
 ### Correzioni
 
 - Con Docker acceso e un progetto attivo il custode si bloccava dopo pochi secondi: il QR per abbinare il telefono non compariva più, la finestra smetteva di aggiornarsi e alla chiusura il custode restava appeso.
-- Se il QR tarda più di 20 secondi, ora puoi riprovare. Spegnere il ponte non genera più un falso errore nel diario.
 
 ## [v0.5.9] - 2026-12-20 21:44
 
