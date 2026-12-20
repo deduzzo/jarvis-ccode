@@ -1,0 +1,531 @@
+# App per telefono (Android e iPhone) — design
+
+## Perché
+
+L'utente vuole un'app per Android e iPhone che **gestisca tutto** Jarvis CCode da lontano: che
+parli con il coordinatore ma anche con **ogni singola sessione**, che si colleghi **da sola con
+un QR code**, che funzioni **anche dietro NAT e firewall** senza aprire porte, e che dia il
+**controllo totale**.
+
+Oggi Jarvis CCode si usa solo davanti al Mac. Le sessioni però lavorano per ore: il momento in cui
+servi tu (un permesso, una domanda, una proposta del coordinatore, una sessione ferma) arriva
+quando non sei alla scrivania, e la sessione resta ferma finché non torni. Il telefono serve a
+**non essere il collo di bottiglia**: vedere chi aspetta, rispondere, rimettere in moto, parlare
+con il coordinatore.
+
+Il terreno è già pronto: la finestra parla con il custode solo con il protocollo JSON a righe
+(`crates/protocollo`, `Richiesta`/`Evento`). Il custode manda già gli schermi **renderizzati**
+(`Evento::Righe` con `Linea` e `Tratto`), non il flusso grezzo del terminale: il telefono non ha
+bisogno di un emulatore di terminale, deve solo disegnare una griglia di caratteri colorati. Il
+telefono è, in sostanza, **un'altra finestra**, lontana e con meno poteri.
+
+**È finito quando:**
+- dal Mac, in Impostazioni → Telefono, «Abbina un telefono» mostra un QR; il telefono lo inquadra,
+  sul Mac compare il codice di conferma, l'utente conferma e l'abbinamento è fatto, senza
+  password, account o porte aperte;
+- dal telefono, su rete cellulare e con il Mac dietro un router qualsiasi, si vedono tutte le
+  sessioni con il loro stato, si apre il terminale di una sessione, ci si scrive, si risponde a
+  permessi e domande, si parla con il coordinatore (anche a voce);
+- con l'app chiusa arriva una notifica quando una sessione chiede un permesso o il coordinatore ha
+  bisogno di te, e il contenuto della notifica non passa in chiaro per nessun server;
+- dal Mac si revoca un telefono e da quel momento non si collega più.
+
+## Obiettivi
+
+- **Mosaico ed elenco** delle sessioni con stato (aspetta te, aspetta un prompt, in produzione),
+  scheda del coordinatore (compito, attività, consiglio, tag), tipo (Claude, Codex, Goose, locale).
+- **Terminale** di una sessione: lettura in tempo reale e scrittura.
+- **Richieste**: permessi, domande di Claude, «Da fare» del coordinatore, proposte di prompt,
+  revisioni da confermare. Dal telefono risponde **l'utente**, quindi può approvare.
+- **Coordinatore**: chat e voce.
+- **Notifiche push** sugli eventi che contano, cifrate da capo a capo.
+- **Aprire sessioni** con i profili (Claude, Codex, Goose, locali, server aziendali) e cercare
+  progetti come con ⌘K.
+- **Collegamento automatico**: QR una volta, poi il telefono trova il Mac da solo, ovunque sia.
+- Più telefoni per Mac, più Mac per telefono.
+
+## Non-obiettivi (per ora)
+
+- Sostituire la finestra del Mac: niente editor di file, temi, effetto retrò, impostazioni
+  complete sul telefono.
+- Un terminale «libero» sul Mac dal telefono (una shell qualsiasi fuori dalle sessioni).
+- Far girare agenti sul telefono: il lavoro resta sul Mac.
+- App per tablet o orologio dedicate (il telefono in orizzontale basta; l'orologio può arrivare
+  dopo con le notifiche).
+- Versione web/PWA: il browser non può fare hole punching come un'app e complica le chiavi.
+
+## Anti-obiettivi (cose che non deve diventare)
+
+- **Un servizio cloud nostro che vede il lavoro.** Nessun server centrale legge schermi, prompt,
+  codice o notifiche. Se un server c'è (relay, invio push), vede solo byte cifrati e metadati.
+- **Una porta d'ingresso per le sessioni.** Il telefono non dà alle sessioni o al coordinatore
+  poteri che oggi non hanno: la regola «nessuna sessione e nessun coordinatore approva un
+  permesso» resta intatta. Il telefono è l'utente, non un agente.
+- **Una password da ricordare o un account da creare.** Il legame è una coppia di chiavi.
+- **Porte aperte, UPnP, IP pubblici da configurare.** Solo connessioni in uscita.
+- **Un'app che scarica la batteria** tenendo una connessione aperta in background.
+
+## Che cosa vede e fa l'utente sul telefono
+
+### Prima apertura
+
+1. Sul Mac: **Impostazioni → Telefono → Abbina un telefono**. Compare un QR (scade in 5 minuti).
+2. Sul telefono: l'app chiede la fotocamera e inquadra il QR.
+3. Il telefono si collega al Mac; **sul Mac** compare «Abbinare “iPhone di …”? Codice 482 913» e
+   lo stesso codice sul telefono. L'utente conferma **sul Mac**. Fatto.
+4. Il telefono chiede il permesso per le notifiche e attiva Face ID / impronta per l'app.
+
+### Schermata principale: le sessioni
+
+- In alto le **cose che aspettano te**, come nel mosaico: permessi, domande, «Da fare», proposte,
+  ciascuna con i pulsanti della risposta.
+- Sotto, l'**elenco delle sessioni** (vista a schede o a mosaico ridotto, a scelta): nome del
+  progetto, stato con il colore della tessera, etichetta Codex/Goose/locale, compito e attività
+  dalla scheda, sottoagenti attivi, CPU e memoria. Le sessioni nella pila e in standby in una
+  sezione a parte, riprendibili con un tocco.
+- Barra in alto: Mac collegato (diretto o tramite relay), coordinatore attivo, risorse del Mac.
+- **Cerca** (come ⌘K): progetti e sessioni.
+- **+**: nuova sessione, scegliendo cartella (dai progetti trovati) e profilo (Claude, Codex,
+  Goose, profili salvati, modelli di Unsloth Studio, con la ★ del predefinito).
+
+### Il terminale di una sessione
+
+- Lo schermo della sessione com'è sul Mac, con i suoi colori, aggiornato dal vivo.
+- **Le dimensioni del terminale non cambiano**: il telefono non ridimensiona il PTY (cambierebbe
+  la tessera sul Mac e farebbe riflusso a Claude Code). Si guarda con zoom a pizzico, scorrimento
+  orizzontale e, meglio, in orizzontale. Opzione futura: «adatta al telefono» solo se il Mac è
+  inattivo, con ritorno alle misure di prima alla chiusura.
+- Scorrimento dello storico (richiesta `Scorri`).
+- **Scrittura**: un campo di testo in basso che invia con `Incolla` (il custode già pulisce i
+  caratteri di controllo) e Invio separato, più una fila di tasti speciali (Esc, Tab, frecce,
+  ⌃C, ⇧Tab per i modi di Claude Code, `/`). Mentre si scrive la sessione è **tenuta ferma**
+  (`Ferma`), così il coordinatore non ci scrive sopra, come accade quando scrivi nella tessera.
+- Pulsante **dettatura** (riconoscimento vocale del telefono, sul dispositivo) che riempie il
+  campo; parte solo con «Invia».
+- Scheda della sessione, sottoagenti, appesi, revisioni e rapporti (testo) a portata di mano.
+
+### Permessi e domande
+
+- Un permesso mostra strumento e dettaglio come nella tessera. **Consenti** solo se il dettaglio è
+  `completo` (stessa regola della finestra: altrimenti si può solo negare o lasciare al
+  terminale). Consenti chiede **Face ID / impronta**; Nega no.
+- Le domande di Claude (`AskUserQuestion`) mostrano le opzioni, anche multiple.
+- Dalle notifiche: **Nega** e **Apri** direttamente; **Consenti** dalla notifica solo con
+  autenticazione del dispositivo (iOS lo permette con le azioni che richiedono lo sblocco).
+- «Da fare»: aprire un progetto, aprire una sessione locale (con compito e profilo per intero),
+  revisioni da confermare, discussioni fra sessioni da accettare.
+- Proposte del coordinatore: si leggono, si inviano o si scartano (`InviaProposta`,
+  `ScartaProposta`), come il pulsante «Invia» della tessera.
+
+### Il coordinatore: chat e voce
+
+- Il coordinatore è una sessione come le altre (Claude Code o Codex nel suo terminale). Sul
+  telefono ha una vista dedicata **a chat**: in basso il campo di testo e il microfono, sopra il
+  suo schermo. Fase 1: lo schermo del terminale. Fase 3: le risposte come bolle di testo, lette
+  dalla trascrizione della conversazione del coordinatore (serve una richiesta nuova, vedi sotto).
+- **Voce in ingresso**: riconoscimento vocale del telefono (Speech di Apple o SpeechRecognizer di
+  Android, sul dispositivo quando c'è), poi invio. Modo «mani libere» facoltativo: invio dopo una
+  pausa.
+- **Voce in uscita** (fase 3): sintesi vocale del telefono sulle risposte del coordinatore, con le
+  cuffie. Niente audio verso il Mac: la voce nativa del coordinatore sul Mac resta com'è.
+- Cambio di coordinatore (Claude ⇄ Codex) e accensione/spegnimento (`ScegliCoordinatore`).
+
+### Notifiche
+
+Arrivano solo per ciò che chiede te, raccolte per non disturbare:
+- permesso o domanda aperti da più di N secondi (predefinito 20: se rispondi dal Mac non suona);
+- «Da fare» del coordinatore, proposte di prompt, revisioni da confermare;
+- sessione uscita con errore, coordinatore fermo;
+- facoltative: fine turno delle sessioni locali, riepilogo del coordinatore.
+
+Ogni notifica porta alla schermata giusta. Una notifica superata (richiesta chiusa) si toglie da
+sola alla notifica successiva o all'apertura dell'app.
+
+## Abbinamento con QR code
+
+### Che cosa c'è nel QR
+
+Un indirizzo `jarvisccode://abbina?…` con:
+
+| Campo | Che cos'è |
+| --- | --- |
+| `v` | versione del protocollo di abbinamento |
+| `nodo` | la **chiave pubblica** del ponte del Mac (identità iroh, Ed25519): il telefono si collegherà solo a quella |
+| `relay` | l'indirizzo del relay da usare (pubblico o dell'utente) |
+| `ind` | gli indirizzi diretti del Mac in quel momento (rete locale), per collegarsi subito se si è sulla stessa rete |
+| `invito` | un segreto casuale di 128 bit, **monouso**, valido 5 minuti |
+| `nome` | il nome del Mac, da mostrare |
+
+**Niente password e niente chiavi segrete durevoli.** La chiave pubblica non è un segreto;
+l'invito vale una volta sola e per pochi minuti.
+
+### Come si svolge
+
+1. Il telefono crea la **sua** coppia di chiavi (Ed25519 per iroh), salvata nel portachiavi del
+   telefono come non esportabile e non inclusa nei backup (`ThisDeviceOnly` su iOS, Keystore su
+   Android).
+2. Si collega al `nodo` del QR (diretto o via relay). La connessione è già cifrata e autenticata
+   in entrambi i sensi dalle due chiavi.
+3. Presenta l'`invito`, il nome del dispositivo e la propria chiave pubblica.
+4. Entrambi calcolano un **codice di conferma a 6 cifre** dalle due chiavi pubbliche e
+   dall'invito, e lo mostrano. L'utente conferma **sul Mac**. Così una foto del QR fatta da altri
+   non basta: chi la usa per primo appare sul Mac con il suo nome e il suo codice, e l'utente
+   rifiuta.
+5. Il ponte aggiunge la chiave del telefono all'**elenco dei dispositivi** e brucia l'invito.
+6. Il telefono genera la **chiave delle notifiche** (256 bit, casuale) e la manda al Mac dentro il
+   canale cifrato, insieme al token APNs/FCM.
+
+Da quel momento il telefono ritrova il Mac da solo con la chiave pubblica (iroh risolve
+l'indirizzo attuale), anche se il Mac cambia rete.
+
+### Scadenza e revoca
+
+- QR: 5 minuti, un uso, uno alla volta. Chiudere la finestra del QR lo annulla.
+- **Impostazioni → Telefono** elenca i dispositivi: nome, livello, data di abbinamento, ultimo
+  collegamento, tipo di collegamento (diretto/relay). **Revoca** toglie la chiave e chiude
+  subito la connessione aperta; il token push viene dimenticato.
+- Facoltativo: un dispositivo non usato da 30 giorni scade e va riabbinato.
+- **Spegni il ponte**: un interruttore (anche nella barra in alto) chiude tutto l'accesso remoto
+  in un colpo.
+
+## Raggiungibilità oltre NAT e firewall
+
+Il problema: il Mac e il telefono sono entrambi dietro NAT (router di casa, rete aziendale, rete
+cellulare con CGNAT). Nessuno dei due può ricevere connessioni dall'esterno. Serve un punto
+d'incontro, e possibilmente un collegamento diretto quando la rete lo consente.
+
+### Approcci considerati
+
+**1. Relay cifrato nostro (WebSocket su HTTPS) + cifratura applicativa (Noise).**
+Mac e telefono aprono una connessione in uscita verso un server (VPS o Cloudflare Workers/Durable
+Objects); il server inoltra i byte; sopra si fa un handshake Noise (crate `snow`) fra le due
+chiavi.
+- Pro: semplicissimo da capire; passa ovunque (TCP 443, come una pagina web), anche nelle reti
+  aziendali più chiuse.
+- Contro: **tutto** passa sempre dal server (latenza in più, banda a carico nostro); crittografia
+  di trasporto da scrivere e mantenere noi; il server va gestito, aggiornato, pagato; niente
+  collegamento diretto nemmeno sulla stessa rete Wi‑Fi.
+- Costi: VPS piccolo, circa 5 €/mese; banda modesta (schermi di testo).
+- Privacy: il server vede IP, orari e volumi, non i contenuti.
+
+**2. WebRTC (DataChannel) con STUN/TURN.**
+Lo standard dei browser per il peer‑to‑peer: ICE prova il collegamento diretto (STUN), se fallisce
+passa da un TURN; DTLS cifra.
+- Pro: standard maturo, hole punching collaudato, librerie mobili ovunque.
+- Contro: servono comunque **due** servizi (segnalazione per scambiare le offerte + TURN, per
+  esempio coturn); molti pezzi (ICE, DTLS, SCTP) per mandare righe JSON; in Rust lo stack è in
+  transizione: `webrtc` (webrtc-rs) ha congelato le funzioni alla 0.17 (gennaio 2026) e si sta
+  spostando su un nucleo sans‑I/O nella linea 0.20 in beta; l'alternativa `str0m` è attiva (0.23)
+  ma è anch'essa sans‑I/O, quindi più lavoro di integrazione.
+- Costi: TURN su VPS come sopra; segnalazione gratuita su Workers o simili.
+- Privacy: TURN vede solo DTLS cifrato; la segnalazione vede chi parla con chi.
+
+**3. Rete sovrapposta: Tailscale o Headscale.**
+Mac e telefono entrano in una rete privata WireGuard; il ponte ascolta sull'indirizzo Tailscale.
+- Pro: **zero codice di rete** da parte nostra; WireGuard, ACL, hole punching e relay DERP già
+  fatti; Headscale (0.29.7, ottobre 2026) permette un server di controllo proprio.
+- Contro: l'utente deve installare l'app Tailscale e avere un account (o gestire Headscale);
+  su iOS e Android si può avere **una sola VPN attiva** alla volta, quindi entra in conflitto con
+  VPN aziendali; niente abbinamento con un QR nostro: il «collegamento automatico» chiesto
+  dall'utente diventa «installa e configura un altro prodotto»; incorporare Tailscale nell'app
+  (tsnet) è codice Go, fuori dal nostro mondo Rust, e su Android ha limiti noti.
+- Costi: piano personale gratuito; Headscale su VPS.
+- Privacy: ottima (WireGuard); il server di coordinamento conosce i dispositivi.
+
+**4. iroh (Rust, QUIC, «chiama una chiave, non un IP»).**
+Ogni estremo è identificato dalla sua chiave pubblica Ed25519; la connessione è QUIC con TLS 1.3
+autenticato dalle chiavi; iroh tenta il **collegamento diretto con hole punching** e, se non
+riesce, passa da un **relay** che inoltra pacchetti già cifrati su HTTPS (porta 443).
+- Pro: **Rust nativo**, si integra con il resto di Jarvis CCode; un solo pezzo fa scoperta,
+  cifratura, hole punching e ripiego sul relay; cifratura da capo a capo per costruzione (il relay
+  non ha le chiavi); collegamento diretto quando possibile (stessa Wi‑Fi: rete locale; altrove
+  spesso diretto); relay pubblici gratuiti di n0 per iniziare e **relay proprio** (`iroh-relay`,
+  binari pubblicati) quando si vuole; **binding ufficiali Swift e Kotlin** (iroh-ffi, generati con
+  uniffi) dalla 1.0; progetto molto attivo: 1.0 nel 2026, poi 1.4, 1.5, 1.6 e **1.7.0 il
+  10 dicembre 2026** con scambio di chiavi post‑quantistico predefinito e protocollo del relay v3.
+- Contro: progetto giovane (la 1.x è recente, anche se l'API ora è stabile); n0 ritira i relay
+  pubblici delle versioni vecchie (quelli della 0.35 chiudono il 31 dicembre 2026), quindi
+  l'app va tenuta aggiornata o si usa un relay proprio; la scoperta predefinita pubblica
+  chiave → relay su DNS/pkarr di n0 (metadato evitabile mettendo relay e indirizzi nel QR e
+  configurando la scoperta); in background il telefono perde comunque la connessione (vale per
+  tutti gli approcci).
+- Costi: zero con i relay pubblici; circa 5 €/mese per un relay proprio.
+- Privacy: il relay vede IP, chiavi pubbliche, orari e volumi; mai i contenuti.
+
+### Raccomandazione: iroh
+
+iroh risponde esattamente alla richiesta («QR, collegamento automatico, bypass del firewall») con
+**un solo componente in Rust**, senza server da scrivere: la chiave pubblica nel QR è l'indirizzo,
+la cifratura è inclusa, il relay è un ripiego che non legge nulla, e il collegamento diretto rende
+il terminale reattivo. Il relay nostro (approccio 1) ci farebbe scrivere crittografia e server;
+WebRTC (2) porta molta complessità per un canale di testo, con lo stack Rust in transizione;
+Tailscale (3) è ottimo ma sposta il problema su un altro prodotto e sulla VPN del telefono.
+
+Scelte di contorno:
+- **Inizio con i relay pubblici di n0**, campo «relay» nelle impostazioni per passare a un
+  `iroh-relay` proprio (VPS o un server dell'utente) senza riabbinare: il relay è un parametro,
+  l'identità è la chiave.
+- **Tailscale resta possibile come via di riserva**: il ponte può ascoltare anche
+  sull'interfaccia Tailscale/rete locale con lo stesso protocollo, per chi ce l'ha già. Non è
+  la via principale.
+- Reti che bloccano UDP: iroh ripiega sul relay via HTTPS, che passa come navigazione web.
+
+## Sicurezza
+
+### Modello
+
+Il telefono abbinato **è l'utente**: può fare ciò che fa la finestra. Per questo la sua chiave
+vale quanto la tastiera del Mac, e la protezione si concentra su quattro punti: chi può
+collegarsi, che cosa può chiedere, chi lo ha fatto, che cosa succede se il telefono si perde.
+
+### Cifratura e autenticazione
+
+- **Da capo a capo**: QUIC/TLS 1.3 di iroh fra la chiave del ponte e quella del telefono. Il relay
+  inoltra pacchetti cifrati. Nessun nostro server esiste nel percorso dei dati.
+- **Autenticazione per dispositivo**: il ponte accetta solo connessioni da chiavi nell'elenco dei
+  dispositivi (controllo all'handshake, prima di leggere un solo messaggio). Il telefono accetta
+  solo la chiave del Mac abbinato. Niente password, niente token riutilizzabili.
+- Un protocollo applicativo con nome e versione (ALPN `jarvis-ccode/1`): versioni incompatibili
+  si rifiutano con un messaggio chiaro («aggiorna l'app» / «aggiorna Jarvis CCode»).
+
+### Che cosa può chiedere il telefono
+
+Il ponte **non inoltra il protocollo così com'è**: filtra ogni `Richiesta` con un elenco esplicito
+per livello del dispositivo.
+
+| Livello | Può |
+| --- | --- |
+| **Osserva** | `Iscriviti`, `Elenco`, `Schermo`, `Scorri`, `Cerca`, `ModelliLocali` (senza chiavi), leggere schede, richieste, revisioni |
+| **Risponde** | in più: `RispondiPermesso`, `RispondiDomanda`, `Rispondi`, `Lascia`, `InviaProposta`, `ScartaProposta`, `ConfermaDiscussione`, `ChiudiDiscussione`, `ConfermaRevisione`, `Riprendi` |
+| **Completo** | in più: `Tasti`, `Incolla`, `Ferma`, `Apri`, `ApriProfilo`, `ApriLocale`, `Chiudi`, `ScegliCoordinatore` |
+
+**Mai**, a nessun livello: le richieste della porta dei segnali (`Segnale`, `Strumento`,
+`Attendi`, `Mockup`, `CercaDa`, `ChiediApertura`), `Dimensione` (vedi terminale), `ApriLibero`,
+`InstallaSox`, `RimuoviDocker`, `ProfiloPredefinito`, le impostazioni (`MinutiPila`,
+`MinutiStandby`, `OreSicurezza`, `Cartelle`, `Coordinatore`), la gestione dei dispositivi. Il
+telefono non può abbinare altri telefoni né alzare il proprio livello.
+
+In più: limiti di frequenza e dimensione (tasti e incolla sotto i limiti del custode), `Consenti`
+solo con `completo` vero, Face ID/impronta richiesti dall'app per Consenti e, nel livello
+Completo, per sbloccare la scrittura dopo 5 minuti di inattività.
+
+Nota onesta su «controllo totale»: scrivere in una sessione di Claude Code equivale a poter far
+eseguire comandi sul Mac (`!comando`, o un prompt). Il livello Completo è quindi potente quanto
+la tastiera del Mac; per questo è legato a un dispositivo, sbloccato con la biometria e
+registrato.
+
+### Le sessioni restano fuori
+
+Oggi il custode rifiuta sulla porta dei comandi i processi discendenti delle sessioni. Il ponte
+introduce una via nuova verso quella porta, quindi:
+- il ponte lo avvia il custode (non una sessione), e si collega alla porta dei comandi come la
+  finestra: il controllo sulla discendenza continua a valere;
+- **la chiave del ponte e l'elenco dei dispositivi stanno nel portachiavi del Mac**, con accesso
+  limitato all'app firmata, non in file della cartella dati: una sessione (stesso utente Unix)
+  potrebbe altrimenti aggiungere la propria chiave all'elenco e rientrare da fuori come «telefono»;
+- l'abbinamento si conferma solo dalla finestra (azione dell'utente), mai da `regia` o dagli
+  strumenti MCP del coordinatore.
+
+### Registro delle azioni
+
+- Il diario del ponte registra collegamenti, scollegamenti, rifiuti e ogni richiesta con
+  dispositivo, tipo, sessione e lunghezza: **mai il testo**, come il resto del diario.
+- In Impostazioni → Telefono, per ogni dispositivo, le ultime azioni (es. «ha consentito Bash in
+  jarvis-code alle 14:02», «ha scritto 42 caratteri nella sessione 7»).
+- Il custode registra la provenienza delle risposte ai permessi (finestra o dispositivo X), così
+  si sa sempre chi ha approvato.
+
+### Se il telefono si perde
+
+1. L'app è chiusa da Face ID/impronta/codice: chi trova il telefono sbloccato non entra comunque
+   senza la biometria (dopo il timeout).
+2. Dal Mac, **Revoca**: la chiave esce dall'elenco, la connessione si chiude subito, le notifiche
+   smettono (il token è dimenticato). Il telefono non ha nulla da riusare: la sua chiave non apre
+   più niente.
+3. Se il Mac non è a portata, la gestione dei dispositivi resta comunque solo sul Mac (scelta
+   voluta: nessun telefono può toccare gli altri). Fino al ritorno al Mac protegge la biometria
+   dell'app; in più, se attivata, la scadenza automatica dei dispositivi inattivi. Un «revoca
+   tutti gli altri» da un secondo telefono è possibile in futuro, ma allarga la superficie e va
+   deciso apposta.
+4. Le chiavi del telefono non finiscono nei backup iCloud/Google: un ripristino su un altro
+   telefono richiede un nuovo abbinamento.
+
+## Tecnologia dell'app
+
+Requisiti che contano qui: **terminale fluido** (una griglia fino a ~200×60 celle aggiornata
+molte volte al secondo), **push** con decifratura sul dispositivo, **voce**, e **condivisione del
+codice Rust** (tipi del protocollo, iroh, cifratura).
+
+| | Terminale | Push/voce | Codice Rust condiviso | Una sola interfaccia | Note |
+| --- | --- | --- | --- | --- | --- |
+| **Flutter** (3.50, novembre 2026) | ottimo: `CustomPainter` disegna la griglia a 60 fps | plugin maturi; estensione iOS in Swift | `flutter_rust_bridge` (2.x) chiama il crate Rust direttamente | sì | Dart in mezzo |
+| **React Native / Expo** (SDK 57, RN 0.86) | buono, ma griglia in JS o vista nativa da scrivere | ottimi (expo-notifications) | via moduli nativi (uniffi‑bindgen‑react‑native) | sì | più strati fra Rust e schermo |
+| **Nativo Swift + Kotlin** | il migliore | il migliore | uniffi (0.32, giugno 2026), come fa iroh-ffi | **no, due** | più lavoro e due interfacce da tenere allineate |
+| **Kotlin Multiplatform** + Compose Multiplatform (iOS stabile dalla 1.8) | buono | da scrivere per piattaforma | uniffi genera Kotlin per JVM/Android; per iOS serve un generatore di terze parti | sì | doppio ponte Rust→Kotlin/Native |
+| **Nucleo Rust + uniffi** (sotto una delle UI) | — | — | protocollo, iroh, cifratura in un crate | — | è il pezzo comune, non un'alternativa alla UI |
+
+### Raccomandazione: Flutter con un nucleo Rust condiviso
+
+- **Nucleo Rust** (crate nuovo `crates/telefono`, compilato per iOS e Android): usa
+  **direttamente `crates/protocollo`** (gli stessi `Richiesta`/`Evento`, nessuna copia dei tipi
+  in un'altra lingua), iroh per il collegamento, l'abbinamento, la decifratura delle notifiche, la
+  riconnessione e lo stato delle sessioni. All'interfaccia arrivano strutture già pronte.
+- **Interfaccia in Flutter** tramite `flutter_rust_bridge`: una sola interfaccia per i due
+  telefoni, con il terminale disegnato su `CustomPainter` dalle `Linea`/`Tratto` (nessun
+  emulatore: il custode renderizza già).
+- **Pezzi nativi piccoli dove servono**: estensione delle notifiche su iOS (Swift, decifra con
+  CryptoKit o con la stessa libreria Rust), servizio FCM su Android (Kotlin), riconoscimento e
+  sintesi vocale con le API di sistema via plugin.
+
+Perché non il nativo doppio: sarebbe la scelta più curata, ma raddoppia le interfacce da tenere
+allineate a ogni funzione nuova del Mac, proprio il problema che il porting su Windows e Linux ha
+voluto evitare. Perché non React Native: tutto ciò che conta qui (rete, cifratura, protocollo) è
+già Rust, e JS aggiunge uno strato senza vantaggi. Perché non KMP: il collegamento fra Rust e
+Kotlin/Native su iOS è oggi di terze parti. Se l'utente preferisce interfacce native, il nucleo
+Rust resta identico e si cambia solo lo strato sopra (con uniffi al posto di
+flutter_rust_bridge).
+
+## Lato Mac: il ponte
+
+### Processo separato
+
+Un binario nuovo, **`jarvis-ponte`** (crate `crates/ponte`), dentro il pacchetto dell'app. Il
+custode lo avvia quando il telefono è attivato nelle impostazioni (spento di serie) e lo riavvia
+se cade.
+
+Perché separato e non un thread del custode:
+- il custode possiede i PTY di tutte le sessioni: la rete verso Internet (iroh, tokio, TLS) non
+  deve stare nel processo che, se cade, chiude tutto;
+- superficie d'attacco isolata: un difetto nel codice di rete non ha in mano i terminali;
+- «spegnere il telefono» = fermare un processo; il custode non cambia.
+
+### Come espone il protocollo
+
+```
+telefono ──iroh/QUIC (TLS 1.3, chiavi)──▶ jarvis-ponte ──socket Unix (porta comandi)──▶ custode
+```
+
+- Il ponte è **un cliente del custode come la finestra**: apre la porta dei comandi, si iscrive,
+  riceve gli eventi. Per ogni telefono collegato tiene una connessione al custode (o una sola con
+  smistamento; da decidere in implementazione).
+- Sul canale iroh viaggiano **le stesse righe JSON** del protocollo, in uno stream QUIC. Il ponte:
+  - **filtra** le richieste per livello (tabella sopra) e aggiunge la provenienza;
+  - **dosa gli schermi**: inoltra `Righe` solo della sessione aperta sul telefono, al più
+    ~10 aggiornamenti al secondo (unisce le differenze intermedie), schermo completo alla
+    (ri)connessione; compressione facoltativa;
+  - **toglie ciò che non serve o non deve uscire**: percorsi assoluti abbreviati se si vuole,
+    nessuna chiave dei profili (già oggi `ProfiloInfo` non ne contiene).
+- Richieste nuove, solo dalla finestra (porta comandi, non inoltrabili dal ponte):
+  `Telefono { attivo }`, `Abbina` (→ evento con il contenuto del QR e poi il codice di conferma),
+  `ConfermaAbbinamento { si }`, `Dispositivi`, `RevocaDispositivo { chiave }`,
+  `LivelloDispositivo { chiave, livello }`. Il ponte stesso parla con il custode per queste cose
+  con un segreto suo, come gli hook.
+- Richiesta nuova per la chat (fase 3): `UltimeRisposte { id }` restituisce le ultime risposte
+  testuali del coordinatore dalla sua trascrizione, per le bolle e la sintesi vocale.
+
+### Notifiche push senza un server che legga
+
+Quando l'app è in background il sistema chiude la connessione: servono APNs (iPhone) e FCM
+(Android). Il ponte decide **quando** notificare (eventi della lista sopra, con ritardo e
+raggruppamento) e manda **solo contenuto cifrato**:
+
+- **Chiave delle notifiche** generata dal telefono all'abbinamento e condivisa col ponte dentro il
+  canale iroh. Il ponte cifra `{titolo, testo, sessione, richiesta}` con ChaCha20‑Poly1305 e un
+  nonce nuovo.
+- **iPhone**: notifica con `mutable-content: 1`, testo di ripiego generico («Jarvis CCode: una
+  sessione ti aspetta») e il cifrato nel payload; l'**estensione delle notifiche** (Notification
+  Service Extension) lo decifra con la chiave condivisa via App Group/portachiavi e sostituisce il
+  testo. Se la decifratura fallisce si vede solo il ripiego generico. `apns-collapse-id` per
+  richiesta, così le notifiche superate si rimpiazzano.
+- **Android**: messaggio FCM di soli dati ad alta priorità; l'app lo decifra e mostra la
+  notifica locale.
+- **Chi invia**:
+  - *Uso personale (proposto per iniziare)*: l'app la compila e firma l'utente con il suo account
+    sviluppatore; la chiave APNs (.p8) e l'account di servizio Firebase stanno nel portachiavi del
+    Mac, e **il ponte invia direttamente** ad APNs e FCM via HTTPS. Nessun server nostro. Apple e
+    Google vedono token, orario e byte cifrati.
+  - *Distribuzione pubblica*: le credenziali push non possono stare sui Mac degli utenti. Serve un
+    **inoltro push minimo** (es. una funzione serverless) che riceve `{token, cifrato}` e lo passa
+    ad APNs/FCM senza conservarlo. Vede metadati, non contenuti, e il codice è pubblico.
+  - *Android senza Google*: UnifiedPush/ntfy auto‑ospitato come alternativa, stesso cifrato.
+
+## Fasi di rilascio
+
+**Fase 0 — prova di fattibilità (giorni).** `jarvis-ponte` con iroh e il filtro; un cliente da
+riga di comando (`regia telefono …`) che dal Mac di un amico o da un VPS si abbina con il
+contenuto del QR, elenca le sessioni, legge uno schermo e risponde a un permesso. Misure: tempo
+di collegamento, quota di collegamenti diretti vs relay, latenza di un tasto, banda di uno
+schermo.
+
+**Fase 1 — MVP.** App Flutter su iPhone e Android (TestFlight e APK diretto): abbinamento con QR
+e codice di conferma, elenco sessioni con stato e scheda, terminale in lettura con scrittura dal
+campo di testo e tasti speciali, permessi/domande/«Da fare»/proposte, Face ID, gestione e revoca
+dei dispositivi sul Mac, registro. Notifiche solo ad app aperta.
+
+**Fase 2 — sempre in tasca.** Notifiche push cifrate (APNs/FCM dal ponte), azioni dalla
+notifica, apertura sessioni con profili e ricerca progetti, coordinatore con vista chat e
+dettatura, pila e standby, livelli dei dispositivi.
+
+**Fase 3 — completo.** Voce in entrambe le direzioni con il coordinatore e bolle dalla
+trascrizione, revisioni e rapporti, risorse e misure, mockup (il ponte inoltra solo gli
+indirizzi locali approvati del mockup attraverso iroh), relay proprio dalle impostazioni, più Mac
+nello stesso telefono, widget e Live Activity («3 sessioni ti aspettano»).
+
+## Rischi
+
+- **Potenza del livello Completo**: chi ha il telefono sbloccato e la biometria ha in mano il Mac.
+  Mitigazioni: biometria, livelli, registro, revoca, spegnimento; niente approvazioni senza
+  `completo`.
+- **Sessioni dello stesso utente Unix** che toccano chiavi o elenco del ponte: chiavi nel
+  portachiavi legate all'app firmata; da provare esplicitamente con un test di sicurezza.
+- **Background su iOS**: la connessione cade dopo pochi secondi; tutto il «tempo reale fuori
+  dall'app» dipende dalle push. Se le push non arrivano (modalità concentrazione, risparmio
+  energetico) l'utente non lo sa: mostrare nell'app l'ora dell'ultimo evento ricevuto.
+- **Dipendenza dai relay pubblici di n0**: ritirano le versioni vecchie; mitigazione: app
+  aggiornata e campo «relay proprio».
+- **Leggibilità**: Claude Code su 120+ colonne su uno schermo da telefono è scomodo; il valore
+  vero sta nelle schede, nelle richieste e nella chat; il terminale è la riserva.
+- **Revisione dell'App Store**: le app di terminale remoto sono ammesse, ma la descrizione deve
+  essere chiara; per l'uso personale basta TestFlight o la firma di sviluppo.
+- **Evoluzione del protocollo**: ogni cambio in `Richiesta`/`Evento` tocca anche l'app.
+  Mitigazione: il nucleo usa lo stesso crate `protocollo`, versione negoziata all'handshake,
+  campi nuovi sempre con `#[serde(default)]`.
+- **Batteria e dati**: dosaggio degli schermi e nessuna connessione in background.
+
+## Domande aperte per l'utente
+
+1. **Solo per te o pubblica?** Uso personale (app firmata da te, push inviate dal Mac con le tue
+   credenziali Apple/Firebase, nessun server) o distribuzione su App Store/Play (serve un piccolo
+   inoltro push e un account sviluppatore pubblico)?
+2. **«Controllo totale» quanto?** Il telefono abbinato è sempre Completo (scrive ovunque, apre e
+   chiude sessioni), o preferisci scegliere il livello per dispositivo e chiedere Face ID anche
+   per scrivere nei terminali?
+3. **Relay**: partire con quelli pubblici e gratuiti di n0 o mettere subito un `iroh-relay` tuo
+   (VPS o un tuo server)?
+4. **Interfaccia**: va bene Flutter (una sola interfaccia, nucleo Rust) o vuoi app native
+   (SwiftUI e Compose, più curate ma due interfacce)?
+5. **Priorità**: prima iPhone, prima Android o insieme? E il terminale con scrittura serve già
+   nell'MVP o bastano richieste, schede e chat con il coordinatore?
+
+## Fonti (verificate il 20 dicembre 2026)
+
+- iroh, rilasci (1.7.0 del 10 dicembre 2026, relay v3, post‑quantistico):
+  https://github.com/n0-computer/iroh/releases
+- iroh 1.0 e binding ufficiali Swift/Kotlin: https://iroh.computer/blog/v1 ·
+  https://docs.iroh.computer/languages/swift · https://docs.iroh.computer/languages/kotlin ·
+  https://github.com/n0-computer/iroh-swift
+- uniffi-rs (0.32.0, giugno 2026): https://github.com/mozilla/uniffi-rs/blob/main/CHANGELOG.md
+- webrtc-rs, congelamento della 0.17 e passaggio al nucleo sans‑I/O:
+  https://webrtc.rs/blog/2026/01/31/webrtc-v0.17.0-feature-freeze-sansio-shift.html
+- str0m: https://docs.rs/crate/str0m/0.23.1
+- Headscale 0.29.7: https://newreleases.io/project/github/juanfont/headscale/release/v0.29.7
+- Tailscale e altre VPN su iOS/Android (una VPN alla volta): https://tailscale.com/kb/1105/other-vpns
+- tsnet incorporato in Flutter e limiti su Android: https://pub.dev/documentation/tsnet_flutter/0.3.0
+- Flutter (3.50, novembre 2026): https://docs.flutter.dev/release/whats-new
+- flutter_rust_bridge: https://github.com/fzyzcjy/flutter_rust_bridge
+- Expo SDK 57: https://expo.dev/changelog/sdk-57
+- Compose Multiplatform per iOS stabile (1.8.0) e 1.11:
+  https://blog.jetbrains.com/kotlin/2025/05/compose-multiplatform-1-8-0-released-compose-multiplatform-for-ios-is-stable-and-production-ready/ ·
+  https://blog.jetbrains.com/kotlin/2026/05/compose-multiplatform-1-11-0
+- Estensione delle notifiche iOS e `mutable-content`:
+  https://developer.apple.com/documentation/usernotifications/unnotificationserviceextension
