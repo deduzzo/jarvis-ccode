@@ -14,8 +14,8 @@ use protocollo::telefono::{ComandoPonte, NotiziaPonte};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,8 @@ const MSG_SENZA_DIRITTO: &str = "manca il diritto del portachiavi: il ponte part
 const ATTESA_MAX: Duration = Duration::from_secs(30);
 /// Quanto si aspetta che il ponte si fermi da solo, chiuso il tubo, prima di ucciderlo.
 const ATTESA_FINE: Duration = Duration::from_secs(2);
+/// Se il ponte non legge, anche la finestra che gli scrive deve poterlo spegnere.
+const CODA_COMANDI: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,8 +70,8 @@ struct Stato {
     scelta: Scelta,
     acceso: bool,
     errore: Option<String>,
-    /// Il tubo verso il ponte acceso.
-    ingresso: Option<ChildStdin>,
+    /// La coda dello scrittore del solo ponte acceso.
+    ingresso: Option<SyncSender<String>>,
     /// Cresce a ogni accensione e spegnimento: il sorvegliante di una generazione vecchia esce.
     generazione: u64,
     /// Il custode si ferma: niente più accensioni.
@@ -80,6 +82,12 @@ struct Stato {
     dispositivi: Option<Vec<InfoDispositivo>>,
     /// Le ultime azioni di ogni telefono (per chiave), la più recente davanti.
     azioni: HashMap<String, VecDeque<AzioneDispositivo>>,
+}
+
+impl Stato {
+    fn vivo(&self, generazione: u64) -> bool {
+        self.generazione == generazione && self.scelta.attivo && !self.finito
+    }
 }
 
 /// Quante azioni si ricordano per telefono.
@@ -96,7 +104,7 @@ fn adesso() -> u64 {
 pub struct Telefono {
     dati: PathBuf,
     avvio: AvvioPonte,
-    ordini: Mutex<Sender<Ordine>>,
+    ordini: Sender<Ordine>,
     stato: Mutex<Stato>,
     sveglia: Condvar,
 }
@@ -118,7 +126,7 @@ impl Telefono {
         Arc::new(Telefono {
             dati: dati.to_path_buf(),
             avvio,
-            ordini: Mutex::new(ordini),
+            ordini,
             stato: Mutex::new(Stato { scelta, azioni, ..Default::default() }),
             sveglia: Condvar::new(),
         })
@@ -129,7 +137,8 @@ impl Telefono {
     }
 
     fn pubblica(&self, e: Evento) {
-        let _ = self.ordini.lock().unwrap_or_else(|e| e.into_inner()).send(Ordine::Tutti(e));
+        // Il canale è illimitato: mettere in coda non aspetta il regista.
+        let _ = self.ordini.send(Ordine::Tutti(e));
     }
 
     fn evento(s: &Stato) -> Evento {
@@ -231,20 +240,16 @@ impl Telefono {
                 let _ = std::fs::write(percorso_azioni(&self.dati), j);
             }
         }
-        let mut s = self.blocca();
+        let mut j = serde_json::to_string(&c).map_err(|e| e.to_string())?;
+        j.push('\n');
+        let s = self.blocca();
         if !s.scelta.attivo {
             return Err("telefono spento: accendilo nelle impostazioni".into());
         }
-        let acceso = s.acceso;
-        let Some(ingresso) = s.ingresso.as_mut().filter(|_| acceso) else {
+        let Some(ingresso) = s.ingresso.as_ref().filter(|_| s.acceso) else {
             return Err("il ponte del telefono non è ancora pronto, riprova fra poco".into());
         };
-        let mut j = serde_json::to_string(&c).map_err(|e| e.to_string())?;
-        j.push('\n');
-        if ingresso.write_all(j.as_bytes()).and_then(|_| ingresso.flush()).is_err() {
-            return Err("il ponte del telefono non risponde".into());
-        }
-        Ok(())
+        ingresso.try_send(j).map_err(|_| "il ponte del telefono non risponde".into())
     }
 
     /// Il custode si ferma: il ponte si spegne, la scelta salvata resta.
@@ -257,7 +262,7 @@ impl Telefono {
         let ev = {
             let mut s = self.blocca();
             s.generazione += 1;
-            // Chiudere il tubo è il segnale di fermarsi: il sorvegliante aspetta e poi uccide.
+            // Il tubo si chiude subito o a fine scrittura. Il sorvegliante impone il limite di tempo.
             s.ingresso = None;
             s.acceso = false;
             s.errore = None;
@@ -282,15 +287,10 @@ impl Telefono {
         std::thread::spawn(move || t.sorveglia(generazione));
     }
 
-    fn vivo(&self, generazione: u64) -> bool {
-        let s = self.blocca();
-        s.generazione == generazione && s.scelta.attivo && !s.finito
-    }
-
     /// Tiene acceso il ponte della `generazione`: lo avvia, legge le notizie, lo riavvia se cade.
     fn sorveglia(self: Arc<Self>, generazione: u64) {
         let mut attesa = Duration::from_secs(1);
-        while self.vivo(generazione) {
+        while self.blocca().vivo(generazione) {
             let relay = self.blocca().scelta.relay.clone();
             let mut cmd = Command::new(&self.avvio.programma);
             cmd.arg("--dati").arg(&self.dati).arg("--relay").arg(if relay.is_empty() { "pubblico" } else { relay.as_str() });
@@ -299,7 +299,7 @@ impl Telefono {
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
             let pronto = match cmd.spawn() {
                 Err(e) => {
-                    self.fermato(generazione, Some(format!("il ponte del telefono non parte: {e}")));
+                    self.fermato(generazione, format!("il ponte del telefono non parte: {e}"));
                     false
                 }
                 Ok(figlio) => self.segui(generazione, figlio),
@@ -310,7 +310,7 @@ impl Telefono {
             // Attesa prima di riprovare, interrotta da spegnimento o arresto.
             let fino = Instant::now() + attesa;
             let mut s = self.blocca();
-            while s.generazione == generazione && s.scelta.attivo && !s.finito {
+            while s.vivo(generazione) {
                 let ora = Instant::now();
                 if ora >= fino {
                     break;
@@ -325,18 +325,36 @@ impl Telefono {
     /// Segue un ponte avviato fino alla sua fine. `true` se è arrivato a dire «pronto».
     fn segui(self: &Arc<Self>, generazione: u64, mut figlio: Child) -> bool {
         let uscita = figlio.stdout.take().expect("stdout a tubo");
+        let mut ingresso = figlio.stdin.take().expect("stdin a tubo");
+        let (tx, rx) = sync_channel::<String>(CODA_COMANDI);
         {
             let mut s = self.blocca();
-            if s.generazione != generazione {
+            if !s.vivo(generazione) {
                 drop(s);
                 let _ = figlio.kill();
                 let _ = figlio.wait();
                 return false;
             }
-            s.ingresso = figlio.stdin.take();
+            s.ingresso = Some(tx);
         }
         protocollo::nota!("ponte del telefono avviato (pid {})", figlio.id());
         let pronto = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Solo questo filo aspetta il tubo. Alla chiusura della coda si chiude anche stdin.
+        let scrittore = {
+            let (t, pronto) = (self.clone(), pronto.clone());
+            std::thread::spawn(move || {
+                for riga in rx {
+                    if !t.blocca().vivo(generazione) {
+                        break;
+                    }
+                    if ingresso.write_all(riga.as_bytes()).and_then(|_| ingresso.flush()).is_err() {
+                        let messaggio = "il ponte del telefono non risponde".into();
+                        t.notizia(generazione, NotiziaPonte::Errore { messaggio }, &pronto);
+                        break;
+                    }
+                }
+            })
+        };
         let lettore = {
             let (t, pronto) = (self.clone(), pronto.clone());
             std::thread::spawn(move || {
@@ -355,62 +373,68 @@ impl Telefono {
                 Err(_) => break None,
                 Ok(None) => {}
             }
-            if !self.vivo(generazione) {
-                // Spento: tubo chiuso (in `spegni`), un attimo per fermarsi da solo, poi basta.
+            if !self.blocca().vivo(generazione) {
+                // Spento: un attimo per fermarsi da solo, poi basta.
                 let fino = Instant::now() + ATTESA_FINE;
                 while Instant::now() < fino && matches!(figlio.try_wait(), Ok(None)) {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 let _ = figlio.kill();
                 let _ = figlio.wait();
-                let _ = lettore.join();
-                protocollo::nota!("ponte del telefono spento");
-                return pronto.load(std::sync::atomic::Ordering::Acquire);
+                break None;
             }
             std::thread::sleep(Duration::from_millis(50));
         };
+        // Un'uscita spontanea deve svegliare anche lo scrittore in attesa di comandi.
+        {
+            let mut s = self.blocca();
+            if s.generazione == generazione {
+                s.ingresso = None;
+            }
+        }
+        let _ = scrittore.join();
         let _ = lettore.join();
         let errore = match esito.and_then(|s| s.code()) {
             Some(SENZA_DIRITTO) => MSG_SENZA_DIRITTO.to_string(),
             Some(c) => format!("il ponte del telefono si è fermato (codice {c}), lo riaccendo"),
             None => "il ponte del telefono si è fermato, lo riaccendo".to_string(),
         };
-        protocollo::guaio!("{errore}");
-        self.fermato(generazione, Some(errore));
+        self.fermato(generazione, errore);
         pronto.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn fermato(&self, generazione: u64, errore: Option<String>) {
-        let ev = {
-            let mut s = self.blocca();
-            if s.generazione != generazione {
-                return;
-            }
-            s.ingresso = None;
-            s.acceso = false;
-            s.errore = errore;
-            Self::evento(&s)
-        };
-        self.pubblica(ev);
+    fn fermato(&self, generazione: u64, errore: String) {
+        let mut s = self.blocca();
+        // Il figlio può uscire alla chiusura del tubo prima che il sorvegliante veda lo spegnimento.
+        if !s.vivo(generazione) {
+            drop(s);
+            protocollo::nota!("ponte del telefono spento");
+            return;
+        }
+        s.acceso = false;
+        s.errore = Some(errore.clone());
+        self.pubblica(Self::evento(&s));
+        drop(s);
+        protocollo::guaio!("{errore}");
     }
 
     fn notizia(&self, generazione: u64, n: NotiziaPonte, pronto: &std::sync::atomic::AtomicBool) {
+        // Verifica e accodamento insieme: nessun QR del ponte precedente dopo lo spegnimento.
+        let mut s = self.blocca();
+        if !s.vivo(generazione) {
+            return;
+        }
+        let avviato = matches!(n, NotiziaPonte::Pronto);
         let e = match n {
             NotiziaPonte::Pronto => {
                 pronto.store(true, std::sync::atomic::Ordering::Release);
-                let mut s = self.blocca();
-                if s.generazione != generazione {
-                    return;
-                }
                 s.acceso = true;
                 s.errore = None;
-                protocollo::nota!("ponte del telefono pronto");
                 Self::evento(&s)
             }
             // Gli errori del ponte restano sul Mac: nello stato del telefono, non in un `Errore`
             // che arriverebbe anche ai telefoni collegati.
             NotiziaPonte::Errore { messaggio } => {
-                let mut s = self.blocca();
                 s.errore = Some(messaggio);
                 Self::evento(&s)
             }
@@ -418,23 +442,47 @@ impl Telefono {
             NotiziaPonte::DaConfermare { abbinamento, nome, codice } => Evento::DaConfermare { abbinamento, nome, codice },
             NotiziaPonte::AbbinamentoChiuso { abbinamento, esito } => Evento::AbbinamentoChiuso { abbinamento, esito },
             NotiziaPonte::Dispositivi { dispositivi } => {
-                let mut s = self.blocca();
                 s.dispositivi = Some(dispositivi.clone());
                 Evento::Dispositivi { dispositivi: Self::con_azioni(&s, dispositivi) }
             }
             NotiziaPonte::StatoPush { apns, fcm, errore } => {
                 let e = Evento::StatoPush { apns, fcm, errore };
-                self.blocca().push = Some(e.clone());
+                s.push = Some(e.clone());
                 e
             }
         };
         self.pubblica(e);
+        drop(s);
+        if avviato {
+            protocollo::nota!("ponte del telefono pronto");
+        }
     }
 }
 
 #[cfg(test)]
-mod prove_percorso {
-    use super::ponte_vicino;
+mod prove {
+    use super::*;
+
+    #[test]
+    fn il_vecchio_ponte_non_puo_piu_pubblicare_dopo_la_riaccensione() {
+        let d = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = Telefono::nuovo(d.path(), AvvioPonte::default(), tx);
+        t.blocca().scelta.attivo = true;
+        let vecchia = t.blocca().generazione;
+        t.spegni(true);
+        let nuova = t.blocca().generazione;
+        let pronto = std::sync::atomic::AtomicBool::new(false);
+        t.notizia(nuova, NotiziaPonte::Pronto, &pronto);
+        assert!(matches!(rx.try_recv(), Ok(Ordine::Tutti(Evento::StatoTelefono { acceso: true, .. }))));
+
+        t.notizia(vecchia, NotiziaPonte::Invito { url: "vecchio".into(), scade_s: 300 }, &pronto);
+        t.notizia(vecchia, NotiziaPonte::Errore { messaggio: "vecchio errore".into() }, &pronto);
+        t.notizia(vecchia, NotiziaPonte::StatoPush { apns: true, fcm: false, errore: None }, &pronto);
+        assert!(rx.try_recv().is_err(), "una notizia del ponte spento è arrivata al regista");
+        assert!(matches!(t.stato(), Evento::StatoTelefono { acceso: true, errore: None, .. }));
+        assert!(t.stato_push().is_none());
+    }
 
     #[test]
     fn il_ponte_nel_suo_pacchetto_vince_su_quello_accanto() {

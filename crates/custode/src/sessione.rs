@@ -517,7 +517,7 @@ impl Sessione {
 
     /// L'id con cui riprendere la conversazione: per Codex quello di Codex (vuoto se non ancora noto).
     pub fn uuid_ripresa(&self) -> String {
-        if self.codex { self.uuid_codex.lock().unwrap().clone().unwrap_or_default() } else { self.uuid.clone() }
+        if self.codex { self.uuid_codex.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default() } else { self.uuid.clone() }
     }
 
     pub fn info(&self) -> Info {
@@ -526,7 +526,7 @@ impl Sessione {
             cartella: self.cartella.clone(),
             nome: self.nome.clone(),
             uuid: self.uuid.clone(),
-            sintesi: self.stato.lock().unwrap().sintesi(),
+            sintesi: self.stato.lock().unwrap_or_else(|e| e.into_inner()).sintesi(),
             libera: self.libera,
             coordinatore: self.coordinatore,
             sola_lettura: self.sola_lettura,
@@ -656,7 +656,7 @@ impl Sessione {
     /// Il processo della sessione è uscito?
     /// Il coordinatore non deve scriverci: tenuta ferma o con una bozza di una persona.
     pub fn occupata(&self) -> bool {
-        !self.ferme.lock().unwrap().is_empty() || self.bozza.load(Ordering::Acquire)
+        !self.ferme.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || self.bozza.load(Ordering::Acquire)
     }
 
     pub fn uscita(&self) -> bool {

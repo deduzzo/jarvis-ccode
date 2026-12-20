@@ -1062,7 +1062,7 @@ impl Finestra {
                 self.da_fare_aperto = false;
                 // Inviti e richieste di abbinamento erano del collegamento di prima.
                 self.telefono.attese.clear();
-                self.telefono.qr = None;
+                self.telefono.togli_qr();
             }
             Arrivo::Evento(e) => self.evento(e),
         }
@@ -1265,11 +1265,6 @@ impl Finestra {
             | Evento::AbbinamentoChiuso { .. }
             | Evento::Dispositivi { .. }
             | Evento::StatoPush { .. }) => {
-                if let Evento::QrAbbinamento { .. } = e
-                    && let Some(p) = self.telefono_aperto.as_mut()
-                {
-                    p.chiesto = false;
-                }
                 if self.telefono.applica(&e) {
                     self.coll.manda(Richiesta::Dispositivi);
                 }

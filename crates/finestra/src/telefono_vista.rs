@@ -42,6 +42,8 @@ pub struct StatoTelefono {
     pub relay: String,
     pub acceso: bool,
     pub errore: Option<String>,
+    /// Da quando la finestra aspetta il QR del ponte.
+    chiesto: Option<Instant>,
     pub qr: Option<Qr>,
     pub attese: Vec<Attesa>,
     pub esito: Option<Esito>,
@@ -59,6 +61,21 @@ pub struct Push {
 }
 
 impl StatoTelefono {
+    fn chiedi_qr(&mut self, ora: Instant) {
+        self.qr = None;
+        self.chiesto = Some(ora);
+    }
+
+    fn attesa_qr_scaduta(&self, ora: Instant) -> bool {
+        self.chiesto.is_some_and(|da| ora.saturating_duration_since(da) >= ATTESA_QR)
+    }
+
+    /// Dimentica l'invito e l'eventuale richiesta in corso. `true` se c'era qualcosa da annullare.
+    pub(crate) fn togli_qr(&mut self) -> bool {
+        let chiesto = self.chiesto.take().is_some();
+        self.qr.take().is_some() || chiesto
+    }
+
     /// Aggiorna lo stato con un evento del custode. `true` se conviene chiedere di nuovo
     /// l'elenco dei dispositivi (si è chiuso un abbinamento).
     pub fn applica(&mut self, e: &Evento) -> bool {
@@ -67,12 +84,13 @@ impl StatoTelefono {
                 (self.attivo, self.relay, self.acceso, self.errore) = (*attivo, relay.clone(), *acceso, errore.clone());
                 // Spento il ponte, inviti e richieste in corso non valgono più.
                 if !acceso {
-                    self.qr = None;
+                    self.togli_qr();
                     self.attese.clear();
                 }
                 false
             }
             Evento::QrAbbinamento { url, scade_s } => {
+                self.chiesto = None;
                 self.qr = Some(Qr {
                     url: url.clone(),
                     moduli: moduli_qr(url),
@@ -206,6 +224,8 @@ fn data_civile(giorni: i64) -> (i64, u32, u32) {
 
 /// Per quanto resta in vista l'esito di un abbinamento.
 const DURATA_ESITO: Duration = Duration::from_secs(6);
+/// Quanto aspettare che il ponte prepari un nuovo invito.
+const ATTESA_QR: Duration = Duration::from_secs(20);
 
 // Colori: quelli del pannello delle impostazioni.
 const FONDO: u32 = 0x0e1a2c;
@@ -284,8 +304,6 @@ pub struct PannelloTelefono {
     pub relay: Option<(Entity<InputState>, Subscription)>,
     /// Il dispositivo di cui si chiede la conferma della revoca (chiave).
     pub revoca: Option<String>,
-    /// È stato chiesto un QR e non è ancora arrivato.
-    pub chiesto: bool,
     /// Cresce a ogni apertura: fa ripartire l'animazione d'entrata.
     pub aperture: usize,
 }
@@ -328,7 +346,7 @@ impl Finestra {
     /// Esc nel pannello: prima il QR (che così si annulla), poi la revoca a metà, poi il pannello.
     pub(crate) fn esc_telefono(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.telefono_aperto.as_mut() else { return };
-        if self.telefono.qr.is_some() || p.chiesto {
+        if self.telefono.qr.is_some() || self.telefono.chiesto.is_some() {
             self.chiudi_qr(cx);
         } else if p.revoca.take().is_none() {
             self.chiudi_telefono(window, cx);
@@ -344,10 +362,25 @@ impl Finestra {
         cx.notify();
     }
 
+    fn chiedi_qr(&mut self, cx: &mut Context<Self>) {
+        self.telefono.chiedi_qr(Instant::now());
+        self.coll.manda(Richiesta::Abbina);
+        cx.notify();
+        // Ridisegna alla scadenza anche se dal custode non arriva più alcun evento.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ATTESA_QR).await;
+            let _ = this.update(cx, |this: &mut Finestra, cx| {
+                if this.telefono.attesa_qr_scaduta(Instant::now()) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Chiude il QR: l'invito non vale più.
     fn chiudi_qr(&mut self, cx: &mut Context<Self>) {
-        let chiesto = self.telefono_aperto.as_mut().is_some_and(|p| std::mem::take(&mut p.chiesto));
-        if self.telefono.qr.take().is_some() || chiesto {
+        if self.telefono.togli_qr() {
             self.coll.manda(Richiesta::AnnullaAbbinamento);
         }
         cx.notify();
@@ -624,7 +657,7 @@ impl Finestra {
             .child(div().text_size(px(12.)).text_color(rgb(SPIEGA)).child(
                 "Vuoto: il relay pubblico di n0. Altrimenti l'indirizzo di un tuo iroh-relay. Invio per salvare.",
             ));
-        let abbina = self.vista_qr(p, cx);
+        let abbina = self.vista_qr(cx);
         let dispositivi = self.vista_dispositivi(p, cx);
         let push = self.vista_push(p, cx);
         let pannello = div()
@@ -692,7 +725,7 @@ impl Finestra {
     }
 
     /// «Abbina un telefono», oppure il QR con il conto alla rovescia.
-    fn vista_qr(&self, p: &PannelloTelefono, cx: &mut Context<Self>) -> AnyElement {
+    fn vista_qr(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.telefono;
         let titolo = div().text_size(px(11.)).text_color(rgb(ACCENTO)).child("Abbinamento");
         let corpo = match (&t.qr, t.resta_qr()) {
@@ -748,16 +781,18 @@ impl Finestra {
                 .items_center()
                 .gap_3()
                 .child(div().flex_1().text_color(rgb(SPIEGA)).child("Il QR è scaduto."))
-                .child(bottone("nuovo-qr", "Nuovo QR", 0x1f5f59).on_click(cx.listener(|this, _, _, cx| {
-                    this.telefono.qr = None;
-                    if let Some(p) = this.telefono_aperto.as_mut() {
-                        p.chiesto = true;
-                    }
-                    this.coll.manda(Richiesta::Abbina);
-                    cx.notify();
-                })))
+                .child(bottone("nuovo-qr", "Nuovo QR", 0x1f5f59).on_click(cx.listener(|this, _, _, cx| this.chiedi_qr(cx))))
                 .into_any_element(),
-            (None, _) if p.chiesto => div().text_color(rgb(SPIEGA)).child("Preparo il QR…").into_any_element(),
+            (None, _) if t.attesa_qr_scaduta(Instant::now()) => div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(ROSSO)).child(
+                    "Il QR non è arrivato dal ponte: riprova; se si ripete, chiudi e riapri Jarvis CCode",
+                ))
+                .child(bottone("riprova-qr", "Riprova", 0x1f5f59).on_click(cx.listener(|this, _, _, cx| this.chiedi_qr(cx))))
+                .into_any_element(),
+            (None, _) if t.chiesto.is_some() => div().text_color(rgb(SPIEGA)).child("Preparo il QR…").into_any_element(),
             (None, _) if !t.acceso => div()
                 .text_size(px(12.))
                 .text_color(rgb(SPIEGA))
@@ -768,13 +803,7 @@ impl Finestra {
                 .items_center()
                 .gap_3()
                 .child(div().flex_1().text_size(px(12.)).text_color(rgb(SPIEGA)).child("Un QR da inquadrare con il telefono, valido 5 minuti."))
-                .child(bottone("abbina", "Abbina un telefono", 0x1f5f59).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(p) = this.telefono_aperto.as_mut() {
-                        p.chiesto = true;
-                    }
-                    this.coll.manda(Richiesta::Abbina);
-                    cx.notify();
-                })))
+                .child(bottone("abbina", "Abbina un telefono", 0x1f5f59).on_click(cx.listener(|this, _, _, cx| this.chiedi_qr(cx))))
                 .into_any_element(),
         };
         div().mx_5().mt_2().pt_3().border_t_1().border_color(rgb(0x294366)).flex().flex_col().gap_2().child(titolo).child(corpo).into_any_element()
@@ -1099,6 +1128,34 @@ mod tests {
 
         // Gli altri eventi non sono del telefono.
         assert!(!s.applica(&Evento::Fatto));
+    }
+
+    #[test]
+    fn attesa_qr_scade_dopo_venti_secondi_e_riparte_al_nuovo_tentativo() {
+        let inizio = Instant::now();
+        let dopo = inizio + Duration::from_secs(20);
+        let mut s = StatoTelefono::default();
+        assert!(!s.attesa_qr_scaduta(dopo));
+        s.chiedi_qr(inizio);
+        assert!(!s.attesa_qr_scaduta(inizio + Duration::from_millis(19_999)));
+        assert!(s.attesa_qr_scaduta(dopo));
+        s.chiedi_qr(dopo);
+        assert!(!s.attesa_qr_scaduta(dopo));
+        assert!(s.attesa_qr_scaduta(dopo + Duration::from_secs(21)));
+    }
+
+    #[test]
+    fn qr_arrivato_o_ponte_spento_annullano_la_scadenza() {
+        let inizio = Instant::now();
+        let dopo = inizio + Duration::from_secs(30);
+        let mut s = StatoTelefono::default();
+        s.chiedi_qr(inizio);
+        s.applica(&Evento::QrAbbinamento { url: "jarvisccode://abbina?prova".into(), scade_s: 300 });
+        assert!(!s.attesa_qr_scaduta(dopo));
+        s.chiedi_qr(inizio);
+        assert!(s.qr.is_none());
+        s.applica(&Evento::StatoTelefono { attivo: false, relay: String::new(), acceso: false, errore: None });
+        assert!(!s.attesa_qr_scaduta(dopo));
     }
 
     #[test]

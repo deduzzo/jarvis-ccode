@@ -59,8 +59,13 @@ echo $$ > "{d}/pid"
 echo x >> "{d}/avvii"
 [ -f "{d}/esci3" ] && exit 3
 echo '{{"ev":"pronto"}}'
+echo '{{"ev":"stato_push","apns":false,"fcm":false,"errore":null}}'
 while read -r riga; do
   op=$(printf '%s' "$riga" | sed 's/.*"op":"\([a-z_]*\)".*/\1/')
+  if [ "$op" = invito ]; then
+    echo '{{"ev":"invito","url":"jarvisccode://abbina?prova","scade_s":300}}'
+    continue
+  fi
   echo "{{\"ev\":\"errore\",\"messaggio\":\"$op\"}}"
 done
 "#
@@ -72,12 +77,16 @@ done
 }
 
 fn avvia(dati: &Path, finto: &Path) -> Custode {
+    avvia_con_docker(dati, finto, None)
+}
+
+fn avvia_con_docker(dati: &Path, finto: &Path, docker: Option<PathBuf>) -> Custode {
     Custode::avvia(Config {
         dati: dati.to_path_buf(),
         comando: Comando::Shell("cat".into()),
         regia: "/usr/bin/true".into(),
         conversazioni: dati.join("conversazioni"),
-        docker: None,
+        docker,
         rec: None,
         brew: None,
         sox_necessario: false,
@@ -88,6 +97,77 @@ fn avvia(dati: &Path, finto: &Path) -> Custode {
         ponte: AvvioPonte { programma: finto.to_path_buf(), argomenti: vec!["--archivio-di-prova".into()], ambiente: vec![] },
     })
     .expect("avvio")
+}
+
+#[test]
+fn il_regista_consegna_il_qr_dopo_la_riaccensione_con_docker_attivo() {
+    let d = tempfile::tempdir().unwrap();
+    let docker = d.path().join("docker");
+    // Docker risponde solo dopo la prima iscrizione, anche su macchine lente.
+    let via = d.path().join("via");
+    std::fs::write(&docker, format!("#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.05; done\necho regia-999\n", via.display())).unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cu = avvia_con_docker(d.path(), &ponte_finto(d.path()), Some(docker));
+    // Anche l'arresto aspetta il regista. Se si blocca, la prova deve poter fallire.
+    let (ferma, fine) = std::sync::mpsc::channel::<()>();
+    let arresto = std::thread::spawn(move || {
+        let _ = fine.recv();
+        cu.ferma();
+    });
+    let mut finestra = Cliente::nuovo(d.path());
+    finestra.manda(&Richiesta::Iscriviti);
+    finestra.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { .. })).expect("prima iscrizione");
+    std::fs::write(via, "").unwrap();
+    // Le risorse si misurano ogni cinque secondi. Anche se la misura si blocca,
+    // il telefono risponde ancora fino a quando il ponte si iscrive di nuovo.
+    let misurate = finestra.aspetta(S * 2, |e| matches!(e, Evento::Risorse { residui_docker: 1, .. }));
+    for attivo in [true, false, true] {
+        finestra.manda(&Richiesta::Telefono { attivo, relay: String::new() });
+        finestra.aspetta(S, |e| stato(e) == Some((attivo, attivo, None))).expect("cambio di stato");
+    }
+    finestra.aspetta(S, |e| matches!(e, Evento::StatoPush { .. })).expect("stato push dopo la riaccensione");
+    // La seconda connessione fa come il ponte. L'ultimo stato push precede lo standby nell'iscrizione.
+    let mut ponte = Cliente::nuovo(d.path());
+    ponte.manda(&Richiesta::Iscriviti);
+    ponte.aspetta(S, |e| matches!(e, Evento::StatoPush { .. })).expect("inizio della seconda iscrizione");
+    finestra.manda(&Richiesta::Abbina);
+    finestra.aspetta(S, |e| matches!(e, Evento::QrAbbinamento { url, .. } if url == "jarvisccode://abbina?prova"))
+        .expect("il regista non ha consegnato il QR alla finestra dopo la seconda iscrizione");
+    ponte.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { .. })).expect("seconda iscrizione completa");
+    assert!(misurate.is_some(), "manca la misura con il progetto Docker");
+    drop(ferma);
+    arresto.join().unwrap();
+}
+
+#[test]
+fn il_ponte_che_non_legge_non_blocca_iscrizioni_e_spegnimento() {
+    let d = tempfile::tempdir().unwrap();
+    let finto = d.path().join("ponte-lento");
+    let letto = d.path().join("letto");
+    // Legge un byte, poi lascia il tubo pieno. L'attesa ha un limite anche in caso di regressione.
+    std::fs::write(&finto, format!(
+        "#!/bin/sh\necho '{{\"ev\":\"pronto\"}}'\ndd bs=1 count=1 >/dev/null 2>/dev/null\ntouch '{}'\nexec sleep 10\n",
+        letto.display(),
+    )).unwrap();
+    std::fs::set_permissions(&finto, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cu = avvia(d.path(), &finto);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Telefono { attivo: true, relay: String::new() });
+    c.aspetta(S, |e| stato(e) == Some((true, true, None))).expect("acceso");
+    c.manda(&Richiesta::RevocaDispositivo { chiave: "x".repeat(2 * 1024 * 1024) });
+    let fine = Instant::now() + S;
+    while !letto.exists() && Instant::now() < fine {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(letto.exists(), "scrittura non iniziata");
+    let mut nuovo = Cliente::nuovo(d.path());
+    nuovo.manda(&Richiesta::Iscriviti);
+    nuovo.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { .. })).expect("iscrizione bloccata dal tubo");
+    // Anche la finestra che ha mandato il comando deve poter spegnere il ponte.
+    c.manda(&Richiesta::Telefono { attivo: false, relay: String::new() });
+    nuovo.aspetta(S, |e| stato(e) == Some((false, false, None))).expect("spegnimento bloccato dal tubo");
+    cu.ferma();
 }
 
 fn stato(e: &Evento) -> Option<(bool, bool, Option<String>)> {
@@ -119,6 +199,7 @@ fn telefono_spento_di_serie() {
 #[test]
 fn telefono_acceso_e_spento() {
     let d = tempfile::tempdir().unwrap();
+    protocollo::diario::avvia_in(d.path(), "custode", true);
     let cu = avvia(d.path(), &ponte_finto(d.path()));
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
@@ -131,11 +212,23 @@ fn telefono_acceso_e_spento() {
     assert!(argomenti.contains(&format!("--dati {}", std::fs::canonicalize(d.path()).unwrap().display())), "{argomenti}");
     let pid = std::fs::read_to_string(d.path().join("pid")).unwrap();
     assert!(vivo(&pid));
+    // Il diario è comune alle prove di questo processo. Segui solo il sorvegliante di questo pid.
+    let diario = || std::fs::read_to_string(d.path().join("custode.log")).unwrap();
+    let avvio = format!("ponte del telefono avviato (pid {})", pid.trim());
+    let righe = diario();
+    let filo = righe.lines().find(|r| r.contains(&avvio)).unwrap().split_whitespace().nth(2).unwrap();
     c.manda(&Richiesta::Telefono { attivo: false, relay: String::new() });
     assert!(c.aspetta(S, |e| matches!(stato(e), Some((false, false, _)))).is_some(), "spento");
     let fino = Instant::now() + S;
-    while vivo(&pid) && Instant::now() < fino {
-        std::thread::sleep(Duration::from_millis(50));
+    loop {
+        let righe = diario();
+        let mut sue = righe.lines().filter(|r| r.contains(filo));
+        assert!(!sue.clone().any(|r| r.contains("ERRORE")), "falso errore allo spegnimento: {righe}");
+        if sue.any(|r| r.contains("ponte del telefono spento")) {
+            break;
+        }
+        assert!(Instant::now() < fino, "il sorvegliante non ha visto lo spegnimento: {righe}");
+        std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!vivo(&pid), "il ponte finto deve essere fermo");
     cu.ferma();

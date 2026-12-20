@@ -348,7 +348,8 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
             ultime_risorse = ora;
-            let r = misura_risorse(&st, &sessioni, sessioni_byte, &docker.lock().unwrap().clone());
+            let progetti = docker.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let r = misura_risorse(&st, &sessioni, sessioni_byte, &progetti);
             if risorse::da_mandare(risorse_inviate.as_ref(), &r) {
                 st.ordina(server::Ordine::Risorse(protocollo::Evento::Risorse {
                     memoria_gb: r.memoria_gb,
@@ -401,7 +402,7 @@ fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni
     let (memoria_gb, libera_pct) = risorse::memoria_mac();
     // Fuori dal letterale: lì il lucchetto di `standby` resterebbe preso fino alla fine e
     // `vive_per_docker`, che lo riprende, si bloccherebbe per sempre.
-    let liberati_mb = st.standby.lock().unwrap().values().filter_map(|v| v.liberati_mb).sum();
+    let liberati_mb = st.standby.lock().unwrap_or_else(|e| e.into_inner()).values().filter_map(|v| v.liberati_mb).sum();
     risorse::Risorse {
         memoria_gb,
         libera_pct,
@@ -561,7 +562,7 @@ impl Custode {
             installo_sox: AtomicBool::new(false),
             cfg,
             fine: AtomicBool::new(false),
-            ordini: Mutex::new(tx),
+            ordini: tx,
             figli: Mutex::new(Default::default()),
             coordinatore: AtomicBool::new(true),
             indice: Mutex::new({
