@@ -2626,7 +2626,7 @@ fn docker_finto(dir: &Path) -> std::path::PathBuf {
 case "$1 $2" in
   "context inspect") if [ -f "{d}/contesto" ]; then cat "{d}/contesto"; else echo unix:///var/run/docker.sock; fi ;;
   "ps -a") printf 'a1\tregia-1-web-1\trunning\tregia-1\na9\tregia-9-db-1\texited\tregia-9\nx0\tmio\trunning\taltro\nb9\tfalso\texited\t regia-9\n' ;;
-  "ps --format") ;;
+  "ps --format") if [ -f "{d}/progetti" ]; then cat "{d}/progetti"; fi ;;
   "network ls") printf 'n9\tregia-9_default\tregia-9\n' ;;
   "volume ls") printf 'regia-9_dati\tregia-9_dati\tregia-9\n' ;;
   "image ls") echo sha256:i9 ;;
@@ -2666,6 +2666,25 @@ fn avvia_con_docker(dati: &Path, docker: Option<std::path::PathBuf>) -> Custode 
         ponte: Default::default(),
     })
     .expect("avvio")
+}
+
+/// Con un progetto Docker attivo la misura delle risorse non si blocca: lo stallo fermava anche
+/// gli eventi alla finestra (il QR del telefono non arrivava più) e la chiusura del custode.
+#[test]
+fn risorse_con_progetti_docker_attivi() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    std::fs::write(bin.path().join("progetti"), "regia-9\n").unwrap();
+    let cu = avvia_con_docker(d.path(), Some(docker_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let r = c.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::Risorse { residui_docker: 1.., .. }));
+    if r.is_none() {
+        // Bloccato: fermarlo resterebbe appeso per sempre.
+        std::mem::forget(cu);
+        panic!("nessuna misura delle risorse con i residui di regia-9: custode bloccato");
+    }
+    cu.ferma();
 }
 
 #[test]

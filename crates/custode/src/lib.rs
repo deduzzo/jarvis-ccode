@@ -399,13 +399,16 @@ fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni
         .map(|p| (p as u32, mb(&misure::albero(p))))
         .collect();
     let (memoria_gb, libera_pct) = risorse::memoria_mac();
+    // Fuori dal letterale: lì il lucchetto di `standby` resterebbe preso fino alla fine e
+    // `vive_per_docker`, che lo riprende, si bloccherebbe per sempre.
+    let liberati_mb = st.standby.lock().unwrap().values().filter_map(|v| v.liberati_mb).sum();
     risorse::Risorse {
         memoria_gb,
         libera_pct,
         sessioni_mb: (sessioni_byte >> 20) as u32,
         mcp_mb,
         fuori,
-        liberati_mb: st.standby.lock().unwrap().values().filter_map(|v| v.liberati_mb).sum(),
+        liberati_mb,
         residui_docker: if docker.is_empty() { 0 } else { risorse::residui_docker(docker, &server::vive_per_docker(st)) },
     }
 }
