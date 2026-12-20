@@ -207,6 +207,9 @@ while kill -0 {pid} 2>/dev/null; do sleep 0.2; done
 # Il custode di quest'app si ferma: chiude le sessioni, che riprendono al riavvio.
 for p in $(processi {eseg_custode}); do kill -TERM "$p"; done
 i=0; while [ -n "$(processi {eseg_custode})" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+# Un custode appeso non esce mai: senza KILL non arriverebbe neppure la versione che lo corregge.
+for p in $(processi {eseg_custode}); do kill -KILL "$p"; done
+i=0; while [ -n "$(processi {eseg_custode})" ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done
 if [ -n "$(processi {eseg_custode})" ]; then /usr/bin/open {app}; exit 1; fi
 rm -rf {app}.nuova {app}.vecchia
 /usr/bin/ditto {nuova} {app}.nuova || {{ rm -rf {app}.nuova; /usr/bin/open {app}; exit 1; }}
@@ -379,6 +382,37 @@ mod tests {
         std::fs::write(&f, s).unwrap();
         Command::new("/bin/sh").arg(&f).status().unwrap();
         assert_eq!(std::fs::read_to_string(vecchia.join("Contents/v")).unwrap(), "1");
+    }
+
+    /// Un custode appeso, che al TERM non esce, non deve bloccare l'aggiornamento per sempre:
+    /// altrimenti non arriverebbe mai neppure la versione che corregge il blocco.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn un_custode_appeso_non_ferma_l_aggiornamento() {
+        let d = tempfile::tempdir().unwrap();
+        let (vecchia, nuova) = (d.path().join("Jarvis CCode.app"), d.path().join("nuova/Jarvis CCode.app"));
+        std::fs::create_dir_all(vecchia.join("Contents/MacOS")).unwrap();
+        std::fs::write(vecchia.join("Contents/v"), "1").unwrap();
+        std::fs::create_dir_all(nuova.join("Contents")).unwrap();
+        std::fs::write(nuova.join("Contents/v"), "2").unwrap();
+        // Un eseguibile vero al posto del custode, con il TERM ignorato (si eredita con exec).
+        let custode = vecchia.join("Contents/MacOS/regia-custode");
+        std::fs::copy("/bin/sleep", &custode).unwrap();
+        // La copia di un eseguibile di sistema perde la firma e macOS la uccide: firma ad-hoc.
+        assert!(Command::new("/usr/bin/codesign").args(["--force", "-s", "-"]).arg(&custode).status().unwrap().success());
+        let mut appeso = Command::new("/bin/sh").arg("-c").arg(r#"trap '' TERM; exec "$0" 60"#).arg(&custode).spawn().unwrap();
+        let s = script(&nuova, &vecchia, 999_999).replace("/usr/bin/open", "true").replace(r#"avviata() { [ -n "$(processi"#, r#"avviata() { true; }; _x() { [ -n "$(processi"#);
+        let f = d.path().join("s.sh");
+        std::fs::write(&f, &s).unwrap();
+        let o = Command::new("/bin/sh").arg(&f).output().unwrap();
+        let fermo = appeso.try_wait().unwrap().is_some();
+        if !fermo {
+            let _ = appeso.kill();
+        }
+        let _ = appeso.wait();
+        assert!(fermo, "il custode appeso è ancora vivo");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(std::fs::read_to_string(vecchia.join("Contents/v")).unwrap(), "2");
     }
 
     /// Il custode si trova dal percorso esatto dell'eseguibile, non da un pezzo di riga di comando.

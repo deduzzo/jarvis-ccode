@@ -18,6 +18,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Se il QR tarda più di 20 secondi, ora puoi riprovare. Spegnere il ponte non genera più un falso errore nel diario.
+- L'aggiornamento non resta più bloccato sulla versione vecchia quando il custode è appeso: dopo 10 secondi viene chiuso a forza e l'app nuova si installa.
 
 ## [v0.5.10] - 2026-12-20 22:31
 
