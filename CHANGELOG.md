@@ -33,7 +33,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Sessioni Goose nel mosaico (Jarvis CCode → Nuova sessione con… → Goose): con il fornitore della sua configurazione o con il tuo abbonamento Claude, coordinate come le altre e riprese dopo lo standby. I profili salvati possono usare Goose verso un server compatibile con Anthropic o OpenAI.
-- Il nome si chiarisce: Jarvis CCode sta per *Jarvis Coordinated Code*.
+- Il titolo della finestra mostra il nome per esteso: Jarvis CCode (Coordinated Code).
 - Sessioni Codex nel mosaico: si aprono da Jarvis CCode → Nuova sessione con… e il coordinatore le segue come quelle di Claude Code, con gli stessi avvisi, le stesse domande tra sessioni e i permessi decisi da te. Dopo lo standby riprendono la stessa conversazione. La tessera è segnata «Codex».
 - Il pannello «Nuova sessione con…» (⇧⌘N) elenca Claude, Codex, i profili salvati e i modelli di Unsloth Studio; la ★ sceglie il profilo con cui partono le sessioni nuove (⌘N).
 - Il coordinatore salva e toglie i profili dalle coordinate che gli dai (indirizzo, modello, chiave); il profilo predefinito lo scegli solo tu.

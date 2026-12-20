@@ -1,10 +1,10 @@
 <p align="center"><img src="crates/finestra/risorse/icona.svg" width="128" alt=""></p>
 
-# Jarvis CCode
+# Jarvis CCode (Coordinated Code)
 
 [Italiano](README.md) · [English](README.en.md) · [Español](README.es.md) · **Français** · [Deutsch](README.de.md)
 
-**Jarvis CCode** signifie *Jarvis Coordinated Code* : le « C » vient de *coordinated*, pas de Claude. C'est une régie pour agents de programmation (**Claude Code**, **Codex** et **Goose**) : il garde des dizaines de sessions ouvertes dans une seule fenêtre, comme une mosaïque de vrais terminaux, et les confie à un **coordinateur**. Le coordinateur est lui-même un agent, Claude Code ou Codex au choix : il les suit toutes, comprend laquelle est bloquée et pourquoi, et la relance. Il ne vous reste que les décisions qui comptent.
+**Jarvis CCode** est une régie pour agents de programmation (**Claude Code**, **Codex** et **Goose**) : il garde des dizaines de sessions ouvertes dans une seule fenêtre, comme une mosaïque de vrais terminaux, et les confie à un **coordinateur**. Le coordinateur est lui-même un agent, Claude Code ou Codex au choix : il les suit toutes, comprend laquelle est bloquée et pourquoi, et la relance. Il ne vous reste que les décisions qui comptent.
 
 Écrite entièrement en **Rust** (GPUI pour la fenêtre, alacritty_terminal pour les terminaux) : légère, rapide, sans Electron. Chaque session peut être Claude Code, Codex ou Goose, avec ton abonnement, un modèle sur le Mac ou un serveur d'entreprise : pour le coordinateur elles sont toutes pareilles, avec les mêmes alertes et la même messagerie entre instances.
 

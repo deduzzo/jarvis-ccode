@@ -1,10 +1,10 @@
 <p align="center"><img src="crates/finestra/risorse/icona.svg" width="128" alt=""></p>
 
-# Jarvis CCode
+# Jarvis CCode (Coordinated Code)
 
 [Italiano](README.md) · **English** · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
-**Jarvis CCode** stands for *Jarvis Coordinated Code*: the «C» comes from *coordinated*, not from Claude. It is a control room for coding agents (**Claude Code**, **Codex** and **Goose**): it keeps dozens of sessions open in one window, as a mosaic of real terminals, and hands them to a **coordinator**. The coordinator is itself an agent, Claude Code or Codex as you prefer: it follows them all, understands who is stuck and why, and gets them moving again. You are left with only the decisions that matter.
+**Jarvis CCode** is a control room for coding agents (**Claude Code**, **Codex** and **Goose**): it keeps dozens of sessions open in one window, as a mosaic of real terminals, and hands them to a **coordinator**. The coordinator is itself an agent, Claude Code or Codex as you prefer: it follows them all, understands who is stuck and why, and gets them moving again. You are left with only the decisions that matter.
 
 Written entirely in **Rust** (GPUI for the window, alacritty_terminal for the terminals): light, fast, no Electron. Each session can be Claude Code, Codex or Goose, on your subscription, a model on your Mac or a company server: to the coordinator they are all alike, with the same alerts and the same messaging between instances.
 
