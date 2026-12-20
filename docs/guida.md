@@ -1,4 +1,4 @@
-# Guida di Jarvis CCode (Coordinated Code)
+# Guida di Jarvis CCode (Jarvis Coordinated Code)
 
 Jarvis CCode riunisce in una sola finestra le sessioni dei tuoi agenti di programmazione: Claude Code, Codex e Goose. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Le sessioni restano vive anche se chiudi la finestra: le tiene un processo separato, il custode.
 

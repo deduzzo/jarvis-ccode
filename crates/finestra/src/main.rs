@@ -2291,7 +2291,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions { title: Some(concat!("Jarvis CCode (Coordinated Code) ", env!("CARGO_PKG_VERSION")).into()), ..Default::default() }),
+                titlebar: Some(gpui::TitlebarOptions { title: Some(concat!("Jarvis CCode (Jarvis Coordinated Code) ", env!("CARGO_PKG_VERSION")).into()), ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {

@@ -1,6 +1,6 @@
 <p align="center"><img src="crates/finestra/risorse/icona.svg" width="128" alt=""></p>
 
-# Jarvis CCode (Coordinated Code)
+# Jarvis CCode (Jarvis Coordinated Code)
 
 [Italiano](README.md) · [English](README.en.md) · [Español](README.es.md) · [Français](README.fr.md) · **Deutsch**
 
