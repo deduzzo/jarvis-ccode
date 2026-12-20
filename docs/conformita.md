@@ -1,6 +1,7 @@
 # Conformità di Jarvis CCode alle specifiche
 
-Confronto di Jarvis CCode 0.5.5 (20 dicembre 2026, con «Prova senza Mac» sul telefono) con il
+Confronto di Jarvis CCode 0.5.6 (20 dicembre 2026), più le modifiche non ancora rilasciate
+(comandi `regia` per gli strumenti, avviso di versione di Claude Code, controllo delle licenze), con il
 progetto [2026-12-19-regia-progetto.md](2026-12-19-regia-progetto.md), con le specifiche in
 `docs/superpowers/specs/`, con le decisioni in [decisioni.md](decisioni.md) e con le funzioni
 aggiunte su richiesta e scritte nel [CHANGELOG](../CHANGELOG.md). La specifica precedente
@@ -19,15 +20,18 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
 
 - Le sei tappe del progetto sono fatte nella parte tecnica. Restano due prove che può fare solo
   l'utente: la giornata con 10 sessioni (tappa 1) e la dettatura con un microfono vero (tappa 5).
-- Coordinatore, richieste, mockup, finestre, rifiniture, revisioni, sessioni locali, Codex e Goose
-  sono quasi tutti fatti e provati. I buchi veri sono pochi: il confine tra progetti non è una regola
-  che nega le modifiche, una cartella può avere due sessioni in scrittura, il coordinatore legge
-  anche quello che l'utente sta scrivendo nel prompt.
+- I buchi della 0.5.5 sul coordinatore e sulle sessioni sono chiusi: confine tra progetti e sola
+  lettura vera, una sola sessione in scrittura per cartella, `leggi_schermo` senza la bozza, standby
+  del coordinatore con i controlli di quello automatico, `porta_in_primo_piano` e «attesa», domande e
+  mockup che sopravvivono al riavvio, avvisi di contesto alto e di sessione bloccata, pesi 7/4,
+  comando `regia` con le operazioni dell'MCP, avviso di versione di Claude Code.
 - Il telefono è fatto e provato su simulatore iOS ed emulatore Android, mai su un telefono vero:
-  notifiche push vere, Face ID, fotocamera, riquadro e Live Activity aspettano l'utente.
-- Windows e Linux: il codice si divide per sistema, Linux compila e passa le prove; **la CI di
-  Windows è rossa dalla 0.5.0** e i rilasci 0.5.0–0.5.5 sono usciti così. Da 88725fb `rilascia.sh`
-  si ferma se la CI non è verde. Pacchetti, aggiornamento e vista web fuori dal Mac non ci sono ancora.
+  notifiche push vere, Face ID, fotocamera, riquadro e Live Activity aspettano l'utente. In lavoro:
+  notifiche di errore e di coordinatore fermo, registro di chi ha risposto, ricerca e mosaico, allarmi
+  nell'app.
+- Windows e Linux: la CI è verde sui tre sistemi dalla 0.5.6 (`rilascia.sh` si ferma se non lo è).
+  Pacchetti, aggiornamento e vista web fuori dal Mac non ci sono ancora.
+- Licenze: `cargo deny check licenses` nella CI; la licenza del progetto è ancora da scegliere.
 
 ## Tappe del progetto
 
@@ -48,43 +52,43 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
 | Poca memoria e processore | Fatto e provato | Custode 3–41 MB; `tappa-0.md`, `tappa-2-misura.md` |
 | Riassunto e compito di ogni sessione | Fatto e provato | `custode/src/schede.rs`; `scheda_dal_coordinatore`, `scheda_dagli_hook` |
 | Fallimento: terminale che si sposta mentre scrivi | Fatto e provato | `la_ferma_non_si_muove`, `ferma_resta_ferma`, `invio_libera`; `tappa-1.md` |
-| Fallimento: permesso approvato senza l'utente | Fatto e provato | `risposta_dalla_porta_segnali_rifiutata`, `strumento_solo_dal_coordinatore`. Eccezione voluta da registrare: `dai_direttiva` scrive alle sessioni locali senza clic (`custode/src/mcp.rs:81`) |
+| Fallimento: permesso approvato senza l'utente | Fatto e provato | `risposta_dalla_porta_segnali_rifiutata`, `strumento_solo_dal_coordinatore`, `solo_strumenti_mcp_e_mai_permessi` (comandi `regia`). Eccezione voluta, registrata in `decisioni.md`: `dai_direttiva` scrive alle sessioni locali senza clic |
 | Fallimento: card al posto dei terminali | Fatto e provato | Ogni tessera è un terminale `alacritty_terminal`; `tappa-1.md` |
-| Vincolo: tutto in Rust | Parziale, per scelta | L'app del telefono è in Flutter/Dart; il nucleo del telefono (`crates/telefono`) è Rust. Da registrare in `decisioni.md` |
-| Vincolo: niente GPL | Fatto, non provato | Effetti retrò riscritti da zero (`finestra/src/retro.rs`); nessun controllo automatico delle licenze (`cargo-deny`) e nessun file `LICENSE` |
-| Vincolo: nessun servizio esposto in rete | Parziale, per scelta | Socket Unix solo dell'utente (`socket_privato_e_istanza_unica`). Il ponte del telefono apre un endpoint iroh, spento di serie e autenticato (`telefono_spento_di_serie`). Da registrare in `decisioni.md` |
+| Vincolo: tutto in Rust | Diverso, per scelta | L'app del telefono è in Flutter/Dart; il nucleo del telefono (`crates/telefono`) è Rust. Registrato in `decisioni.md` |
+| Vincolo: niente GPL | Fatto e provato | Effetti retrò riscritti da zero (`finestra/src/retro.rs`); `cargo deny check licenses` nella CI con le licenze ammesse in `deny.toml` (le dipendenze Dart dell'app no). Manca il file `LICENSE`: la licenza la sceglie l'utente |
+| Vincolo: nessun servizio esposto in rete | Diverso, per scelta | Socket Unix solo dell'utente (`socket_privato_e_istanza_unica`). Il ponte del telefono apre un endpoint iroh, spento di serie e autenticato (`telefono_spento_di_serie`). Registrato in `decisioni.md` |
 | Vincolo: solo macOS | Superato | Si porta su Windows e Linux: vedi la sezione «Windows e Linux» |
 
 ## Progetto principale, punto per punto
 
 | Requisito | Stato | Dove | Prova o cosa manca |
 | --- | --- | --- | --- |
-| Pesi del mosaico 8/7/4 per membro/2/0,55 | Parziale | `protocollo/src/lib.rs:700-709` | `pesi`, `pesi_da_stati`. «Aspetta un prompt» vale 8 come una richiesta; il peso «in discussione, 4 per membro» non esiste; lo standby esce dal mosaico (`PESO_STANDBY` inutilizzato) |
+| Pesi del mosaico 8/7/4 per membro/2/0,55 | Fatto e provato | `protocollo/src/lib.rs:727-746`, `finestra/src/mosaico_vista.rs` | `pesi_in_ordine`, `pesi_in_discussione`. «Aspetta un prompt» pesa 7, la discussione confermata 4 per membro; lo standby esce dal mosaico (`PESO_STANDBY` resta solo nei test) |
 | Titolo = nome della cartella, stati nella tessera, clic dà primo piano e tastiera | Fatto e provato | `custode/src/sessione.rs`, `finestra/src/main.rs:1579-1600` | `titolo_con_agenti`; `tappa-1.md` |
 | Primo piano che si solleva, «Riduci il movimento» | Fatto e provato | `finestra/src/mosaico_vista.rs` | `tappa-1b.md` |
 | Coordinatore in basso con tag e filtro | Fatto, non provato | `finestra/src/fascia.rs`, `coordinatore_vista.rs:16` | `filtro_per_tag` prova la logica; il clic sui tag va fatto a mano |
 | «◆ coordinatore: …» dentro la tessera | Fatto e provato | `finestra/src/fascia.rs:355` | Foto in `tappa-4.md` |
 | «Da fare» in tre parti, un clic apre sessione o mockup | Fatto, non provato | `coordinatore_vista.rs:74`, `custode/src/richieste.rs:82` | `da_fare_in_corso_e_standby`, `da_fare_in_ordine_di_attesa`; clic veri a mano |
-| Striscia delle risorse | **Parziale** | `finestra/src/main.rs:714-749` | `risorse_alla_finestra`. Mancano CPU totale, numero di sessioni nel mosaico, in pila e in standby, residui Docker |
+| Striscia delle risorse | Fatto e provato | `finestra/src/striscia.rs` | `risorse_alla_finestra`, `cpu_e_sessioni`, `pila_standby_e_residui`, `residui_solo_di_sessioni_non_vive`. CPU, sessioni nel mosaico, in pila e in standby, residui Docker con clic sulla pulizia |
 | Sessioni fuori da Jarvis CCode contate a parte | Fatto e provato | `custode/src/risorse.rs:24` | `fuori_da_regia_esclude_i_discendenti_del_custode` |
 | Custode e finestra separati, riaggancio, ripresa con `--resume` | Fatto e provato | `crates/custode`, `stato_file.rs` | `tests/ripresa.rs` (5 test), `sigterm_chiude_le_sessioni` |
-| Stato su disco con le richieste aperte | **Parziale** | `custode/src/stato_file.rs:48-60` | `stato_rotto`, `salvataggi_concorrenti`. Richieste e mockup aperti stanno solo in memoria: un riavvio del custode li perde |
+| Stato su disco con le richieste aperte | Fatto e provato | `custode/src/stato_file.rs`, `richieste.rs`, `mockup.rs` | `domande_e_mockup_sopravvivono_al_riavvio`, `ripristinati_dopo_il_riavvio`. I permessi aperti non tornano, per scelta: nessuno potrebbe più eseguirli |
 | Socket solo dell'utente, segreto per sessione | Fatto e provato | `sistema/src/ipc.rs` | `socket_privato_e_istanza_unica`, `segnale_con_segreto` |
 | Server MCP del coordinatore | Fatto e provato | `custode/src/mcp.rs:67-83` | `strumenti_del_coordinatore`, `regia_mcp_strumento_dal_vero` |
-| Comando `regia` con le stesse operazioni dell'MCP | **Parziale** | `custode/src/bin/regia.rs:328-389` | Ha elenco, apri, chiudi, progetti, profili; mancano scheda, standby, proposte, revisioni, discussioni |
-| Strumento `porta_in_primo_piano` | **Mancante** | — | Nessuno strumento né comando |
-| Avvisi fissi di contesto alto e di memoria | **Parziale** | `finestra/src/mosaico_vista.rs:81` | `colori_soglia`: la memoria cambia colore, nessun avviso di contesto alto |
+| Comando `regia` con le stesse operazioni dell'MCP | Fatto e provato | `custode/src/comandi.rs`, `bin/regia.rs` | `regia_comandi_degli_strumenti_dal_vero`, `comandi_tradotti_negli_strumenti_mcp`, `solo_strumenti_mcp_e_mai_permessi`. Ogni comando manda la stessa `Richiesta::Strumento` dell'MCP, col segreto della sessione |
+| Strumento `porta_in_primo_piano` | Fatto e provato | `custode/src/strumenti.rs`, `finestra/src/mosaico_vista.rs` | `primo_piano_e_attesa_dal_coordinatore`, `evidenza_non_cambia_la_tessera_attiva` |
+| Avvisi fissi di contesto alto e di memoria | Fatto e provato | `custode/src/allarmi.rs`, `finestra/src/mosaico_vista.rs:81` | `contesto_alto_e_sessione_bloccata`, `contesto_alto_dalla_trascrizione`, `colori_soglia`. Soglie fisse (85%, 10 minuti), non nelle impostazioni |
 | Senza coordinatore: ultimo prompt e ultimo strumento nella scheda | Fatto e provato | `custode/src/schede.rs:38-55` | `scheda_dagli_hook` |
 | Stati dagli hook, «sconosciuto», quattro stati separati | Fatto e provato | `protocollo/src/stato.rs`, `custode/src/hook.rs` | 13 test in `stato.rs` |
-| Hook per sessione senza toccare le impostazioni globali | Fatto e provato | `custode/src/hook.rs:31-57` | `impostazioni_per_sessione`. Eccezione: `/voice` del coordinatore tocca le impostazioni globali di Claude |
-| Versione di Claude Code dichiarata, avviso se diversa | **Mancante** | — | Nessun controllo della versione |
+| Hook per sessione senza toccare le impostazioni globali | Fatto e provato | `custode/src/hook.rs:31-57` | `impostazioni_per_sessione`. Eccezione registrata in `decisioni.md`: `/voice` di Claude Code ricorda la scelta nelle impostazioni globali |
+| Versione di Claude Code dichiarata, avviso se diversa | Fatto e provato (la logica) | `sistema/src/programmi.rs` (`CLAUDE_CODE_PROVATA`), `finestra/src/aggiornamento_vista.rs`, `custode/src/lib.rs` | `versione_di_claude_letta_e_confrontata`. L'avviso nella fascia si vede solo con una versione diversa: a mano |
 | Nessuna scrittura con richiesta aperta o stato sconosciuto | Fatto e provato | `custode/src/coordinatore.rs`, `pila.rs:27` | `non_scrive_se_aspetta_te`, `non_scrive_se_ferma` |
 | Nessun «Sì» preselezionato, la richiesta non sposta la tastiera | Fatto, non provato | `finestra/src/main.rs:1157` | `clic_troppo_presto_ignorato`; lo spostamento del fuoco va guardato a mano |
-| Server MCP condivisi tra le sessioni | **Mancante** | — | Decisione ancora aperta; lo standby basta per le 30 sessioni (`tappa-2-misura.md`) |
+| Server MCP condivisi tra le sessioni | Scartato dall'utente | — | «Niente condivisione», registrato in `decisioni.md`; lo standby basta per le 30 sessioni (`tappa-2-misura.md`) |
 | Ridisegno al più ogni 16 ms, storico di 2000 righe | Fatto e provato | `custode/src/server.rs:26`, `sessione.rs:22` | `righe_solo_cambiate` |
-| Etichetta Docker `regia.session` | Parziale, per scelta | `custode/src/pulizia.rs:11`, `sessione.rs:332` | Si usa il progetto Compose `regia-<id>`; da registrare in `decisioni.md` |
+| Etichetta Docker `regia.session` | Diverso, per scelta | `custode/src/pulizia.rs:11`, `sessione.rs` | Si usa il progetto Compose `regia-<id>`; motivo registrato in `decisioni.md` |
 | Temi personalizzabili e retrò su tutte o sull'attiva | Fatto e provato | `finestra/src/temi.rs`, `retro.rs` | `tema_toml_rotto_si_ignora`, `profili_validi`; `tappa-5.md` |
-| Residui di `spec-regia.md`: fissare un'istanza, foto del mockup nello storico, spegnere il server di sviluppo, varianti con scorrimento sincronizzato, «Sospendi» a mano, registro delle decisioni | Mancante | — | Probabilmente superati dal mosaico e dallo standby automatico; l'utente dice se toglierli |
+| Residui di `spec-regia.md` | Mancante | — | «Fissare un'istanza» è superato dal mosaico (`decisioni.md`). Restano aperti, senza codice: foto del mockup nello storico, spegnere il server di sviluppo dopo l'approvazione, varianti affiancate con scorrimento sincronizzato, «Sospendi» a mano (c'è lo standby automatico e quello del coordinatore), registro delle decisioni con ora e istanza. L'utente dice se toglierli |
 
 ## Coordinatore (tappa 4)
 
@@ -92,22 +96,22 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
 | --- | --- | --- | --- |
 | Coordinatore Claude, Codex o nessuno | Fatto e provato | `custode/src/server.rs:569,637`; `finestra/src/pannello.rs:411` | `coordinatore_avviato_e_fermato`; `tappa-4.md` con entrambi |
 | Voce nativa e «Voce all'avvio» | Fatto, non provato | `custode/src/lib.rs:159-182` | `voce_all_avvio_del_coordinatore` solo per Claude; manca `/realtime` di Codex; microfono vero a mano |
-| Avvisi: fine lavoro, attesa dell'utente, mockup, file salvato | Fatto in parte | `server.rs:1855, 2156-2263` | `avviso_arriva_al_coordinatore`, 6 test in `avvisi.rs`. Nessun test per «file salvato»; «resta bloccata» c'è solo come `StopFailure`, senza soglia di tempo |
+| Avvisi: fine lavoro, attesa dell'utente, mockup, file salvato, sessione bloccata | Fatto in parte | `server.rs`, `custode/src/avvisi.rs`, `allarmi.rs` | `avviso_arriva_al_coordinatore`, 6 test in `avvisi.rs`, `bloccata_dopo_dieci_minuti_senza_progressi`. Nessun test per «file salvato» |
 | Avvisi raggruppati, al più uno ogni 2 minuti, solo a coordinatore libero | Fatto e provato | `custode/src/avvisi.rs:6, 97-122` | `avvisi_raggruppati_ogni_due_minuti`, `avvisi_solo_se_libero` |
 | Fine turno nel riepilogo, subito solo se grave (0.3.4) | Fatto e provato | `custode/src/avvisi.rs:6-30` | `fine_turno_*` |
 | Coordinatore fuori da mosaico, pila e standby | Fatto, non provato | `custode/src/lib.rs:256` | Nessun test diretto |
 | Testo e Invio separati, mai con una richiesta aperta | Fatto e provato | `server.rs:753-773` | `risposta_a_un_permesso_non_blocca_il_coordinatore`, `hook_e_elenco_senza_stallo` |
 | Il coordinatore non legge il terminale libero | Fatto, non provato | `custode/src/strumenti.rs:67-71` | Manca il test |
-| Il coordinatore non legge quello che l'utente sta scrivendo | **Mancante** | `custode/src/strumenti.rs:81-88` | `leggi_schermo` restituisce lo schermo intero, compresa la bozza nella riga del prompt |
-| Strumenti MCP (elenco, schermo, scheda, proposta, apertura, standby…) | Fatto e provato, con due lacune | `mcp.rs:67-74`, `strumenti.rs:75-157` | `proposta_parte_col_clic`, `proposta_non_scrive_con_richiesta_aperta`, `apri_in_sola_lettura_o_chiedendo`. Manca il campo «attesa» in `elenca_sessioni` (`strumenti.rs:254`); lo strumento standby (`strumenti.rs:121-127`) non controlla sottoagenti, processi appesi e domande d'apertura come fa lo standby automatico |
+| Il coordinatore non legge quello che l'utente sta scrivendo | Fatto e provato | `custode/src/strumenti.rs` (`taglio_bozza`) | `leggi_schermo_senza_bozza`, `claude_riquadro_di_input_tolto`, `claude_dialogo_resta_leggibile`, `codex_e_goose_solo_con_la_bozza` |
+| Strumenti MCP (elenco, schermo, scheda, proposta, apertura, standby, primo piano…) | Fatto e provato | `mcp.rs`, `strumenti.rs` | `proposta_parte_col_clic`, `proposta_non_scrive_con_richiesta_aperta`, `apri_in_sola_lettura_o_chiedendo`, `primo_piano_e_attesa_dal_coordinatore` («attesa» in `elenca_sessioni`), `standby_del_coordinatore_aspetta_i_sottoagenti` (stessi controlli dello standby automatico) |
 | Consiglio nella tessera, «Da fare → In corso» | Fatto e provato | `fascia.rs:345-357`, `coordinatore_vista.rs:73-89` | `da_fare_in_corso_e_standby` |
 | Schede e tag dopo il riavvio | Fatto e provato | `strumenti.rs:93` | `schede_salvate_e_mandate` |
-| Sola lettura con `--permission-mode plan`, scritta nel titolo | Fatto, non provato | `custode/src/sessione.rs:358`, `finestra/src/main.rs:1769` | Il test vede solo il segno; Claude può uscire dal modo plan, quindi non è una vera sola lettura |
-| Al più una sessione in scrittura per cartella | **Parziale** | Controllo solo in `server.rs:687` e `aperture.rs:47` | ⌘N (`finestra/src/main.rs:1256`) e la configurazione iniziale (`benvenuto.rs:191`) passano da `apri_in` (`server.rs:1517`), che apre una seconda sessione in scrittura |
+| Sola lettura vera e confine del progetto | Fatto e provato | `custode/src/hook.rs` (`esito_confine`), `sessione.rs`, `bin/regia.rs` (`regia confine`) | `sola_lettura_nega_gli_strumenti_di_modifica`, `sola_lettura_nega_anche_dentro`, `confine_nega_fuori_e_lascia_dentro`, `confine_segue_i_collegamenti`, `regia_confine_nega_fuori`, `codex_nel_sandbox_del_progetto`, `goose_in_sola_lettura_chiede_ogni_strumento`. Uscire dal modo plan non basta più per modificare |
+| Al più una sessione in scrittura per cartella | Fatto e provato | `server.rs` (`gia_in_scrittura`), `aperture.rs` | `una_sola_sessione_in_scrittura_per_cartella`: anche ⌘N, ricerca, primo avvio, telefono e profili portano in vista quella che c'è |
 | Discussioni: conferma una per discussione, niente giri, chiusura | Fatto e provato | `server.rs:814-937`, `discussioni.rs` | `discussione_a_tre`, `niente_giri`, `chiusura_sblocca_chi_aspetta`; `tappa-4.md` |
 | Progetto senza sessione: la discussione lo apre in sola lettura | Fatto, non provato | `server.rs:882-893` | Manca il test |
 | Affiancamento e segno animato | Fatto e provato | `coordinatore_vista.rs:23-53`, `fascia.rs:397-411` | `ordine_discussioni_affiancate` |
-| Stato «in discussione» | **Mancante** | `protocollo/src/lib.rs:218` | C'è solo il segno ⇄; nessuno stato né peso |
+| Stato «in discussione» | **Parziale** | `protocollo/src/lib.rs:727` | Il peso c'è (4 per membro, `pesi_in_discussione`) e il segno ⇄; uno stato a sé nella sintesi no |
 | Agenti e processi appesi chiesti alla sessione, mai chiusi direttamente | Fatto e provato | `custode/src/strumenti.rs` | `tappa-4.md` |
 
 ## Richieste (tappa 2)
@@ -154,7 +158,7 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
 | --- | --- | --- | --- |
 | ⌘+clic su file, immagine o comando | Fatto, non provato dal vero | `finestra/src/main.rs:1904-1914`, `bersaglio.rs` | `percorso_relativo_e_assoluto`, `fuori_dalla_cartella`, `comando_dalla_riga`; il clic vero in una sessione Claude manca |
 | Editor: righe numerate, ricerca, riga indicata, fino a 2 MB | Fatto e provato | `sovrapposta.rs:49-58`, `editor.rs:6-22` | `solo_testo_piccolo`, `linguaggi`; ⌘F e copia-incolla a mano |
-| File cambiato sul disco durante la modifica: si chiede | **Parziale** | `finestra/src/editor.rs:25-29` | `salva_se_non_cambiato`: rifiuta il salvataggio, mancano «Sovrascrivi» e «Ricarica» |
+| File cambiato sul disco durante la modifica: si chiede | Fatto e provato | `finestra/src/editor.rs`, `sovrapposta.rs` | `cambiato_sul_disco_sovrascrivi_o_ricarica`; «Sovrascrivi» e «Ricarica dal disco» si fotografano con `REGIA_PROVA_CONFLITTO` (feature `foto`) |
 | Chiusura con modifiche chiede conferma; ⌘Q con editor modificato | Fatto e provato a mano | `sovrapposta.rs:136-157` | `tappa-5.md` (tasti veri) |
 | Dopo il salvataggio, avviso al coordinatore | Fatto, non provato | `sovrapposta.rs:169,179`, `server.rs:1855` | Manca il test di `FileSalvato` |
 | Terminale libero: comando scritto, parte con Invio, fuori da pila e coordinatore | Fatto e provato | `server.rs:1540-1600` | `terminale_libero_comando_scritto_non_eseguito`, `terminale_libero_non_salvato_ne_in_pila`, `terminale_libero_senza_segreto` |
@@ -212,28 +216,28 @@ spec). **Nessuna prova su un telefono vero.**
 | Requisito | Stato | Dove | Prova o cosa manca |
 | --- | --- | --- | --- |
 | Abbinamento: QR, invito monouso di 5 minuti, codice di 6 cifre confermato sul Mac | Fatto e provato | `protocollo/src/telefono.rs`, `ponte/src/ponte.rs:238-446` | `invito_monouso_e_scaduto`, `abbinamento_rifiutato`, `conferma_dopo_la_partenza`; prova completa |
-| Nome del telefono senza caratteri invisibili | Fatto, non provato | `protocollo/src/telefono.rs:160` | Manca il test di `nome_pulito` |
+| Nome del telefono senza caratteri invisibili | Fatto e provato | `protocollo/src/telefono.rs:160` | `nome_del_telefono_ripulito` |
 | QR letto con la fotocamera | Fatto, non provato | `app/lib/schermate/abbina.dart` | Fotocamera vera su telefono vero |
 | Chiavi del telefono solo sul dispositivo, senza backup | Fatto, non provato | `app/lib/custodia.dart:63-66` | `identita_e_chiave`; ripristino da backup su telefono vero |
 | Biometria all'avvio, dopo 5 minuti in sfondo o senza tocchi | Fatto e provato (automatico) | `app/lib/sblocco.dart` | `sblocco_test`, `app_test`; Face ID e impronta veri a mano |
 | «Consenti» con biometria, solo per il comando letto | Fatto e provato | `ponte/src/filtro.rs`, `custode/src/server.rs:1889` | `consenti_letto_vale_solo_per_il_contenuto_letto`; prova completa |
 | Domande, proposte, aperture, revisioni, discussioni dal telefono | Fatto e provato | `app/lib/schermate/attese.dart` | Test Flutter; `proposta_e_apertura_e_revisione_e_discussione` |
 | Autenticazione all'aggancio, filtro delle richieste, elenco «Mai» | Fatto e provato | `ponte/src/ponte.rs:367-398`, `filtro.rs` | `sconosciuto_rifiutato`, `cliente_revocato`, 5 test del filtro |
-| Limiti di frequenza delle richieste | **Parziale** | `ponte/src/coda.rs`, `ponte.rs:745` | Limiti di dimensione sì (`riga_troppo_lunga`, `telefono_lento_chiuso`), richieste al secondo no |
+| Limiti di frequenza delle richieste | Fatto e provato | `ponte/src/coda.rs`, `ponte.rs` | `riga_troppo_lunga`, `telefono_lento_chiuso`, `raffica_poi_rifiuto`, `troppe_richieste_rifiutate_senza_chiudere`, `freno_unico_per_telefono`: un freno per telefono, le richieste in più rifiutate senza chiudere |
 | Portachiavi del Mac con sigillo | Fatto e provato (archivio in memoria) | `ponte/src/archivio.rs` | 15 test in `archivio.rs` |
 | Ponte firmato nell'app, voci invisibili a `security`, Mac bloccato | Fatto, non provato | `finestra/impacchetta.sh`, `risorse/diritti-ponte.plist` | Prova a mano sull'app firmata |
 | Custode che accende, riaccende e ricorda il ponte; spento di serie | Fatto e provato | `custode/src/telefono.rs` | `custode/tests/telefono.rs` (6 test) |
 | Impostazioni → Telefono: QR, elenco, revoca immediata | Fatto e provato | `finestra/src/telefono_vista.rs` | `revoca_chiude`, `revoca_dimentica_le_notifiche`. L'ultimo collegamento vale solo per l'accensione corrente (`protocollo/src/lib.rs:208`) |
 | Spegnere il ponte dalla barra in alto | **Mancante** | `finestra/src/main.rs:447` | Solo dalle Impostazioni |
-| Ultime azioni per telefono, e chi ha risposto nel custode | **Mancante** | `ponte/src/ponte.rs:757`, `custode/src/server.rs:1885-1903` | Solo nel diario del ponte; il custode non sa se la risposta viene dal telefono |
+| Ultime azioni per telefono, e chi ha risposto nel custode | **Mancante** (in lavoro) | `ponte/src/ponte.rs`, `custode/src/server.rs` | Solo nel diario del ponte; il custode non sa se la risposta viene dal telefono |
 | Scadenza dell'abbinamento a 30 giorni (facoltativa) | Mancante | — | — |
 | iroh diretto o relay, relay proprio senza i server di n0 | Fatto e provato sullo stesso Mac | `ponte/src/ponte.rs:179-192`, `telefono/src/cliente.rs:181-187` | `relay_proprio_dal_telefono`; altra rete e relay vero mai provati |
 | Misure da un'altra rete e latenza di un tasto | **Mancante** | — | Serve un secondo computer o un hotspot |
 | Schermi al più 10 al secondo, solo la sessione aperta | Fatto e provato | `ponte/src/dosatore.rs` | 7 test del dosatore, `righe_solo_della_sessione_aperta` |
 | Elenco delle sessioni con stato, scheda, risorse, pila e standby | Fatto e provato | `app/lib/schermate/sessioni.dart` | Test Flutter; prova completa |
-| Vista a mosaico e ricerca delle sessioni sul telefono | **Mancante** | `app/lib/schermate/nuova.dart:111` | C'è solo la ricerca dei progetti in «Nuova» |
+| Vista a mosaico e ricerca delle sessioni sul telefono | **Mancante** (in lavoro) | `app/lib/schermate/` | C'è solo la ricerca dei progetti in «Nuova» |
 | Terminale: colori, dal vivo, zoom, tasti speciali, sessione ferma mentre scrivi | Fatto e provato | `app/lib/schermo.dart`, `terminale_pittore.dart`, `schermate/terminale.dart` | Test Flutter, `byte_dei_tasti`; prova completa |
-| Storico del terminale (scorrere indietro) | **Mancante** | `crates/telefono/src/api/mod.rs:471` | L'API esiste, nessuna schermata la chiama |
+| Storico del terminale (scorrere indietro) | Fatto e provato (automatico) | `app/lib/schermate/terminale.dart`, `app/lib/prova.dart` | Test Flutter del trascinamento oltre il bordo, «In fondo» e ritorno scrivendo; anche in «Prova senza Mac» |
 | Dettatura che riempie il campo senza inviare | Fatto, non provato | `app/lib/dettatura.dart` | Microfono vero su telefono vero |
 | Nuova sessione con profili e ricerca dei progetti | Fatto e provato | `app/lib/schermate/nuova.dart` | `nuova_test`; prova completa |
 | Coordinatore come chat a bolle, modo spento/Claude/Codex | Fatto e provato (automatico) | `schermate/coordinatore.dart`, `custode/src/trascrizione.rs` | `coordinatore_test`, `claude_solo_testi`, `codex_e_il_suo_file`; col coordinatore acceso solo a mano |
@@ -242,22 +246,23 @@ spec). **Nessuna prova su un telefono vero.**
 | Notifiche cifrate da capo a capo, inviate dal Mac ad APNs e FCM senza server di mezzo | Fatto e provato contro server finti | `ponte/src/notifica.rs`, `postino.rs`, `vedetta.rs` | `collasso_opaco`, `apns_senza_chiaro`, 9 test della vedetta, 7 contro server finto; **invio vero con le credenziali dell'utente mai fatto** |
 | Decifrazione sul telefono: estensione iOS e servizio Android | Android provato su emulatore, iOS no | `app/ios/Notifiche/`, `NotificheCifrate.kt` | L'estensione iOS la avvia solo un iPhone vero con APNs |
 | «Consenti…» e «Nega» dalla notifica | Fatto, provato in parte | `app/ios/Runner/AppDelegate.swift`, `app/lib/notifiche.dart` | `notifiche_test` (11); tocco vero ad app chiusa e telefono bloccato a mano |
-| Notifiche di uscita con errore e di coordinatore fermo | **Mancante** | `ponte/src/notifica.rs:26-35` | Esistono solo permessi, domande, aperture, revisioni, discussioni |
+| Notifiche di uscita con errore e di coordinatore fermo | **Mancante** (in lavoro) | `ponte/src/notifica.rs` | Esistono solo permessi, domande, aperture, revisioni, discussioni |
+| Allarmi di contesto alto e sessione bloccata nell'app | **Mancante** (in lavoro) | `app/lib/` | Nel mosaico del Mac sì (`Evento::Attenzione`), nell'app no |
 | Credenziali push nel portachiavi del Mac, «Notifica di prova» | Fatto e provato | `ponte/src/ponte.rs:326-357` | `credenziali_dal_custode_nel_portachiavi`, `prova_notifica_a_tutti` |
 | Più Mac nello stesso telefono | Fatto e provato (automatico) | `app/lib/custodia.dart:80-95` | `piu_mac_test`; due Mac veri a mano |
 | Riquadro «Ti aspettano» e Live Activity | Fatto, non provato | `app/ios/Riquadro/`, `WidgetAttese.kt` | Test Flutter sul contenuto; schermata Home vera |
 | Relay del Mac seguito dal telefono | Fatto e provato (automatico) | `telefono/src/cliente.rs:181-187` | Test Flutter e Rust |
-| Ora dell'ultimo evento ricevuto | **Mancante** | — | — |
+| Ora dell'ultimo evento ricevuto | Fatto e provato (automatico) | `app/lib/` | `quanto fa l'ultimo evento`, `ora dell'ultimo evento nella barra, anche da scollegati` (test Flutter) |
 | Firma e installazione su telefoni veri | **Parziale** | `app/strumenti/pacchetto-play.sh` | Servono account Apple e Google e i telefoni |
 | «Prova senza Mac» (0.5.5) | Fatto e provato (automatico) | `app/lib/prova.dart`, `main.dart:92` | `prova_test.dart` (11 test), `prova_senza_mac_test.dart` su simulatore; nessuna foto né resoconto |
 | PIN invece dell'impronta su Android non scollega (0.5.2) | Fatto e provato | — | Prova completa, passo 14 |
 
 ## Windows e Linux
 
-La CI gira a ogni push su macOS, Linux e Windows (`.github/workflows/ci.yml`). macOS e Linux sono
-verdi; **Windows è rosso dalla 0.5.0** perché `ponte/src/ponte.rs:599,956` usa
-`tokio::net::UnixStream` e `telefono/src/bin/telefono-prova.rs` usa `std::os::unix` senza `cfg`.
-Il test `figli_e_gruppo` di `sistema` è instabile su Linux.
+La CI gira a ogni push su macOS, Linux e Windows (`.github/workflows/ci.yml`) ed è verde sui tre
+sistemi dalla 0.5.6 (cba64f3, efad59d, 27eca18). Su Windows si compila tutto il workspace e si provano
+`sistema`, `protocollo` e `mosaico`; le prove d'insieme di custode e ponte sono solo Unix. Il test
+`figli_e_gruppo` di `sistema` è instabile su Linux.
 
 | Requisito | Stato | Dove | Prova o cosa manca |
 | --- | --- | --- | --- |
@@ -271,7 +276,7 @@ Il test `figli_e_gruppo` di `sistema` è instabile su Linux.
 | Gabbia dei revisori su Windows | **Mancante** | `revisioni.rs:507-510` | Il revisore non parte |
 | Vista web dei mockup con wry | **Mancante** | `finestra/src/vista_web_altri.rs` | Fuori dal Mac il pannello dice solo dov'è la pagina |
 | Scorciatoie con Ctrl fuori dal Mac | **Mancante** | `finestra/src/main.rs:2510-2519` | Tutte `cmd-…`: su Linux e Windows diventano il tasto Super/Win |
-| Ponte del telefono fuori dal Mac | **Parziale** | `ponte/src/main.rs:70` | Niente portachiavi; su Windows non compila |
+| Ponte del telefono fuori dal Mac | **Parziale** | `ponte/src/main.rs` | Niente portachiavi; su Windows compila (Ctrl-C al posto dei segnali Unix), le prove solo su Unix |
 | Pacchetti zip e AppImage, aggiornamento senza strumenti del Mac | **Mancante** | `rilascia.sh`, `aggiornamenti.rs:87` | Solo `.app` e DMG; l'aggiornamento usa curl, shasum, ditto |
 | `rilascia.sh` rifiuta se la CI non è verde | Fatto, non provato | `finestra/rilascia.sh:25-29` (88725fb) | Da vedere al prossimo rilascio |
 | Prova della finestra su Linux in Docker con Xvfb e foto | **Parziale** | `ci/linux/` | Solo `cargo test` |
@@ -285,7 +290,7 @@ Il test `figli_e_gruppo` di `sistema` è instabile su Linux.
 | «⏻ Spegni» con conferma, «Accendi Claude» o «Accendi ChatGPT» (0.5.2) | Fatto, non provato | `fascia.rs:248-300` | Clic a mano |
 | Passaggio del coordinatore tra Claude e Codex (0.3.3) | Fatto, non provato | `fascia.rs:205`, `server.rs:637` | Manca il test |
 | Cartella dei progetti sempre in vista (0.5.1) | Fatto e provato | `finestra/src/main.rs:480-498` | `cartella_dei_progetti_in_alto`; clic a mano |
-| Configurazione iniziale cartella → coordinatore → progetti, «Rifai la configurazione iniziale…» (0.5.3) | Fatto, non provato | `finestra/src/benvenuto.rs:18-200`, `main.rs:2537, 2633` | `primo_avvio_solo_senza_file`, `primo_avvio_giro_completo`; il giro dei tre passi a mano. Apre sessioni in scrittura anche in cartelle che ne hanno già una |
+| Configurazione iniziale cartella → coordinatore → progetti, «Rifai la configurazione iniziale…» (0.5.3) | Fatto, non provato | `finestra/src/benvenuto.rs:18-200`, `main.rs:2537, 2633` | `primo_avvio_solo_senza_file`, `primo_avvio_giro_completo`; il giro dei tre passi a mano. Una cartella che ha già una sessione in scrittura non ne apre una seconda (`una_sola_sessione_in_scrittura_per_cartella`) |
 | «+» per un progetto nuovo con scelta del terminale (0.5.3, corretto nella 0.5.5) | Fatto, non provato | `benvenuto.rs:203-265`, `progetto_nuovo.rs` | 6 test in `progetto_nuovo.rs`; nome, Esc e scelta del terminale a mano |
 | Descrizioni dei progetti senza Markdown (0.5.4) | Fatto e provato | `custode/src/progetti.rs:103-147` | `descrizione_senza_markdown` |
 | Diario di debug senza testo né segreti | Fatto e provato | `protocollo/src/diario.rs` | `scrive_ruota_e_tace_il_dettaglio`, `solo_tipo_e_numeri` |
@@ -300,28 +305,18 @@ Il test `figli_e_gruppo` di `sistema` è instabile su Linux.
 
 | # | Che cosa | Origine | Dove | Sforzo | Serve l'utente |
 | --- | --- | --- | --- | --- | --- |
-| 1 | CI di Windows rossa dalla 0.5.0: ora blocca anche i rilasci | Porting | `ponte/src/ponte.rs:599,956`, `telefono/src/bin/telefono-prova.rs` | Piccolo | No |
-| 2 | Il confine tra progetti non nega le modifiche fuori dalla cartella; la sola lettura è il modo plan, da cui Claude può uscire | Progetto, decisioni | `custode/src/hook.rs:52`, `sessione.rs:358` | Piccolo-medio | No |
-| 3 | Due sessioni in scrittura nella stessa cartella con ⌘N o dalla configurazione iniziale | Coordinatore, decisioni | `custode/src/server.rs:1517` | Piccolo | Decide se la regola vale anche per le sue aperture |
-| 4 | Il coordinatore legge la bozza che l'utente sta scrivendo | Coordinatore | `custode/src/strumenti.rs:81-88` | Piccolo-medio | No |
-| 5 | Richieste e mockup aperti persi a un riavvio del custode | Progetto | `custode/src/stato_file.rs:48-60` | Piccolo | No |
-| 6 | Lo strumento standby del coordinatore controlla meno dello standby automatico | Coordinatore, richieste | `custode/src/strumenti.rs:121-127` | Piccolo | No |
-| 7 | Telefono: storico del terminale non raggiungibile dall'interfaccia | App mobile | `crates/telefono/src/api/mod.rs:471` | Piccolo | No |
-| 8 | Editor: file cambiato sul disco rifiutato invece di chiedere «Sovrascrivi» o «Ricarica» | Finestre | `finestra/src/editor.rs:25-29` | Piccolo | No |
-| 9 | Avviso di versione di Claude Code diversa da quella dichiarata | Progetto | — | Piccolo | No |
-| 10 | Striscia delle risorse senza CPU totale, conteggi di sessioni e residui Docker | Progetto, richieste | `finestra/src/main.rs:714-749` | Piccolo | No |
-| 11 | `porta_in_primo_piano`, campo «attesa» in `elenca_sessioni`, comando `regia` con tutte le operazioni | Progetto, coordinatore | `custode/src/bin/regia.rs`, `strumenti.rs:254` | Piccolo-medio | No |
-| 12 | Avviso di contesto alto; «resta bloccata» con una soglia di tempo | Progetto, coordinatore | `finestra/src/mosaico_vista.rs:81`, `server.rs:2156` | Medio | Dà le soglie |
-| 13 | Stato e peso «in discussione»; peso di «aspetta un prompt» | Progetto, coordinatore | `protocollo/src/lib.rs:218, 700-709` | Piccolo | Un parere |
-| 14 | Telefono: notifiche di uscita con errore e coordinatore fermo | App mobile | `ponte/src/notifica.rs:26-35` | Medio | Per vederle: telefono vero e credenziali |
-| 15 | Telefono: chi ha risposto (Mac o telefono) nel custode, ultime azioni per telefono, ultimo collegamento persistente | App mobile | `custode/src/server.rs:1885-1903`, `protocollo/src/lib.rs:208` | Medio | No |
-| 16 | Telefono: interruttore del ponte nella barra, ora dell'ultimo evento, limiti di frequenza | App mobile | `finestra/src/main.rs:447`, `ponte/src/coda.rs` | Piccolo | No |
-| 17 | Telefono: vista a mosaico e ricerca delle sessioni | App mobile | `app/lib/schermate/` | Medio | No |
-| 18 | Più cartelle dei progetti dall'interfaccia | Progetti e pila | `finestra/src/benvenuto.rs:153` | Medio | Decide se servono |
-| 19 | Windows e Linux: `HOME` diretto, shell fissa, scorciatoie Ctrl, chiusura ordinata, gabbia Windows, vista web con wry, ponte, pacchetti e aggiornamento, prova con Xvfb, guida | Porting | Vedi sezione | Da piccolo a grande | No; le macchine vere mancano |
-| 20 | Sessioni locali: indirizzo di Unsloth e variabili d'ambiente, colore della tessera | Sessioni locali | `custode/src/locale.rs:15`, `finestra/src/main.rs:1770` | Piccolo | No |
-| 21 | Server MCP condivisi | Progetto | — | Grande | Decide se servono |
-| 22 | Test mancanti dove il codice c'è: `FileSalvato`, terminale libero escluso da `leggi_schermo`, discussione che apre in sola lettura, passaggio Claude/Codex, `/realtime`, argomenti plan, standby e Docker, Codex respinto e 30 minuti per le revisioni, commento del mockup ripulito, ripresa locale, direttiva consegnata, profili server, comandi `regia`, `nome_pulito`; test instabile `figli_e_gruppo` | Varie | Vedi sezioni | Piccolo ciascuno | No |
+| 1 | Licenza del progetto e file `LICENSE` | Progetto | — | Piccolo | Sceglie la licenza |
+| 2 | Telefono: notifiche di uscita con errore e coordinatore fermo (in lavoro) | App mobile | `ponte/src/notifica.rs` | Medio | Per vederle: telefono vero e credenziali |
+| 3 | Telefono: chi ha risposto (Mac o telefono) nel custode, ultime azioni per telefono, ultimo collegamento persistente (in lavoro) | App mobile | `custode/src/server.rs`, `protocollo/src/lib.rs:208` | Medio | No |
+| 4 | Telefono: vista a mosaico e ricerca delle sessioni, allarmi nell'app (in lavoro) | App mobile | `app/lib/schermate/` | Medio | No |
+| 5 | Telefono: interruttore del ponte nella barra in alto | App mobile | `finestra/src/main.rs` | Piccolo | No |
+| 6 | Stato «in discussione» nella sintesi (il peso c'è) | Progetto, coordinatore | `protocollo/src/stato.rs` | Piccolo | Un parere |
+| 7 | Residui di `spec-regia.md`: foto del mockup nello storico, spegnere il server di sviluppo, varianti con scorrimento sincronizzato, «Sospendi» a mano, registro delle decisioni | Spec precedente | — | Da piccolo a medio | Decide se servono |
+| 8 | Soglie degli avvisi fissi (85%, 10 minuti) nelle impostazioni | Coordinatore | `custode/src/allarmi.rs` | Piccolo | Se le vuole cambiare |
+| 9 | Più cartelle dei progetti dall'interfaccia | Progetti e pila | `finestra/src/benvenuto.rs:153` | Medio | Decide se servono |
+| 10 | Windows e Linux: `HOME` diretto, shell fissa, scorciatoie Ctrl, chiusura ordinata, gabbia Windows, vista web con wry, ponte, pacchetti e aggiornamento, prova con Xvfb, guida | Porting | Vedi sezione | Da piccolo a grande | No; le macchine vere mancano |
+| 11 | Sessioni locali: indirizzo di Unsloth e variabili d'ambiente, colore della tessera | Sessioni locali | `custode/src/locale.rs:15`, `finestra/src/main.rs` | Piccolo | No |
+| 12 | Test mancanti dove il codice c'è: `FileSalvato`, terminale libero escluso da `leggi_schermo`, discussione che apre in sola lettura, passaggio Claude/Codex, `/realtime`, standby e Docker, Codex respinto e 30 minuti per le revisioni, commento del mockup ripulito, ripresa locale, direttiva consegnata, profili server, comandi `regia profili`/`apri-con`/`locale`/`profilo-predefinito`; test instabile `figli_e_gruppo` | Varie | Vedi sezioni | Piccolo ciascuno | No |
 
 ## Fatto, non provato: serve l'utente
 
@@ -337,6 +332,7 @@ Sul Mac, a mano:
 - Alt e tasti morti su tastiera fisica; effetto retrò in primo piano.
 - Secondo clic dell'aggiornamento con revisioni o terminali liberi aperti.
 - Ponte firmato nell'app installata: voci invisibili a `security`, comportamento a Mac bloccato.
+- L'avviso di versione di Claude Code nella fascia, con una versione installata diversa dalla 2.1.353.
 - Sessione locale intera con Unsloth Studio acceso.
 
 Sul telefono vero (servono account Apple e Google e i telefoni):
@@ -346,14 +342,16 @@ Sul telefono vero (servono account Apple e Google e i telefoni):
 - Riquadro sulla Home e Live Activity; lettura ad alta voce e «Mani libere»; chat con il coordinatore acceso.
 - Due Mac veri; cambio di rete e collegamento da un'altra rete; ritorno dopo 5 minuti in sfondo; ripristino da backup.
 
-## Deviazioni da registrare in decisioni.md
+## Deviazioni registrate in decisioni.md
 
-Scelte già nel codice che le specifiche non dicono: `dai_direttiva` scrive alle sessioni locali senza
-clic; il ponte del telefono apre un endpoint in rete; `/voice` tocca le impostazioni globali di
-Claude; l'app del telefono in Flutter; il progetto Compose `regia-<id>` al posto dell'etichetta
-`regia.session`; la pila chiusa dallo standby a 2 ore; AF_UNIX invece delle named pipe su Windows;
-sessioni locali solo col sì dell'utente; senza bubblewrap il revisore non parte; una sola vista web
-per volta; il mockup da vedere si riapre dal segno «◆» e non dal clic sulla tessera.
+Registrate il 20 dicembre 2026: `dai_direttiva` scrive alle sessioni locali senza clic; il ponte del
+telefono apre un endpoint iroh; `/voice` tocca le impostazioni globali di Claude Code; l'app del
+telefono in Flutter; il progetto Compose `regia-<id>` al posto dell'etichetta `regia.session`; i
+server MCP condivisi scartati; «fissare un'istanza» superato dal mosaico.
+
+Restano da registrare: la pila chiusa dallo standby a 2 ore; AF_UNIX invece delle named pipe su
+Windows; senza bubblewrap il revisore non parte; una sola vista web per volta; il mockup da vedere si
+riapre dal segno «◆» e non dal clic sulla tessera.
 
 ## Rimandato
 
