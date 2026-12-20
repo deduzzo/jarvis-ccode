@@ -585,14 +585,19 @@ mod tests {
         nuovo_gruppo(&mut c);
         let mut c = c.spawn().unwrap();
         let pid = c.id() as i32;
-        let fino = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while figli(pid).len() < 2 && std::time::Instant::now() < fino {
+        // Un figlio appena nato è ancora una copia di `sh` finché non fa `exec sleep`: su Linux
+        // `/proc` lo mostra con il nome vecchio per un attimo. Si aspetta che lo siano tutti e due.
+        let pronti = || {
+            let f = figli(pid);
+            f.len() == 2 && f.iter().all(|p| info(*p).is_some_and(|i| i.padre == pid && i.comando == "sleep"))
+        };
+        let fino = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !pronti() && std::time::Instant::now() < fino {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let f = figli(pid);
-        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(pronti(), "{f:?} {:?}", f.iter().map(|p| info(*p)).collect::<Vec<_>>());
         assert_eq!(albero(pid).len(), 3);
-        assert!(f.iter().all(|p| info(*p).is_some_and(|i| i.padre == pid && i.comando == "sleep")));
         assert!(segnala_gruppo(pid, Segnale::Uccidi));
         c.wait().unwrap();
     }
