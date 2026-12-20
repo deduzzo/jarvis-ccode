@@ -2753,6 +2753,47 @@ fn strumento_solo_dal_coordinatore() {
 }
 
 #[test]
+fn lucchetto_e_standby_aspettano_la_conferma_del_prompt_inviato() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma(d.path(), id, &segreto);
+    for testo in ["DA-ELABORARE", "IN-CODA"] {
+        let p = strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": id, "testo": testo})).unwrap();
+        let n = p["proposta"].as_u64().unwrap();
+        c.manda(&Richiesta::InviaProposta { proposta: n });
+        // Il terminale può mostrare il testo già nella pausa che precede Invio.
+        assert!(c.aspetta(S, |e| matches!(e, Evento::PropostaChiusa { proposta, inviata: true } if *proposta == n)).is_some());
+        aspetta_testo(&mut c, id, testo);
+    }
+    // UserPromptSubmit e Stop del primo turno non confermano anche il secondo.
+    for _ in 0..2 {
+        rifiuto(&mut c, Richiesta::Blocca { id }, "occupata");
+        sospensione_rifiutata(&mut c, id, "prompt");
+        ferma(d.path(), id, &segreto);
+    }
+    c.manda(&Richiesta::Sospendi { id });
+    assert_eq!(c.aspetta(S, |e| matches!(e, Evento::Fatto | Evento::Errore { .. })), Some(Evento::Fatto));
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_e_standby_non_scartano_la_proposta_da_approvare() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma(d.path(), id, &segreto);
+    let p = strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": id, "testo": "DA-APPROVARE"})).unwrap();
+    rifiuto(&mut c, Richiesta::Blocca { id }, "proposta");
+    sospensione_rifiutata(&mut c, id, "proposta");
+    let r = strumento(d.path(), k, &seg_k, "ritira_proposta", serde_json::json!({"id": id})).unwrap();
+    assert_eq!(r["ritirate"], serde_json::json!([p["proposta"]]));
+    c.manda(&Richiesta::Sospendi { id });
+    assert_eq!(c.aspetta(S, |e| matches!(e, Evento::Fatto | Evento::Errore { .. })), Some(Evento::Fatto));
+    cu.ferma();
+}
+
+#[test]
 fn proposta_parte_col_clic() {
     let d = tempfile::tempdir().unwrap();
     let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
@@ -4470,6 +4511,136 @@ fn rifiuto(c: &mut Cliente, r: Richiesta, motivo: &str) {
 }
 
 #[test]
+fn lucchetto_uscita_prima_della_conferma_conserva_profilo_uuid_e_scheda() {
+    use custode::stato_file::{InStandby, SessioneSalvata, StatoFile};
+    let d = tempfile::tempdir().unwrap();
+    let cartella = d.path().join("repo");
+    std::fs::create_dir(&cartella).unwrap();
+    let file = d.path().join("stato.json");
+    let id = 7;
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let sessione = SessioneSalvata {
+        id, cartella, uuid: uuid.clone(), sola_lettura: true, goose: Some("Goose".into()),
+        ..Default::default()
+    };
+    StatoFile {
+        standby: vec![InStandby { sessione, ..Default::default() }],
+        schede: [(id, protocollo::Scheda { compito: "Rileggi".into(), ..Default::default() })].into(),
+        ..Default::default()
+    }.salva(&file).unwrap();
+    // La PTY è partita e accetta input, ma il programma intermedio fallisce prima di SessionStart.
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; read riga; exit 1");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.aspetta(S, |e| matches!(e, Evento::Standby { .. })).unwrap();
+    c.manda(&Richiesta::Riprendi { id });
+    attesa_ruolo(&mut c, id, true);
+    segreto_di(&mut c, id);
+    tasti(&mut c, id, "avvia\r");
+    c.aspetta(S, |e| matches!(e, Evento::Uscita { id: 7 })).unwrap();
+    let stato = StatoFile::carica(&file);
+    assert!(stato.sessioni.is_empty());
+    assert_eq!(stato.standby.len(), 1);
+    let ss = &stato.standby[0].sessione;
+    assert_eq!((ss.id, &ss.uuid, ss.goose.as_deref(), ss.sola_lettura), (id, &uuid, Some("Goose"), true));
+    assert_eq!(stato.schede[&id].compito, "Rileggi");
+    // Dopo la conferma la stessa uscita è definitiva.
+    c.manda(&Richiesta::Riprendi { id });
+    attesa_ruolo(&mut c, id, true);
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name":"SessionStart"}) });
+    assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
+    tasti(&mut c, id, "esci\r");
+    c.aspetta(S, |e| matches!(e, Evento::Uscita { id: 7 })).unwrap();
+    assert!(StatoFile::carica(&file).standby.is_empty());
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_trascrizione_non_verificabile_riprova_con_resume() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        comando: Comando::Programma(programma_con_argomenti(d.path())),
+        ..config(d.path(), "")
+    }).unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri_sotto(&mut c, d.path(), "repo");
+    let segreto = segreto_di(&mut c, id);
+    let uuid = uuid_di(&mut c, id);
+    let radice = d.path().join("conversazioni");
+    let nascosta = d.path().join("temporaneamente-offline");
+    std::fs::create_dir_all(nascosta.join("-repo")).unwrap();
+    std::fs::write(nascosta.join("-repo").join(format!("{uuid}.jsonl")), "{}\n").unwrap();
+    std::fs::write(&radice, "non è una directory").unwrap();
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    rifiuto(&mut c, Richiesta::Blocca { id }, "standby");
+    c.aspetta(S, |e| matches!(e, Evento::Uscita { .. })).unwrap();
+    let stato = custode::stato_file::StatoFile::carica(&d.path().join("stato.json"));
+    assert_eq!(stato.standby[0].sessione.uuid, uuid);
+    std::fs::remove_file(&radice).unwrap();
+    std::fs::rename(nascosta, radice).unwrap();
+    c.manda(&Richiesta::Riprendi { id });
+    attesa_ruolo(&mut c, id, true);
+    aspetta_testo(&mut c, id, &format!("ARGOMENTI=--resume {uuid}"));
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_riavvio_fallito_rinvia_domanda_e_mockup_fino_alla_ripresa() {
+    use custode::stato_file::{SessioneSalvata, StatoFile};
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("stato.json");
+    let id = 5;
+    let cartella = d.path().join("repo");
+    let sessione = SessioneSalvata {
+        id, cartella: cartella.clone(), uuid: uuid::Uuid::new_v4().to_string(), sola_lettura: true, ..Default::default()
+    };
+    let tipo = protocollo::TipoRichiesta::Domanda {
+        domande: vec![protocollo::DomandaClaude { testo: "Quale?".into(), intestazione: "Q".into(), opzioni: vec!["A".into()], multipla: false }],
+    };
+    let richiesta = custode::richieste::Salvata { richiesta: 8, sessione: id, tipo };
+    let mockup = protocollo::InfoMockup { mockup: 4, id, domanda: "Layout?".into(), varianti: vec![variante("A")] };
+    StatoFile {
+        sessioni: vec![sessione], richieste: vec![richiesta.clone()], mockup: vec![mockup.clone()], ..Default::default()
+    }.salva(&file).unwrap();
+    // Il volume del progetto non è ancora montato. Anche un secondo riavvio deve conservare tutto.
+    avvia(d.path(), "exec cat").ferma();
+    let stato = StatoFile::carica(&file);
+    assert_eq!(stato.standby.len(), 1);
+    assert_eq!(stato.richieste, vec![richiesta.clone()]);
+    assert_eq!(stato.mockup, vec![mockup.clone()]);
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; read riga; exit 1");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let prima = c.aspetta(S, |e| matches!(e, Evento::RichiestaAperta { .. } | Evento::MockupAperto { .. } | Evento::StatoCoordinatore { .. }));
+    assert!(matches!(prima, Some(Evento::StatoCoordinatore { .. })));
+    std::fs::create_dir(cartella).unwrap();
+    c.manda(&Richiesta::Riprendi { id });
+    attesa_ruolo(&mut c, id, true);
+    let segreto = segreto_di(&mut c, id);
+    // Anche se il tentativo successivo fallisce dopo aver creato la PTY, nessuna
+    // risposta deve essere consumata prima che l'agente sia in grado di riceverla.
+    rifiuto(&mut c, Richiesta::RispondiDomanda { richiesta: 8, risposte: vec!["A".into()] }, "avvio");
+    rifiuto(&mut c, Richiesta::RispondiMockup { mockup: 4, esito: protocollo::EsitoMockup::Rimandato, foto: None }, "avvio");
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name":"SessionEnd"}) });
+    h.aspetta(S, |_| true).unwrap();
+    tasti(&mut c, id, "fine\r");
+    c.aspetta(S, |e| matches!(e, Evento::Uscita { id: 5 })).unwrap();
+    let stato = StatoFile::carica(&file);
+    assert_eq!(stato.richieste, vec![richiesta.clone()]);
+    assert_eq!(stato.mockup, vec![mockup.clone()]);
+    c.manda(&Richiesta::Riprendi { id });
+    attesa_ruolo(&mut c, id, true);
+    assert_eq!(mockup_aperto(&mut c), mockup);
+    let info = richiesta_aperta(&mut c);
+    assert_eq!((info.id, info.richiesta, info.tipo), (id, 8, richiesta.tipo));
+    cu.ferma();
+}
+
+#[test]
 fn lucchetto_stessa_conversazione_anche_al_riavvio() {
     let d = tempfile::tempdir().unwrap();
     let avvia = || Custode::avvia(Config {
@@ -4535,7 +4706,7 @@ fn lucchetto_rifiuta_lavoro_permesso_domanda_e_mockup() {
     let f = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let mockup = mockup_aperto(&mut c).mockup;
     rifiuto(&mut c, Richiesta::Blocca { id }, "occupata");
-    c.manda(&Richiesta::RispondiMockup { mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     f.join().unwrap();
     assert_eq!(segreto_di(&mut c, id), segreto);
     cu.ferma();

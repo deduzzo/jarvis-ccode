@@ -18,6 +18,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use protocollo::{Info, Linea, StatoSessione, Tratto};
 
 use crate::Comando;
+use crate::server::blocca;
 
 pub const STORICO: usize = 2000;
 use protocollo::{INDICE, PREDEFINITO_FONDO, PREDEFINITO_TESTO};
@@ -163,6 +164,20 @@ enum Trattenuto {
     Incolla(String),
 }
 
+#[derive(Default)]
+struct Consegna {
+    /// Durante la consegna i tasti della persona aspettano, così un annullamento non li cancella.
+    trattenuti: Option<Vec<Trattenuto>>,
+    /// Invii già scritti nella PTY che l'agente non ha ancora confermato con UserPromptSubmit.
+    pendenti: usize,
+}
+
+impl Consegna {
+    fn in_corso(&self) -> bool {
+        self.trattenuti.is_some() || self.pendenti != 0
+    }
+}
+
 pub struct Sessione {
     pub id: u64,
     pub cartella: PathBuf,
@@ -186,6 +201,9 @@ pub struct Sessione {
     tx: EventLoopSender,
     pub proxy: Proxy,
     pub uscita_annunciata: AtomicBool,
+    /// La PTY (su Windows, il processo intermedio) non garantisce che l'agente sia partito.
+    /// Fino al primo hook conserviamo la voce originale, compresi UUID e profilo.
+    pub(crate) ripresa: Mutex<Option<crate::stato_file::InStandby>>,
     /// Chiusa da Jarvis CCode (utente, standby, arresto): l'uscita non è un errore della sessione.
     pub chiusa_da_noi: AtomicBool,
     /// Clienti che la tengono ferma (qualcuno la sta usando).
@@ -194,9 +212,7 @@ pub struct Sessione {
     pub bozza: AtomicBool,
     /// Da quando la sessione aspetta (un prompt o l'utente): `None` se lavora o non si sa.
     pub attesa_da: Mutex<Option<std::time::Instant>>,
-    /// Durante una consegna di Jarvis CCode i tasti delle persone si tengono qui e si scrivono dopo:
-    /// così la cancellazione di una consegna fallita non tocca il loro testo.
-    trattenuti: Mutex<Option<Vec<Trattenuto>>>,
+    consegna: Mutex<Consegna>,
     /// Terminale libero (vedi `Libero`).
     pub libera: bool,
     /// La sessione del coordinatore.
@@ -453,7 +469,7 @@ impl Sessione {
         };
         #[cfg(unix)]
         let (p, args) = match &isolamento {
-            Some(g) => sistema::sola_lettura::comando(a.cartella, g.temporanea.path(), &g.scrivibili, &p, args)?,
+            Some(g) => sistema::sola_lettura::comando(a.cartella, g.temporanea.path(), &g.scritture, &p, args)?,
             None => (p, args),
         };
         #[cfg(windows)]
@@ -462,7 +478,7 @@ impl Sessione {
                 let mut letture = vec![a.regia, a.impostazioni];
                 letture.extend(g.leggibili.iter().map(PathBuf::as_path));
                 let (p, args, gabbia) = sistema::gabbia::sessione(
-                    &p, args, a.cartella, g.temporanea.path(), &g.scrivibili, &letture, a.segnali,
+                    &p, args, a.cartella, g.temporanea.path(), &g.scritture, &letture, a.segnali,
                 )?;
                 // ConPTY cita gli argomenti ma non il nome del programma.
                 (PathBuf::from(format!("\"{}\"", p.display())), args, Some(gabbia))
@@ -516,11 +532,12 @@ impl Sessione {
             tx,
             proxy,
             uscita_annunciata: AtomicBool::new(false),
+            ripresa: Mutex::default(),
             chiusa_da_noi: AtomicBool::new(false),
             ferme: Mutex::new(Default::default()),
             bozza: AtomicBool::new(false),
             attesa_da: Mutex::new(None),
-            trattenuti: Mutex::new(None),
+            consegna: Mutex::default(),
             libera: a.libero.is_some(),
             coordinatore: matches!(a.ruolo, Ruolo::Coordinatore(_)),
             sola_lettura: a.ruolo == Ruolo::SolaLettura,
@@ -589,11 +606,11 @@ impl Sessione {
 
     /// Tasti di una persona: subito, o dopo la consegna in corso.
     pub fn tasti_persona(&self, b: Vec<u8>) -> bool {
-        let mut t = self.trattenuti.lock().unwrap();
+        let mut c = blocca(&self.consegna);
         if self.chiusa_da_noi.load(Ordering::Acquire) {
             return false;
         }
-        match t.as_mut() {
+        match c.trattenuti.as_mut() {
             Some(v) => v.push(Trattenuto::Tasti(b)),
             None => self.tasti(b),
         }
@@ -602,11 +619,11 @@ impl Sessione {
 
     /// Incolla di una persona: subito, o dopo la consegna in corso.
     pub fn incolla_persona(&self, testo: &str) -> bool {
-        let mut t = self.trattenuti.lock().unwrap();
+        let mut c = blocca(&self.consegna);
         if self.chiusa_da_noi.load(Ordering::Acquire) {
             return false;
         }
-        match t.as_mut() {
+        match c.trattenuti.as_mut() {
             Some(v) => v.push(Trattenuto::Incolla(testo.to_string())),
             None => self.incolla(testo),
         }
@@ -617,22 +634,40 @@ impl Sessione {
     /// aspettano, poi si scrivono nell'ordine in cui sono arrivati.
     pub fn consegna(&self, testo: &str, ricontrolla: impl Fn() -> bool, pausa: std::time::Duration) -> bool {
         {
-            let mut t = self.trattenuti.lock().unwrap();
-            if t.is_some() || self.chiusa_da_noi.load(Ordering::Acquire) {
+            let mut c = blocca(&self.consegna);
+            if c.trattenuti.is_some() || self.chiusa_da_noi.load(Ordering::Acquire) {
                 // Un'altra consegna è in corso: non si mescolano.
                 return false;
             }
-            *t = Some(Vec::new());
+            c.trattenuti = Some(Vec::new());
         }
-        let fatto = crate::coordinatore::consegna(testo, ricontrolla, |b| self.tasti(b.to_vec()), pausa);
-        let mut t = self.trattenuti.lock().unwrap();
-        for x in t.take().unwrap_or_default() {
+        let scrivi = |b: &[u8]| {
+            // Prima di Invio, perché l'hook può già arrivare mentre si liberano i tasti.
+            // Il comando locale /voice non apre un turno e il coordinatore non si sospende.
+            if b == b"\r" && !self.coordinatore && testo != "/voice" {
+                blocca(&self.consegna).pendenti += 1;
+            }
+            self.tasti(b.to_vec());
+        };
+        let fatto = crate::coordinatore::consegna(testo, ricontrolla, scrivi, pausa);
+        let mut c = blocca(&self.consegna);
+        for x in c.trattenuti.take().unwrap_or_default() {
             match x {
                 Trattenuto::Tasti(b) => self.tasti(b),
                 Trattenuto::Incolla(s) => self.incolla(&s),
             }
         }
         fatto
+    }
+
+    pub(crate) fn conferma_prompt(&self) {
+        let mut c = blocca(&self.consegna);
+        // Anche un prompt scritto direttamente dall'utente genera l'hook.
+        c.pendenti = c.pendenti.saturating_sub(1);
+    }
+
+    pub(crate) fn prompt_in_attesa(&self) -> bool {
+        blocca(&self.consegna).in_corso()
     }
 
     /// Storico indietro (`righe` > 0) o avanti. Sullo schermo alternativo (vim, less) manda frecce.
@@ -663,10 +698,10 @@ impl Sessione {
         }
     }
 
-    /// Esclude l'inizio di una consegna mentre si salva il cambio di ruolo.
+    /// Esclude una consegna in corso o non ancora confermata e impedisce nuovi invii.
     pub(crate) fn prenota_chiusura(&self) -> bool {
-        let t = self.trattenuti.lock().unwrap();
-        t.is_none() && !self.bozza.load(Ordering::Acquire) && !self.uscita() && !self.chiusa_da_noi.swap(true, Ordering::AcqRel)
+        let c = blocca(&self.consegna);
+        !c.in_corso() && !self.bozza.load(Ordering::Acquire) && !self.uscita() && !self.chiusa_da_noi.swap(true, Ordering::AcqRel)
     }
 
     /// Chiede la chiusura; se il programma ignora SIGHUP, dopo 3 s lo termina.

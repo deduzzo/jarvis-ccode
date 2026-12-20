@@ -3,6 +3,7 @@
 
 pub mod hook;
 mod isolamento;
+mod temporanee;
 pub mod locale;
 pub mod profili;
 pub mod server;
@@ -41,7 +42,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use server::{Condiviso, Porta};
+use server::{Condiviso, Porta, blocca};
 
 /// Che cosa gira in una sessione.
 #[derive(Clone, Debug)]
@@ -384,7 +385,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         st.allarmi.lock().unwrap().dimentica(&vivi);
         {
             // Sotto il lucchetto delle aperture: una sessione appena aperta è già tra le tutte.
-            let mut aperture = st.aperture.lock().unwrap();
+            let mut aperture = blocca(&st.aperture);
             let tutte = st.tutte().iter().map(|s| s.id).collect();
             aperture.dimentica(&tutte);
             drop(aperture);
@@ -415,7 +416,7 @@ fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni
     let (memoria_gb, libera_pct) = risorse::memoria_mac();
     // Fuori dal letterale: lì il lucchetto di `standby` resterebbe preso fino alla fine e
     // `vive_per_docker`, che lo riprende, si bloccherebbe per sempre.
-    let liberati_mb = st.standby.lock().unwrap_or_else(|e| e.into_inner()).values().filter_map(|v| v.liberati_mb).sum();
+    let liberati_mb = blocca(&st.standby).values().filter_map(|v| v.liberati_mb).sum();
     risorse::Risorse {
         memoria_gb,
         libera_pct,
@@ -490,11 +491,26 @@ pub fn conversazioni_predefinite() -> PathBuf {
 
 /// Claude Code ha salvato la conversazione `uuid`? Una sessione senza messaggi non viene salvata,
 /// e `--resume` su di lei fallirebbe.
-pub(crate) fn conversazione_salvata(radice: &std::path::Path, uuid: &str) -> bool {
+pub(crate) fn conversazione_salvata(radice: &std::path::Path, uuid: &str) -> io::Result<bool> {
     let nome = format!("{uuid}.jsonl");
-    std::fs::read_dir(radice)
-        .map(|voci| voci.flatten().any(|v| v.path().join(&nome).is_file()))
-        .unwrap_or(false)
+    let voci = match std::fs::read_dir(radice) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        altre => altre?,
+    };
+    for voce in voci {
+        let cartella = voce?.path();
+        if !cartella.metadata()?.is_dir() {
+            continue;
+        }
+        let file = cartella.join(&nome);
+        match file.symlink_metadata() {
+            Ok(_) if file.metadata()?.is_file() => return File::open(file).map(|_| true),
+            Ok(_) => return Err(io::Error::other("la trascrizione non è un file")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// La cartella dei dati del sistema (su macOS `~/Library/Application Support/jarvis-ccode`).
@@ -544,6 +560,9 @@ impl Custode {
                 }
                 Err(TryLockError::Error(e)) => return Err(e),
             }
+        }
+        if let Err(e) = temporanee::pulisci(&cfg.dati) {
+            protocollo::guaio!("pulizia delle temporanee al riavvio: {e}");
         }
         mockup::pulisci_foto(&cfg.dati, std::time::SystemTime::now());
         // Un registro illeggibile (o un collegamento al suo posto) non deve fermare il custode:
@@ -634,41 +653,45 @@ impl Custode {
             revisioni_da_consegnare: Default::default(),
             consegne_domande: Default::default(),
             aperte_all_arresto: Default::default(),
+            rinviate: Default::default(),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
         let massimo = salvato.sessioni.iter().chain(salvato.standby.iter().map(|v| &v.sessione)).map(|s| s.id + 1).max().unwrap_or(1);
         // Le sessioni in standby restano chiuse: si riprendono quando servono.
-        st.standby.lock().unwrap().extend(salvato.standby.iter().map(|v| (v.sessione.id, v.clone())));
+        blocca(&st.standby).extend(salvato.standby.iter().map(|v| (v.sessione.id, v.clone())));
         st.prossimo.store(salvato.prossimo_id.max(massimo), Ordering::Release);
         // Le sessioni locali ripartono con il loro modello, anche dallo standby.
         for s in salvato.sessioni.iter().chain(salvato.standby.iter().map(|v| &v.sessione)) {
             if let Some(l) = &s.locale {
-                st.locali.lock().unwrap().insert(s.id, l.clone());
+                blocca(&st.locali).insert(s.id, l.clone());
             }
             if s.codex {
-                st.codex.lock().unwrap().insert(s.id);
+                blocca(&st.codex).insert(s.id);
             }
             if let Some(g) = &s.goose {
-                st.goose.lock().unwrap().insert(s.id, (g.clone(), s.goose_impronta.clone().unwrap_or_default()));
+                blocca(&st.goose).insert(s.id, (g.clone(), s.goose_impronta.clone().unwrap_or_default()));
             }
             // Senza memorie salvate (stato di una versione vecchia) il confine resta stretto:
             // solo la memoria della cartella, senza leggere il repository.
             let m = s.memorie.clone().unwrap_or_else(|| vec![hook::nome_progetto_claude(&s.cartella)]);
-            st.memorie.lock().unwrap().insert(s.id, m);
+            blocca(&st.memorie).insert(s.id, m);
         }
         for (id, k) in &salvato.schede {
-            st.schede.lock().unwrap().metti(*id, k.clone());
+            blocca(&st.schede).metti(*id, k.clone());
         }
         for s in &salvato.sessioni {
-            let ruolo = if s.sola_lettura { sessione::Ruolo::SolaLettura } else { sessione::Ruolo::Normale };
-            match st.apri_con(s.id, &s.cartella, &s.uuid, if s.codex { !s.uuid.is_empty() } else if s.goose.is_some() { true } else { conversazione_salvata(&st.cfg.conversazioni, &s.uuid) }, ruolo) {
-                Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
+            let voce = stato_file::InStandby { sessione: s.clone(), ..Default::default() };
+            match st.riapri(s) {
+                Ok(sessione) => {
+                    *blocca(&sessione.ripresa) = Some(voce);
+                    blocca(&st.sessioni).push(sessione);
+                }
                 Err(e) => {
-                    // Se la gabbia non parte, conserva la conversazione bloccata per un
-                    // nuovo tentativo invece di perderla al salvataggio successivo.
-                    if s.sola_lettura {
-                        st.standby.lock().unwrap().insert(s.id, stato_file::InStandby { sessione: s.clone(), ..Default::default() });
+                    // Come prima, una cartella rimossa esce dall'elenco ordinario.
+                    // La sessione bloccata resta invece recuperabile anche a volume smontato.
+                    if s.sola_lettura || !matches!(s.cartella.try_exists(), Ok(false)) {
+                        blocca(&st.standby).insert(s.id, voce);
                     }
                     protocollo::guaio!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display());
                 }
@@ -676,10 +699,10 @@ impl Custode {
         }
         // Il coordinatore scelto riparte con il custode (Claude riprende la sua conversazione).
         if let Some(k) = &salvato.coordinatore {
-            *st.coord.lock().unwrap() = server::Coord { modo: k.modo, voce: k.voce, ..Default::default() };
+            *blocca(&st.coord) = server::Coord { modo: k.modo, voce: k.voce, uuid: k.uuid.clone(), ..Default::default() };
             let id = (k.id > 0).then_some(k.id);
             match server::avvia_coordinatore(&st, id, (!k.uuid.is_empty()).then_some(k.uuid.as_str())) {
-                Ok(s) => st.sessioni.lock().unwrap().push(s),
+                Ok(s) => blocca(&st.sessioni).push(s),
                 Err(e) => protocollo::guaio!("coordinatore non ripreso: {e}"),
             }
         }
@@ -689,8 +712,21 @@ impl Custode {
         {
             let cartelle: std::collections::HashMap<u64, PathBuf> = st.sessioni().iter().map(|s| (s.id, s.cartella.clone())).collect();
             let vive = cartelle.keys().copied().collect();
-            st.richieste.lock().unwrap().ripristina(&salvato.richieste, &vive, std::time::Instant::now());
-            st.mockup.lock().unwrap().ripristina(&salvato.mockup, &cartelle);
+            // I registri vedono anche i numeri rinviati, per non riassegnarli nel frattempo.
+            blocca(&st.richieste).ripristina(&salvato.richieste, &vive, std::time::Instant::now());
+            blocca(&st.mockup).ripristina(&salvato.mockup, &cartelle);
+            let standby = blocca(&st.standby);
+            let mut rinviate = blocca(&st.rinviate);
+            for d in salvato.richieste {
+                if standby.contains_key(&d.sessione) && matches!(d.tipo, protocollo::TipoRichiesta::Domanda { .. }) {
+                    rinviate.entry(d.sessione).or_default().0.push(d);
+                }
+            }
+            for m in salvato.mockup {
+                if standby.contains_key(&m.id) {
+                    rinviate.entry(m.id).or_default().1.push(m);
+                }
+            }
         }
         st.salva();
         let s = st.clone();
@@ -752,7 +788,9 @@ impl Custode {
         }
         // Le sessioni si chiudono davvero prima di uscire: un custode che riparte subito con
         // `--resume` non deve trovare la vecchia sessione ancora viva sulla stessa conversazione.
-        let sessioni = self.st.sessioni();
+        // Anche una PTY già nata, ma non ancora pubblicata dal regista, possiede
+        // una temporanea da chiudere prima di lasciare il lock del custode.
+        let sessioni = self.st.tutte();
         for s in &sessioni {
             s.chiudi();
         }

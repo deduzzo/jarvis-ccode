@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::schede::riga;
-use crate::server::{Condiviso, Ordine};
+use crate::server::{Condiviso, Ordine, blocca};
 use crate::sessione::Sessione;
 
 pub const SCHERMO_MAX: usize = 200;
@@ -108,7 +108,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
         }
         "ritira_proposta" => {
             let id = numero(a, "id")?;
-            let n = st.proposte.lock().unwrap().della_sessione(id);
+            let n = blocca(&st.proposte).della_sessione(id);
             if n.is_empty() {
                 return Err(format!("nessuna proposta per la sessione {id}"));
             }
@@ -118,7 +118,6 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             Ok(json!({ "id": id, "ritirate": n }))
         }
         "proponi_prompt" => {
-            let s = di_lavoro(st, numero(a, "id")?)?;
             // Il testo resta su più righe (è un prompt), ma senza caratteri di controllo.
             let t: String = testo(a, "testo")
                 .unwrap_or_default()
@@ -131,7 +130,15 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
                 return Err("il prompt è vuoto".into());
             }
             let motivo = riga(testo(a, "motivo").unwrap_or_default(), 300);
-            let (info, vecchia) = st.proposte.lock().unwrap().apri(s.id, t, motivo);
+            // Stesso ordine di lucchetto e standby. Dopo la loro verifica delle proposte
+            // non se ne può aggiungere una alla PTY in chiusura.
+            let _aperture = blocca(&st.aperture);
+            let s = di_lavoro(st, numero(a, "id")?)?;
+            let mut proposte = blocca(&st.proposte);
+            if s.chiusa_da_noi.load(Ordering::Acquire) || s.uscita() {
+                return Err("la sessione è in chiusura".into());
+            }
+            let (info, vecchia) = proposte.apri(s.id, t, motivo);
             if let Some(v) = vecchia {
                 st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: v, inviata: false }));
             }
@@ -372,7 +379,7 @@ fn elenca(st: &Condiviso) -> Value {
             "scheda": scheda,
         }));
     }
-    let standby = st.standby.lock().unwrap().clone();
+    let standby = blocca(&st.standby).clone();
     for (id, voce) in standby {
         let cartella = voce.sessione.cartella;
         let scheda = st.schede.lock().unwrap().di(id).cloned();

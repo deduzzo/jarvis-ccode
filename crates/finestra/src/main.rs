@@ -3159,9 +3159,14 @@ mod tests {
         assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Tasti { id: 3, .. })));
         assert_eq!(icona(cx, 3, 1), None);
 
-        // Il doppio clic sul nome e il pulsante devono agire sullo stesso primo piano.
+        // Il lucchetto a sinistra ha un'azione propria e non cambia il primo piano.
         let r = vista.update(cx, |f, _| f.visto[&1]);
-        let nome = point(px(r.x + 22.), px(r.y + 10.));
+        clic(cx, point(px(r.x + 16.), px(r.y + 10.)), 1);
+        assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Blocca { id: 1 })));
+        vista.update(cx, |f, _| assert_eq!(f.primo_piano.aggiorna(&[1, 2, 3, 4, 5]), None));
+
+        // Il doppio clic sul nome e il pulsante devono agire sullo stesso primo piano.
+        let nome = point(px(r.x + 48.), px(r.y + 10.));
         clic(cx, nome, 1);
         clic(cx, nome, 2);
         vista.update(cx, |f, _| assert_eq!(f.primo_piano.aggiorna(&[1, 2, 3, 4, 5]), Some(1)));

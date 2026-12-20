@@ -189,7 +189,7 @@ fn chiedi_apertura(st: &Condiviso, origine: &Sessione, nome: &str, motivo: &str)
     // Decisione, apertura e conteggio sotto lo stesso lucchetto, con l'elenco letto dopo averlo
     // preso: due richieste insieme non passano un limite che ne lascia passare una sola, né
     // aprono due volte la stessa cartella. Contano anche le sessioni non ancora pubblicate.
-    let mut aperture = st.aperture.lock().unwrap();
+    let mut aperture = blocca(&st.aperture);
     let chi = origine.id;
     if origine.chiusa_da_noi.load(Ordering::Acquire) || origine.uscita() {
         return E::Rifiutata { motivo: "sessione in chiusura".into() };
@@ -239,6 +239,8 @@ fn chiedi_apertura(st: &Condiviso, origine: &Sessione, nome: &str, motivo: &str)
         }
     }
 }
+
+type Aperte = (Vec<crate::richieste::Salvata>, Vec<protocollo::InfoMockup>);
 
 pub struct Condiviso {
     /// Il ponte del telefono.
@@ -343,7 +345,9 @@ pub struct Condiviso {
     pub consegne_domande: Mutex<std::collections::HashSet<u64>>,
     /// Richieste e mockup aperti fotografati all'inizio dell'arresto: le chiusure dovute
     /// all'arresto non devono cancellarli dal file.
-    pub aperte_all_arresto: Mutex<Option<(Vec<crate::richieste::Salvata>, Vec<protocollo::InfoMockup>)>>,
+    pub aperte_all_arresto: Mutex<Option<Aperte>>,
+    /// Domande e mockup salvati ma non ancora mostrabili perché la sessione è in standby.
+    pub(crate) rinviate: Mutex<HashMap<u64, Aperte>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -482,13 +486,7 @@ impl Condiviso {
         };
         let mut stato = stato;
         let congelate = blocca(&self.aperte_all_arresto).clone();
-        (stato.richieste, stato.mockup) = match congelate {
-            Some(c) => c,
-            None => {
-                let richieste = blocca(&self.richieste).salvate();
-                (richieste, blocca(&self.mockup).info())
-            }
-        };
+        (stato.richieste, stato.mockup) = congelate.unwrap_or_else(|| self.aperte_da_salvare());
         {
             let schede = blocca(&self.schede);
             let ids = stato.sessioni.iter().map(|s| s.id).chain(stato.standby.iter().map(|v| v.sessione.id));
@@ -505,16 +503,77 @@ impl Condiviso {
         let _ = self.ordini.send(o);
     }
 
+    fn aperte_da_salvare(&self) -> Aperte {
+        // Il passaggio tra registri e rinviate è indivisibile rispetto a questa fotografia.
+        let rinviate = blocca(&self.rinviate);
+        let mut richieste = blocca(&self.richieste).salvate();
+        let mut mockup = blocca(&self.mockup).info();
+        for (domande, disegni) in rinviate.values() {
+            richieste.extend_from_slice(domande);
+            mockup.extend_from_slice(disegni);
+        }
+        (richieste, mockup)
+    }
+
     /// Fotografa richieste e mockup aperti: da qui in poi il file li conserva così.
     pub fn congela_aperte(&self) {
-        let richieste = blocca(&self.richieste).salvate();
-        let mockup = blocca(&self.mockup).info();
-        *blocca(&self.aperte_all_arresto) = Some((richieste, mockup));
+        let aperte = self.aperte_da_salvare();
+        *blocca(&self.aperte_all_arresto) = Some(aperte);
+    }
+
+    /// Solo le richieste già ripristinate possono sopravvivere a una ripresa fallita.
+    fn chiudi_aperte(&self, id: u64, rinvia: bool) -> (Vec<u64>, Vec<u64>) {
+        let mut rinviate = blocca(&self.rinviate);
+        let mut richieste = blocca(&self.richieste);
+        let mut mockup = blocca(&self.mockup);
+        if rinvia {
+            let domande = richieste.salvate().into_iter()
+                .filter(|r| r.sessione == id && richieste.ripristinata(r.richiesta).is_some()).collect();
+            let disegni = mockup.info().into_iter()
+                .filter(|m| m.id == id && mockup.ripristinato(m.mockup).is_some()).collect();
+            rinviate.insert(id, (domande, disegni));
+        }
+        (richieste.chiudi_sessione(id), mockup.chiudi_sessione(id))
+    }
+
+    /// Valida di nuovo le varianti con la cartella ora disponibile, come al riavvio.
+    fn riattiva_rinviate(&self, s: &Sessione) -> Vec<Evento> {
+        let mut rinviate = blocca(&self.rinviate);
+        let Some((domande, disegni)) = rinviate.remove(&s.id) else { return vec![] };
+        let mut eventi = Vec::new();
+        {
+            let mut reg = blocca(&self.mockup);
+            for n in reg.ripristina(&disegni, &HashMap::from([(s.id, s.cartella.clone())])) {
+                if let Some(info) = reg.ripristinato(n) {
+                    eventi.push(Evento::MockupAperto { info });
+                }
+            }
+        }
+        let ora = Instant::now();
+        let mut reg = blocca(&self.richieste);
+        let numeri = reg.ripristina(&domande, &HashSet::from([s.id]), ora);
+        eventi.extend(reg.info(ora).into_iter().filter(|i| numeri.contains(&i.richiesta)).map(|info| Evento::RichiestaAperta { info }));
+        eventi
     }
 
     /// Apre una sessione (non ancora pubblicata: la pubblica il regista con `Ordine::Aperta`).
     pub fn apri(&self, id: u64, cartella: &Path, uuid: &str, riprendi: bool) -> std::io::Result<Arc<Sessione>> {
         self.apri_con(id, cartella, uuid, riprendi, Ruolo::Normale)
+    }
+
+    /// La scelta fra conversazione nuova e ripresa è identica dopo standby, cambio di ruolo e riavvio.
+    pub(crate) fn riapri(&self, s: &crate::stato_file::SessioneSalvata) -> std::io::Result<Arc<Sessione>> {
+        if !s.sola_lettura {
+            // Anche due percorsi distinti all'ultima chiusura possono ora coincidere.
+            esigi_scrittura_salvo(self, &s.cartella, Some(s.id)).map_err(std::io::Error::other)?;
+        }
+        let riprendi = if s.codex {
+            !s.uuid.is_empty()
+        } else {
+            s.goose.is_some() || crate::conversazione_salvata(&self.cfg.conversazioni, &s.uuid)?
+        };
+        let ruolo = if s.sola_lettura { Ruolo::SolaLettura } else { Ruolo::Normale };
+        self.apri_con(s.id, &s.cartella, &s.uuid, riprendi, ruolo)
     }
 
     pub fn apri_con(&self, id: u64, cartella: &Path, uuid: &str, riprendi: bool, ruolo: Ruolo) -> std::io::Result<Arc<Sessione>> {
@@ -681,7 +740,8 @@ pub fn avvia_coordinatore(st: &Condiviso, id: Option<u64>, uuid: Option<&str>) -
     std::fs::create_dir_all(&cartella).map_err(|e| format!("cartella del coordinatore: {e}"))?;
     let id = id.unwrap_or_else(|| st.prossimo.fetch_add(1, Ordering::AcqRel));
     let uuid = uuid.map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let riprendi = modo == protocollo::ModoCoordinatore::Claude && crate::conversazione_salvata(&st.cfg.conversazioni, &uuid);
+    let riprendi = modo == protocollo::ModoCoordinatore::Claude
+        && crate::conversazione_salvata(&st.cfg.conversazioni, &uuid).map_err(|e| format!("trascrizione del coordinatore: {e}"))?;
     let s = st.apri_con(id, &cartella, &uuid, riprendi, Ruolo::Coordinatore(modo)).map_err(|e| format!("coordinatore: {e}"))?;
     {
         let mut c = blocca(&st.coord);
@@ -764,7 +824,7 @@ fn scegli_coordinatore(st: &Condiviso, modo: protocollo::ModoCoordinatore, voce:
     if modo != protocollo::ModoCoordinatore::Nessuno {
         match avvia_coordinatore(st, None, None) {
             Ok(s) => {
-                st.nascenti.lock().unwrap().push(s.clone());
+                blocca(&st.nascenti).push(s.clone());
                 st.ordina(Ordine::Aperta(s, None));
             }
             Err(e) => return Some(errore(e)),
@@ -892,7 +952,7 @@ fn sblocca(st: &Condiviso, domande: Vec<crate::discussioni::Domanda>, messaggio:
 }
 
 fn annuncia_discussione(st: &Condiviso, d: u64) {
-    if let Some(info) = st.discussioni.lock().unwrap().info(d) {
+    if let Some(info) = blocca(&st.discussioni).info(d) {
         st.ordina(Ordine::Tutti(Evento::Discussione { info }));
     }
 }
@@ -928,7 +988,7 @@ fn attendi_domanda(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &serde_js
     let (bersaglio, progetto) = interpellata(st, a)?;
     let (tx, rx) = std::sync::mpsc::channel();
     let q = {
-        let mut reg = st.discussioni.lock().unwrap();
+        let mut reg = blocca(&st.discussioni);
         if s.chiusa_da_noi.load(Ordering::Acquire) || s.uscita_annunciata.load(Ordering::Acquire) {
             return Err("la sessione è uscita".into());
         }
@@ -955,13 +1015,13 @@ fn attendi_domanda(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &serde_js
     };
     if st.attese_domande.lock().unwrap().remove(&q.n).is_some() {
         // Interrotta da chi chiedeva: la domanda non serve più.
-        if st.discussioni.lock().unwrap().annulla(q.n) {
+        if blocca(&st.discussioni).annulla(q.n) {
             st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione: q.discussione }));
         } else {
             annuncia_discussione(st, q.discussione);
         }
     }
-    let nome = st.discussioni.lock().unwrap().info(q.discussione).map_or(progetto, |i| i.progetto);
+    let nome = blocca(&st.discussioni).info(q.discussione).map_or(progetto, |i| i.progetto);
     esito.map(|r| serde_json::json!({ "testo_per_te": format!("Risposta dalla sessione «{nome}»:\n{r}"), "risposta": r }))
 }
 
@@ -976,7 +1036,7 @@ fn rispondi_domanda(st: &Condiviso, s: &Sessione, a: &serde_json::Value) -> Resu
         .filter(|c| *c == '\n' || (!c.is_control() && !crate::schede::invisibile(*c)))
         .take(crate::discussioni::DOMANDA_MAX * 4)
         .collect();
-    let q = st.discussioni.lock().unwrap().rispondi(s.id, n)?;
+    let q = blocca(&st.discussioni).rispondi(s.id, n)?;
     if let Some(tx) = st.attese_domande.lock().unwrap().remove(&n) {
         let _ = tx.send(Ok(r));
     }
@@ -986,18 +1046,18 @@ fn rispondi_domanda(st: &Condiviso, s: &Sessione, a: &serde_json::Value) -> Resu
 
 /// L'utente conferma (e, se serve, si apre in sola lettura il progetto interpellato) o rifiuta.
 fn conferma_discussione(st: &Condiviso, d: u64, si: bool) -> Option<Evento> {
-    let info = st.discussioni.lock().unwrap().info(d)?;
+    let info = blocca(&st.discussioni).info(d)?;
     if si && info.a == 0 && !info.confermata {
         let p = match st.indice.lock().unwrap().per_nome(&info.progetto).as_slice() {
             [p] => p.cartella.clone(),
             _ => return Some(errore(format!("progetto «{}» non trovato", info.progetto))),
         };
         match apri_sola_lettura(st, &p, None) {
-            Ok(id) => st.discussioni.lock().unwrap().assegna(d, id),
+            Ok(id) => blocca(&st.discussioni).assegna(d, id),
             Err(e) => return Some(errore(e)),
         }
     }
-    match st.discussioni.lock().unwrap().conferma(d, si) {
+    match blocca(&st.discussioni).conferma(d, si) {
         Ok(v) if !si => {
             sblocca(st, v, "l'utente non ha consentito la discussione");
             st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione: d }));
@@ -1011,7 +1071,7 @@ fn conferma_discussione(st: &Condiviso, d: u64, si: bool) -> Option<Evento> {
 
 /// Scrive le domande confermate nelle sessioni interpellate libere, una alla volta per sessione.
 pub fn consegna_domande(st: &Arc<Condiviso>) {
-    let da_fare = st.discussioni.lock().unwrap().da_consegnare();
+    let da_fare = blocca(&st.discussioni).da_consegnare();
     for q in da_fare {
         let Some(s) = st.trova(q.a) else { continue };
         if !libera_per_prompt(st, &s) || !st.consegne_domande.lock().unwrap().insert(s.id) {
@@ -1027,11 +1087,11 @@ pub fn consegna_domande(st: &Arc<Condiviso>) {
             let scritto = s.consegna(
                 &testo,
                 // Chiusa o annullata nel frattempo: non si scrive, e il testo si cancella.
-                || libera_per_prompt(&st, &s) && st.discussioni.lock().unwrap().esiste(q.n),
+                || libera_per_prompt(&st, &s) && blocca(&st.discussioni).esiste(q.n),
                 Duration::from_millis(400),
             );
             if scritto {
-                st.discussioni.lock().unwrap().consegnata(q.n);
+                blocca(&st.discussioni).consegnata(q.n);
                 annuncia_discussione(&st, q.discussione);
             }
             st.consegne_domande.lock().unwrap().remove(&s.id);
@@ -1081,7 +1141,7 @@ pub fn apri_profilo(st: &Condiviso, cartella: &Path, nome: &str, compito: Option
             esigi_scrittura_libera(st, cartella)?;
             let id = apri_in(st, cartella, None)?;
             if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
-                st.compiti_iniziali.lock().unwrap().insert(id, c);
+                blocca(&st.compiti_iniziali).insert(id, c);
             }
             return Ok(id);
         }
@@ -1093,23 +1153,23 @@ pub fn apri_profilo(st: &Condiviso, cartella: &Path, nome: &str, compito: Option
 
 /// Apre una sessione Goose con un profilo Goose: hook dal plugin di Jarvis CCode, stesso server MCP.
 pub fn apri_goose(st: &Condiviso, cartella: &Path, profilo: &str, impronta: &str, compito: Option<String>) -> Result<u64, String> {
-    let _aperture = st.aperture.lock().unwrap();
+    let _aperture = blocca(&st.aperture);
     esigi_scrittura_libera(st, cartella)?;
     let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
     let uuid = uuid::Uuid::new_v4().to_string();
-    st.goose.lock().unwrap().insert(id, (profilo.to_string(), impronta.to_string()));
+    blocca(&st.goose).insert(id, (profilo.to_string(), impronta.to_string()));
     match st.apri_con(id, cartella, &uuid, false, Ruolo::Normale) {
         Ok(s) => {
             if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
-                st.compiti_iniziali.lock().unwrap().insert(id, c);
+                blocca(&st.compiti_iniziali).insert(id, c);
             }
-            st.nascenti.lock().unwrap().push(s.clone());
+            blocca(&st.nascenti).push(s.clone());
             st.ordina(Ordine::Aperta(s, None));
             st.salva();
             Ok(id)
         }
         Err(e) => {
-            st.goose.lock().unwrap().remove(&id);
+            blocca(&st.goose).remove(&id);
             Err(format!("sessione Goose: {e}"))
         }
     }
@@ -1117,23 +1177,23 @@ pub fn apri_goose(st: &Condiviso, cartella: &Path, profilo: &str, impronta: &str
 
 /// Apre una sessione Codex: stessi hook e stessa messaggistica delle sessioni Claude Code.
 pub fn apri_codex(st: &Condiviso, cartella: &Path, compito: Option<String>) -> Result<u64, String> {
-    let _aperture = st.aperture.lock().unwrap();
+    let _aperture = blocca(&st.aperture);
     esigi_scrittura_libera(st, cartella)?;
     let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
     let uuid = uuid::Uuid::new_v4().to_string();
-    st.codex.lock().unwrap().insert(id);
+    blocca(&st.codex).insert(id);
     match st.apri_con(id, cartella, &uuid, false, Ruolo::Normale) {
         Ok(s) => {
             if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
-                st.compiti_iniziali.lock().unwrap().insert(id, c);
+                blocca(&st.compiti_iniziali).insert(id, c);
             }
-            st.nascenti.lock().unwrap().push(s.clone());
+            blocca(&st.nascenti).push(s.clone());
             st.ordina(Ordine::Aperta(s, None));
             st.salva();
             Ok(id)
         }
         Err(e) => {
-            st.codex.lock().unwrap().remove(&id);
+            blocca(&st.codex).remove(&id);
             Err(format!("sessione Codex: {e}"))
         }
     }
@@ -1143,7 +1203,7 @@ fn apri_con_locale(st: &Condiviso, cartella: &Path, l: crate::locale::Locale, co
     esigi_scrittura_libera(st, cartella)?;
     let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
     let uuid = uuid::Uuid::new_v4().to_string();
-    st.locali.lock().unwrap().insert(id, l.clone());
+    blocca(&st.locali).insert(id, l.clone());
     // Il caricamento può durare minuti. Solo il secondo controllo e l'avvio devono
     // escludere uno sblocco concorrente nella stessa cartella.
     let ambiente = st.prepara_locale(&l);
@@ -1155,15 +1215,15 @@ fn apri_con_locale(st: &Condiviso, cartella: &Path, l: crate::locale::Locale, co
     match esito {
         Ok(s) => {
             if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
-                st.compiti_iniziali.lock().unwrap().insert(id, c);
+                blocca(&st.compiti_iniziali).insert(id, c);
             }
-            st.nascenti.lock().unwrap().push(s.clone());
+            blocca(&st.nascenti).push(s.clone());
             st.ordina(Ordine::Aperta(s, None));
             st.salva();
             Ok(id)
         }
         Err(e) => {
-            st.locali.lock().unwrap().remove(&id);
+            blocca(&st.locali).remove(&id);
             Err(format!("sessione locale: {e}"))
         }
     }
@@ -1221,15 +1281,17 @@ pub fn direttiva(st: &Condiviso, id: u64, testo: &str) -> Result<(), String> {
 
 /// L'utente invia una proposta: solo se la sessione può ricevere un prompt adesso.
 fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
-    let Some(p) = st.proposte.lock().unwrap().di(n).cloned() else { return Some(errore("proposta già chiusa")) };
+    let Some(p) = blocca(&st.proposte).di(n).cloned() else { return Some(errore("proposta già chiusa")) };
     let Some(s) = st.trova(p.id) else { return Some(errore("la sessione non c'è più")) };
     if let Some(m) = perche_non_scrivo(st, &s) {
         return Some(errore(format!("Proposta non inviata: {m}.")));
     }
-    st.proposte.lock().unwrap().togli(n);
-    st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: true }));
-    // Nel filo di questa connessione: 400 ms, con il controllo ripetuto prima dell'Invio.
-    if s.consegna(&p.testo, || ricevibile(st, &s), Duration::from_millis(400)) {
+    // Fino all'Invio è la proposta a impedire la chiusura, poi il prompt in attesa dell'hook.
+    let valida = || ricevibile(st, &s) && blocca(&st.proposte).di(n).is_some();
+    if s.consegna(&p.testo, valida, Duration::from_millis(400)) {
+        if blocca(&st.proposte).togli(n).is_some() {
+            st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: true }));
+        }
         None
     } else {
         Some(errore("Proposta non inviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
@@ -1567,7 +1629,9 @@ fn installa_sox(st: &Arc<Condiviso>, cliente: &Arc<Cliente>) -> Option<Evento> {
 }
 
 fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione>> {
-    let s = st.trova(id)?;
+    // SessionStart può arrivare prima che il regista abbia pubblicato la PTY.
+    let nascente = blocca(&st.nascenti).iter().find(|s| s.id == id).cloned();
+    let s = nascente.or_else(|| st.trova(id))?;
     // Un terminale libero non è una sessione di Jarvis CCode: non parla con la porta dei segnali.
     if s.libera || s.segreto.is_empty() {
         return None;
@@ -1593,8 +1657,13 @@ fn impedimento_standby(sintesi: Sintesi, occupata: bool, agenti: usize, appesi: 
 /// Controllo sotto il lucchetto delle aperture. Una scrittrice può passare dallo standby
 /// alle nascenti mentre controlliamo: si guarda prima lo standby, poi le nascenti e le vive.
 fn esigi_scrittura_libera(st: &Condiviso, cartella: &Path) -> Result<(), String> {
-    let ferma = blocca(&st.standby).values()
-        .find(|v| !v.sessione.sola_lettura && stessa_cartella(&v.sessione.cartella, cartella))
+    esigi_scrittura_salvo(st, cartella, None)
+}
+
+fn esigi_scrittura_salvo(st: &Condiviso, cartella: &Path, prenotata: Option<u64>) -> Result<(), String> {
+    let standby = blocca(&st.standby);
+    let ferma = standby.values()
+        .find(|v| Some(v.sessione.id) != prenotata && !v.sessione.sola_lettura && stessa_cartella(&v.sessione.cartella, cartella))
         .map(|v| v.sessione.id);
     if let Some(id) = ferma.or_else(|| scrittrice(st, cartella)) {
         return Err(format!("La sessione {id} ha già la scrittura in questa cartella. Chiudila o bloccala prima."));
@@ -1632,43 +1701,46 @@ fn cambia_ruolo(st: &Condiviso, id: u64, sola: bool, finestra: Option<&Arc<Clien
     if s.bozza.load(Ordering::Acquire) || blocca(&s.ferme).iter().any(|&c| Some(c) != chi) {
         return Err("La sessione è in uso o ha una bozza. Termina di scrivere prima di cambiare il lucchetto.".into());
     }
+    if blocca(&st.proposte).tutte().any(|p| p.id == id) {
+        return Err("Invia o scarta la proposta del coordinatore prima di cambiare il lucchetto.".into());
+    }
     if blocca(&st.con_appesi).contains(&id) || blocca(&st.domande).values().any(|d| d.chi == id)
         || blocca(&st.compiti_iniziali).contains_key(&id) || blocca(&st.consegne_domande).contains(&id)
     {
         return Err("La sessione ha ancora processi, domande o compiti in sospeso. Riprova quando ha finito.".into());
     }
-    {
-        // Stesso ordine degli hook. Chi apre una richiesta o avvia una consegna ricontrolla
-        // chiusa_da_noi sotto il proprio lucchetto, così non si inserisce tra controllo e stop.
-        let stato = blocca(&s.stato);
-        let richieste = blocca(&st.richieste);
-        let mockup = blocca(&st.mockup);
-        let discussioni = blocca(&st.discussioni);
-        if stato.sintesi() != Sintesi::AspettaPrompt || stato.agenti() != 0
-            || discussioni.tutte().iter().any(|d| d.attesa.is_some() && (d.da == id || d.a == id))
-            || richieste.ha_aperte(id) || mockup.di_sessione(id) || !s.prenota_chiusura()
-        {
-            return Err("Sessione occupata. Attendi la fine del turno e chiudi permessi, domande e mockup prima di cambiare il lucchetto.".into());
-        }
+    if !prenota_sospensione(st, &s) {
+        return Err("Sessione occupata. Attendi la fine del turno e chiudi permessi, domande e mockup prima di cambiare il lucchetto.".into());
     }
     let mut sessione = st.da_salvare(&s);
     sessione.sola_lettura = sola;
-    {
-        let mut mappa = blocca(&st.standby);
-        if mappa.contains_key(&id) {
-            return Err("Sessione già in standby.".into());
-        }
-        mappa.insert(id, crate::stato_file::InStandby {
-            sessione, riprendi: true, cambio_ruolo: true, liberati_mb: None,
-        });
-    }
-    if let Err(e) = st.prova_salva() {
-        blocca(&st.standby).remove(&id);
-        s.chiusa_da_noi.store(false, Ordering::Release);
-        return Err(format!("Lucchetto invariato. Impossibile salvare il nuovo ruolo: {e}"));
-    }
+    salva_standby(st, &s, crate::stato_file::InStandby {
+        sessione, riprendi: true, cambio_ruolo: true, ..Default::default()
+    }).map_err(|e| format!("Lucchetto invariato. Impossibile salvare il nuovo ruolo: {e}"))?;
     s.chiudi();
     Ok(())
+}
+
+/// Ultimo controllo comune a standby e cambio di ruolo, sotto il mutex delle aperture.
+/// Stesso ordine degli hook. Chi apre una richiesta o avvia una consegna ricontrolla
+/// chiusa_da_noi sotto il proprio lucchetto, così non si inserisce tra controllo e stop.
+fn prenota_sospensione(st: &Condiviso, s: &Sessione) -> bool {
+    let stato = blocca(&s.stato);
+    let richieste = blocca(&st.richieste);
+    let mockup = blocca(&st.mockup);
+    let discussioni = blocca(&st.discussioni);
+    stato.sintesi() == Sintesi::AspettaPrompt && stato.agenti() == 0
+        && !discussioni.tutte().iter().any(|d| d.attesa.is_some() && (d.da == s.id || d.a == s.id))
+        && !richieste.ha_aperte(s.id) && !mockup.di_sessione(s.id) && s.prenota_chiusura()
+}
+
+/// La cartella è prenotata prima dello stop. Se il salvataggio fallisce, la PTY resta utilizzabile.
+fn salva_standby(st: &Condiviso, s: &Sessione, voce: crate::stato_file::InStandby) -> std::io::Result<()> {
+    blocca(&st.standby).insert(s.id, voce);
+    st.prova_salva().inspect_err(|_| {
+        blocca(&st.standby).remove(&s.id);
+        s.chiusa_da_noi.store(false, Ordering::Release);
+    })
 }
 
 /// Solo l'utente può sospendere la sessione con la tastiera. Il primo piano
@@ -1694,6 +1766,12 @@ fn perche_non_in_standby(st: &Condiviso, s: &Sessione, conta_attiva: bool) -> Op
     }
     if blocca(&st.domande).values().any(|d| d.chi == s.id) {
         return Some("la sessione ha una domanda d'apertura in attesa");
+    }
+    if blocca(&st.proposte).tutte().any(|p| p.id == s.id) {
+        return Some("la sessione ha una proposta del coordinatore in attesa");
+    }
+    if s.prompt_in_attesa() {
+        return Some("l'agente non ha ancora confermato il prompt");
     }
     let appesi = blocca(&st.con_appesi).contains(&s.id);
     let (sintesi, agenti) = {
@@ -1741,22 +1819,23 @@ pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) -> bool {
 
 /// Durante la misura la sessione può essere ripartita.
 fn sospendi_dopo_misura(st: &Condiviso, s: &Sessione, memoria_mb: u32, conta_attiva: bool) -> Result<u32, String> {
+    // Anche «Sospendi ora» e il giro automatico devono aspettare un'apertura o un cambio di ruolo.
+    let _aperture = blocca(&st.aperture);
+    if in_standby(st, s.id) {
+        return Err(GIA_IN_STANDBY.into());
+    }
+    if !st.trova(s.id).is_some_and(|viva| std::ptr::eq(viva.as_ref(), s)) {
+        return Err("La sessione è cambiata durante la misura.".into());
+    }
     if let Some(motivo) = perche_non_in_standby(st, s, conta_attiva) {
         return Err(motivo.into());
     }
-    if s.chiusa_da_noi.load(Ordering::Acquire) || s.uscita() {
-        return Err("Sessione in chiusura.".into());
+    if !prenota_sospensione(st, s) {
+        return Err("Sessione occupata o in chiusura.".into());
     }
-    let voce = crate::stato_file::InStandby {
+    salva_standby(st, s, crate::stato_file::InStandby {
         sessione: st.da_salvare(s), liberati_mb: Some(memoria_mb), ..Default::default()
-    };
-    {
-        // Due sospensioni insieme non devono duplicare l'evento né cancellare una ripresa.
-        let mut standby = blocca(&st.standby);
-        let std::collections::btree_map::Entry::Vacant(posto) = standby.entry(s.id) else { return Err(GIA_IN_STANDBY.into()) };
-        posto.insert(voce);
-    }
-    st.salva();
+    }).map_err(|e| format!("Impossibile salvare lo standby: {e}"))?;
     st.ordina(Ordine::Tutti(Evento::Standby { id: s.id, cartella: s.cartella.clone(), liberati_mb: Some(memoria_mb) }));
     s.chiudi();
     Ok(memoria_mb)
@@ -1777,19 +1856,17 @@ fn riprendi(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>, dopo_uscita: boo
     // durante l'avvio, anche per chi controlla se la scrittura è già prenotata.
     let mut mappa = blocca(&st.standby);
     let voce = mappa.get_mut(&id)?;
-    if (voce.cambio_ruolo && !dopo_uscita) || st.trova(id).is_some() || blocca(&st.nascenti).iter().any(|s| s.id == id) {
+    if voce.in_avvio || (voce.cambio_ruolo && !dopo_uscita) || st.trova(id).is_some() || blocca(&st.nascenti).iter().any(|s| s.id == id) {
         voce.riprendi = true;
         return Some(Ok(id));
     }
-    let cambio = voce.cambio_ruolo;
+    voce.in_avvio = true;
     let ss = voce.sessione.clone();
-    let guardia = (!cambio).then_some(mappa);
-    let riprendi = if ss.codex { !ss.uuid.is_empty() } else if ss.goose.is_some() { true } else { crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid) };
-    // Il ruolo resta quello di prima: una sessione in sola lettura non torna in scrittura.
-    let ruolo = if ss.sola_lettura { Ruolo::SolaLettura } else { Ruolo::Normale };
-    let esito = st.apri_con(id, &ss.cartella, &ss.uuid, riprendi, ruolo);
-    let mut mappa = guardia.unwrap_or_else(|| blocca(&st.standby));
+    drop(mappa);
+    let esito = st.riapri(&ss);
+    let mut mappa = blocca(&st.standby);
     let mut voce = mappa.remove(&id).expect("ripresa in corso");
+    voce.in_avvio = false;
     voce.riprendi = false;
     voce.cambio_ruolo = false;
     Some(match esito {
@@ -1799,6 +1876,7 @@ fn riprendi(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>, dopo_uscita: boo
             Err("il custode si sta fermando".into())
         }
         Ok(s) => {
+            *blocca(&s.ripresa) = Some(voce);
             blocca(&st.nascenti).push(s.clone());
             st.ordina(Ordine::Tutti(Evento::FuoriStandby { id }));
             st.ordina(Ordine::Aperta(s, chi));
@@ -1813,11 +1891,13 @@ fn riprendi(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>, dopo_uscita: boo
 }
 
 /// La sessione che scrive già in `cartella`: né in sola lettura, né terminale libero, né
-/// coordinatore, né uscita. Contano anche le sessioni non ancora pubblicate.
+/// coordinatore, né uscita. Durante una ripresa la prenotazione vale fino al primo hook
+/// o al ritorno in standby, anche se la PTY è già uscita.
 pub fn scrittrice(st: &Condiviso, cartella: &Path) -> Option<u64> {
     st.tutte()
         .iter()
-        .find(|s| !s.sola_lettura && !s.libera && !s.coordinatore && !s.uscita() && stessa_cartella(&s.cartella, cartella))
+        .find(|s| !s.sola_lettura && !s.libera && !s.coordinatore
+            && (!s.uscita() || blocca(&s.ripresa).is_some()) && stessa_cartella(&s.cartella, cartella))
         .map(|s| s.id)
 }
 
@@ -1851,7 +1931,7 @@ fn apri_sola_lettura(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>)
             Err("il custode si sta fermando".into())
         }
         Ok(s) => {
-            st.nascenti.lock().unwrap().push(s.clone());
+            blocca(&st.nascenti).push(s.clone());
             st.ordina(Ordine::Aperta(s, chi));
             Ok(id)
         }
@@ -1877,7 +1957,7 @@ fn apri_in(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result
             Err("il custode si sta fermando".into())
         }
         Ok(s) => {
-            st.nascenti.lock().unwrap().push(s.clone());
+            blocca(&st.nascenti).push(s.clone());
             st.ordina(Ordine::Aperta(s, chi));
             Ok(id)
         }
@@ -1964,7 +2044,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             s.tasti(c.into_bytes());
         });
     }
-    st.nascenti.lock().unwrap().push(s.clone());
+    blocca(&st.nascenti).push(s.clone());
     st.ordina(Ordine::Aperta(s, Some(chi)));
     Ok(id)
 }
@@ -2072,8 +2152,8 @@ fn descrivi_azione(st: &Condiviso, r: &Richiesta) -> Option<(String, bool)> {
             let progetto = st.domande.lock().unwrap().get(domanda)?.cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             format!("ha {} l'apertura di {progetto}", if *si { "accettato" } else { "rifiutato" })
         }
-        Richiesta::InviaProposta { proposta } => format!("ha inviato una proposta del coordinatore a {}", nome(st.proposte.lock().unwrap().di(*proposta)?.id)),
-        Richiesta::ScartaProposta { proposta } => format!("ha scartato una proposta del coordinatore per {}", nome(st.proposte.lock().unwrap().di(*proposta)?.id)),
+        Richiesta::InviaProposta { proposta } => format!("ha inviato una proposta del coordinatore a {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
+        Richiesta::ScartaProposta { proposta } => format!("ha scartato una proposta del coordinatore per {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
         Richiesta::ConfermaRevisione { revisione, si } => format!("ha {} la revisione {revisione}", if *si { "consentito" } else { "rifiutato" }),
         Richiesta::ConfermaDiscussione { discussione, si } => format!("ha {} la discussione {discussione}", if *si { "accettato" } else { "rifiutato" }),
         Richiesta::RispondiMockup { mockup, .. } => format!("ha risposto al mockup {mockup}"),
@@ -2219,7 +2299,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::Apri { cartella } => match crate::profili::Profili::carica(&st.cfg.dati).predefinito() {
             p if p.tipo == crate::profili::Tipo::Claude => {
                 // Controllo e apertura sotto lo stesso lucchetto: due ⌘N insieme non aprono due scrittrici.
-                let _aperture = st.aperture.lock().unwrap();
+                let _aperture = blocca(&st.aperture);
                 if let Some(r) = gia_in_scrittura(st, &cartella, cliente) {
                     return r;
                 }
@@ -2324,7 +2404,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             None
         }
         Richiesta::ChiudiDiscussione { discussione } => {
-            let aperte = st.discussioni.lock().unwrap().chiudi(discussione);
+            let aperte = blocca(&st.discussioni).chiudi(discussione);
             sblocca(st, aperte, "discussione chiusa dall'utente");
             st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione }));
             Some(Evento::Fatto)
@@ -2360,7 +2440,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             None
         }
         Richiesta::ScartaProposta { proposta } => {
-            if st.proposte.lock().unwrap().togli(proposta).is_some() {
+            if blocca(&st.proposte).togli(proposta).is_some() {
                 st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta, inviata: false }));
             }
             None
@@ -2407,8 +2487,11 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         }
         Richiesta::RispondiMockup { mockup, esito, .. } => {
             let esito = crate::mockup::commento(esito);
-            let ripristinato = st.mockup.lock().unwrap().ripristinato(mockup);
+            let ripristinato = blocca(&st.mockup).ripristinato(mockup);
             if let Some(info) = ripristinato {
+                if !ripresa_confermata(st, info.id) {
+                    return Some(errore("Attendi la conferma di avvio della sessione prima di rispondere."));
+                }
                 // Rimasto dal riavvio: l'esito va alla sessione ripresa come prompt.
                 let risposta = st.mockup.lock().unwrap().rispondi(mockup, &esito);
                 return Some(match risposta {
@@ -2540,7 +2623,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 });
                 return None;
             }
-            let _aperture = st.aperture.lock().unwrap();
+            let _aperture = blocca(&st.aperture);
             if st.tutte().iter().any(|s| stessa_cartella(&s.cartella, &d.cartella)) {
                 return None;
             }
@@ -2550,20 +2633,25 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 apri_in(st, &d.cartella, None).err().map(errore)
             }
         }
-        // In standby: la si dimentica (la conversazione resta di Claude).
-        Richiesta::Chiudi { id } if blocca(&st.standby).get(&id).is_some_and(|v| !v.riprendi) && st.trova(id).is_none() => {
-            blocca(&st.standby).remove(&id);
-            st.salva();
-            st.ordina(Ordine::Tutti(Evento::FuoriStandby { id }));
+        Richiesta::Chiudi { id } => {
+            let _aperture = blocca(&st.aperture);
+            if let Some(s) = st.trova(id) {
+                s.chiudi();
+            } else {
+                // Il controllo e la rimozione non possono essere separati da una ripresa.
+                let mut mappa = blocca(&st.standby);
+                match mappa.get(&id) {
+                    None => return Some(errore(format!("sessione {id} inesistente"))),
+                    Some(v) if v.riprendi || v.in_avvio => return Some(errore("Sessione in ripresa.")),
+                    Some(_) => mappa.remove(&id),
+                };
+                drop(mappa);
+                blocca(&st.rinviate).remove(&id);
+                st.salva();
+                st.ordina(Ordine::Tutti(Evento::FuoriStandby { id }));
+            }
             Some(Evento::Fatto)
         }
-        Richiesta::Chiudi { id } => match st.trova(id) {
-            Some(s) => {
-                s.chiudi();
-                Some(Evento::Fatto)
-            }
-            None => Some(errore(format!("sessione {id} inesistente"))),
-        },
         Richiesta::Tasti { id, b64 } => {
             let Some(s) = st.trova(id) else { return Some(errore(format!("sessione {id} inesistente"))) };
             match base64::engine::general_purpose::STANDARD.decode(b64) {
@@ -2664,8 +2752,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         },
         Richiesta::Segnale { id, segreto, evento } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("segnale rifiutato")) };
-            let mut stato = s.stato.lock().unwrap();
-            if s.chiusa_da_noi.load(Ordering::Acquire) {
+            let mut stato = blocca(&s.stato);
+            if s.chiusa_da_noi.load(Ordering::Acquire) || s.uscita_annunciata.load(Ordering::Acquire) {
                 return Some(errore("sessione in chiusura"));
             }
             if std::env::var_os("REGIA_REGISTRO_HOOK").is_some() {
@@ -2675,6 +2763,12 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             }
             let prima = stato.sintesi();
             stato.applica(&evento);
+            if stato.vivo {
+                blocca(&s.ripresa).take();
+            } else if blocca(&s.ripresa).is_some() {
+                // SessionEnd senza un segnale di avvio non consuma le domande ripristinate.
+                return Some(Evento::Fatto);
+            }
             st.allarmi.lock().unwrap().hook(id, &evento, Instant::now());
             let superate = st.richieste.lock().unwrap().chiudi_per_evento(id, &evento);
             chiudi_richieste(st, &superate);
@@ -2699,6 +2793,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             }
             // Il prompt è partito: la riga è vuota.
             if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
+                s.conferma_prompt();
                 s.bozza.store(false, Ordering::Release);
             }
             if let Some(scheda) = st.schede.lock().unwrap().dagli_hook(id, &evento) {
@@ -2878,9 +2973,16 @@ fn risposta_dell_utente(st: &Arc<Condiviso>, n: u64, esito: protocollo::Esito) -
     }
 }
 
+fn ripresa_confermata(st: &Condiviso, id: u64) -> bool {
+    st.trova(id).is_some_and(|s| blocca(&s.ripresa).is_none() && !s.uscita() && !s.chiusa_da_noi.load(Ordering::Acquire))
+}
+
 /// Risposta a una domanda rimasta aperta al riavvio: nessun hook la aspetta più, va alla sessione
 /// ripresa come prompt.
 fn risposta_dopo_riavvio(st: &Arc<Condiviso>, n: u64, id: u64, tipo: &protocollo::TipoRichiesta, esito: protocollo::Esito) -> Evento {
+    if !ripresa_confermata(st, id) {
+        return errore("Attendi la conferma di avvio della sessione prima di rispondere.");
+    }
     let protocollo::Esito::Risposte { risposte } = &esito else { return errore("risposta non adatta alla richiesta") };
     let Some(testo) = crate::richieste::testo_dopo_riavvio(tipo, risposte) else { return errore("risposta non adatta alla richiesta") };
     if let Err(m) = st.richieste.lock().unwrap().rispondi(n, esito.clone(), Instant::now()) {
@@ -2928,9 +3030,10 @@ pub fn chiudi_richieste(st: &Condiviso, ns: &[u64]) {
 
 /// Scadute e richieste di sessioni non più vive (guardate adesso, non da una fotografia).
 pub fn pulisci_richieste(st: &Condiviso) {
-    let vive: HashSet<u64> = st.tutte().iter().map(|s| s.id).collect();
     let via = {
-        let mut reg = st.richieste.lock().unwrap();
+        // Una ripresa non può aggiungere domande fra la fotografia delle vive e la pulizia.
+        let mut reg = blocca(&st.richieste);
+        let vive: HashSet<u64> = st.tutte().iter().map(|s| s.id).collect();
         let mut via = reg.scadute(Instant::now());
         let morte: Vec<u64> = reg.info(Instant::now()).iter().filter(|i| !vive.contains(&i.id)).map(|i| i.id).collect();
         for id in morte {
@@ -3034,6 +3137,25 @@ fn registri_iniziali(st: &Condiviso) -> Vec<Evento> {
     eventi
 }
 
+/// Una PTY uscita prima di un segnale di vita dell'agente non chiude la conversazione.
+/// Restituisce la prenotazione allo standby prima di togliere la sessione dalle vive.
+fn ripresa_fallita(st: &Condiviso, s: &Sessione) -> Option<Evento> {
+    // Aspetta anche l'eventuale salvataggio della PTY precedente, già prenotata per la chiusura.
+    let _aperture = blocca(&st.aperture);
+    if s.chiusa_da_noi.load(Ordering::Acquire) {
+        return None;
+    }
+    // Un hook che aveva già trovato la sessione può avere appena confermato l'avvio.
+    let voce = {
+        let _stato = blocca(&s.stato);
+        blocca(&s.ripresa).take()?
+    };
+    let id = s.id;
+    let liberati_mb = voce.liberati_mb;
+    blocca(&st.standby).insert(id, voce);
+    Some(Evento::Standby { id, cartella: s.cartella.clone(), liberati_mb })
+}
+
 /// Il regista: esegue gli ordini e ogni 16 ms manda righe cambiate e uscite.
 pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
     let mut viste: Vec<(Arc<Cliente>, HashMap<u64, Schermo>)> = Vec::new();
@@ -3089,10 +3211,14 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             Ok(Ordine::Aperta(s, chi)) => {
                 blocca(&st.sessioni).push(s.clone());
+                let ripristinate = st.riattiva_rinviate(&s);
                 blocca(&st.nascenti).retain(|x| x.id != s.id);
                 st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);
+                for evento in ripristinate {
+                    a_tutti(&iscritti, &evento);
+                }
                 if let Some(chi) = chi
                     && !chi.iscritto.load(Ordering::Acquire)
                 {
@@ -3150,6 +3276,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
         prossimo_giro = Instant::now() + FOTOGRAMMA;
         consegna_compiti_iniziali(&st);
         let mut uscite = Vec::new();
+        let mut fallite = HashMap::new();
         let mut con_errore = Vec::new();
         for s in st.sessioni() {
             // Prima si legge «uscito», poi lo schermo: l'ultimo schermo arriva prima dell'uscita.
@@ -3170,6 +3297,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             if uscito && !s.uscita_annunciata.swap(true, Ordering::AcqRel) {
                 uscite.push(s.id);
+                if let Some(evento) = ripresa_fallita(&st, &s) {
+                    fallite.insert(s.id, evento);
+                }
                 if let Some(codice) = s.uscita_con_errore()
                     && !st.fine.load(Ordering::Acquire)
                 {
@@ -3181,10 +3311,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
         if !uscite.is_empty() {
             // Prima le richieste: nessuna risposta deve valere per una sessione uscita.
             for id in &uscite {
-                let via = blocca(&st.richieste).chiudi_sessione(*id);
+                let (via, chiusi) = st.chiudi_aperte(*id, fallite.contains_key(id));
                 chiudi_richieste(&st, &via);
                 // Mockup: chi aspetta vede il canale chiuso e risponde «la sessione è uscita».
-                let chiusi = blocca(&st.mockup).chiudi_sessione(*id);
                 for n in chiusi {
                     blocca(&st.attese_mockup).remove(&n);
                     // Per la coda degli ordini, come l'apertura: mai una chiusura prima dell'apertura.
@@ -3274,6 +3403,10 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 a_tutti(&iscritti, &Evento::UscitaConErrore { id, codice });
             }
             for id in uscite {
+                if let Some(evento) = fallite.remove(&id) {
+                    a_tutti(&iscritti, &evento);
+                    a_tutti(&iscritti, &errore(format!("Sessione {id} tornata in standby. L'agente è uscito prima di confermare l'avvio.")));
+                }
                 ultime.retain(|(i, _), _| *i != id);
                 for (_, v) in viste.iter_mut() {
                     v.remove(&id);
@@ -3338,6 +3471,37 @@ mod prove_regista {
         let mut r = BufReader::new(s);
         ricevi(&mut r, |e| matches!(e, Evento::StatoCoordinatore { .. }));
         r
+    }
+
+    #[test]
+    fn lucchetto_conferma_avvio_anche_prima_della_pubblicazione() {
+        let d = tempfile::tempdir().unwrap();
+        let cu = avvia(d.path());
+        let s = cu.st.apri(1, d.path(), "uuid", false).unwrap();
+        *blocca(&s.ripresa) = Some(crate::stato_file::InStandby { sessione: cu.st.da_salvare(&s), ..Default::default() });
+        blocca(&cu.st.nascenti).push(s.clone());
+        let mut h = Flusso::connect(d.path().join("segnali.sock")).unwrap();
+        h.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let avvio = Richiesta::Segnale {
+            id: 1, segreto: s.segreto.clone(), evento: serde_json::json!({"hook_event_name":"SessionStart"}),
+        };
+        writeln!(h, "{}", serde_json::to_string(&avvio).unwrap()).unwrap();
+        let r = leggi_riga(&mut BufReader::new(h)).unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Evento>(&r).unwrap(), Evento::Fatto);
+        assert!(blocca(&s.ripresa).is_none());
+    }
+
+    #[test]
+    fn lucchetto_trova_la_trascrizione_in_una_cartella_collegata() {
+        let d = tempfile::tempdir().unwrap();
+        let projects = d.path().join("projects");
+        let fisica = d.path().join("fisica");
+        std::fs::create_dir(&projects).unwrap();
+        std::fs::create_dir(&fisica).unwrap();
+        std::fs::write(fisica.join("uuid.jsonl"), "{}").unwrap();
+        std::os::unix::fs::symlink(&fisica, projects.join("-repo")).unwrap();
+        assert!(crate::conversazione_salvata(&projects, "uuid").unwrap());
+        assert!(!crate::conversazione_salvata(&projects, "nuova").unwrap());
     }
 
     #[test]
@@ -3417,6 +3581,48 @@ mod tests {
         super::blocca(&s.stato).applica(&serde_json::json!({"hook_event_name": "Stop"}));
         assert!(super::ferma_senza_compiti(st, &s));
         prova(st, &s);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lucchetto_standby_non_sottrae_la_scrittrice_al_controllo() {
+        con_sessione_ferma(|st, s| {
+            let via = std::sync::Barrier::new(2);
+            std::thread::scope(|fili| {
+                let controllo = super::blocca(&st.aperture);
+                assert!(!super::in_standby(st, s.id));
+                let (tx, rx) = std::sync::mpsc::channel();
+                let partenza = &via;
+                let sospensione = fili.spawn(move || {
+                    partenza.wait();
+                    tx.send(super::metti_in_standby(st, s, 12)).unwrap();
+                });
+                via.wait();
+                let prematura = rx.recv_timeout(std::time::Duration::from_millis(250));
+                let vista = super::scrittrice(st, &s.cartella);
+                drop(controllo);
+                sospensione.join().unwrap();
+                assert!(prematura.is_err(), "lo standby ha scavalcato il controllo");
+                assert_eq!(vista, Some(s.id));
+                assert!(rx.recv().unwrap());
+                assert!(super::esigi_scrittura_libera(st, &s.cartella).is_err());
+            });
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lucchetto_ripresa_ricontrolla_la_scrittrice() {
+        con_sessione_ferma(|st, s| {
+            // Due cartelle prima distinte ora indicano lo stesso progetto.
+            let mut voce = crate::stato_file::InStandby::default();
+            voce.sessione.id = 2;
+            voce.sessione.cartella = s.cartella.clone();
+            super::blocca(&st.standby).insert(2, voce);
+            assert!(super::riprendi_standby(st, 2, None).unwrap().is_err());
+            assert!(super::in_standby(st, 2));
+            assert_eq!(st.tutte().len(), 1);
+        });
     }
 
     #[cfg(unix)]

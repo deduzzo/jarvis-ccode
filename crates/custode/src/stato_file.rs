@@ -50,6 +50,9 @@ pub struct InStandby {
     /// Ripartenza senza togliere la tessera. In caso di arresto resta in standby col nuovo ruolo.
     #[serde(skip)]
     pub cambio_ruolo: bool,
+    /// La cartella resta prenotata mentre si prepara la PTY, anche se il modello tarda a caricarsi.
+    #[serde(skip)]
+    pub in_avvio: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

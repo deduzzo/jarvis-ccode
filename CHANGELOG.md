@@ -32,6 +32,14 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Se sospendi una sessione mentre apri lo stesso progetto, una sola sessione conserva la scrittura.
+- Se l’agente si chiude prima di completare la ripresa, ritrovi la conversazione in standby con la sua scheda e il suo profilo.
+- Il lucchetto e «Sospendi ora» aspettano che l’agente confermi i prompt già inviati.
+- Se il custode non riesce a verificare la conversazione di Claude, la lascia in standby e puoi riprovare senza perdere il filo.
+- Le domande e i mockup rimangono disponibili anche quando la sessione non riesce a ripartire al riavvio.
+- Puoi ancora inviare o scartare una proposta del coordinatore prima di cambiare il lucchetto o sospendere la sessione.
+- Al riavvio il custode riprova a eliminare i file temporanei delle sessioni bloccate rimasti dopo un arresto o un errore.
+- In sola lettura Claude può salvare la conversazione senza modificare le memorie condivise del progetto.
 - Su Windows, macOS e Linux ogni revisione con Codex usa una cartella temporanea privata e non può più modificare le tue impostazioni di Codex.
 - In una pagina aperta da una notifica vedi gli errori del Mac anche se è escluso dal filtro. Se manca il collegamento, il testo da inviare resta nel campo.
 - Il terminale aperto da una notifica conserva la bozza quando torni all’app dopo una breve pausa e verifica che la sessione sia ancora nello stesso progetto.

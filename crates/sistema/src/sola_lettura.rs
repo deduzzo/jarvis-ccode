@@ -1,6 +1,7 @@
 //! La gabbia delle sessioni Unix. Si applica alla shell di avvio e a tutti i suoi figli,
 //! inclusi gli hook e i comandi che l'utente consente dal terminale.
 
+use crate::gabbia::Scritture;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,18 +11,18 @@ fn testo(p: &Path) -> io::Result<&str> {
 }
 
 /// Prepara l'avvio nella PTY. Il chiamante imposta TMPDIR sulla temporanea privata e passa
-/// in `scrivibili` solo le cartelle di servizio indispensabili al programma. Sia queste sia la
+/// in `scritture` solo le cartelle di servizio indispensabili al programma. Sia queste sia la
 /// temporanea devono già esistere e restare separate dal progetto, anche dopo i collegamenti.
 pub fn comando(
     progetto: &Path,
     temporanea: &Path,
-    scrivibili: &[PathBuf],
+    scritture: &Scritture,
     programma: &Path,
     argomenti: Vec<String>,
 ) -> io::Result<(PathBuf, Vec<String>)> {
     let progetto = progetto.canonicalize()?;
     let mut permesse = Vec::new();
-    for p in std::iter::once(temporanea).chain(scrivibili.iter().map(PathBuf::as_path)) {
+    for p in std::iter::once(temporanea).chain(scritture.consentite.iter().map(PathBuf::as_path)) {
         let p = p.canonicalize()?;
         if !p.is_dir() || p.starts_with(&progetto) || progetto.starts_with(&p) {
             return Err(io::Error::new(
@@ -31,7 +32,8 @@ pub fn comando(
         }
         permesse.push(p);
     }
-    let (eseguibile, mut args) = gabbia(&progetto, &permesse)?;
+    let escluse = scritture.esclusioni(&permesse)?;
+    let (eseguibile, mut args) = gabbia(&progetto, &permesse, &escluse)?;
     // Prova proprio questo profilo prima di annunciare la sessione: per esempio su Linux
     // bubblewrap può essere installato ma gli spazi dei nomi utente vietati dal sistema.
     let esito = Command::new(&eseguibile)
@@ -55,7 +57,7 @@ pub fn comando(
 /// I percorsi sono parametri, mai codice del profilo. Le scritture sui dispositivi servono
 /// alle redirezioni della shell e alla PTY. Il socket dei segnali resta raggiungibile.
 #[cfg(target_os = "macos")]
-fn gabbia(progetto: &Path, permesse: &[PathBuf]) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf]) -> io::Result<(PathBuf, Vec<String>)> {
     let mut profilo = String::from(
         r#"(version 1)
 (allow default)
@@ -67,6 +69,10 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf]) -> io::Result<(PathBuf, Vec<Str
     for (i, p) in permesse.iter().enumerate() {
         args.extend(["-D".into(), format!("CARTELLA{i}={}", testo(p)?)]);
         profilo.push_str(&format!("(allow file-write* (subpath (param \"CARTELLA{i}\")))\n"));
+    }
+    for (i, p) in escluse.iter().enumerate() {
+        args.extend(["-D".into(), format!("ESCLUSA{i}={}", testo(p)?)]);
+        profilo.push_str(&format!("(deny file-write* (subpath (param \"ESCLUSA{i}\")))\n"));
     }
     profilo.push_str(r#"(deny file-write* (subpath (param "PROGETTO")))"#);
     args.extend(["-p".into(), profilo]);
@@ -95,7 +101,7 @@ pub fn bwrap_fidato(candidati: &[&Path]) -> Option<PathBuf> {
 /// La sessione conserva la sua PTY e la rete per le API. /tmp resta leggibile anche quando
 /// contiene il progetto o il socket dei segnali.
 #[cfg(not(target_os = "macos"))]
-fn gabbia(progetto: &Path, permesse: &[PathBuf]) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf]) -> io::Result<(PathBuf, Vec<String>)> {
     let bwrap = bwrap_fidato(&BWRAP_FIDATI.map(Path::new)).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -125,6 +131,9 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf]) -> io::Result<(PathBuf, Vec<Str
     for p in permesse {
         args.extend(["--bind".into(), testo(p)?.into(), testo(p)?.into()]);
     }
+    for p in escluse {
+        args.extend(["--ro-bind".into(), testo(p)?.into(), testo(p)?.into()]);
+    }
     args.push("--".into());
     Ok((bwrap, args))
 }
@@ -144,9 +153,72 @@ mod tests {
         symlink(&progetto, &alias).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         for p in [d.path().to_path_buf(), alias.clone(), alias.join("sotto")] {
-            let errore = comando(&progetto, tmp.path(), &[p], Path::new("/bin/sh"), vec![]).unwrap_err();
+            let scritture = Scritture { consentite: vec![p], ..Default::default() };
+            let errore = comando(&progetto, tmp.path(), &scritture, Path::new("/bin/sh"), vec![]).unwrap_err();
             assert_eq!(errore.kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[test]
+    fn rifiuta_memorie_che_non_sono_sottocartelle_di_servizio() {
+        let d = tempfile::tempdir().unwrap();
+        let progetto = d.path().join("progetto");
+        let trascrizioni = d.path().join("trascrizioni");
+        let tmp = d.path().join("tmp");
+        for p in [&progetto, &trascrizioni, &tmp] {
+            fs::create_dir(p).unwrap();
+        }
+        let memoria = trascrizioni.join("memory");
+        symlink(&progetto, &memoria).unwrap();
+        let scritture = Scritture { consentite: vec![trascrizioni], escluse: vec![memoria] };
+        let errore = comando(&progetto, &tmp, &scritture, Path::new("/bin/sh"), vec![]).unwrap_err();
+        assert_eq!(errore.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    /// Fuori dalla CI su Linux la macchina può non avere bubblewrap.
+    fn prova_shell(progetto: &Path, tmp: &Path, scritture: &Scritture, script: &str) -> bool {
+        let c = comando(progetto, tmp, scritture, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
+        let (p, args) = match c {
+            Ok(c) => c,
+            Err(e) if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
+                eprintln!("prova senza bubblewrap utilizzabile: {e}");
+                return false;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let o = Command::new(p).args(args).current_dir(progetto).env("TMPDIR", tmp).output().unwrap();
+        assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+        true
+    }
+
+    #[test]
+    fn claude_scrive_la_trascrizione_ma_puo_solo_leggere_le_memorie() {
+        let d = tempfile::tempdir().unwrap();
+        let progetto = d.path().join("progetto");
+        let tmp = d.path().join("tmp");
+        let trascrizioni = d.path().join(".claude/projects/esempio");
+        let memoria = trascrizioni.join("memory");
+        for p in [&progetto, &tmp, &memoria] {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(memoria.join("MEMORY.md"), "originale").unwrap();
+        let script = r#"
+            cd ../.claude/projects/esempio || exit 1
+            echo turno > sessione.jsonl || exit 2
+            test "$(cat memory/MEMORY.md)" = originale || exit 3
+            (echo cambiato > memory/MEMORY.md) && exit 4
+            (echo nuovo > memory/nuovo) && exit 5
+            rm memory/MEMORY.md && exit 6
+            mv memory altro && exit 7
+            exit 0
+        "#;
+        let scritture = Scritture { consentite: vec![trascrizioni.clone()], escluse: vec![memoria.clone()] };
+        if !prova_shell(&progetto, &tmp, &scritture, script) {
+            return;
+        }
+        assert_eq!(fs::read_to_string(trascrizioni.join("sessione.jsonl")).unwrap(), "turno\n");
+        assert_eq!(fs::read_to_string(memoria.join("MEMORY.md")).unwrap(), "originale");
+        assert!(!memoria.join("nuovo").exists());
     }
 
     #[test]
@@ -172,17 +244,10 @@ mod tests {
             echo servizio > ../servizio/log || exit 8
             echo privato > "$TMPDIR/privato"
         "#;
-        let c = comando(&progetto, &tmp, std::slice::from_ref(&servizio), Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
-        let (p, args) = match c {
-            Ok(c) => c,
-            Err(e) if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
-                eprintln!("prova senza bubblewrap utilizzabile: {e}");
-                return;
-            }
-            Err(e) => panic!("{e}"),
-        };
-        let o = Command::new(p).args(args).current_dir(&progetto).env("TMPDIR", &tmp).output().unwrap();
-        assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+        let scritture = Scritture { consentite: vec![servizio.clone()], ..Default::default() };
+        if !prova_shell(&progetto, &tmp, &scritture, script) {
+            return;
+        }
         assert_eq!(fs::read_to_string(progetto.join("file")).unwrap(), "originale");
         assert!(!progetto.join("nuovo").exists());
         assert!(!progetto.join("figlio").exists());

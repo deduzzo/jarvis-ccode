@@ -3,13 +3,14 @@
 
 use crate::Comando;
 use crate::sessione::Avvio;
+use sistema::gabbia::Scritture;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 pub(crate) struct Isolamento {
-    pub temporanea: tempfile::TempDir,
-    pub scrivibili: Vec<PathBuf>,
+    pub temporanea: crate::temporanee::Temporanea,
+    pub scritture: Scritture,
     #[cfg(windows)]
     pub leggibili: Vec<PathBuf>,
 }
@@ -67,6 +68,23 @@ fn servizio(radice: &Path, relativa: &Path, progetti: &[PathBuf]) -> io::Result<
     Ok(vera)
 }
 
+fn servizi_claude(claude: &Path, cartella: &Path, progetto: &Path, progetti: &[PathBuf]) -> io::Result<Scritture> {
+    let mut scritture = Scritture::default();
+    // Il terminale può restituire la cartella fisica anche se è stata aperta
+    // tramite un collegamento. Non concedere tutta la radice delle conversazioni.
+    for percorso in [cartella, progetto] {
+        let dir = Path::new("projects").join(crate::hook::nome_progetto_claude(percorso));
+        if !scritture.consentite.contains(&claude.join(&dir)) {
+            scritture.consentite.push(servizio(claude, &dir, progetti)?);
+            // Anche per un progetto nuovo occorre un punto di montaggio per bwrap
+            // e una cartella a cui applicare l'ACL di Windows.
+            scritture.escluse.push(servizio(claude, &dir.join("memory"), progetti)?);
+        }
+    }
+    scritture.consentite.push(servizio(claude, Path::new("sessions"), progetti)?);
+    Ok(scritture)
+}
+
 impl Isolamento {
     pub fn prepara(a: &Avvio, env: &mut HashMap<String, String>) -> io::Result<Self> {
         let progetto = a.cartella.canonicalize()?;
@@ -76,47 +94,38 @@ impl Isolamento {
         if dentro_repository(&base) || progetti.iter().any(|p| dentro(&base, p)) {
             return Err(negata(&base));
         }
-        let temporanea = tempfile::Builder::new().prefix("regia-").tempdir_in(base)?;
-        sistema::file::cartella_solo_utente(temporanea.path())?;
+        let dati = a.segnali.parent().ok_or_else(|| negata(a.segnali))?;
+        let temporanea = crate::temporanee::Temporanea::nuova(dati, &base)?;
         let tmp = temporanea.path().to_str().ok_or_else(|| negata(temporanea.path()))?;
         for nome in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
             env.insert(nome.into(), tmp.into());
         }
-        let mut scrivibili = Vec::new();
+        let mut scritture = Scritture::default();
         #[cfg(windows)]
         let mut leggibili = Vec::new();
         if matches!(a.comando, Comando::Claude) {
             let casa = sistema::cartelle::casa().canonicalize()?;
             if a.codex {
                 let codex = radice(&casa, "CODEX_HOME", ".codex")?;
-                scrivibili.push(servizio(&codex, Path::new("sessions"), &progetti)?);
+                scritture.consentite.push(servizio(&codex, Path::new("sessions"), &progetti)?);
                 #[cfg(windows)]
                 leggibili.push(codex);
             } else if a.goose.is_some() {
                 for (dir, sotto) in [(".local/share", "goose/sessions"), (".local/state", "goose/logs")] {
-                    scrivibili.push(servizio(&casa.join(dir), Path::new(sotto), &progetti)?);
+                    scritture.consentite.push(servizio(&casa.join(dir), Path::new(sotto), &progetti)?);
                 }
                 #[cfg(windows)]
                 leggibili.extend([casa.join(".config/goose"), casa.join(".agents/plugins/jarvis-ccode")]);
             } else {
                 let claude = radice(&casa, "CLAUDE_CONFIG_DIR", ".claude")?;
-                // Il terminale può restituire la cartella fisica anche se è stata aperta
-                // tramite un collegamento. Non concedere tutta la radice delle conversazioni.
-                for percorso in [a.cartella, &progetto] {
-                    let nome = crate::hook::nome_progetto_claude(percorso);
-                    let dir = Path::new("projects").join(nome);
-                    if !scrivibili.contains(&claude.join(&dir)) {
-                        scrivibili.push(servizio(&claude, &dir, &progetti)?);
-                    }
-                }
-                scrivibili.push(servizio(&claude, Path::new("sessions"), &progetti)?);
+                scritture = servizi_claude(&claude, a.cartella, &progetto, &progetti)?;
                 env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
                 #[cfg(windows)]
                 leggibili.extend([claude, casa.join(".claude.json")]);
             }
         }
         Ok(Self {
-            temporanea, scrivibili,
+            temporanea, scritture,
             #[cfg(windows)]
             leggibili,
         })
@@ -136,6 +145,27 @@ fn radice(casa: &Path, variabile: &str, predefinita: &str) -> io::Result<PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memoria_esclusa_anche_per_un_progetto_nuovo_e_il_suo_alias() {
+        let d = tempfile::tempdir().unwrap();
+        let claude = d.path().canonicalize().unwrap().join(".claude");
+        let cartelle = || servizi_claude(&claude, Path::new("/alias"), Path::new("/progetto"), &[]);
+        let scritture = cartelle().unwrap();
+        for nome in ["-alias", "-progetto"] {
+            let dir = claude.join("projects").join(nome);
+            assert!(scritture.consentite.contains(&dir));
+            let memoria = dir.join("memory");
+            assert!(memoria.is_dir() && scritture.escluse.contains(&memoria));
+        }
+        #[cfg(unix)]
+        {
+            let memoria = claude.join("projects/-alias/memory");
+            std::fs::remove_dir(&memoria).unwrap();
+            std::os::unix::fs::symlink(d.path(), &memoria).unwrap();
+            assert!(cartelle().is_err());
+        }
+    }
 
     #[test]
     fn le_eccezioni_non_creano_cartelle_nei_progetti() {

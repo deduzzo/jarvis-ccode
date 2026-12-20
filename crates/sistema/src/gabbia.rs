@@ -16,6 +16,30 @@
 
 use std::path::{Path, PathBuf};
 
+/// Cartelle di servizio scrivibili e sottocartelle che devono restare in sola lettura
+/// anche quando il programma può aggiornare i file nella cartella che le contiene.
+#[derive(Default)]
+pub struct Scritture {
+    pub consentite: Vec<PathBuf>,
+    pub escluse: Vec<PathBuf>,
+}
+
+impl Scritture {
+    /// Applica i divieti solo a vere sottocartelle delle cartelle autorizzate.
+    /// Un collegamento non deve spostare il divieto o l'ACL su un altro percorso.
+    pub(crate) fn esclusioni(&self, permesse: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
+        let mut escluse = Vec::new();
+        for p in &self.escluse {
+            let vera = p.canonicalize()?;
+            if !p.symlink_metadata()?.is_dir() || !permesse.iter().any(|q| vera.parent() == Some(q.as_path())) {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("cartella da proteggere non valida: {}", p.display())));
+            }
+            escluse.push(vera);
+        }
+        Ok(escluse)
+    }
+}
+
 /// Il primo livello sotto node_modules. Per i pacchetti con scope include anche
 /// i moduli nativi accanto allo script, per esempio @openai/codex-win32-x64.
 pub fn radice_pacchetto(script: &Path) -> Option<PathBuf> {
@@ -105,7 +129,7 @@ mod imp {
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
+        ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
         REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
@@ -211,14 +235,38 @@ mod imp {
         }
     }
 
-    /// Cambia l'ACL di `p` per il SID: concede (`GRANT_ACCESS`) o toglie ogni sua voce
-    /// (`REVOKE_ACCESS`). Su una cartella la modifica passa a tutto ciò che contiene.
+    // REVOKE_ACCESS rimuove le concessioni, ma non garantisce di rimuovere le
+    // negazioni. Nella copia della DACL togliamo solo quelle esplicite del nostro SID.
+    fn togli_negazioni(acl: *mut ACL, sid: PSID) -> u32 {
+        use windows_sys::Win32::Security::{ACCESS_DENIED_ACE, DeleteAce, INHERITED_ACE};
+        // SAFETY: ACL valida di SetEntriesInAclW. Dopo DeleteAce cambiano gli
+        // indici successivi, quindi procediamo dall'ultima voce alla prima.
+        unsafe {
+            for i in (0..u32::from((*acl).AceCount)).rev() {
+                let mut voce = std::ptr::null_mut();
+                if GetAce(acl, i, &mut voce) == 0 {
+                    return GetLastError();
+                }
+                let h = &*voce.cast::<ACE_HEADER>();
+                if h.AceType == ACE_NEGATA && u32::from(h.AceFlags) & INHERITED_ACE == 0 {
+                    let altro = std::ptr::addr_of!((*voce.cast::<ACCESS_DENIED_ACE>()).SidStart) as PSID;
+                    if EqualSid(altro, sid) != 0 && DeleteAce(acl, i) == 0 {
+                        return GetLastError();
+                    }
+                }
+            }
+        }
+        0
+    }
+
+    /// Concede o nega un accesso oppure toglie le voci del SID. Su una cartella
+    /// la modifica passa a tutto ciò che contiene.
     fn modifica_acl(p: &Path, file: &std::fs::File, sid: PSID, modo: i32, maschera: u32) -> io::Result<()> {
         // Più sessioni possono condividere il progetto, lo strumento e il socket. Una revoca
         // concorrente non deve ripristinare per errore un'ACL letta prima di un'altra revoca.
         static ACL_IN_CORSO: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _turno = ACL_IN_CORSO.lock().unwrap_or_else(|e| e.into_inner());
-        let eredita = if modo == GRANT_ACCESS && file.metadata()?.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+        let eredita = if modo != REVOKE_ACCESS && file.metadata()?.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: handle aperto, DACL e descrittore restano validi fino a LocalFree.
@@ -252,10 +300,13 @@ mod imp {
         let esito = if e != 0 {
             Err(da_win32(e, &format!("permessi di {} non preparati", p.display())))
         } else {
-            // SAFETY: handle e DACL validi. Proprietario, gruppo e SACL non si toccano.
-            let e = unsafe {
-                SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), nuova, std::ptr::null())
-            };
+            let mut e = if modo == REVOKE_ACCESS { togli_negazioni(nuova, sid) } else { 0 };
+            if e == 0 {
+                // SAFETY: handle e DACL validi. Proprietario, gruppo e SACL non si toccano.
+                e = unsafe {
+                    SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), nuova, std::ptr::null())
+                };
+            }
             // SAFETY: allocata da SetEntriesInAclW.
             unsafe { LocalFree(nuova.cast()) };
             if e != 0 { Err(da_win32(e, &format!("permessi di {} non cambiati", p.display()))) } else { Ok(()) }
@@ -397,6 +448,10 @@ mod imp {
         /// Concede al container `accesso` su `p` (file o cartella, con tutto ciò che contiene).
         /// Conserva l'handle anche in caso di errore per revocare una concessione parziale.
         pub fn concedi(&mut self, p: &Path, accesso: Accesso) -> io::Result<()> {
+            self.imposta(p, GRANT_ACCESS, accesso.maschera(), accesso == Accesso::Connessione)
+        }
+
+        fn imposta(&mut self, p: &Path, modo: i32, maschera: u32, socket: bool) -> io::Result<()> {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
             use windows_sys::Win32::Storage::FileSystem::{
                 FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
@@ -412,13 +467,13 @@ mod imp {
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(p)
                 .map_err(|e| io::Error::new(e.kind(), format!("permessi di {} non accessibili: {e}", p.display())))?;
-            if accesso == Accesso::Connessione {
+            if socket {
                 let info = file.metadata()?;
                 if info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                     return Err(io::Error::other(format!("{} non è un socket AF_UNIX", p.display())));
                 }
             }
-            let esito = modifica_acl(p, &file, self.sid.p, GRANT_ACCESS, accesso.maschera());
+            let esito = modifica_acl(p, &file, self.sid.p, modo, maschera);
             self.concesse.push((p.to_path_buf(), file));
             esito
         }
@@ -628,7 +683,7 @@ mod imp {
         mut argomenti: Vec<String>,
         progetto: &Path,
         temporanea: &Path,
-        scrivibili: &[PathBuf],
+        scritture: &super::Scritture,
         leggibili: &[&Path],
         segnali: &Path,
     ) -> io::Result<(PathBuf, Vec<String>, Gabbia)> {
@@ -645,7 +700,7 @@ mod imp {
         };
         concedibile(&radice)?;
         let mut permesse = Vec::new();
-        for p in std::iter::once(temporanea).chain(scrivibili.iter().map(PathBuf::as_path)) {
+        for p in std::iter::once(temporanea).chain(scritture.consentite.iter().map(PathBuf::as_path)) {
             let p = p.canonicalize()?;
             concedibile(&p)?;
             let nome = confronto(&p)?;
@@ -662,8 +717,20 @@ mod imp {
         if voci_per(&radice, &g.sid())? == 0 {
             return Err(io::Error::other("il volume del progetto non conserva i permessi dell'AppContainer"));
         }
+        let escluse = scritture.esclusioni(&permesse)?;
         for p in permesse {
-            g.concedi(&p, Accesso::Scrittura)?;
+            // FILE_DELETE_CHILD sul padre permetterebbe di cancellare anche una
+            // sottocartella protetta. Gli altri figli ereditano comunque DELETE.
+            if escluse.iter().any(|e| e.parent() == Some(p.as_path())) {
+                g.imposta(&p, GRANT_ACCESS, Accesso::Scrittura.maschera() & !FILE_DELETE_CHILD, false)?;
+            } else {
+                g.concedi(&p, Accesso::Scrittura)?;
+            }
+        }
+        for p in &escluse {
+            // Non negare i diritti condivisi fra FILE_GENERIC_WRITE e FILE_GENERIC_READ.
+            let nega = Accesso::Scrittura.maschera() & !Accesso::Lettura.maschera();
+            g.imposta(p, DENY_ACCESS, nega, false)?;
         }
         // Il socket dei comandi e il resto della cartella del custode rimangono esclusi.
         g.concedi(segnali, Accesso::Connessione)?;
@@ -801,7 +868,7 @@ m""#);
     /// prova e `node.exe`) dentro un AppContainer.
     #[cfg(windows)]
     mod windows {
-        use super::super::{AVVIO_SESSIONE, Accesso, Gabbia, esegui_sessione, leggibile_da_tutti_i_pacchetti, sessione, voci_per};
+        use super::super::{AVVIO_SESSIONE, Accesso, Gabbia, Scritture, esegui_sessione, leggibile_da_tutti_i_pacchetti, sessione, voci_per};
         use std::fs::OpenOptions;
         use std::io::{ErrorKind, Write};
         use std::path::{Path, PathBuf};
@@ -884,12 +951,18 @@ m""#);
             // Progetto e temporanea non possono coincidere né contenersi.
             for vietata in [p.progetto.as_path(), p.d.path()] {
                 assert!(matches!(
-                    sessione(&cmd, args.clone(), &p.progetto, vietata, &[], &[], &segnali),
+                    sessione(&cmd, args.clone(), &p.progetto, vietata, &Scritture::default(), &[], &segnali),
                     Err(e) if e.kind() == ErrorKind::PermissionDenied
                 ));
             }
             std::fs::write(p.progetto.join("prova.txt"), "nuovo contenuto").unwrap();
-            let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &[], &[], &segnali).unwrap();
+            let claude = p.casa_finta.join(".claude");
+            let trascrizioni = claude.join(r"projects\esempio");
+            let memoria = trascrizioni.join("memory");
+            std::fs::create_dir_all(&memoria).unwrap();
+            std::fs::write(memoria.join("MEMORY.md"), "originale").unwrap();
+            let scritture = Scritture { consentite: vec![trascrizioni.clone()], escluse: vec![memoria.clone()] };
+            let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &scritture, &[&claude], &segnali).unwrap();
             assert_eq!(v[0], AVVIO_SESSIONE);
             let mut env = ambiente(&p.lavoro, "");
             env.push(("TMPDIR".into(), p.lavoro.display().to_string()));
@@ -902,12 +975,24 @@ m""#);
                 esegui_sessione(&riga, &env).unwrap()
             };
             assert_eq!(copia("codice.txt", r"..\lavoro\letto.txt"), 0, "dal progetto alla temporanea");
-            for vietato in ["nuovo.txt", "codice.txt", r"..\fuori\nuovo.txt"] {
+            assert_eq!(copia("prova.txt", r"..\casa\.claude\projects\esempio\sessione.jsonl"), 0, "trascrizione scrivibile");
+            assert_eq!(copia(r"..\casa\.claude\projects\esempio\memory\MEMORY.md", r"..\lavoro\memoria.txt"), 0, "memoria leggibile");
+            for vietato in [
+                "nuovo.txt", "codice.txt", r"..\fuori\nuovo.txt",
+                r"..\casa\.claude\projects\esempio\memory\MEMORY.md",
+                r"..\casa\.claude\projects\esempio\memory\nuovo.md",
+            ] {
                 assert_ne!(copia("prova.txt", vietato), 0, "scrittura consentita in {vietato}");
             }
             assert_eq!(copia("prova.txt", r"..\lavoro\scritto.txt"), 0, "nella temporanea dopo i rifiuti");
             drop(g);
             assert_eq!(voci_per(&p.progetto, &sid).unwrap(), 0);
+            assert_eq!(voci_per(&memoria, &sid).unwrap(), 0);
+            assert_eq!(voci_per(&memoria.join("MEMORY.md"), &sid).unwrap(), 0);
+            assert_eq!(std::fs::read_to_string(trascrizioni.join("sessione.jsonl")).unwrap(), "nuovo contenuto");
+            assert_eq!(std::fs::read_to_string(p.lavoro.join("memoria.txt")).unwrap(), "originale");
+            assert_eq!(std::fs::read_to_string(memoria.join("MEMORY.md")).unwrap(), "originale");
+            assert!(assente(&memoria.join("nuovo.md")));
             assert_eq!(std::fs::read_to_string(p.lavoro.join("letto.txt")).unwrap().trim(), "codice del progetto");
             assert_eq!(std::fs::read_to_string(p.lavoro.join("scritto.txt")).unwrap(), "nuovo contenuto");
             assert_eq!(std::fs::read_to_string(p.progetto.join("codice.txt")).unwrap(), "codice del progetto");
