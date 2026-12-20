@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- `regia profilo-predefinito` aspettava 10 secondi e poi diceva «custode non raggiungibile» anche quando il profilo predefinito era già stato cambiato: ora risponde subito.
+
 ## [v0.5.7] - 2026-12-20 20:13
 
 ### Novità

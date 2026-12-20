@@ -2032,7 +2032,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 return Some(errore(format!("nessun profilo «{nome}»")));
             }
             p.predefinito = nome;
-            p.salva(&st.cfg.dati).err().map(|e| errore(format!("profili: {e}")))
+            // Sempre una risposta: `regia profilo-predefinito` la aspetta (la finestra la ignora).
+            Some(p.salva(&st.cfg.dati).map_or_else(|e| errore(format!("profili: {e}")), |()| Evento::Fatto))
         }
         Richiesta::ResiduiDocker => {
             let (st2, cliente2) = (st.clone(), cliente.clone());
