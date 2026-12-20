@@ -879,8 +879,8 @@ m""#);
             let p = prova();
             let segnali = p.d.path().join("segnali.sock");
             let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
-            let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
-            let args = ["/d", "/q", "/c", "prova.cmd"].map(String::from).to_vec();
+            let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe");
+            let args = ["/d", "/q", "/c", "copy", "/b", "/y"].map(String::from).to_vec();
             // Progetto e temporanea non possono coincidere né contenersi.
             for vietata in [p.progetto.as_path(), p.d.path()] {
                 assert!(matches!(
@@ -888,25 +888,28 @@ m""#);
                     Err(e) if e.kind() == ErrorKind::PermissionDenied
                 ));
             }
-            let script = r#"@echo off
-type codice.txt > "%TMPDIR%\letto.txt"
-echo vietato > nuovo.txt
-echo vietato > codice.txt
-echo vietato > ..\fuori\nuovo.txt
-echo consentito > "%TMPDIR%\scritto.txt"
-exit /b 0
-"#;
-            std::fs::write(p.progetto.join("prova.cmd"), script.replace('\n', "\r\n")).unwrap();
+            std::fs::write(p.progetto.join("prova.txt"), "nuovo contenuto").unwrap();
             let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &[], &[], &segnali).unwrap();
             assert_eq!(v[0], AVVIO_SESSIONE);
             let mut env = ambiente(&p.lavoro, "");
             env.push(("TMPDIR".into(), p.lavoro.display().to_string()));
             let sid = g.sid();
-            assert_eq!(esegui_sessione(&v[1..], &env).unwrap(), 0);
+            // Una copia per processo. Un unico batch non distingue una scrittura
+            // vietata dalla mancata esecuzione dei comandi che vengono dopo.
+            let copia = |da: &str, a: &str| {
+                let mut riga = v[1..].to_vec();
+                riga.extend([da.to_string(), a.to_string()]);
+                esegui_sessione(&riga, &env).unwrap()
+            };
+            assert_eq!(copia("codice.txt", r"..\lavoro\letto.txt"), 0, "dal progetto alla temporanea");
+            for vietato in ["nuovo.txt", "codice.txt", r"..\fuori\nuovo.txt"] {
+                assert_ne!(copia("prova.txt", vietato), 0, "scrittura consentita in {vietato}");
+            }
+            assert_eq!(copia("prova.txt", r"..\lavoro\scritto.txt"), 0, "nella temporanea dopo i rifiuti");
             drop(g);
             assert_eq!(voci_per(&p.progetto, &sid).unwrap(), 0);
             assert_eq!(std::fs::read_to_string(p.lavoro.join("letto.txt")).unwrap().trim(), "codice del progetto");
-            assert_eq!(std::fs::read_to_string(p.lavoro.join("scritto.txt")).unwrap().trim(), "consentito");
+            assert_eq!(std::fs::read_to_string(p.lavoro.join("scritto.txt")).unwrap(), "nuovo contenuto");
             assert_eq!(std::fs::read_to_string(p.progetto.join("codice.txt")).unwrap(), "codice del progetto");
             assert!(assente(&p.progetto.join("nuovo.txt")));
             assert!(assente(&p.fuori.join("nuovo.txt")));
