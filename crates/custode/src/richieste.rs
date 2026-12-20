@@ -23,6 +23,8 @@ const TESTO_MAX: usize = 300;
 struct Aperta {
     sessione: u64,
     tipo: TipoRichiesta,
+    /// Solo il programma o il percorso per il registro, mai il dettaglio mostrato all'utente.
+    descrizione: String,
     da: Instant,
     /// Tornata dal file dopo un riavvio del custode: nessun hook la aspetta più, la risposta va
     /// alla sessione ripresa come prompt. Non scade e non la chiude la ripresa della sessione.
@@ -45,12 +47,20 @@ pub struct Registro {
 
 impl Registro {
     pub fn apri(&mut self, sessione: u64, tipo: TipoRichiesta, ora: Instant) -> Option<u64> {
+        self.apri_con_descrizione(sessione, tipo, ora, String::new())
+    }
+
+    pub(crate) fn apri_con_descrizione(&mut self, sessione: u64, tipo: TipoRichiesta, ora: Instant, descrizione: String) -> Option<u64> {
         if self.aperte.values().filter(|a| a.sessione == sessione).count() >= PER_SESSIONE {
             return None;
         }
         self.prossima += 1;
-        self.aperte.insert(self.prossima, Aperta { sessione, tipo, da: ora, ripristinata: false });
+        self.aperte.insert(self.prossima, Aperta { sessione, tipo, descrizione, da: ora, ripristinata: false });
         Some(self.prossima)
+    }
+
+    pub(crate) fn per_decisione(&self, n: u64) -> Option<(u64, &TipoRichiesta, &str)> {
+        self.aperte.get(&n).map(|a| (a.sessione, &a.tipo, a.descrizione.as_str()))
     }
 
     /// La risposta dell'utente: vale solo la prima, entro la scadenza. Restituisce la sessione.
@@ -163,7 +173,7 @@ impl Registro {
             if !domanda || !vive.contains(&s.sessione) || self.aperte.contains_key(&s.richiesta) {
                 continue;
             }
-            self.aperte.insert(s.richiesta, Aperta { sessione: s.sessione, tipo: s.tipo.clone(), da: ora, ripristinata: true });
+            self.aperte.insert(s.richiesta, Aperta { sessione: s.sessione, tipo: s.tipo.clone(), descrizione: String::new(), da: ora, ripristinata: true });
             fatte.push(s.richiesta);
         }
         fatte

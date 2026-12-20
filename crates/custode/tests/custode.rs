@@ -1373,6 +1373,284 @@ fn hook_morto_chiude_la_richiesta() {
     cu.ferma();
 }
 
+// ---- Registro delle decisioni ----
+
+fn decisione_registrata(c: &mut Cliente) -> protocollo::VoceDecisione {
+    match c.aspetta(S, |e| matches!(e, Evento::DecisioneRegistrata { .. } | Evento::Errore { .. })) {
+        Some(Evento::DecisioneRegistrata { voce }) => *voce,
+        altro => panic!("decisione attesa, ricevuto {altro:?}"),
+    }
+}
+
+fn decisioni(c: &mut Cliente) -> Vec<protocollo::VoceDecisione> {
+    c.manda(&Richiesta::Decisioni { dal: None, sessione: None, testo: String::new(), quante: 100 });
+    match c.aspetta(S, |e| matches!(e, Evento::Decisioni { .. } | Evento::Errore { .. })) {
+        Some(Evento::Decisioni { voci }) => voci,
+        altro => panic!("registro atteso, ricevuto {altro:?}"),
+    }
+}
+
+#[test]
+fn decisioni_permesso_negato_senza_il_comando() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let comando = r#"API_KEY=sk-privata curl -H "Authorization: Bearer riservato" https://esempio.invalid/"#;
+    let filo = attendi(d.path(), id, &segreto, permesso_bash(comando));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    let mut comandi = Cliente::nuovo(d.path());
+    comandi.manda(&Richiesta::RispondiPermesso { richiesta, consenti: false });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    assert!(filo.join().unwrap().contains("deny"));
+    let file = std::fs::read_to_string(d.path().join("decisioni.jsonl")).expect("registro delle decisioni");
+    for vietato in ["API_KEY", "sk-privata", "Authorization", "riservato", "esempio.invalid", &segreto] {
+        assert!(!file.contains(vietato), "{vietato} nel registro");
+    }
+    let voce: protocollo::VoceDecisione = serde_json::from_str(&file).unwrap();
+    assert_eq!(voce, decisione_registrata(&mut c));
+    assert_eq!(voce.sessione, id);
+    assert_eq!(voce.esito, "negato");
+    assert_eq!(voce.provenienza, "Mac");
+    assert_eq!(voce.tipo, protocollo::TipoDecisione::Permesso { strumento: "Bash".into(), descrizione: "curl".into() });
+    // La scelta resta nel registro dopo la chiusura, ma non si può più rivedere.
+    c.manda(&Richiesta::Chiudi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    comandi.manda(&Richiesta::RivediDecisione { voce: voce.n, nuova: "consentito".into() });
+    assert!(matches!(comandi.aspetta(S, |_| true), Some(Evento::Errore { messaggio }) if messaggio.to_lowercase().contains("sessione")));
+    assert_eq!(decisioni(&mut comandi), [voce]);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_rivedi_domanda_aspetta_il_prompt_poi_testo_e_invio_distinti() {
+    let d = tempfile::tempdir().unwrap();
+    // Misura sul terminale, senza dipendere dalla frequenza di aggiornamento dello schermo.
+    let cmd = r#"exec python3 -I -u -c '
+import os, time, tty
+tty.setraw(0)
+print("SEGRETO=" + os.environ["REGIA_SEGRETO"])
+testo = os.read(0, 4096)
+inizio = time.monotonic()
+print("TESTO")
+while not testo.endswith(b"\r"):
+    testo += os.read(0, 4096)
+pausa = time.monotonic() - inizio
+with open("ricevuto", "wb") as f:
+    f.write(testo)
+print("INVIO" if pausa >= 0.3 else "TROPPO PRESTO")
+os.read(0, 1)
+'"#;
+    let mut cfg = config(d.path(), cmd);
+    cfg.tempi.giro = Duration::from_millis(100);
+    let cu = Custode::avvia(cfg).unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let evento = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+        {"question": "Colore?\ntoken=rosa", "options": [{"label": "Blu"}, {"label": "Rosso"}, {"label": "password=arancio"}]}
+    ]}});
+    let filo = attendi(d.path(), id, &segreto, evento);
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    c.manda(&Richiesta::RispondiDomanda { richiesta, risposte: vec!["Blu".into()] });
+    assert!(filo.join().unwrap().contains("Blu"));
+    let prima = decisione_registrata(&mut c);
+    assert_eq!(prima.esito, "Blu");
+    assert!(matches!(&prima.tipo, protocollo::TipoDecisione::Domanda { domande } if domande[0].0.contains("Colore?") && domande[0].1[1] == "Rosso"));
+
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: permesso_bash("ls") });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Stato { id: x, sintesi: Sintesi::AspettaTe } if *x == id)).is_some());
+    let mut comandi = Cliente::nuovo(d.path());
+    for (voce, nuova) in [(prima.n, "Blu"), (prima.n, "Verde"), (999, "Rosso")] {
+        comandi.manda(&Richiesta::RivediDecisione { voce, nuova: nuova.into() });
+        assert!(matches!(comandi.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    }
+    comandi.manda(&Richiesta::RivediDecisione { voce: prima.n, nuova: "Rosso".into() });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    let dopo = decisione_registrata(&mut c);
+    assert_eq!(dopo.rivede, Some(prima.n));
+    assert_eq!(dopo.tipo, prima.tipo);
+    assert_eq!(dopo.esito, "Rosso");
+    assert_eq!(decisioni(&mut comandi), [dopo, prima]);
+    let file = std::fs::read_to_string(d.path().join("decisioni.jsonl")).unwrap();
+    assert!(!file.contains("rosa") && !file.contains("arancio"));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, id).contains("TESTO"));
+    ferma(d.path(), id, &segreto);
+    aspetta_testo(&mut c, id, "INVIO");
+    let riga = std::fs::read_to_string(d.path().join("ricevuto")).unwrap();
+    let riga = riga.strip_suffix('\r').unwrap();
+    assert!(!riga.contains(['\n', '\r']) && !riga.contains("rosa"));
+    assert!(riga.contains("Colore?") && riga.contains("prima «Blu», ora sceglie «Rosso»"), "{riga}");
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_rivedere_un_permesso_non_lo_concede() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let mut hook = segnali(d.path());
+    let permesso = Richiesta::Attendi { id, segreto: segreto.clone(), evento: permesso_bash("ls") };
+    hook.manda(&permesso);
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    c.manda(&Richiesta::RispondiPermesso { richiesta, consenti: false });
+    assert_eq!(hook.aspetta(S, |_| true), Some(Evento::Decisione { esito: Some(protocollo::Esito::Nega) }));
+    let prima = decisione_registrata(&mut c);
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    // Lo stesso comando chiede ancora il permesso. Rivedere il primo no non risponde al secondo.
+    hook.manda(&permesso);
+    let seconda = richiesta_aperta(&mut c).richiesta;
+    c.manda(&Richiesta::RivediDecisione { voce: prima.n, nuova: "consentito".into() });
+    assert_eq!(decisione_registrata(&mut c).rivede, Some(prima.n));
+    assert!(hook.aspetta(Duration::from_millis(600), |_| true).is_none());
+    assert!(!schermo_ora(&mut c, id).contains("rivisto"));
+    c.manda(&Richiesta::Lascia { richiesta: seconda });
+    assert_eq!(hook.aspetta(S, |_| true), Some(Evento::Decisione { esito: None }));
+    aspetta_di_seguito(&mut c, id, "Questa non è un'autorizzazione: se devi rifare l'azione, chiedi di nuovo il permesso come sempre.");
+    assert!(hook.aspetta(Duration::from_millis(600), |_| true).is_none());
+    assert_eq!(decisioni(&mut c).len(), 2);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_consenso_del_telefono_solo_per_il_permesso_letto() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut telefono = Cliente::nuovo(d.path());
+    telefono.manda(&Richiesta::Provenienza { chiave: "chiave-privata".into(), nome: "iPhone".into() });
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    let letto = |comando| Richiesta::ConsentiLetto { richiesta, impronta: protocollo::impronta_permesso(id, "Bash", comando) };
+    telefono.manda(&letto("pwd"));
+    assert!(matches!(telefono.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    assert!(decisioni(&mut c).is_empty());
+    telefono.manda(&letto("ls"));
+    assert_eq!(telefono.aspetta(S, |_| true), Some(Evento::Fatto));
+    assert!(filo.join().unwrap().contains("allow"));
+    let voce = decisione_registrata(&mut c);
+    assert_eq!(voce.esito, "consentito");
+    assert_eq!(voce.provenienza, "telefono «iPhone»");
+    assert_eq!(decisioni(&mut c), [voce]);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_solo_alle_finestre_non_al_ponte_o_alle_sessioni() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut telefono = Cliente::nuovo(d.path());
+    telefono.manda(&Richiesta::Provenienza { chiave: "k-telefono".into(), nome: "iPhone".into() });
+    telefono.manda(&Richiesta::Iscriviti);
+    assert!(telefono.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })).is_some());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    assert_eq!(richiesta_aperta(&mut telefono).richiesta, richiesta);
+    c.manda(&Richiesta::RispondiPermesso { richiesta, consenti: false });
+    assert!(filo.join().unwrap().contains("deny"));
+    let voce = decisione_registrata(&mut c);
+    // L'iscrizione resta attiva: si vede la chiusura del permesso, senza il registro.
+    let evento = telefono.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { .. } | Evento::DecisioneRegistrata { .. }));
+    assert_eq!(evento, Some(Evento::RichiestaChiusa { richiesta }));
+    let mut hook = segnali(d.path());
+    for cliente in [&mut telefono, &mut hook] {
+        for r in [
+            Richiesta::Decisioni { dal: None, sessione: None, testo: String::new(), quante: 1 },
+            Richiesta::RivediDecisione { voce: voce.n, nuova: "consentito".into() },
+        ] {
+            cliente.manda(&r);
+            let risposta = cliente.aspetta(S, |e| matches!(e, Evento::Fatto | Evento::Errore { .. } | Evento::Decisioni { .. } | Evento::DecisioneRegistrata { .. }));
+            assert!(matches!(risposta, Some(Evento::Errore { .. })), "{r:?}: {risposta:?}");
+        }
+    }
+    assert!(telefono.aspetta(Duration::from_millis(600), |e| matches!(e, Evento::DecisioneRegistrata { .. })).is_none());
+    assert_eq!(decisioni(&mut c), [voce]);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_mockup_senza_commento_query_o_rinvio() {
+    use protocollo::EsitoMockup::*;
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut comandi = Cliente::nuovo(d.path());
+    comandi.manda(&Richiesta::SpegniServerMockup { attivo: false });
+    for (esito, foto) in [
+        (Rimandato, None),
+        (Modifica { variante: "A".into(), commento: "Appunto riservato".into() }, Some("../fuori.png".into())),
+        (Approvato { variante: "B".into() }, Some("m3-123.png".into())),
+    ] {
+        let a = protocollo::Variante { nome: "A".into(), url: "http://localhost:5173/?prova=privata".into() };
+        let filo = mostra(d.path(), id, &segreto, vec![a, variante("B")]);
+        let mockup = mockup_aperto(&mut c).mockup;
+        comandi.manda(&Richiesta::RispondiMockup { mockup, esito, foto });
+        assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+        assert!(matches!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(_), .. })));
+    }
+    let voci = decisioni(&mut comandi);
+    assert_eq!(voci.len(), 2);
+    assert_eq!(voci[0].esito, "Approvato «B»");
+    assert_eq!(voci[0].foto.as_deref(), Some("m3-123.png"));
+    assert_eq!(voci[1].esito, "Modifica «A»");
+    assert_eq!(voci[1].foto, None);
+    assert!(matches!(&voci[1].tipo, protocollo::TipoDecisione::Mockup { varianti, .. } if varianti == &[variante("A"), variante("B")]));
+    for scelta in ["B", "C"] {
+        comandi.manda(&Richiesta::RivediDecisione { voce: voci[0].n, nuova: scelta.into() });
+        assert!(matches!(comandi.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    }
+    comandi.manda(&Richiesta::RivediDecisione { voce: voci[0].n, nuova: "A".into() });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    let dopo = decisioni(&mut comandi);
+    assert_eq!(dopo.len(), 3);
+    assert_eq!(dopo[0].esito, "A");
+    assert_eq!(dopo[0].rivede, Some(voci[0].n));
+    assert_eq!(dopo[0].foto, None, "la foto era della variante B");
+    let file = std::fs::read_to_string(d.path().join("decisioni.jsonl")).unwrap();
+    assert!(!file.contains("riservato") && !file.contains("privata") && !file.contains("fuori"));
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_discussione_senza_argomento_e_revisione_dopo_lo_standby() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri_sotto(&mut c, d.path(), "web");
+    let segreto = segreto_di(&mut c, id);
+    let altro = apri_sotto(&mut c, d.path(), "servizio");
+    let mut h = segnali(d.path());
+    let argomenti = serde_json::json!({"sessione": altro, "domanda": "L'argomento riservato"});
+    h.manda(&Richiesta::Strumento { id, segreto: segreto.clone(), nome: "chiedi_a_sessione".into(), argomenti });
+    let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else { panic!("nessuna discussione") };
+    c.manda(&Richiesta::ConfermaDiscussione { discussione: info.discussione, si: false });
+    let voce = decisione_registrata(&mut c);
+    assert_eq!(voce.sessione, id);
+    assert_eq!(voce.esito, "rifiutata");
+    assert_eq!(voce.tipo, protocollo::TipoDecisione::Discussione { progetto: "servizio".into() });
+    assert!(!std::fs::read_to_string(d.path().join("decisioni.jsonl")).unwrap().contains("riservato"));
+
+    ferma(d.path(), id, &segreto);
+    c.manda(&Richiesta::Sospendi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    let (coord, segreto_coord) = coordinatore(&mut c);
+    c.manda(&Richiesta::RivediDecisione { voce: voce.n, nuova: "accettata".into() });
+    assert_eq!(decisione_registrata(&mut c).rivede, Some(voce.n));
+    assert!(c.aspetta(Duration::from_millis(600), |e| matches!(e, Evento::Aperta { .. } | Evento::Discussione { .. })).is_none());
+    ferma(d.path(), coord, &segreto_coord);
+    aspetta_di_seguito(&mut c, coord, "l'utente ha rivisto una decisione: prima rifiutata, ora accettata");
+    c.manda(&Richiesta::Riprendi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == id)).is_some());
+    let nuovo = segreto_di(&mut c, id);
+    ferma(d.path(), id, &nuovo);
+    aspetta_di_seguito(&mut c, id, "discussione con servizio");
+    aspetta_di_seguito(&mut c, id, "Questa non è un'autorizzazione");
+    cu.ferma();
+}
+
 // ---- Standby e ripresa ----
 
 /// Programma di prova: stampa gli argomenti ricevuti (per vedere `--resume`) e il segreto.
@@ -4070,4 +4348,20 @@ fn regia_comandi_dei_profili_dal_vero() {
     assert_eq!(codice, Some(1), "{fuori}");
     assert!(fuori.contains("nome del modello non valido"), "{fuori}");
     cu.ferma();
+}
+
+/// Un registro delle decisioni che non si apre (qui un collegamento al suo posto) non ferma il
+/// custode: lo mette da parte e ne apre uno nuovo, privato.
+#[cfg(unix)]
+#[test]
+fn registro_delle_decisioni_illeggibile_non_ferma_il_custode() {
+    let d = tempfile::tempdir().unwrap();
+    let fuori = tempfile::tempdir().unwrap();
+    std::fs::write(fuori.path().join("altro.jsonl"), "x").unwrap();
+    std::os::unix::fs::symlink(fuori.path().join("altro.jsonl"), d.path().join("decisioni.jsonl")).unwrap();
+    let cu = avvia(d.path(), "cat");
+    assert!(d.path().join("decisioni.jsonl.rotto").is_symlink(), "messo da parte");
+    assert!(!d.path().join("decisioni.jsonl").is_symlink());
+    assert_eq!(std::fs::read_to_string(fuori.path().join("altro.jsonl")).unwrap(), "x", "il file fuori non si tocca");
+    drop(cu);
 }

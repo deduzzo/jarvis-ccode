@@ -49,6 +49,7 @@ fn tasto_su(mac: &str, su_mac: bool) -> String {
         "cmd-?" => "f1".into(),
         // ⇧⌘N: Ctrl+Maiusc+N è già «Nuova sessione».
         "cmd-shift-n" => "ctrl-alt-shift-n".into(),
+        "cmd-shift-d" => "ctrl-shift-d".into(),
         _ => match mac.strip_prefix("cmd-") {
             Some(resto) => format!("ctrl-shift-{resto}"),
             None => mac.to_string(),
@@ -72,6 +73,8 @@ fn etichetta_su(testo: &str, mac: bool) -> Cow<'_, str> {
             ("Ctrl+Alt+D".into(), "⌃⌥D".len())
         } else if resto.starts_with("⇧⌘N") {
             ("Ctrl+Maiusc+Alt+N".into(), "⇧⌘N".len())
+        } else if resto.starts_with("⇧⌘D") {
+            ("Ctrl+Maiusc+D".into(), "⇧⌘D".len())
         } else if resto.starts_with("⌘+clic") {
             ("Ctrl+clic".into(), "⌘+clic".len())
         } else if let Some(dopo) = resto.strip_prefix('⌘') {
@@ -110,6 +113,7 @@ mod prove {
     fn altrove_ctrl_maiusc() {
         assert_eq!(tasto_su("cmd-k", false), "ctrl-shift-k");
         assert_eq!(tasto_su("cmd-shift-n", false), "ctrl-alt-shift-n");
+        assert_eq!(tasto_su("cmd-shift-d", false), "ctrl-shift-d");
         assert_eq!(tasto_su("cmd-,", false), "ctrl-,");
         assert_eq!(tasto_su("cmd-?", false), "f1");
         assert_eq!(tasto_su("escape", false), "escape");
@@ -129,6 +133,7 @@ mod prove {
         assert_eq!(etichetta_su("(⇧⌘N) e (⌘,) e (⌘?)", false), "(Ctrl+Maiusc+Alt+N) e (Ctrl+,) e (F1)");
         assert_eq!(etichetta_su("⌘↩ nella ricerca", false), "Ctrl+Maiusc+Invio nella ricerca");
         assert_eq!(etichetta_su("Dettatura (⌃⌥D)", false), "Dettatura (Ctrl+Alt+D)");
+        assert_eq!(etichetta_su("Decisioni (⇧⌘D)", false), "Decisioni (Ctrl+Maiusc+D)");
         assert_eq!(etichetta_su("| ⌘ |", false), "| Ctrl+Maiusc |");
         assert!(matches!(etichetta_su("niente tasti, però è", false), Cow::Borrowed(_)));
     }
@@ -136,7 +141,7 @@ mod prove {
     /// Ogni scorciatoia del Mac ha la sua fuori dal Mac, valida per GPUI, e nessuna si ripete.
     #[test]
     fn nessun_doppione() {
-        let mac = ["cmd-,", "cmd-q", "escape", "cmd-n", "cmd-shift-n", "cmd-w", "cmd-k", "cmd-s", "ctrl-alt-d", "cmd-?"];
+        let mac = ["cmd-,", "cmd-q", "escape", "cmd-n", "cmd-shift-n", "cmd-w", "cmd-k", "cmd-s", "ctrl-alt-d", "cmd-shift-d", "cmd-?"];
         let altrove: std::collections::HashSet<String> = mac.iter().map(|t| tasto_su(t, false)).collect();
         assert_eq!(altrove.len(), mac.len());
         for t in &altrove {

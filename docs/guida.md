@@ -74,6 +74,16 @@ Su macOS e Linux, **Approva** spegne il server locale della variante scelta se l
 
 Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre una tua azione, sulla scheda o nel terminale.
 
+### Registro delle decisioni
+
+Apri **Sessione → Decisioni…** (⇧⌘D) per ritrovare le ultime 500 scelte su permessi, domande, mockup e discussioni fra sessioni. Puoi scegliere una sessione, filtrare per **Oggi**, **Ieri**, **7 giorni** o **Tutto** e cercare una parola nella domanda, nell’esito, nel nome della sessione o dello strumento. Seleziona una voce per vedere i dettagli e, se disponibile, la foto del mockup. **Esc** chiude il pannello.
+
+Con **Rivedi decisione** puoi scegliere un’altra opzione o variante, oppure cambiare la risposta a un permesso o a una discussione. Quando fai clic sull’alternativa, il registro aggiunge una voce collegata alla prima e il custode mette in coda un messaggio per la sessione. Se usi il coordinatore, riceve un breve avviso. La sessione valuta se può ancora cambiare strada. **La revisione non autorizza alcuna azione** e non riapre le richieste. Se serve un permesso, la sessione deve chiederlo di nuovo.
+
+Il messaggio parte quando la sessione aspetta un nuovo prompt, senza bozze né richieste aperte. Se è sospesa, scegli **Riprendi**. Se è chiusa, puoi solo consultare le sue decisioni. **La coda è in memoria**. Chiudendo la sessione o riavviando il custode prima della consegna perdi il messaggio, anche se la revisione resta nel registro.
+
+Il registro locale (`decisioni.jsonl` nella cartella dei dati) conserva le voci per 90 giorni e le foto restano disponibili per 30 giorni. Nei permessi trovi solo lo strumento e, quando possibile, il programma o il percorso relativo al progetto. Il registro esclude i comandi completi, i contenuti dei file, i commenti ai mockup e gli argomenti delle discussioni. Oscura i valori che sembrano segreti con «…». Vedi anche le scelte fatte dal telefono, ma dal telefono non puoi consultare il registro né rivedere le decisioni.
+
 ## Sessioni con Codex, Goose e modelli locali
 
 **Jarvis CCode → Nuova sessione con…** (⇧⌘N) elenca con che cosa può partire una sessione:
@@ -182,6 +192,7 @@ Su Linux e Windows al posto del tasto Comando del Mac c'è **Ctrl+Maiusc**, come
 | Tasti | Azione |
 | --- | --- |
 | ⌘K | Cerca progetti e sessioni |
+| ⇧⌘D | Apre il registro delle decisioni |
 | ⌘N | Nuova sessione |
 | ⌘W | Chiude la sessione o la finestra sopra il mosaico |
 | ⌘, | Impostazioni |

@@ -74,6 +74,8 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::MinutiPila { .. }
         | R::MinutiStandby { .. }
         | R::Sospendi { .. }
+        | R::Decisioni { .. }
+        | R::RivediDecisione { .. }
         | R::SpegniServerMockup { .. }
         | R::SoglieAvvisi { .. }
         | R::ImpostazioniLocali { .. }
@@ -110,6 +112,8 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
         E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } | E::StatoPush { .. } => false,
         // Riguarda il mosaico del Mac: un telefono di una versione precedente non lo conosce.
         E::PrimoPiano { .. } => false,
+        // Il registro e le sue notifiche restano nella finestra.
+        E::Decisioni { .. } | E::DecisioneRegistrata { .. } => false,
         // Arrivano al telefono come notifiche push; l'app aperta vede già la sessione sparire e il
         // coordinatore spento, e una versione precedente non conosce questi eventi.
         E::UscitaConErrore { .. } | E::CoordinatoreFermo { .. } => false,
@@ -227,6 +231,8 @@ mod tests {
             R::MinutiPila { minuti: 5 },
             R::MinutiStandby { minuti: 5 },
             R::Sospendi { id: 1 },
+            R::Decisioni { dal: None, sessione: None, testo: String::new(), quante: 10 },
+            R::RivediDecisione { voce: 1, nuova: "negato".into() },
             R::SpegniServerMockup { attivo: true },
             R::SpegniServerMockup { attivo: false },
             R::SoglieAvvisi { contesto_pct: 85, minuti_bloccata: 10 },
@@ -256,8 +262,15 @@ mod tests {
 
     #[test]
     fn eventi_mai_al_telefono() {
-        use protocollo::{Evento as E, InfoRichiesta, TipoRichiesta};
+        use protocollo::{Evento as E, InfoRichiesta, TipoDecisione, TipoRichiesta, VoceDecisione};
+        let voce = VoceDecisione {
+            n: 1, quando: 123, sessione: 1, nome: "x".into(), cartella: "/tmp/x".into(),
+            tipo: TipoDecisione::Discussione { progetto: "y".into() },
+            esito: "accettata".into(), provenienza: "Mac".into(), foto: None, rivede: None,
+        };
         let no = [
+            E::Decisioni { voci: vec![voce.clone()] },
+            E::DecisioneRegistrata { voce: Box::new(voce) },
             E::QrAbbinamento { url: "u".into(), scade_s: 300 },
             E::DaConfermare { abbinamento: 1, nome: "n".into(), codice: "1".into() },
             E::AbbinamentoChiuso { abbinamento: 1, esito: "e".into() },

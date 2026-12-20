@@ -1,6 +1,7 @@
 //! Mockup delle sessioni: indirizzi ammessi, una sola risposta, chiusura quando la chiamata
 //! finisce o la sessione esce. Risponde solo l'utente, dalla finestra.
 
+pub(crate) use protocollo::nome_foto_valido;
 use protocollo::{EsitoMockup, InfoMockup, Variante};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -10,14 +11,6 @@ pub const VARIANTI_MAX: usize = 8;
 const NOME_MAX: usize = 60;
 const DOMANDA_MAX: usize = 300;
 const COMMENTO_MAX: usize = 4000;
-
-/// Il nome ricevuto dalla finestra o dal telefono deve restare dentro `foto-mockup`.
-pub(crate) fn nome_foto_valido(nome: &str) -> bool {
-    nome.len() <= 80
-        && nome.ends_with(".png")
-        && !nome.contains("..")
-        && nome.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
 
 /// Toglie foto e schede più vecchie di trenta giorni, senza seguire collegamenti.
 pub(crate) fn pulisci_foto(dati: &Path, ora: SystemTime) {
@@ -196,17 +189,6 @@ impl Registro {
 mod tests {
     use super::*;
     use std::fs::{File, create_dir};
-
-    #[test]
-    fn nome_foto_semplice_e_lungo_al_massimo_ottanta_caratteri() {
-        assert!(nome_foto_valido("m12-3456.png"));
-        assert!(nome_foto_valido("A_1.b.png"));
-        assert!(nome_foto_valido(&format!("{}.png", "a".repeat(76))));
-        assert!(!nome_foto_valido(&format!("{}.png", "a".repeat(77))));
-        for nome in ["", "a", "m.json", "m.PNG", "/a.png", "a/b.png", r"a\b.png", "a..b.png", "a b.png", "è.png", "a:1.png", "a\n.png"] {
-            assert!(!nome_foto_valido(nome), "{nome:?}");
-        }
-    }
 
     #[test]
     fn pulisci_foto_toglie_solo_png_e_schede_oltre_trenta_giorni() {

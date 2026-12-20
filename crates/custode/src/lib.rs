@@ -12,6 +12,7 @@ pub mod allarmi;
 pub mod avvisi;
 pub mod comandi;
 pub mod coordinatore;
+mod decisioni;
 pub mod discussioni;
 pub mod mcp;
 pub mod misure;
@@ -107,13 +108,16 @@ pub fn radici_predefinite() -> Vec<PathBuf> {
     if dev.is_dir() { vec![dev] } else { vec![] }
 }
 
-/// Ogni 60 secondi rilegge le cartelle dei progetti, ogni giorno pulisce le foto dei mockup.
+/// Ogni 60 secondi rilegge i progetti, ogni giorno pulisce le foto e il registro.
 fn indicizza(st: Arc<Condiviso>) {
     let mut ultima_pulizia = std::time::SystemTime::now();
     while !st.fine.load(Ordering::Acquire) {
         let ora = std::time::SystemTime::now();
         if ora.duration_since(ultima_pulizia).is_ok_and(|d| d.as_secs() >= 86_400) {
             mockup::pulisci_foto(&st.cfg.dati, ora);
+            if let Err(e) = st.decisioni.lock().unwrap().pota(decisioni::adesso()) {
+                protocollo::guaio!("pulizia del registro delle decisioni: {e}");
+            }
             ultima_pulizia = ora;
         }
         // Si aggiorna una copia: chi cerca intanto trova l'indice di prima, mai uno vuoto.
@@ -352,6 +356,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             server::promemoria_sicurezza(&st, ora);
             avvisa_il_coordinatore(&st, ora, tempi.avvisi);
             server::consegna_domande(&st);
+            decisioni::consegna_revisioni(&st);
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
             ultime_risorse = ora;
@@ -536,6 +541,17 @@ impl Custode {
             }
         }
         mockup::pulisci_foto(&cfg.dati, std::time::SystemTime::now());
+        // Un registro illeggibile (o un collegamento al suo posto) non deve fermare il custode:
+        // si mette da parte e se ne apre uno nuovo.
+        let decisioni = match decisioni::Registro::apri(&cfg.dati, decisioni::adesso()) {
+            Ok(r) => r,
+            Err(e) => {
+                protocollo::guaio!("registro delle decisioni illeggibile, messo da parte: {e}");
+                let file = cfg.dati.join("decisioni.jsonl");
+                let _ = std::fs::rename(&file, file.with_extension("jsonl.rotto"));
+                decisioni::Registro::apri(&cfg.dati, decisioni::adesso())?
+            }
+        };
         let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
         let mut ascolti = Vec::new();
         for s in &socket {
@@ -608,6 +624,8 @@ impl Custode {
             consegna_coord: Arc::new(AtomicBool::new(false)),
             discussioni: Default::default(),
             attese_domande: Default::default(),
+            decisioni: Mutex::new(decisioni),
+            revisioni_da_consegnare: Default::default(),
             consegne_domande: Default::default(),
             aperte_all_arresto: Default::default(),
         });

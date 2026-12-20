@@ -20,6 +20,7 @@ use protocollo::telefono::ComandoPonte;
 use protocollo::{Evento, Info, Linea, Richiesta, Sintesi, leggi_riga};
 
 use crate::Config;
+use crate::decisioni;
 use crate::hook;
 use crate::sessione::{Avvio, Ruolo, Schermo, Sessione};
 
@@ -55,6 +56,13 @@ pub struct Cliente {
 }
 
 impl Cliente {
+    fn origine_decisione(&self) -> String {
+        match self.provenienza.lock().unwrap().as_ref() {
+            Some((_, nome)) => format!("telefono «{nome}»"),
+            None => "Mac".into(),
+        }
+    }
+
     /// Mette in coda un evento. Coda piena: il cliente resta indietro e viene chiuso.
     pub fn manda(&self, e: &Evento) -> bool {
         if self.morto.load(Ordering::Acquire) {
@@ -314,7 +322,10 @@ pub struct Condiviso {
     pub discussioni: Mutex<crate::discussioni::Discussioni>,
     /// Chi aspetta la risposta alla domanda n.
     pub attese_domande: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<String, String>>>>,
-    /// Sessioni a cui si sta scrivendo una domanda.
+    pub(crate) decisioni: Mutex<decisioni::Registro>,
+    /// Solo in memoria, anche durante lo standby della sessione.
+    pub(crate) revisioni_da_consegnare: Mutex<Vec<decisioni::Consegna>>,
+    /// Sessioni a cui si sta scrivendo una domanda o la revisione di una decisione.
     pub consegne_domande: Mutex<std::collections::HashSet<u64>>,
     /// Richieste e mockup aperti fotografati all'inizio dell'arresto: le chiusure dovute
     /// all'arresto non devono cancellarli dal file.
@@ -399,7 +410,7 @@ impl Condiviso {
         self.sessioni.lock().unwrap().clone()
     }
 
-    fn trova(&self, id: u64) -> Option<Arc<Sessione>> {
+    pub(crate) fn trova(&self, id: u64) -> Option<Arc<Sessione>> {
         self.sessioni.lock().unwrap().iter().find(|s| s.id == id).cloned()
     }
 
@@ -1972,7 +1983,16 @@ fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richie
     }
     // Che cosa fa, letto prima della risposta (dopo la richiesta è chiusa).
     let azione = if porta == Porta::Comandi { descrivi_azione(st, &r) } else { None };
+    let decisione = if porta == Porta::Comandi { decisioni::prepara(st, &r) } else { None };
     let risposta = rispondi_dentro(st, cliente, porta, r);
+    if let Some(mut voce) = decisione
+        && matches!(risposta, Some(Evento::Fatto))
+    {
+        voce.provenienza = cliente.origine_decisione();
+        if let Err(e) = decisioni::registra(st, voce) {
+            protocollo::guaio!("decisione non registrata: {e}");
+        }
+    }
     if let Some((testo, sempre)) = azione
         && !matches!(risposta, Some(Evento::Errore { .. }))
     {
@@ -2010,6 +2030,17 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             None
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
+        Richiesta::Decisioni { .. } | Richiesta::RivediDecisione { .. } if cliente.provenienza.lock().unwrap().is_some() => {
+            Some(errore("Il registro delle decisioni è disponibile solo nella finestra."))
+        }
+        Richiesta::Decisioni { dal, sessione, testo, quante } => {
+            let voci = st.decisioni.lock().unwrap().elenco(dal, sessione, &testo, quante);
+            Some(Evento::Decisioni { voci })
+        }
+        Richiesta::RivediDecisione { voce, nuova } => Some(match decisioni::rivedi(st, voce, nuova, cliente.origine_decisione()) {
+            Ok(()) => Evento::Fatto,
+            Err(m) => errore(m),
+        }),
         // Dal ponte, una volta per connessione: la prima vale, chi viene dopo non la cambia.
         Richiesta::Provenienza { chiave, nome } => {
             let mut p = cliente.provenienza.lock().unwrap();
@@ -2181,10 +2212,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             Some(Evento::Apertura { esito: chiedi_apertura(st, id, &progetto, &motivo) })
         }
         Richiesta::Attendi { id, segreto, evento } => {
-            if segreto_giusto(st, id, &segreto).is_none() {
-                return Some(errore("richiesta rifiutata"));
-            }
-            Some(Evento::Decisione { esito: attendi_risposta(st, cliente, id, &evento) })
+            let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
+            Some(Evento::Decisione { esito: attendi_risposta(st, cliente, &s, &evento) })
         }
         Richiesta::RispondiPermesso { richiesta, consenti } => {
             let esito = if consenti { protocollo::Esito::Consenti } else { protocollo::Esito::Nega };
@@ -2213,9 +2242,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 Err(m) => Evento::RispostaMockup { esito: Err(m), nota: None },
             })
         }
-        Richiesta::RispondiMockup { mockup, esito, foto } => {
-            // Per il registro delle decisioni. Un nome non valido non impedisce la risposta.
-            let _foto = foto.filter(|nome| crate::mockup::nome_foto_valido(nome));
+        Richiesta::RispondiMockup { mockup, esito, .. } => {
             let esito = crate::mockup::commento(esito);
             let ripristinato = st.mockup.lock().unwrap().ripristinato(mockup);
             if let Some(info) = ripristinato {
@@ -2539,8 +2566,11 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
 
 /// Apre la richiesta, la annuncia e aspetta la risposta dell'utente fino alla scadenza. Tiene
 /// occupato solo il filo della connessione dell'hook.
-fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_json::Value) -> Option<protocollo::Esito> {
+fn attendi_risposta(st: &Condiviso, cliente: &Cliente, s: &Sessione, evento: &serde_json::Value) -> Option<protocollo::Esito> {
+    let id = s.id;
     let tipo = crate::richieste::da_evento(evento)?;
+    // Per il registro delle decisioni: mai un motivo per non aprire la richiesta.
+    let descrizione = decisioni::descrizione_hook(evento["tool_name"].as_str().unwrap_or_default(), &evento["tool_input"], &s.cartella);
     let cosa = match &tipo {
         protocollo::TipoRichiesta::Permesso { .. } => format!("aspetta te (permesso per {})", evento.get("tool_name").and_then(|v| v.as_str()).unwrap_or("uno strumento")),
         _ => "aspetta te (ha una domanda)".to_string(),
@@ -2553,7 +2583,7 @@ fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_j
     chiudi_richieste(st, &vecchie);
     let n = {
         let mut reg = st.richieste.lock().unwrap();
-        let n = reg.apri(id, tipo.clone(), ora)?;
+        let n = reg.apri_con_descrizione(id, tipo.clone(), ora, descrizione)?;
         st.attese.lock().unwrap().insert(n, tx);
         st.ordina(Ordine::Tutti(Evento::RichiestaAperta {
             info: protocollo::InfoRichiesta { richiesta: n, id, aperta_da_s: 0, tipo },
@@ -2813,6 +2843,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             protocollo::traccia!("⇉ {b} ({} iscritti)", iscritti.len());
         }
         for c in iscritti {
+            if matches!(e, Evento::DecisioneRegistrata { .. }) && c.provenienza.lock().unwrap().is_some() {
+                continue;
+            }
             c.manda(e);
         }
     };
