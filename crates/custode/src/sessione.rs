@@ -300,10 +300,10 @@ pub struct Libero<'a> {
 }
 
 /// `programma` avviato dalla shell di login dell'utente (`$SHELL`, o zsh, bash, sh), che lo
-/// trova col suo PATH; su Windows dal suo percorso o da `cmd.exe`.
-fn dalla_shell(programma: &str, argomenti: Vec<String>) -> tty::Shell {
-    let (shell, v) = sistema::programmi::nella_shell_di_login(programma, argomenti);
-    tty::Shell::new(shell.display().to_string(), v)
+/// trova col suo PATH; su Windows dal suo percorso, mai attraverso `cmd.exe`.
+fn dalla_shell(programma: &str, argomenti: Vec<String>) -> std::io::Result<tty::Shell> {
+    let (shell, v) = sistema::programmi::nella_shell_di_login(programma, argomenti)?;
+    Ok(tty::Shell::new(shell.display().to_string(), v))
 }
 
 fn nome_di(cartella: &Path) -> String {
@@ -385,7 +385,7 @@ impl Sessione {
             match a.comando {
                 Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "goose".to_string()], argomenti].concat()),
                 Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
-                _ => dalla_shell("goose", argomenti),
+                _ => dalla_shell("goose", argomenti)?,
             }
         } else if a.codex {
             let argomenti = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, a.ruolo == Ruolo::SolaLettura, a.riprendi.then_some(a.uuid));
@@ -394,13 +394,13 @@ impl Sessione {
                 Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "codex".to_string()], argomenti].concat()),
                 // Il programma di prova riceve gli argomenti di Codex.
                 Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
-                _ => dalla_shell("codex", argomenti),
+                _ => dalla_shell("codex", argomenti)?,
             }
         } else if codex {
-            dalla_shell("codex", argomenti_codex(a.regia, a.istruzioni))
+            dalla_shell("codex", argomenti_codex(a.regia, a.istruzioni))?
         } else { match a.comando {
             // Shell di login interattiva: trova `claude` con il PATH dell'utente.
-            Comando::Claude => dalla_shell("claude", argomenti),
+            Comando::Claude => dalla_shell("claude", argomenti)?,
             Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), vec!["-c".into(), c.clone()]),
             Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
         } };

@@ -28,9 +28,10 @@ pub fn cartelle_programmi() -> Vec<PathBuf> {
 }
 
 /// Un programma nelle cartelle dei programmi, senza passare da una shell. Su Windows prova anche
-/// `.exe`, `.cmd` e `.bat` (i comandi di npm sono `.cmd`).
+/// `.exe`, `.cmd` e `.bat` (i comandi di npm sono `.cmd`; il file senza estensione accanto è uno
+/// script `sh` e non si usa).
 pub fn cerca(nome: &str) -> Option<PathBuf> {
-    let estensioni: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
+    let estensioni: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     cartelle_programmi()
         .into_iter()
         .flat_map(|d| estensioni.iter().map(move |e| d.join(format!("{nome}{e}"))))
@@ -62,28 +63,60 @@ fn shell_tra(utente: Option<PathBuf>, esiste: impl Fn(&std::path::Path) -> bool)
 /// interattiva dell'utente, che trova il programma col PATH dei suoi file di avvio (un'app
 /// avviata dal Finder o dal menu delle applicazioni non lo ha). `programma` è un nome semplice.
 #[cfg(unix)]
-pub fn nella_shell_di_login(programma: &str, argomenti: impl IntoIterator<Item = String>) -> (PathBuf, Vec<String>) {
+pub fn nella_shell_di_login(programma: &str, argomenti: impl IntoIterator<Item = String>) -> std::io::Result<(PathBuf, Vec<String>)> {
     let shell = shell_di_login();
     let nome = shell.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "sh".into());
     let mut v = vec!["-ilc".to_string(), format!("exec {programma} \"$@\""), nome];
     v.extend(argomenti);
-    (shell, v)
+    Ok((shell, v))
 }
 
 /// Su Windows non c'è una shell di login con un PATH diverso: il programma si cerca nelle
-/// cartelle dei programmi. Un `.exe` parte da solo; un `.cmd` o `.bat` (i comandi di npm), o un
-/// programma non trovato, passano da `cmd.exe`, che lo cerca nel PATH.
+/// cartelle dei programmi. Mai attraverso `cmd.exe`: i metacaratteri (`&`, `|`, `%`, `^`, `"`) nei
+/// prompt, nei nomi dei progetti e nei percorsi diventerebbero comandi. Un `.exe` parte da solo;
+/// un comando di npm (`claude.cmd`, `codex.cmd`) parte come `node.exe` col suo script JS; un altro
+/// `.cmd` o `.bat` si rifiuta con un errore chiaro. Un programma non trovato si passa per nome a
+/// Windows, che cerca solo `.exe`.
 #[cfg(windows)]
-pub fn nella_shell_di_login(programma: &str, argomenti: impl IntoIterator<Item = String>) -> (PathBuf, Vec<String>) {
+pub fn nella_shell_di_login(programma: &str, argomenti: impl IntoIterator<Item = String>) -> std::io::Result<(PathBuf, Vec<String>)> {
     match cerca(programma) {
-        Some(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) => (p, argomenti.into_iter().collect()),
-        trovato => {
-            let cmd = std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| "cmd.exe".into());
-            let mut v = vec!["/d".to_string(), "/c".to_string(), trovato.map_or_else(|| programma.to_string(), |p| p.display().to_string())];
+        None => Ok((PathBuf::from(format!("{programma}.exe")), argomenti.into_iter().collect())),
+        Some(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) => Ok((p, argomenti.into_iter().collect())),
+        Some(p) => {
+            let (node, script) = da_comando_npm(&p)?;
+            let mut v = vec![script.display().to_string()];
             v.extend(argomenti);
-            (cmd, v)
+            Ok((node, v))
         }
     }
+}
+
+/// Il `node.exe` e lo script JS dietro un comando di npm (`cmd-shim`), che dentro ha una riga
+/// come `"%_prog%" "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*`.
+#[cfg(any(windows, test))]
+pub fn da_comando_npm(cmd: &std::path::Path) -> std::io::Result<(PathBuf, PathBuf)> {
+    let rifiuto = || {
+        std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "{} è uno script di cmd.exe e non si avvia in modo sicuro: gli argomenti (prompt, nomi di progetti) diventerebbero comandi. Installa il programma con il suo installatore (.exe) o con npm.",
+                cmd.display()
+            ),
+        )
+    };
+    let testo = std::fs::read_to_string(cmd).map_err(|_| rifiuto())?;
+    let cartella = cmd.parent().ok_or_else(rifiuto)?;
+    let script = testo
+        .split('"')
+        .filter_map(|pezzo| pezzo.strip_prefix("%dp0%\\").or_else(|| pezzo.strip_prefix("%~dp0\\")))
+        .find(|r| [".js", ".mjs", ".cjs"].iter().any(|e| r.to_ascii_lowercase().ends_with(e)) && !r.contains('%'))
+        .map(|r| cartella.join(r.replace('\\', std::path::MAIN_SEPARATOR_STR)))
+        .filter(|p| p.is_file())
+        .ok_or_else(rifiuto)?;
+    // Come lo shim: il node.exe accanto, se c'è, altrimenti quello del sistema.
+    let accanto = cartella.join("node.exe");
+    let node = if accanto.is_file() { accanto } else { cerca("node").filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))).unwrap_or_else(|| "node.exe".into()) };
+    Ok((node, script))
 }
 
 /// Il programma c'è: nelle cartelle dei programmi o, se lì manca, nel PATH della shell di login
@@ -155,10 +188,46 @@ mod prove {
         assert_eq!(shell_tra(None, |_| false), PathBuf::from("/bin/sh"));
     }
 
+    #[test]
+    fn comando_npm_risolto_o_rifiutato() {
+        let d = std::env::temp_dir().join(format!("regia-shim-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("node_modules/pkg")).unwrap();
+        std::fs::write(d.join("node_modules/pkg/cli.js"), "").unwrap();
+        let shim = d.join("prova.cmd");
+        std::fs::write(&shim, "@SETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\pkg\\cli.js\" %*\r\n").unwrap();
+        let (_, script) = da_comando_npm(&shim).unwrap();
+        assert_eq!(script, d.join("node_modules").join("pkg").join("cli.js"));
+        // Un .bat qualunque non passa da cmd.exe: si rifiuta.
+        let bat = d.join("altro.bat");
+        std::fs::write(&bat, "@echo %*\r\n").unwrap();
+        assert!(da_comando_npm(&bat).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `& calc` e `%PATH%` arrivano al programma come testo, non come comandi o variabili.
+    #[cfg(windows)]
+    #[test]
+    fn metacaratteri_non_interpretati() {
+        let d = std::env::temp_dir().join(format!("regia-meta-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("node_modules/pkg")).unwrap();
+        std::fs::write(d.join("node_modules/pkg/cli.js"), "process.stdout.write(process.argv.slice(2).join('|'))").unwrap();
+        let shim = d.join("prova.cmd");
+        std::fs::write(&shim, "@SETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\pkg\\cli.js\" %*\r\n").unwrap();
+        let (node, script) = da_comando_npm(&shim).unwrap();
+        if cerca("node").is_none() && !node.is_absolute() {
+            eprintln!("node non c'è: prova saltata");
+            return;
+        }
+        let argomenti = ["a & calc", "%PATH%", "x\" | y ^ z"];
+        let out = Command::new(&node).arg(&script).args(argomenti).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), argomenti.join("|"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[cfg(unix)]
     #[test]
     fn programma_dalla_shell_di_login() {
-        let (shell, v) = nella_shell_di_login("claude", ["--x".to_string(), "a b".to_string()]);
+        let (shell, v) = nella_shell_di_login("claude", ["--x".to_string(), "a b".to_string()]).unwrap();
         assert!(shell.is_absolute());
         assert_eq!(v[0], "-ilc");
         assert_eq!(v[1], "exec claude \"$@\"");

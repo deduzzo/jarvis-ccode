@@ -200,7 +200,7 @@ pub fn ambiente_unsloth(modello: Option<&str>) -> Result<Vec<(String, String)>, 
     if let Some(m) = modello {
         argomenti.extend(["--model".to_string(), m.to_string()]);
     }
-    let (shell, argomenti) = sistema::programmi::nella_shell_di_login("unsloth", argomenti);
+    let (shell, argomenti) = sistema::programmi::nella_shell_di_login("unsloth", argomenti).map_err(|e| format!("unsloth: {e}"))?;
     let mut c = std::process::Command::new(shell);
     c.args(argomenti);
     let out = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("unsloth: {e}"))?;
