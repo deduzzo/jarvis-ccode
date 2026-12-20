@@ -24,6 +24,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Il microfono serve a dettare i messaggi per le sessioni e per il coordinatore.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

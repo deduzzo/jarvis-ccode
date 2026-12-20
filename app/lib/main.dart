@@ -10,6 +10,7 @@ import 'custodia.dart';
 import 'dettatura.dart';
 import 'lettore.dart';
 import 'notifiche.dart';
+import 'riquadro.dart';
 import 'nucleo.dart';
 import 'sblocco.dart';
 import 'schermate/abbina.dart';
@@ -32,6 +33,7 @@ Future<void> main() async {
     dettatura: DettaturaVera(),
     lettore: LettoreVero(),
     notifiche: NotificheNative(),
+    riquadro: RiquadroNativo(),
     link: linkDiProva ? AppLinks().uriLinkStream.map((u) => u.toString()) : const Stream.empty(),
   ));
 }
@@ -51,6 +53,7 @@ class JarvisApp extends StatefulWidget {
     this.lettore,
     this.vistaWeb = true,
     this.notifiche = const NotificheAssenti(),
+    this.riquadro = const RiquadroAssente(),
   });
 
   final Nucleo nucleo;
@@ -80,6 +83,9 @@ class JarvisApp extends StatefulWidget {
 
   /// Le notifiche del sistema (le prove ne usano di finte).
   final Notifiche notifiche;
+
+  /// Il widget della schermata Home e la Live Activity: solo il numero delle attese.
+  final Riquadro riquadro;
 
   @override
   State<JarvisApp> createState() => _JarvisAppState();
@@ -119,6 +125,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     _tocchi = widget.notifiche.risposte.listen(_inArrivo);
     sblocco.addListener(_sbloccoCambiato);
     collegamento.suRelay = _relayDelMac;
+    collegamento.addListener(_contaAttese);
     _link = widget.link.listen((u) {
       if (widget.accettaLink && u.startsWith('jarvisccode://abbina')) setState(() => _linkInArrivo = u);
     });
@@ -406,6 +413,18 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     setState(() => _privato = stato != AppLifecycleState.resumed && sblocco.aperto);
   }
 
+  int? _contate;
+
+  /// Il numero delle attese al riquadro, quando cambia e solo da collegati (scollegati resta
+  /// l'ultimo saputo, con la sua ora).
+  void _contaAttese() {
+    if (collegamento.stato != StatoCollegamento.collegato) return;
+    final n = collegamento.attese.length;
+    if (n == _contate) return;
+    _contate = n;
+    widget.riquadro.attese(n);
+  }
+
   /// Il Mac (JSON) al posto di quello con la stessa chiave pubblica, o in fondo se è nuovo.
   Future<void> _aggiornaElenco(String mac) async {
     final nodo = nodoDi(mac);
@@ -485,6 +504,9 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     } catch (_) {
       // Portachiavi non disponibile: le notifiche erano già spente.
     }
+    // Le attese del Mac dimenticato non contano più.
+    _contate = 0;
+    widget.riquadro.attese(0);
     if (_macs.isNotEmpty) {
       await _passaA(_macs.first.mac);
     } else {

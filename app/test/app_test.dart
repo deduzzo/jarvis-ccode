@@ -8,7 +8,8 @@ import 'package:jarvis_ccode/nucleo.dart';
 import 'finti.dart';
 
 /// L'app abbinata e sbloccata, con un orologio che la prova sposta.
-Future<(BiometriaFinta, CustodiaFinta, void Function(Duration))> avviaAbbinata(WidgetTester t, {NucleoFinto? nucleo, CustodiaFinta? custodia}) async {
+Future<(BiometriaFinta, CustodiaFinta, void Function(Duration))> avviaAbbinata(WidgetTester t,
+    {NucleoFinto? nucleo, CustodiaFinta? custodia, RiquadroFinto? riquadro}) async {
   final bio = BiometriaFinta();
   final cus = custodia ?? CustodiaFinta(macSalvato: macProva);
   var ora = DateTime(2026, 12, 20, 10);
@@ -19,6 +20,7 @@ Future<(BiometriaFinta, CustodiaFinta, void Function(Duration))> avviaAbbinata(W
     link: const Stream.empty(),
     fotocamera: false,
     adesso: () => ora,
+    riquadro: riquadro ?? RiquadroFinto(),
   ));
   await t.pumpAndSettle();
   return (bio, cus, (Duration d) => ora = ora.add(d));
@@ -180,6 +182,26 @@ void main() {
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await t.pumpAndSettle();
     expect(nuc.chiamate.where((c) => c.startsWith('collega(')), hasLength(2));
+  });
+
+  testWidgets('il riquadro riceve solo il numero delle attese, quando cambia', (t) async {
+    final nuc = NucleoFinto();
+    final r = RiquadroFinto();
+    await avviaAbbinata(t, nucleo: nuc, riquadro: r);
+    nuc.notizie.add(NotiziaApp.attese(attese: [
+      Attesa.permesso(richiesta: BigInt.from(7), id: BigInt.one, sessione: 'alfa', strumento: 'Bash', dettaglio: 'ls', completo: true),
+    ]));
+    await t.pumpAndSettle();
+    expect(r.numeri, isEmpty, reason: 'non ancora collegato: il numero non è sicuro');
+    nuc.notizie.add(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
+    await t.pumpAndSettle();
+    expect(r.numeri, [1]);
+    nuc.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa')]));
+    await t.pumpAndSettle();
+    expect(r.numeri, [1], reason: 'stesso numero: niente aggiornamento');
+    nuc.notizie.add(const NotiziaApp.attese(attese: []));
+    await t.pumpAndSettle();
+    expect(r.numeri, [1, 0]);
   });
 
   testWidgets('il pulsante «+» è un cerchio senza ombra quadrata', (t) async {

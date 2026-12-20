@@ -5,6 +5,7 @@ import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/dettatura.dart';
 import 'package:jarvis_ccode/lettore.dart';
 import 'package:jarvis_ccode/notifiche.dart';
+import 'package:jarvis_ccode/riquadro.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 
@@ -265,4 +266,11 @@ class NotificheFinte implements Notifiche {
   Future<RispostaNotifica?> iniziale() async => primo;
   @override
   Future<void> pulisci() async => pulite++;
+}
+
+/// Il riquadro finto: ricorda i numeri ricevuti.
+class RiquadroFinto implements Riquadro {
+  final numeri = <int>[];
+  @override
+  Future<void> attese(int n) async => numeri.add(n);
 }

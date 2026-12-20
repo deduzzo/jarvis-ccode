@@ -1,6 +1,10 @@
 import Flutter
 import UIKit
 import UserNotifications
+import WidgetKit
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
@@ -29,6 +33,17 @@ import UserNotifications
       let c = FlutterMethodChannel(name: "jarvis/notifiche", binaryMessenger: registrar.messenger())
       c.setMethodCallHandler { [weak self] chiamata, risultato in self?.gestisci(chiamata, risultato) }
       canale = c
+    }
+    if let registrar = registrar(forPlugin: "JarvisRiquadro") {
+      let c = FlutterMethodChannel(name: "jarvis/riquadro", binaryMessenger: registrar.messenger())
+      c.setMethodCallHandler { chiamata, risultato in
+        guard chiamata.method == "attese", let n = chiamata.arguments as? Int else { return risultato(FlutterMethodNotImplemented) }
+        // Solo il numero: il riquadro e la Live Activity non mostrano altro.
+        ContoAttese.salva(n)
+        WidgetCenter.shared.reloadAllTimelines()
+        if #available(iOS 16.2, *) { AttivitaLive.aggiorna(n) }
+        risultato(nil)
+      }
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -187,5 +202,30 @@ import UserNotifications
     super.applicationDidBecomeActive(application)
     copertura?.removeFromSuperview()
     copertura = nil
+  }
+}
+
+/// La Live Activity «3 sessioni ti aspettano»: parte quando qualcosa aspetta, si aggiorna finché
+/// l'app è aperta e finisce quando non aspetta più niente.
+@available(iOS 16.2, *)
+enum AttivitaLive {
+  static func aggiorna(_ n: Int) {
+    let stato = AtteseAttivita.ContentState(numero: n, ora: Date())
+    let contenuto = ActivityContent(state: stato, staleDate: nil)
+    let attive = Activity<AtteseAttivita>.activities
+    if n == 0 {
+      for a in attive { Task { await a.end(contenuto, dismissalPolicy: .immediate) } }
+      return
+    }
+    if let a = attive.first {
+      Task { await a.update(contenuto) }
+      return
+    }
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+    do {
+      _ = try Activity.request(attributes: AtteseAttivita(), content: contenuto, pushType: nil)
+    } catch {
+      registro.notice("live activity non avviata: \(String(describing: error), privacy: .public)")
+    }
   }
 }
