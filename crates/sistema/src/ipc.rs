@@ -141,7 +141,12 @@ mod imp {
                 None,
             )
         };
-        (r == 0 && scritti as usize == std::mem::size_of_val(&pid) && pid > 0).then(|| i32::try_from(pid).ok()).flatten()
+        // Alcune versioni di Winsock compilano il PID ma lasciano a zero
+        // il conteggio dei byte. Il valore iniziale del buffer non è un PID valido.
+        if r != 0 || pid == 0 {
+            return None;
+        }
+        i32::try_from(pid).ok()
     }
 
     pub fn buffer_invio(f: &Flusso, byte: usize) {
