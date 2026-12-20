@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- L'app Jarvis CCode per iPhone e Android: si apre solo con Face ID, impronta o codice (e lo richiede dopo 5 minuti in background), si abbina al Mac con il QR, mostra le sessioni con la loro scheda, apre il terminale di una sessione per leggere e scrivere (con Esc, Tab, frecce e ⌃C), risponde a permessi, domande e proposte (Consenti chiede sempre la biometria) e si ricollega da sola. Sul telefono vero si abbina solo dallo scanner dell'app, e cambiare Mac chiede conferma e biometria.
 - Il telefono si accende dalle impostazioni: Jarvis CCode avvia il ponte per il telefono, lo riaccende se cade e lo ricorda ai riavvii. Di serie è spento.
 - Impostazioni → Telefono: accendi il ponte per il telefono, abbina un telefono con il QR e il codice di conferma, vedi i telefoni abbinati con l'ultimo collegamento e revocali.
 - Prima prova del collegamento dal telefono: `jarvis-ponte` e `telefono-prova` si abbinano con un QR e un codice di conferma, direttamente o attraverso un relay. Non è ancora nell'app.

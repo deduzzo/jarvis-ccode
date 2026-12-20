@@ -1,0 +1,118 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jarvis_ccode/collegamento.dart';
+import 'package:jarvis_ccode/nucleo.dart';
+import 'package:jarvis_ccode/sblocco.dart';
+import 'package:jarvis_ccode/schermate/sessioni.dart';
+
+import 'finti.dart';
+
+Attesa permesso({bool completo = true}) => Attesa.permesso(
+      richiesta: BigInt.from(7),
+      id: BigInt.one,
+      sessione: 'alfa',
+      strumento: 'Bash',
+      dettaglio: 'rm -rf build',
+      completo: completo,
+    );
+
+Future<(NucleoFinto, Collegamento, BiometriaFinta)> mostra(WidgetTester t) async {
+  final nuc = NucleoFinto();
+  final c = Collegamento(nuc);
+  final bio = BiometriaFinta();
+  final s = Sblocco(bio);
+  await s.sblocca();
+  c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
+  c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa', sintesi: 'aspetta_te'), sessioneProva(2, 'beta')]));
+  await t.pumpWidget(MaterialApp(
+    home: Scaffold(body: SchermataSessioni(nucleo: nuc, collegamento: c, sblocco: s, onDimentica: () async {}, onAbbinaAltro: () {})),
+  ));
+  await t.pumpAndSettle();
+  return (nuc, c, bio);
+}
+
+void main() {
+  testWidgets('elenco e stato del collegamento', (t) async {
+    final (_, c, _) = await mostra(t);
+    expect(find.text('alfa'), findsOneWidget);
+    expect(find.text('beta'), findsOneWidget);
+    expect(find.text('Collegato · diretto'), findsOneWidget);
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: false, messaggio: ''));
+    await t.pumpAndSettle();
+    expect(find.text('Collegato · relay'), findsOneWidget);
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.riconnessione, diretto: null, messaggio: 'Mac spento'));
+    await t.pumpAndSettle();
+    expect(find.text('Riconnessione…'), findsOneWidget);
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.revocato, diretto: null, messaggio: 'non abbinato'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Revocato'), findsWidgets);
+  });
+
+  testWidgets('Consenti chiede la biometria', (t) async {
+    final (nuc, c, bio) = await mostra(t);
+    c.applica(NotiziaApp.attese(attese: [permesso()]));
+    await t.pumpAndSettle();
+    expect(find.text('Aspettano te'), findsOneWidget);
+    expect(find.text('rm -rf build'), findsOneWidget);
+    bio.risposta = false;
+    await t.tap(find.text('Consenti'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((x) => x.startsWith('consenti')), isEmpty);
+    expect(bio.motivi.last, contains('Bash'));
+    bio.risposta = true;
+    await t.tap(find.text('Consenti'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('consenti(7)'));
+    await t.tap(find.text('Nega'));
+    await t.tap(find.text('Al terminale'));
+    expect(nuc.chiamate, containsAllInOrder(['nega(7)', 'lascia(7)']));
+  });
+
+  testWidgets('dettaglio non completo: niente Consenti', (t) async {
+    final (_, c, _) = await mostra(t);
+    c.applica(NotiziaApp.attese(attese: [permesso(completo: false)]));
+    await t.pumpAndSettle();
+    expect(find.text('Consenti'), findsNothing);
+    expect(find.text('Il dettaglio non è completo: consenti dal Mac'), findsOneWidget);
+    expect(find.text('Nega'), findsOneWidget);
+  });
+
+  testWidgets('domanda, proposta e conferme', (t) async {
+    final (nuc, c, _) = await mostra(t);
+    c.applica(NotiziaApp.attese(attese: [
+      Attesa.domanda(
+        richiesta: BigInt.from(8),
+        id: BigInt.one,
+        sessione: 'alfa',
+        domande: const [DomandaApp(testo: 'Quale database?', intestazione: 'DB', opzioni: ['Postgres', 'SQLite'], multipla: false)],
+      ),
+      Attesa.proposta(proposta: BigInt.from(3), id: BigInt.two, sessione: 'beta', testo: 'Esegui i test', motivo: 'finito il lavoro'),
+      Attesa.apertura(domanda: BigInt.from(4), progetto: 'gamma', motivo: 'serve il codice'),
+    ]));
+    await t.pumpAndSettle();
+    await t.tap(find.text('SQLite'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('rispondi(8,SQLite)'));
+    // Al centro dello schermo, lontano dal pulsante «Nuova sessione».
+    Future<void> tocca(String testo) async {
+      await Scrollable.ensureVisible(t.element(find.text(testo)), alignment: 0.5);
+      await t.pumpAndSettle();
+      await t.tap(find.text(testo));
+      await t.pumpAndSettle();
+    }
+
+    await tocca('Invia');
+    await tocca('Sì');
+    expect(nuc.chiamate, containsAllInOrder(['invia(3)', 'apertura(4,true)']));
+  });
+
+  testWidgets('nuova sessione', (t) async {
+    final (nuc, _, _) = await mostra(t);
+    await t.tap(find.byTooltip('Nuova sessione'));
+    await t.pumpAndSettle();
+    await t.enterText(find.widgetWithText(TextField, 'Cartella sul Mac'), '/Users/prova/progetto');
+    await t.tap(find.text('Apri'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('apri(/Users/prova/progetto)'));
+  });
+}
