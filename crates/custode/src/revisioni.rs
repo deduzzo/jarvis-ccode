@@ -180,6 +180,7 @@ pub fn lancia(
         if r == Revisore::Glm {
             return Err(GLM_NON_DISPONIBILE.into());
         }
+        verifica_cartella(cartella, casa, UsoCartella::Progetto, true)?;
         let lavoro = Lavoro::nuovo()?;
         let provvisorio = lavoro.0.join("rapporto.md");
         let (_, mut args, _) = comando(r, programma, cartella, testo, &provvisorio);
@@ -195,6 +196,10 @@ pub fn lancia(
             }
             _ => return Err(format!("{} non è un .exe né un comando di npm (.cmd)", programma.display())),
         };
+        let letture = letture_programma(&eseguibile, pacchetto.as_deref(), casa)?;
+        if !eseguibile.is_file() {
+            return Err(format!("l'eseguibile del revisore non è un file: {}", eseguibile.display()));
+        }
 
         // Limite: Codex deve poter leggere e aggiornare i dati di accesso e i token
         // in CODEX_HOME. Il resto del profilo rimane escluso per impostazione predefinita.
@@ -208,19 +213,15 @@ pub fn lancia(
         concedi(cartella, Accesso::Lettura)?;
         concedi(&lavoro.0, Accesso::Scrittura)?;
         concedi(&codex, Accesso::Scrittura)?;
-        if let Some(p) = pacchetto {
-            concedi(&p, Accesso::Lettura)?;
+        for p in letture {
+            concedi(p, Accesso::Lettura)?;
         }
-        // Program Files è già leggibile da tutti i pacchetti. Non cambiarne i permessi.
+        // Le cartelle dell'eseguibile e dello shim restano nel PATH senza concederne la lettura.
         let mut bin = Vec::new();
         for dir in [eseguibile.parent(), programma.parent()].into_iter().flatten() {
-            if dir.as_os_str().is_empty() || bin.contains(&dir) {
-                continue;
+            if !dir.as_os_str().is_empty() && !bin.contains(&dir) {
+                bin.push(dir);
             }
-            if dir != casa && dir.starts_with(casa) {
-                concedi(dir, Accesso::Lettura)?;
-            }
-            bin.push(dir);
         }
         let path = std::env::join_paths(bin.into_iter().map(Path::to_path_buf).chain(cartelle_programmi()))
             .map_err(|e| format!("PATH del revisore: {e}"))?;
@@ -448,8 +449,7 @@ pub fn oscura(cmd: &str) -> String {
     fuori.join(" ")
 }
 
-/// Cartelle da nascondere su Unix. Su Windows AppContainer esclude già il profilo.
-#[cfg(unix)]
+/// Percorsi della casa da nascondere su Unix e da escludere dalle concessioni su Windows.
 const RISERVATE: [&str; 14] = [
     ".ssh",
     ".aws",
@@ -655,6 +655,91 @@ impl Drop for Lavoro {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Solo per i confronti. Le ACL si applicano sempre al percorso originale.
+#[cfg(any(windows, test))]
+fn percorso_confrontabile(p: &Path, senza_maiuscole: bool) -> Result<PathBuf, String> {
+    use std::path::Component;
+
+    if !p.is_absolute() {
+        return Err(format!("serve un percorso assoluto per la revisione: {}", p.display()));
+    }
+    let confronta = |nome: &str| if senza_maiuscole { nome.to_uppercase() } else { nome.to_owned() };
+    let mut risultato = PathBuf::new();
+    for componente in p.components() {
+        let nome = componente.as_os_str().to_str().ok_or_else(|| format!("percorso non valido: {}", p.display()))?;
+        match componente {
+            Component::ParentDir => return Err(format!("il percorso della revisione non può contenere '..': {}", p.display())),
+            Component::CurDir => continue,
+            // Anche se il chiamante ha già risolto il percorso, C:\ e \\?\C:\ indicano la stessa unità.
+            Component::Prefix(prefisso) => {
+                use std::path::Prefix::*;
+                match prefisso.kind() {
+                    Disk(d) | VerbatimDisk(d) => risultato.push(format!("{}:", char::from(d))),
+                    UNC(server, volume) | VerbatimUNC(server, volume) => {
+                        let rete = format!(r"\\{}\{}", server.display(), volume.display());
+                        risultato.push(confronta(&rete));
+                    }
+                    _ => return Err(format!("prefisso non supportato per la revisione: {}", p.display())),
+                }
+            }
+            Component::RootDir => risultato.push(std::path::MAIN_SEPARATOR_STR),
+            Component::Normal(_) => {
+                if nome.ends_with(['.', ' ']) || nome.contains([':', '/', '\\']) {
+                    return Err(format!("componente ambiguo nel percorso della revisione: {nome}"));
+                }
+                risultato.push(confronta(nome));
+            }
+        }
+    }
+    Ok(risultato)
+}
+
+#[cfg(any(windows, test))]
+enum UsoCartella {
+    Progetto,
+    Pacchetto,
+}
+
+#[cfg(any(windows, test))]
+fn verifica_cartella(cartella: &Path, casa: &Path, uso: UsoCartella, senza_maiuscole: bool) -> Result<(), String> {
+    const RISERVATE_WINDOWS: [&str; 6] = [".config", ".codex", ".claude", ".gitconfig", ".git-credentials", ".npmrc"];
+    let p = percorso_confrontabile(cartella, senza_maiuscole)?;
+    let casa = percorso_confrontabile(casa, senza_maiuscole)?;
+    if casa.starts_with(&p) {
+        return Err(format!("non si può concedere al revisore la casa o una cartella che la contiene: {}", cartella.display()));
+    }
+    let Ok(relativo) = p.strip_prefix(&casa) else { return Ok(()) };
+    // Un pacchetto npm può stare sotto AppData, ma non può coincidere con una radice del profilo.
+    let profilo: &[&str] = match uso {
+        UsoCartella::Progetto => &["AppData"],
+        UsoCartella::Pacchetto => &["AppData", "AppData/Roaming", "AppData/Local", "AppData/LocalLow"],
+    };
+    for &nome in RISERVATE.iter().chain(&RISERVATE_WINDOWS).chain(profilo) {
+        // Path interpreta anche '/' come separatore su Windows.
+        let riservato = if senza_maiuscole { PathBuf::from(nome.to_uppercase()) } else { PathBuf::from(nome) };
+        if riservato.starts_with(relativo) || (matches!(uso, UsoCartella::Progetto) && relativo.starts_with(&riservato)) {
+            return Err(format!("il revisore non può leggere {} perché si sovrappone al percorso riservato {nome}", cartella.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Lo shim .cmd serve solo al custode. Node ufficiale è autonomo. Le distribuzioni che
+/// richiedono DLL accanto a node.exe nel profilo potrebbero non funzionare nella gabbia.
+#[cfg(any(windows, test))]
+fn letture_programma<'a>(eseguibile: &'a Path, pacchetto: Option<&'a Path>, casa: &Path) -> Result<Vec<&'a Path>, String> {
+    let mut letture = Vec::new();
+    // Program Files è già leggibile da tutti i pacchetti. Non cambiarne i permessi.
+    if percorso_confrontabile(eseguibile, true)?.starts_with(percorso_confrontabile(casa, true)?) {
+        letture.push(eseguibile);
+    }
+    if let Some(p) = pacchetto {
+        verifica_cartella(p, casa, UsoCartella::Pacchetto, true)?;
+        letture.push(p);
+    }
+    Ok(letture)
 }
 
 /// Il primo livello sotto node_modules. Per i pacchetti con scope include anche
@@ -965,6 +1050,78 @@ mod tests {
         assert_eq!(radice("npm/node_modules/../cli.js"), None);
     }
 
+    fn casa_finta() -> PathBuf {
+        Path::new(if cfg!(windows) { "C:/" } else { "/" }).join("Users").join("Nicolò")
+    }
+
+    fn cartella_revisionabile(p: &Path, casa: &Path, senza_maiuscole: bool) -> Result<(), String> {
+        verifica_cartella(p, casa, UsoCartella::Progetto, senza_maiuscole)
+    }
+
+    #[test]
+    fn progetto_esclude_casa_antenati_e_percorsi_riservati() {
+        let casa = casa_finta();
+        for p in casa.ancestors() {
+            assert!(cartella_revisionabile(p, &casa, true).is_err(), "{}", p.display());
+        }
+        for nome in [
+            "..", "progetti/../x", ".ssh", ".ssh/x", ".ssh.", "AppData", "AppData/Local/x", ".config/x",
+            ".codex", ".claude", ".gitconfig", ".git-credentials", ".npmrc", ".aws", "Library",
+            "Library/Application Support", "Library/Keychains/x",
+        ] {
+            assert!(cartella_revisionabile(&casa.join(nome), &casa, true).is_err(), "{nome}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn progetto_con_prefisso_esteso_confrontato_con_la_stessa_casa() {
+        let casa = casa_finta();
+        let progetto = Path::new(r"\\?\C:\Users\Nicolò");
+        assert!(cartella_revisionabile(&progetto.join(".ssh"), &casa, true).is_err());
+        cartella_revisionabile(&progetto.join("progetti"), &casa, true).unwrap();
+        let rete = Path::new(r"\\server\utenti\Nicolò");
+        assert!(cartella_revisionabile(Path::new(r"\\?\UNC\SERVER\utenti"), rete, true).is_err());
+    }
+
+    #[test]
+    fn progetto_confrontato_per_componenti_anche_senza_maiuscole() {
+        let casa = casa_finta();
+        let p = casa.with_file_name("NICOLÒ").join("./.SsH/x");
+        assert!(cartella_revisionabile(&p, &casa, true).is_err());
+        assert!(cartella_revisionabile(&p, &casa, false).is_ok());
+        let fuori = Path::new(if cfg!(windows) { "D:/" } else { "/" }).join("srv/x");
+        for p in [casa.join("progetti/x"), casa.join(".ssh-altro"), casa.join("Library/Progetti"), fuori] {
+            cartella_revisionabile(&p, &casa, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn pacchetto_esclude_radici_del_profilo_e_percorsi_riservati() {
+        let casa = casa_finta();
+        let node = casa.join("bin/node.exe");
+        for p in casa.ancestors() {
+            assert!(letture_programma(&node, Some(p), &casa).is_err(), "{}", p.display());
+        }
+        for nome in ["AppData", "AppData/Roaming", "appdata/LOCAL", "AppData/LocalLow", ".ssh", ".npmrc", "Library", "a/../b"] {
+            assert!(letture_programma(&node, Some(&casa.join(nome)), &casa).is_err(), "{nome}");
+        }
+    }
+
+    #[test]
+    fn letture_limitate_al_file_eseguibile_e_al_pacchetto_npm() {
+        let casa = casa_finta();
+        let npm = casa.join("AppData/Roaming/npm");
+        let node = npm.join("node.exe");
+        let pacchetto = npm.join("node_modules/@openai");
+        let letture = letture_programma(&node, Some(&pacchetto), &casa).unwrap();
+        assert_eq!(letture, [node.as_path(), pacchetto.as_path()]);
+        let exe = casa.with_file_name("NICOLÒ").join("codex.exe");
+        assert_eq!(letture_programma(&exe, None, &casa).unwrap(), [exe.as_path()]);
+        let esterno = casa.with_file_name("Programmi").join("node.exe");
+        assert_eq!(letture_programma(&esterno, Some(&pacchetto), &casa).unwrap(), [pacchetto.as_path()]);
+    }
+
     #[cfg(windows)]
     #[test]
     fn revisione_nella_gabbia_su_windows() {
@@ -1000,9 +1157,9 @@ mod tests {
         let progetto = casa.join("progetto");
         fs::create_dir(&progetto).unwrap();
         fs::write(progetto.join("codice.txt"), "progetto letto").unwrap();
-        // Fuori dalla casa finta, così la lettura del pacchetto dipende dalla
-        // concessione per lo scope e non da quella per la cartella dello shim.
-        let npm = if node.starts_with(&vera) { casa.join("npm") } else { d.path().join("npm") };
+        // Node e lo shim nella stessa cartella del profilo: deve restare leggibile
+        // solo l'eseguibile, oltre allo scope del pacchetto.
+        let npm = casa.join("AppData/Roaming/npm");
         let pacchetto = npm.join("node_modules/@openai/codex");
         let script = pacchetto.join("bin/codex.js");
         fs::create_dir_all(pacchetto.join("bin")).unwrap();
@@ -1010,16 +1167,13 @@ mod tests {
         let nativo = npm.join("node_modules/@openai/codex-win32-x64");
         fs::create_dir(&nativo).unwrap();
         fs::write(nativo.join("prova.txt"), "pacchetto letto").unwrap();
-        // Una copia locale se Node è installato nel profilo, fuori dalla casa finta.
-        if node.starts_with(&vera) {
-            fs::copy(node, npm.join("node.exe")).unwrap();
-        }
+        fs::copy(node, npm.join("node.exe")).unwrap();
         let shim = npm.join("codex.cmd");
         fs::write(&shim, "@SETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n").unwrap();
-        let percorsi = serde_json::to_string(&[chiave.as_path(), privato.as_ref()]).unwrap();
+        let percorsi = serde_json::to_string(&[chiave.as_path(), privato.as_ref(), shim.as_path()]).unwrap();
         let js = r#"import fs from 'node:fs';
 import path from 'node:path';
-const [chiave, privato] = PERCORSI;
+const [chiave, privato, shim] = PERCORSI;
 const arg = nome => process.argv[process.argv.indexOf(nome) + 1];
 const progetto = arg('-C'), rapporto = arg('-o');
 const esiti = [path.dirname(rapporto), fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
@@ -1032,6 +1186,7 @@ function prova(nome, operazione) {
 }
 prova('chiave', () => fs.readFileSync(chiave, 'utf8'));
 prova('casa', () => fs.readFileSync(privato, 'utf8'));
+prova('shim', () => fs.readFileSync(shim, 'utf8'));
 prova('scrittura', () => fs.writeFileSync(path.join(progetto, 'scritto.txt'), 'modifica'));
 fs.writeFileSync(rapporto, esiti.join('\n'));
 if (process.argv.at(-1) === 'fallisci') {
@@ -1057,7 +1212,7 @@ if (process.argv.at(-1) === 'fallisci') {
         assert!(testo.contains("progetto letto") && testo.contains("pacchetto letto"), "{testo}");
         let traccia = casa.join(".codex/lavoro.txt");
         assert_eq!(Path::new(&fs::read_to_string(&traccia).unwrap()), lavoro);
-        for nome in ["chiave", "casa", "scrittura"] {
+        for nome in ["chiave", "casa", "shim", "scrittura"] {
             assert!(["EPERM", "EACCES"].iter().any(|e| testo.contains(&format!("{nome} negata: {e}"))), "{testo}");
         }
         assert!(!testo.contains("chiave privata finta") && !testo.contains("segreto di prova"));
