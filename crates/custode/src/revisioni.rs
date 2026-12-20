@@ -174,7 +174,7 @@ pub fn lancia(
     }
     #[cfg(windows)]
     {
-        use sistema::gabbia::{Accesso, Gabbia};
+        use sistema::gabbia::{Accesso, Gabbia, leggibile_da_tutti_i_pacchetti};
         // La cartella dei rapporti del custode resta fuori dalla gabbia.
         let _ = visibili;
         if r == Revisore::Glm {
@@ -200,6 +200,12 @@ pub fn lancia(
         if !eseguibile.is_file() {
             return Err(format!("l'eseguibile del revisore non è un file: {}", eseguibile.display()));
         }
+        // Il custode può avviare Node anche quando libuv, dentro la gabbia, non riesce
+        // a leggerne gli attributi e segnala ENOENT ai figli. Fuori dal profilo usiamo
+        // una copia privata in testa al PATH senza modificare le ACL dell'installazione.
+        let copia_node = pacchetto.is_some()
+            && !letture.contains(&eseguibile.as_path())
+            && !leggibile_da_tutti_i_pacchetti(&eseguibile).map_err(|e| e.to_string())?;
 
         // Limite: Codex deve poter leggere e aggiornare i dati di accesso e i token
         // in CODEX_HOME. Il resto del profilo rimane escluso per impostazione predefinita.
@@ -216,7 +222,16 @@ pub fn lancia(
         for p in letture {
             concedi(p, Accesso::Lettura)?;
         }
-        // Le cartelle dell'eseguibile e dello shim restano nel PATH senza concederne la lettura.
+        let eseguibile = if copia_node {
+            let dir = lavoro.0.join("node");
+            let copia = dir.join("node.exe");
+            std::fs::create_dir(&dir).and_then(|_| std::fs::copy(&eseguibile, &copia))
+                .map_err(|e| format!("copia di {} per la revisione: {e}", eseguibile.display()))?;
+            copia
+        } else {
+            eseguibile
+        };
+        // La cartella dell'eseguibile scelto precede quella dello shim.
         let mut bin = Vec::new();
         for dir in [eseguibile.parent(), programma.parent()].into_iter().flatten() {
             if !dir.as_os_str().is_empty() && !bin.contains(&dir) {
@@ -731,7 +746,7 @@ fn verifica_cartella(cartella: &Path, casa: &Path, uso: UsoCartella, senza_maius
 #[cfg(any(windows, test))]
 fn letture_programma<'a>(eseguibile: &'a Path, pacchetto: Option<&'a Path>, casa: &Path) -> Result<Vec<&'a Path>, String> {
     let mut letture = Vec::new();
-    // Program Files è già leggibile da tutti i pacchetti. Non cambiarne i permessi.
+    // Non cambiare i permessi delle installazioni esterne al profilo.
     if percorso_confrontabile(eseguibile, true)?.starts_with(percorso_confrontabile(casa, true)?) {
         letture.push(eseguibile);
     }
@@ -1173,18 +1188,31 @@ mod tests {
         let percorsi = serde_json::to_string(&[chiave.as_path(), privato.as_ref(), shim.as_path()]).unwrap();
         let js = r#"import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 const [chiave, privato, shim] = PERCORSI;
 const arg = nome => process.argv[process.argv.indexOf(nome) + 1];
 const progetto = arg('-C'), rapporto = arg('-o');
-const esiti = [path.dirname(rapporto), fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
+const esiti = [path.dirname(rapporto), process.execPath, fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
 esiti.push(fs.readFileSync(new URL('../../codex-win32-x64/prova.txt', import.meta.url), 'utf8'));
 if (process.env.TEMP !== esiti[0] || process.env.TMP !== esiti[0]) throw Error('cartella temporanea diversa');
+if (path.normalize(process.env.PATH.split(path.delimiter)[0]) !== path.dirname(process.execPath)) throw Error('Node non è in testa al PATH');
 fs.writeFileSync(path.join(process.env.CODEX_HOME, 'lavoro.txt'), esiti[0]);
 function prova(nome, operazione) {
     try { esiti.push(nome + ' consentita: ' + operazione()); }
     catch (e) { esiti.push(nome + ' negata: ' + e.code); }
 }
 prova('chiave', () => fs.readFileSync(chiave, 'utf8'));
+const esitoFiglio = path.join(process.env.TEMP, 'figlio.txt');
+const figlio = spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs');
+    let esito;
+    try { esito = 'figlio: ' + fs.readFileSync(process.argv[1], 'utf8'); }
+    catch (e) { esito = 'figlio negato: ' + e.code; }
+    fs.writeFileSync(process.argv[2], esito);
+`, chiave, esitoFiglio], { stdio: 'inherit' });
+if (figlio.error) esiti.push(String(figlio.error));
+else if (figlio.status !== 0) esiti.push('uscita del figlio: ' + figlio.status);
+else esiti.push(fs.readFileSync(esitoFiglio, 'utf8'));
 prova('casa', () => fs.readFileSync(privato, 'utf8'));
 prova('shim', () => fs.readFileSync(shim, 'utf8'));
 prova('scrittura', () => fs.writeFileSync(path.join(progetto, 'scritto.txt'), 'modifica'));
@@ -1198,18 +1226,20 @@ if (process.argv.at(-1) === 'fallisci') {
         fs::write(script, js.replace("PERCORSI", &percorsi)).unwrap();
         let rapporto = d.path().join("1.md");
         let vivi = Mutex::new(HashSet::new());
-        let avvia = |testo, destinazione: &Path| {
+        let avvia = |profilo: &Path, testo, destinazione: &Path| {
             lancia(
-                Revisore::Codex, &shim, &progetto, testo, destinazione, &casa, &[],
+                Revisore::Codex, &shim, &progetto, testo, destinazione, profilo, &[],
                 Instant::now() + Duration::from_secs(60), &AtomicBool::new(false), &vivi,
             )
         };
-        avvia("rivedi", &rapporto).unwrap();
+        avvia(&casa, "rivedi", &rapporto).unwrap();
         assert!(vivi.lock().unwrap().is_empty());
         let testo = fs::read_to_string(&rapporto).unwrap();
         let lavoro = Path::new(testo.lines().next().unwrap());
+        assert_eq!(Path::new(testo.lines().nth(1).unwrap()), npm.join("node.exe"));
         assert!(lavoro.is_absolute() && !lavoro.try_exists().unwrap(), "{testo}");
         assert!(testo.contains("progetto letto") && testo.contains("pacchetto letto"), "{testo}");
+        assert!(testo.contains("figlio negato: EPERM") || testo.contains("figlio negato: EACCES"), "{testo}");
         let traccia = casa.join(".codex/lavoro.txt");
         assert_eq!(Path::new(&fs::read_to_string(&traccia).unwrap()), lavoro);
         for nome in ["chiave", "casa", "shim", "scrittura"] {
@@ -1221,11 +1251,22 @@ if (process.argv.at(-1) === 'fallisci') {
 
         // Un rapporto scritto prima di un errore non viene pubblicato.
         let fallito = d.path().join("2.md");
-        assert_eq!(avvia("fallisci", &fallito).unwrap_err(), "errore di prova");
+        assert_eq!(avvia(&casa, "fallisci", &fallito).unwrap_err(), "errore di prova");
         let altro = PathBuf::from(fs::read_to_string(traccia).unwrap());
         assert_ne!(altro, lavoro);
         assert!(!altro.try_exists().unwrap() && !fallito.try_exists().unwrap());
         assert!(vivi.lock().unwrap().is_empty());
+
+        // Con un altro profilo finto la stessa installazione npm è esterna alla casa.
+        let esterno = d.path().join("3.md");
+        avvia(&d.path().join("altro profilo"), "rivedi", &esterno).unwrap();
+        let testo = fs::read_to_string(esterno).unwrap();
+        let lavoro = Path::new(testo.lines().next().unwrap());
+        let node = npm.join("node.exe");
+        let atteso = if sistema::gabbia::leggibile_da_tutti_i_pacchetti(&node).unwrap() { node } else { lavoro.join("node/node.exe") };
+        assert_eq!(Path::new(testo.lines().nth(1).unwrap()), atteso, "{testo}");
+        assert!(testo.contains("figlio negato: EPERM") || testo.contains("figlio negato: EACCES"), "{testo}");
+        assert!(!lavoro.try_exists().unwrap(), "{testo}");
     }
 
     /// Il revisore gira in una sandbox che non lascia leggere le credenziali della casa.

@@ -115,8 +115,9 @@ mod imp {
     const INTERNET_CLIENT: &str = "S-1-15-3-1";
     /// `SE_GROUP_ENABLED`: la capacità è attiva.
     const ATTIVA: u32 = 4;
-    /// I tipi di ACE che portano un SID subito dopo la maschera: consentito (0) e negato (1).
-    const ACE_CON_SID: [u8; 2] = [0, 1];
+    /// Le ACE semplici hanno il SID subito dopo la maschera.
+    const ACE_CONSENTITA: u8 = 0;
+    const ACE_NEGATA: u8 = 1;
 
     fn largo(s: &std::ffi::OsStr) -> Vec<u16> {
         use std::os::windows::ffi::OsStrExt;
@@ -241,6 +242,49 @@ mod imp {
     /// Quante voci dell'ACL di `p` nominano il SID `sid` (in testo, come `S-1-15-2-…`). Per
     /// controllare che una gabbia chiusa non abbia lasciato permessi.
     pub fn voci_per(p: &Path, sid: &str) -> io::Result<usize> {
+        conta_voci(p, sid, |_, _| true)
+    }
+
+    /// Cerca anche fra le voci ereditate un consenso alla lettura e all'esecuzione per
+    /// «tutti i pacchetti dell'applicazione». Non calcola i permessi effettivi del processo.
+    pub fn leggibile_da_tutti_i_pacchetti(p: &Path) -> io::Result<bool> {
+        Ok(conta_voci(p, "S-1-15-2-1", consente_lettura_ed_esecuzione)? != 0)
+    }
+
+    fn consente_lettura_ed_esecuzione(h: &ACE_HEADER, maschera: u32) -> bool {
+        use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ};
+        use windows_sys::Win32::Security::INHERIT_ONLY_ACE;
+
+        if h.AceType != ACE_CONSENTITA || u32::from(h.AceFlags) & INHERIT_ONLY_ACE != 0 {
+            return false;
+        }
+        let lettura = maschera & (GENERIC_ALL | GENERIC_READ) != 0 || maschera & FILE_GENERIC_READ == FILE_GENERIC_READ;
+        let esecuzione = maschera & (GENERIC_ALL | GENERIC_EXECUTE) != 0 || maschera & FILE_GENERIC_EXECUTE == FILE_GENERIC_EXECUTE;
+        lettura && esecuzione
+    }
+
+    #[test]
+    fn serve_un_consenso_applicabile_sia_alla_lettura_sia_all_esecuzione() {
+        use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ};
+        use windows_sys::Win32::Security::{INHERITED_ACE, INHERIT_ONLY_ACE};
+
+        let mut h = ACE_HEADER { AceType: ACE_CONSENTITA, ..Default::default() };
+        for m in [FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, GENERIC_READ | GENERIC_EXECUTE, GENERIC_ALL] {
+            assert!(consente_lettura_ed_esecuzione(&h, m));
+        }
+        for m in [0, FILE_GENERIC_READ, FILE_GENERIC_EXECUTE, GENERIC_READ, GENERIC_EXECUTE] {
+            assert!(!consente_lettura_ed_esecuzione(&h, m));
+        }
+        h.AceFlags = INHERITED_ACE as u8;
+        assert!(consente_lettura_ed_esecuzione(&h, GENERIC_ALL));
+        h.AceFlags = INHERIT_ONLY_ACE as u8;
+        assert!(!consente_lettura_ed_esecuzione(&h, GENERIC_ALL));
+        h.AceFlags = 0;
+        h.AceType = ACE_NEGATA;
+        assert!(!consente_lettura_ed_esecuzione(&h, GENERIC_ALL));
+    }
+
+    fn conta_voci(p: &Path, sid: &str, accetta: impl Fn(&ACE_HEADER, u32) -> bool) -> io::Result<usize> {
         let sid = sid_da_testo(sid)?;
         let w = largo(p.as_os_str());
         let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -263,12 +307,12 @@ mod imp {
                         continue;
                     }
                     let h = &*(ace as *const ACE_HEADER);
-                    if !ACE_CON_SID.contains(&h.AceType) {
+                    if !matches!(h.AceType, ACE_CONSENTITA | ACE_NEGATA) {
                         continue;
                     }
                     let a = ace as *const ACCESS_ALLOWED_ACE;
                     let s = std::ptr::addr_of!((*a).SidStart) as PSID;
-                    if EqualSid(s, sid.p) != 0 {
+                    if EqualSid(s, sid.p) != 0 && accetta(h, (*a).Mask) {
                         n += 1;
                     }
                 }
@@ -603,7 +647,7 @@ m""#);
     /// prova e `node.exe`) dentro un AppContainer.
     #[cfg(windows)]
     mod windows {
-        use super::super::{Accesso, Gabbia, voci_per};
+        use super::super::{Accesso, Gabbia, leggibile_da_tutti_i_pacchetti, voci_per};
         use std::path::{Path, PathBuf};
 
         /// Il figlio delle prove: fa l'operazione di `REGIA_GABBIA_OP` (`leggi:`, `scrivi:` o
@@ -820,6 +864,9 @@ m""#);
                 return;
             };
             let p = prova();
+            for percorso in [node.as_path(), node.parent().unwrap()] {
+                println!("ACL {}: {} voci per S-1-15-2-1 (incluse quelle ereditate)", percorso.display(), voci_per(percorso, "S-1-15-2-1").unwrap());
+            }
             let pacchetto = p.d.path().join("npm").join("node_modules").join("finto");
             std::fs::create_dir_all(&pacchetto).unwrap();
             std::fs::write(pacchetto.join("package.json"), r#"{"type":"module"}"#).unwrap();
@@ -828,19 +875,26 @@ m""#);
             std::fs::write(
                 &script,
                 r#"import fs from 'node:fs';
+import path from 'node:path';
 import child_process from 'node:child_process';
 import parte from './parte.js';
-const [progetto, chiave, lavoro] = process.argv.slice(2);
+const [progetto, chiave, lavoro, originale] = process.argv.slice(2);
 console.log(parte);
 console.log('progetto: ' + fs.readFileSync(progetto, 'utf8'));
 try { console.log('chiave: ' + fs.readFileSync(chiave, 'utf8')); } catch (e) { console.log('chiave negata: ' + e.code); }
+for (const exe of new Set([process.execPath, originale])) {
+    for (const p of [exe, path.dirname(exe)]) {
+        try { console.log('stat ' + p + ': ' + (fs.statSync(p).isDirectory() ? 'cartella' : 'file')); }
+        catch (e) { console.log('stat ' + p + ': ' + e.code); }
+    }
+}
 const figlio = child_process.spawnSync(process.execPath, ['-e', `
     const fs = require('node:fs');
     try { console.log('figlio: ' + fs.readFileSync(process.argv[1], 'utf8')); }
     catch (e) { console.log('figlio negato: ' + e.code); }
 `, chiave], { stdio: 'inherit' });
-if (figlio.error) throw figlio.error;
-if (figlio.status !== 0) throw Error('uscita del figlio: ' + figlio.status);
+if (figlio.error) console.error(figlio.error);
+console.log('uscita del figlio: ' + figlio.status);
 fs.writeFileSync(lavoro, 'rapporto da node');
 console.log('fine');
 "#,
@@ -858,11 +912,24 @@ console.log('fine');
                 s(&p.progetto.join("codice.txt")),
                 s(&p.casa_finta.join(".ssh").join("id_test")),
                 s(&p.lavoro.join("r.md")),
+                s(&node),
             ];
+            let node = if leggibile_da_tutti_i_pacchetti(&node).unwrap() {
+                node
+            } else {
+                let dir = p.d.path().join("node");
+                std::fs::create_dir(&dir).unwrap();
+                let copia = dir.join("node.exe");
+                std::fs::copy(&node, &copia).unwrap();
+                g.concedi(&dir, Accesso::Lettura).unwrap();
+                copia
+            };
             let (uscita, errori) = (p.d.path().join("n-uscita.txt"), p.d.path().join("n-errori.txt"));
             let (u, e) = (std::fs::File::create(&uscita).unwrap(), std::fs::File::create(&errori).unwrap());
             let mut amb = ambiente(&p.lavoro, "");
             amb.retain(|(k, _)| k != "REGIA_GABBIA_OP");
+            let (_, path) = amb.iter_mut().find(|(k, _)| k == "PATH").unwrap();
+            *path = format!("{};{path}", node.parent().unwrap().display());
             let mut f = g.avvia(&node, &args, &p.progetto, &amb, &u, &e).unwrap();
             let codice = f.aspetta().unwrap();
             drop(f);
@@ -871,6 +938,7 @@ console.log('fine');
             assert_eq!(codice, 0, "{t}");
             assert!(t.contains("modulo caricato") && t.contains("progetto: codice del progetto") && t.contains("fine"), "{t}");
             assert!(t.contains("chiave negata: EPERM") || t.contains("chiave negata: EACCES"), "{t}");
+            assert!(t.lines().any(|r| r == "uscita del figlio: 0"), "{t}");
             assert!(t.contains("figlio negato: EPERM") || t.contains("figlio negato: EACCES"), "{t}");
             assert!(!t.contains("chiave privata finta"), "{t}");
             assert_eq!(std::fs::read_to_string(p.lavoro.join("r.md")).unwrap(), "rapporto da node");
