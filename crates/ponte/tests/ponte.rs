@@ -1001,18 +1001,22 @@ async fn registra_e_notifica_solo_se_scollegato() {
     assert!(b.postino.mandate.lock().unwrap().is_empty(), "nessuna push a un telefono collegato");
     c.chiudi().await;
     scollegato(&b).await;
-    let _hook2 = apri_permesso(&b.dati, id, "touch prova.txt").await;
+    // Il permesso aperto mentre era collegato gli arriva adesso che non guarda più l'app.
     let v = notifiche(&b, 1).await;
-    assert_eq!(v.len(), 1, "{v:?}");
-    let (dest, blob, collasso) = &v[0];
+    let primo = protocollo::notifica::decifra(&chiave, &v[0].1).unwrap();
+    assert_eq!(primo.dettaglio, "ls -la");
+    let _hook2 = apri_permesso(&b.dati, id, "touch prova.txt").await;
+    let v = notifiche(&b, 2).await;
+    assert_eq!(v.len(), 2, "{v:?}");
+    let (dest, blob, collasso) = &v[1];
     assert_eq!((dest.piattaforma, dest.token.as_str()), (Piattaforma::Apns, "a1b2c3"));
     assert!(collasso.starts_with('r'));
     assert!(!blob.contains("touch"));
     let cont = protocollo::notifica::decifra(&chiave, blob).unwrap();
     assert_eq!((cont.dettaglio.as_str(), cont.strumento.as_str(), cont.sessione, cont.consentibile), ("touch prova.txt", "Bash", id, true));
-    // Una volta sola.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(b.postino.mandate.lock().unwrap().len(), 1);
+    // Una volta sola per telefono.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(b.postino.mandate.lock().unwrap().len(), 2);
     b.chiudi().await;
 }
 

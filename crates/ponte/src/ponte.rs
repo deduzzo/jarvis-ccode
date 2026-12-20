@@ -13,7 +13,7 @@ use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
 use protocollo::asincrono::{ErroreRiga, LettoreRighe};
 use protocollo::telefono::{ALPN, Accoglienza, ComandoPonte, InvitoQr, NotiziaPonte, Saluto, codice_conferma, nome_pulito, nuovo_invito};
 use protocollo::{Evento, InfoDispositivo, RIGA_MAX, Richiesta};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,6 +36,8 @@ const NON_ABBINATO_SENZA_INVITO: &str = "dispositivo non abbinato (invito scadut
 const NON_VERIFICABILE: &str = "il Mac non può verificare adesso, riprova";
 /// Ogni quanto si riprova il custode caduto.
 const RIPROVA_CUSTODE: Duration = Duration::from_millis(500);
+/// Ogni quanto riprovare una notifica ancora aperta con i telefoni che non l'hanno avuta.
+const RICONSEGNA: Duration = Duration::from_secs(15);
 
 /// Il relay per raggiungere il Mac da fuori.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,7 +333,7 @@ impl Ponte {
         let c = self.c.clone();
         tokio::spawn(async move {
             let cont = ContenutoNotifica::semplice(TipoNotifica::Prova, "Notifica di prova", "Le notifiche di Jarvis CCode arrivano su questo telefono.", 0, "", 0);
-            let n = notifica(&c, &cont, "prova", true).await;
+            let n = notifica(&c, &cont, "prova", true, &HashSet::new()).await.len();
             if n == 0 && blocca(&c.errore_push).is_none() {
                 *blocca(&c.errore_push) = Some("nessun telefono ha chiesto le notifiche".into());
             }
@@ -484,14 +486,18 @@ fn registra_notifiche(c: &Condiviso, chiave: &str, piattaforma: &str, token: &st
     }
 }
 
-/// Manda `cont` a ogni telefono che ha chiesto le notifiche; quelli collegati adesso (l'app è
-/// aperta e lo mostra già) solo se `anche_collegati`. Restituisce quante sono partite.
-async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, anche_collegati: bool) -> usize {
-    let collegati: std::collections::HashSet<String> = blocca(&c.collegati).iter().filter(|(_, v)| !v.is_empty()).map(|(k, _)| k.clone()).collect();
-    let mut partite = 0;
+/// Manda `cont` a ogni telefono che ha chiesto le notifiche e non è in `gia`; quelli collegati
+/// adesso (l'app è aperta e lo mostra già) solo se `anche_collegati`. Restituisce i telefoni
+/// serviti: notifica partita, o token dimenticato perché non più registrato.
+async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, anche_collegati: bool, gia: &HashSet<String>) -> HashSet<String> {
+    let collegati: HashSet<String> = blocca(&c.collegati).iter().filter(|(_, v)| !v.is_empty()).map(|(k, _)| k.clone()).collect();
+    let mut serviti = HashSet::new();
     let mut errore = None;
     for d in c.archivio.dispositivi() {
         let Some(p) = d.push.clone() else { continue };
+        if gia.contains(&d.chiave) {
+            continue;
+        }
         if !anche_collegati && collegati.contains(&d.chiave) {
             continue;
         }
@@ -507,7 +513,7 @@ async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, 
         let dest = Destinazione { piattaforma: p.piattaforma, token: p.token.clone() };
         match c.invio.manda(&dest, &blob, collasso).await {
             Ok(()) => {
-                partite += 1;
+                serviti.insert(d.chiave.clone());
                 protocollo::nota!("telefono {breve}: notifica {collasso} mandata ({:?})", p.piattaforma);
             }
             Err(ErrorePush::TokenScaduto) => {
@@ -516,6 +522,7 @@ async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, 
                 if ancora {
                     let _ = c.archivio.registra_push(&d.chiave, None);
                 }
+                serviti.insert(d.chiave.clone());
                 protocollo::nota!("telefono {breve}: token delle notifiche scaduto, dimenticato");
             }
             Err(e) => {
@@ -526,7 +533,7 @@ async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, 
     }
     let cambiato = {
         let mut g = blocca(&c.errore_push);
-        let nuovo = if partite > 0 || errore.is_some() { errore } else { g.clone() };
+        let nuovo = if !serviti.is_empty() || errore.is_some() { errore } else { g.clone() };
         let cambiato = *g != nuovo;
         *g = nuovo;
         cambiato
@@ -534,7 +541,33 @@ async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, 
     if cambiato {
         c.avvisa(Avviso::Push);
     }
-    partite
+    serviti
+}
+
+/// Le consegne in corso della vedetta: per ogni notifica ancora aperta, i telefoni già serviti e
+/// se un invio è in volo.
+type Consegne = Arc<Mutex<HashMap<String, (HashSet<String>, bool)>>>;
+
+/// Manda (o rimanda) una notifica ai telefoni che non l'hanno ancora avuta, uno invio per volta.
+fn consegna(c: &Arc<Condiviso>, consegne: &Consegne, collasso: String, cont: ContenutoNotifica) {
+    let gia = {
+        let mut g = blocca(consegne);
+        let voce = g.entry(collasso.clone()).or_default();
+        if voce.1 {
+            return;
+        }
+        voce.1 = true;
+        voce.0.clone()
+    };
+    let (c, consegne) = (c.clone(), consegne.clone());
+    tokio::spawn(async move {
+        let nuovi = notifica(&c, &cont, &collasso, false, &gia).await;
+        let mut g = blocca(&consegne);
+        if let Some(voce) = g.get_mut(&collasso) {
+            voce.0.extend(nuovi);
+            voce.1 = false;
+        }
+    });
 }
 
 /// La vedetta: una connessione al custode tutta sua, che guarda le attese e manda le notifiche
@@ -542,6 +575,7 @@ async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, 
 async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
     let sock = c.dati.join("custode.sock");
     let mut v = Vedetta::nuova(ritardo);
+    let consegne: Consegne = Arc::default();
     let mut avvisato = false;
     loop {
         let s = match tokio::net::UnixStream::connect(&sock).await {
@@ -563,6 +597,9 @@ async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
             continue;
         }
         v.azzera();
+        blocca(&consegne).clear();
+        let mut riconsegna = tokio::time::interval(RICONSEGNA.min(ritardo.max(Duration::from_millis(100))));
+        riconsegna.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let prossima = v.prossima();
             tokio::select! {
@@ -582,12 +619,17 @@ async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
                         None => std::future::pending().await,
                     }
                 } => {}
+                _ = riconsegna.tick() => {
+                    // Ai telefoni che erano collegati (o con l'invio fallito) quando è partita.
+                    let aperte = v.in_consegna();
+                    blocca(&consegne).retain(|k, _| aperte.iter().any(|(a, _)| a == k));
+                    for (collasso, cont) in aperte {
+                        consegna(&c, &consegne, collasso, cont);
+                    }
+                }
             }
             for (collasso, cont) in v.scadute(Instant::now()) {
-                let c = c.clone();
-                tokio::spawn(async move {
-                    notifica(&c, &cont, &collasso, false).await;
-                });
+                consegna(&c, &consegne, collasso, cont);
             }
         }
         tokio::time::sleep(RIPROVA_CUSTODE).await;

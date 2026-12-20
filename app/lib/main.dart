@@ -230,14 +230,48 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       ));
     } else if (r.azione == 'nega' && permesso) {
       nav?.popUntil((r) => r.isFirst);
-      _quandoCollegato(() {
-        widget.nucleo.nega(n.numero);
-        _avvisa('Negato: ${n.titolo}');
-      });
+      _quandoCollegato(() => _negaSeAperta(n));
     } else {
       // Apri: l'elenco mostra già ciò che aspetta te.
       nav?.popUntil((r) => r.isFirst);
     }
+  }
+
+  /// «Nega» da una notifica: solo se il Mac ha ancora aperta proprio quella richiesta (stesso
+  /// numero, sessione e comando). Un numero da solo potrebbe essere di un'altra richiesta, per
+  /// esempio dopo un riavvio del Mac. Le richieste arrivano un po' dopo il collegamento.
+  void _negaSeAperta(NotificaApp n) {
+    // Il dettaglio di una notifica può essere tagliato: basta che sia l'inizio di quello vero.
+    bool uguale(Attesa a) =>
+        a is Attesa_Permesso && a.richiesta == n.numero && a.id == n.sessione && a.strumento == n.strumento && a.dettaglio.startsWith(n.dettaglio);
+    bool aperta() => collegamento.stato == StatoCollegamento.collegato && collegamento.attese.any(uguale);
+    var fatto = false;
+    Timer? limite;
+    void decidi(bool si) {
+      if (fatto) return;
+      fatto = true;
+      limite?.cancel();
+      if (si) {
+        widget.nucleo.nega(n.numero);
+        _avvisa('Negato: ${n.titolo}');
+      } else {
+        _avvisa('Questa richiesta sul Mac è già chiusa');
+      }
+    }
+
+    if (aperta()) return decidi(true);
+    void ascolta() {
+      if (aperta()) {
+        collegamento.removeListener(ascolta);
+        decidi(true);
+      }
+    }
+
+    collegamento.addListener(ascolta);
+    limite = Timer(SchermataNotifica.attesaRichieste, () {
+      collegamento.removeListener(ascolta);
+      decidi(aperta());
+    });
   }
 
   /// Esegue `fai` appena il Mac è collegato (al più un minuto di attesa).
@@ -297,6 +331,8 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   Future<void> _abbinato(String mac) async {
+    // Un Mac nuovo al posto di un altro: il vecchio non deve più poter leggere le notifiche.
+    if (_mac != null && _mac != mac) await _cambiaChiaveNotifiche();
     setState(() {
       _mac = mac;
       _linkInArrivo = null;
@@ -312,7 +348,18 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     if (!await sblocco.conferma('Dimentica il Mac abbinato')) return;
     await collegamento.ferma();
     await widget.custodia.dimentica();
+    await _cambiaChiaveNotifiche();
     setState(() => _mac = null);
+  }
+
+  /// Una chiave delle notifiche nuova: quelle di un Mac dimenticato (o sostituito), che ha ancora
+  /// la vecchia, restano illeggibili sul telefono.
+  Future<void> _cambiaChiaveNotifiche() async {
+    try {
+      await widget.notifiche.salvaChiave(widget.nucleo.nuovaChiaveNotifiche());
+    } catch (_) {
+      // Portachiavi non disponibile: le notifiche erano già spente.
+    }
   }
 
   Widget _corpo() {

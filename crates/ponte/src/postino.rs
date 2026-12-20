@@ -304,11 +304,18 @@ impl Postino {
             return Ok(());
         }
         let motivo = r.json::<serde_json::Value>().await.ok().and_then(|v| v.get("reason").and_then(|x| x.as_str()).map(str::to_string)).unwrap_or_default();
-        if stato == 403 && motivo == "ExpiredProviderToken" {
+        if stato == 403 && matches!(motivo.as_str(), "ExpiredProviderToken" | "InvalidProviderToken") {
             *blocca(&self.jwt_apns) = None;
         }
-        if stato == 410 || matches!(motivo.as_str(), "BadDeviceToken" | "Unregistered" | "DeviceTokenNotForTopic") {
+        // Solo «non più registrato» fa dimenticare il token. BadDeviceToken arriva anche con il
+        // token di un altro ambiente (Sandbox o no): il telefono va tenuto e l'utente avvisato.
+        if stato == 410 || motivo == "Unregistered" {
             return Err(ErrorePush::TokenScaduto);
+        }
+        if matches!(motivo.as_str(), "BadDeviceToken" | "DeviceTokenNotForTopic") {
+            return Err(ErrorePush::Altro(format!(
+                "APNs non riconosce il telefono ({motivo}): controlla «Sandbox» (spuntata per l'app installata da Xcode) e il bundle"
+            )));
         }
         Err(ErrorePush::Altro(format!("APNs ha rifiutato la notifica ({stato} {motivo})")))
     }

@@ -39,6 +39,9 @@ pub struct Vedetta {
     ritardo: Duration,
     nomi: HashMap<u64, String>,
     aperte: BTreeMap<(Genere, u64), (Instant, ContenutoNotifica)>,
+    /// Già notificate ma ancora aperte: il ponte le riconsegna ai telefoni che non le hanno
+    /// avute (collegati allora, o invio fallito) finché non si chiudono.
+    uscite: BTreeMap<(Genere, u64), (String, ContenutoNotifica)>,
     mandate: HashSet<[u8; 32]>,
     ordine: VecDeque<[u8; 32]>,
 }
@@ -52,7 +55,7 @@ fn firma(g: Genere, c: &ContenutoNotifica) -> [u8; 32] {
 
 impl Vedetta {
     pub fn nuova(ritardo: Duration) -> Vedetta {
-        Vedetta { ritardo, nomi: HashMap::new(), aperte: BTreeMap::new(), mandate: HashSet::new(), ordine: VecDeque::new() }
+        Vedetta { ritardo, nomi: HashMap::new(), aperte: BTreeMap::new(), uscite: BTreeMap::new(), mandate: HashSet::new(), ordine: VecDeque::new() }
     }
 
     fn nome(&self, id: u64) -> String {
@@ -63,6 +66,7 @@ impl Vedetta {
     /// già stato notificato resta ricordato.
     pub fn azzera(&mut self) {
         self.aperte.clear();
+        self.uscite.clear();
         self.nomi.clear();
     }
 
@@ -72,6 +76,7 @@ impl Vedetta {
 
     fn chiudi(&mut self, g: Genere, numero: u64) {
         self.aperte.remove(&(g, numero));
+        self.uscite.remove(&(g, numero));
     }
 
     pub fn applica(&mut self, e: &Evento, ora: Instant) {
@@ -84,6 +89,7 @@ impl Vedetta {
             }
             Evento::Uscita { id } => {
                 self.aperte.retain(|(g, _), (_, c)| !(matches!(g, Genere::Richiesta | Genere::Proposta) && c.sessione == *id));
+                self.uscite.retain(|(g, _), (_, c)| !(matches!(g, Genere::Richiesta | Genere::Proposta) && c.sessione == *id));
                 self.nomi.remove(id);
             }
             Evento::RichiestaAperta { info } => {
@@ -159,9 +165,16 @@ impl Vedetta {
             {
                 self.mandate.remove(&vecchia);
             }
-            fuori.push((format!("{}{}", k.0.prefisso(), k.1), c));
+            let collasso = format!("{}{}", k.0.prefisso(), k.1);
+            self.uscite.insert(k, (collasso.clone(), c.clone()));
+            fuori.push((collasso, c));
         }
         fuori
+    }
+
+    /// Le notifiche già partite per attese ancora aperte.
+    pub fn in_consegna(&self) -> Vec<(String, ContenutoNotifica)> {
+        self.uscite.values().cloned().collect()
     }
 }
 
@@ -275,4 +288,17 @@ mod tests {
         v.applica(&Evento::Uscita { id: 3 }, t);
         assert!(v.scadute(t + R).is_empty());
     }
+
+    #[test]
+    fn in_consegna_finche_aperta() {
+        let mut v = Vedetta::nuova(R);
+        let t0 = Instant::now();
+        v.applica(&permesso(7, "ls", 0), t0);
+        assert_eq!(v.scadute(t0 + R).len(), 1);
+        assert_eq!(v.in_consegna().len(), 1, "partita ma ancora aperta");
+        assert!(v.scadute(t0 + R * 2).is_empty(), "una volta sola dalle scadute");
+        v.applica(&Evento::RichiestaChiusa { richiesta: 7 }, t0 + R * 2);
+        assert!(v.in_consegna().is_empty(), "chiusa: niente più da riconsegnare");
+    }
+
 }

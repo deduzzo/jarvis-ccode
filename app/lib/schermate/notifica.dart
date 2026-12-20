@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../collegamento.dart';
@@ -17,6 +19,9 @@ class SchermataNotifica extends StatefulWidget {
   final Collegamento collegamento;
   final Sblocco sblocco;
 
+  /// Quanto aspettare, a Mac collegato, che arrivino le richieste aperte.
+  static const attesaRichieste = Duration(seconds: 3);
+
   @override
   State<SchermataNotifica> createState() => _SchermataNotificaState();
 }
@@ -24,6 +29,7 @@ class SchermataNotifica extends StatefulWidget {
 class _SchermataNotificaState extends State<SchermataNotifica> {
   bool _vista = false;
   bool _chiusa = false;
+  Timer? _attendi;
 
   late final Attesa_Permesso _attesa = Attesa_Permesso(
     richiesta: widget.notifica.numero,
@@ -48,24 +54,41 @@ class _SchermataNotificaState extends State<SchermataNotifica> {
   @override
   void dispose() {
     widget.collegamento.removeListener(_cambio);
+    _attendi?.cancel();
     super.dispose();
   }
 
-  /// Quando il Mac non ha più la richiesta (risposta o chiusa), la pagina si chiude.
+  /// Quando il Mac non ha più la richiesta (risposta o chiusa), la pagina si chiude. Appena
+  /// collegato il Mac manda prima le sessioni e poi, un po' dopo, le richieste aperte: una
+  /// richiesta mai vista si dà per chiusa solo dopo [attesaRichieste] di collegamento senza.
   void _cambio() {
     final c = widget.collegamento;
-    if (c.stato != StatoCollegamento.collegato || !c.sessioniArrivate) return setState(() {});
-    final aperta = c.attese.any((a) => chiaveAttesa(a) == chiaveAttesa(_attesa));
-    if (aperta) _vista = true;
-    if (!aperta && !_chiusa) {
-      _chiusa = true;
-      if (!_vista) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Questa richiesta sul Mac è già chiusa')));
-      }
-      Navigator.of(context).maybePop();
-      return;
+    if (c.stato != StatoCollegamento.collegato || !c.sessioniArrivate) {
+      _attendi?.cancel();
+      _attendi = null;
+      return setState(() {});
+    }
+    // Stesso numero e stesso contenuto: un numero riusato (Mac riavviato) non è questa richiesta.
+    final aperta = c.attese.any((a) => firmaAttesa(a) == firmaAttesa(_attesa));
+    if (aperta) {
+      _vista = true;
+      _attendi?.cancel();
+      _attendi = null;
+    } else if (!_chiusa) {
+      if (_vista) return _chiudi(null);
+      _attendi ??= Timer(SchermataNotifica.attesaRichieste, () {
+        if (mounted && !_vista) _chiudi('Questa richiesta sul Mac è già chiusa');
+      });
     }
     setState(() {});
+  }
+
+  void _chiudi(String? avviso) {
+    if (_chiusa) return;
+    _chiusa = true;
+    _attendi?.cancel();
+    if (avviso != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(avviso)));
+    Navigator.of(context).maybePop();
   }
 
   @override

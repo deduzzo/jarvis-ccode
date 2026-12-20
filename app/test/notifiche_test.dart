@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jarvis_ccode/main.dart';
 import 'package:jarvis_ccode/notifiche.dart';
@@ -71,6 +74,7 @@ void main() {
     expect(nuc.chiamate.where((c) => c.startsWith('consenti')), isEmpty);
     collegato(nuc, attese: [attesaVera]);
     await t.pumpAndSettle();
+    expect(find.text('alfa: permesso per Bash'), findsOneWidget, reason: 'la pagina della notifica è aperta');
     // Nella pagina della notifica (l'elenco sotto ha la stessa scheda).
     final consenti = find.widgetWithText(PulsanteNeon, 'Consenti').last;
     bio.risposta = false;
@@ -105,7 +109,57 @@ void main() {
     await t.pumpAndSettle();
     notif.tocchi.add(const RispostaNotifica(azione: 'consenti', blob: 'blob-permesso'));
     await t.pumpAndSettle();
+    expect(find.text('Questa richiesta sul Mac è già chiusa'), findsNothing, reason: 'le richieste possono ancora arrivare');
+    await t.pump(const Duration(seconds: 4));
+    await t.pumpAndSettle();
     expect(find.text('Questa richiesta sul Mac è già chiusa'), findsOneWidget);
+  });
+
+  testWidgets('dal sottofondo: le richieste arrivano dopo le sessioni, la pagina resta', (t) async {
+    final (nuc, notif, _) = await avvia(t);
+    notif.tocchi.add(const RispostaNotifica(azione: 'consenti', blob: 'blob-permesso'));
+    await t.pumpAndSettle();
+    // Ordine vero del Mac: collegato, sessioni, poi (dopo) le richieste aperte.
+    nuc.notizie.add(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
+    nuc.notizie.add(const NotiziaApp.attese(attese: []));
+    nuc.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa', sintesi: 'aspetta_te')]));
+    await t.pump(const Duration(milliseconds: 500));
+    nuc.notizie.add(NotiziaApp.attese(attese: [attesaVera]));
+    await t.pump(const Duration(seconds: 4));
+    await t.pumpAndSettle();
+    expect(find.text('Questa richiesta sul Mac è già chiusa'), findsNothing);
+    expect(find.text('alfa: permesso per Bash'), findsOneWidget, reason: 'la pagina della notifica è ancora aperta');
+  });
+
+  testWidgets('nega dalla notifica: stesso numero ma un altro comando non si nega', (t) async {
+    final (nuc, notif, _) = await avvia(t);
+    notif.tocchi.add(const RispostaNotifica(azione: 'nega', blob: 'blob-permesso'));
+    await t.pumpAndSettle();
+    final altra = Attesa.permesso(richiesta: BigInt.from(7), id: BigInt.one, sessione: 'alfa', strumento: 'Bash', dettaglio: 'git push', completo: true);
+    collegato(nuc, attese: [altra]);
+    await t.pump(const Duration(seconds: 4));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((c) => c.startsWith('nega')), isEmpty);
+    expect(find.text('Questa richiesta sul Mac è già chiusa'), findsOneWidget);
+  });
+
+  testWidgets('dimenticare il Mac cambia la chiave delle notifiche', (t) async {
+    final (nuc, notif, bio) = await avvia(t);
+    collegato(nuc);
+    await t.pumpAndSettle();
+    notif.k = Uint8List(32);
+    final prima = List<int>.of(notif.k!);
+    await t.tap(find.byType(PopupMenuButton<String>));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Dimentica il Mac'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Dimentica'));
+    await t.pumpAndSettle();
+    // Chiudere lo stream finto del collegamento vuole tempo vero.
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    expect(bio.motivi.last, contains('Dimentica'));
+    expect(notif.k, isNot(equals(prima)), reason: 'il Mac dimenticato non legge più le notifiche');
   });
 
   testWidgets('nega dalla notifica aspetta il collegamento', (t) async {

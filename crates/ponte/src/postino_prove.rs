@@ -117,10 +117,12 @@ async fn apns_410_token_scaduto() {
     let p = Postino::con_indirizzi(Some(base), None).unwrap();
     p.imposta(Credenziali::default().con(Some(apns()), None).unwrap());
     assert_eq!(p.manda(&ios(), "B", "c").await, Err(ErrorePush::TokenScaduto));
+    // Token di un altro ambiente: il telefono resta registrato, l'errore dice di Sandbox.
     let (base, _) = finto(Arc::new(|_| (400, r#"{"reason":"BadDeviceToken"}"#.into()))).await;
     let p = Postino::con_indirizzi(Some(base), None).unwrap();
     p.imposta(Credenziali::default().con(Some(apns()), None).unwrap());
-    assert_eq!(p.manda(&ios(), "B", "c").await, Err(ErrorePush::TokenScaduto));
+    let e = p.manda(&ios(), "B", "c").await.unwrap_err();
+    assert!(matches!(&e, ErrorePush::Altro(m) if m.contains("Sandbox")), "{e:?}");
     let (base, _) = finto(Arc::new(|_| (500, "{}".into()))).await;
     let p = Postino::con_indirizzi(Some(base), None).unwrap();
     p.imposta(Credenziali::default().con(Some(apns()), None).unwrap());

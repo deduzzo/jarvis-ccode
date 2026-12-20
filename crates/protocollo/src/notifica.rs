@@ -66,6 +66,12 @@ impl std::fmt::Debug for ContenutoNotifica {
     }
 }
 
+/// Il JSON in chiaro più grande: con nonce, tag e base64 (×4/3) diventa ~3,2 KB, e con
+/// l'involucro di APNs o FCM resta sotto i 4096 byte che accettano.
+pub const CHIARO_MAX: usize = 2350;
+/// Nomi di sessione e strumenti più lunghi si tagliano.
+pub const NOME_MAX: usize = 80;
+
 /// Al più `max` caratteri; se taglia, finisce con «…».
 pub fn taglia(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -84,7 +90,7 @@ impl ContenutoNotifica {
             titolo: taglia(titolo, TITOLO_MAX),
             testo: taglia(testo, TESTO_MAX),
             sessione,
-            nome: nome.to_string(),
+            nome: taglia(nome, NOME_MAX),
             numero,
             strumento: String::new(),
             dettaglio: String::new(),
@@ -96,12 +102,27 @@ impl ContenutoNotifica {
     /// se il permesso è completo) si può consentire dalla notifica.
     pub fn permesso(numero: u64, sessione: u64, nome: &str, strumento: &str, dettaglio: &str, completo: bool) -> Self {
         let intero = dettaglio.len() <= DETTAGLIO_MAX;
-        ContenutoNotifica {
-            strumento: strumento.to_string(),
+        let mut c = ContenutoNotifica {
+            strumento: taglia(strumento, NOME_MAX),
             dettaglio: if intero { dettaglio.to_string() } else { String::new() },
             consentibile: completo && intero,
             ..Self::semplice(TipoNotifica::Permesso, &format!("{nome}: permesso per {strumento}"), dettaglio, sessione, nome, numero)
+        };
+        // Virgolette e barre raddoppiano nel JSON: se il cifrato non starebbe nei 4 KB di Apple e
+        // Google, il dettaglio resta sul Mac (si legge e si consente dall'app) e il testo si accorcia.
+        if c.misura() > CHIARO_MAX {
+            c.dettaglio.clear();
+            c.consentibile = false;
         }
+        if c.misura() > CHIARO_MAX {
+            c.testo = taglia(dettaglio, 60);
+        }
+        c
+    }
+
+    /// I byte del JSON in chiaro, cioè quanto pesa il blob prima di cifratura e base64.
+    pub fn misura(&self) -> usize {
+        serde_json::to_vec(self).map(|v| v.len()).unwrap_or(usize::MAX)
     }
 }
 
@@ -218,4 +239,21 @@ mod tests {
     fn debug_senza_contenuto() {
         assert!(!format!("{:?}", esempio()).contains("touch"));
     }
+
+    #[test]
+    fn sempre_entro_i_4_kb() {
+        let k = [3u8; 32];
+        // Virgolette e caratteri di controllo si allungano nel JSON.
+        for d in ["\"".repeat(1400), "\u{1}".repeat(1400), "\\".repeat(1500), "é".repeat(700)] {
+            let c = ContenutoNotifica::permesso(9, 1, &"n".repeat(500), &"S".repeat(500), &d, true);
+            assert!(c.misura() <= CHIARO_MAX, "{}", c.misura());
+            let blob = cifra(&k, &c).unwrap();
+            assert!(blob.len() < 3300, "{}", blob.len());
+            assert_eq!(decifra(&k, &blob).unwrap().consentibile, !c.dettaglio.is_empty());
+        }
+        // Un comando normale viaggia intero e si può consentire.
+        let c = ContenutoNotifica::permesso(9, 1, "alfa", "Bash", "cargo test --workspace", true);
+        assert!(c.consentibile && c.dettaglio == "cargo test --workspace");
+    }
+
 }

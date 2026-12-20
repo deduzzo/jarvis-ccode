@@ -139,8 +139,9 @@ class NucleoFinto implements Nucleo {
   void riprendi(BigInt id) => chiamate.add('riprendi($id)');
   @override
   void scegliCoordinatore(String modo, bool voce) => chiamate.add('coordinatore($modo,$voce)');
+  int _chiavi = 0;
   @override
-  Uint8List nuovaChiaveNotifiche() => Uint8List.fromList(List.filled(32, 7));
+  Uint8List nuovaChiaveNotifiche() => Uint8List.fromList(List.filled(32, 7 + _chiavi++));
   @override
   void registraNotifiche(String piattaforma, String token, List<int> chiave) => chiamate.add('registra($piattaforma,$token)');
 
