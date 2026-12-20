@@ -588,6 +588,18 @@ fn consegna(c: &Arc<Condiviso>, consegne: &Consegne, collasso: String, cont: Con
     });
 }
 
+/// La connessione al custode: un socket Unix. Su Windows tokio non ha i socket Unix e il ponte
+/// vero lì non parte (solo `--archivio-di-prova`): la connessione non riesce e il ponte riprova.
+#[cfg(unix)]
+async fn connetti_custode(sock: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect(sock).await
+}
+
+#[cfg(not(unix))]
+async fn connetti_custode(_sock: &std::path::Path) -> std::io::Result<tokio::io::DuplexStream> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "custode solo su socket Unix"))
+}
+
 /// La vedetta: una connessione al custode tutta sua, che guarda le attese e manda le notifiche
 /// ai telefoni non collegati. Se il custode cade riprova ogni mezzo secondo.
 async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
@@ -596,7 +608,7 @@ async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
     let consegne: Consegne = Arc::default();
     let mut avvisato = false;
     loop {
-        let s = match tokio::net::UnixStream::connect(&sock).await {
+        let s = match connetti_custode(&sock).await {
             Ok(s) => s,
             Err(e) => {
                 if !avvisato {
@@ -608,7 +620,7 @@ async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
             }
         };
         avvisato = false;
-        let (rd, mut wr) = s.into_split();
+        let (rd, mut wr) = tokio::io::split(s);
         let mut rd = LettoreRighe::nuovo(rd, RIGA_MAX);
         if wr.write_all(riga(&Richiesta::Iscriviti).as_bytes()).await.is_err() {
             tokio::time::sleep(RIPROVA_CUSTODE).await;
@@ -953,7 +965,7 @@ impl Ricordo {
 async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: Ricevente, tx_tel: Mittente, lento: Arc<tokio::sync::Notify>, breve: String, ricordo: Arc<Mutex<Ricordo>>) {
     let mut avvisato = false;
     loop {
-        let s = match tokio::net::UnixStream::connect(&sock).await {
+        let s = match connetti_custode(&sock).await {
             Ok(s) => s,
             Err(e) => {
                 if !avvisato {
@@ -965,7 +977,7 @@ async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: Riceven
             }
         };
         avvisato = false;
-        let (rd, mut wr) = s.into_split();
+        let (rd, mut wr) = tokio::io::split(s);
         let mut rd = LettoreRighe::nuovo(rd, RIGA_MAX);
         blocca(&ricordo).iscritto();
         if wr.write_all(riga(&Richiesta::Iscriviti).as_bytes()).await.is_err() {

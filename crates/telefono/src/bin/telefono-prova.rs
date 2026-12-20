@@ -7,6 +7,7 @@
 use protocollo::telefono::InvitoQr;
 use protocollo::{Evento, Richiesta};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -31,7 +32,11 @@ fn identita(dir: &Path) -> Identita {
     }
     let id = Identita::nuova();
     let testo: String = id.segreto.iter().map(|b| format!("{b:02x}")).collect();
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p).unwrap_or_else(|e| esci(&format!("identità: {e}")));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    let mut f = o.open(&p).unwrap_or_else(|e| esci(&format!("identità: {e}")));
     f.write_all(testo.as_bytes()).unwrap_or_else(|e| esci(&format!("identità: {e}")));
     id
 }
@@ -74,6 +79,7 @@ async fn main() {
     let (Some("--dir"), Some(dir)) = (args.next().as_deref(), args.next()) else { esci(USO) };
     let dir = PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| esci(&format!("{e}")));
+    #[cfg(unix)]
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     let resto: Vec<String> = args.collect();
     match resto.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
