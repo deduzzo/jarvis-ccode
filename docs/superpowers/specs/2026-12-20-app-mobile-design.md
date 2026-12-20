@@ -584,6 +584,101 @@ dell'utente, installazione sui telefoni veri, QR inquadrato con la fotocamera ve
 un'altra rete (vedi sopra), riconnessione dopo un cambio di rete reale, ritorno dopo più di 5
 minuti in sottofondo su un telefono vero.
 
+## Fase 2: com'è fatta (20 dicembre 2026)
+
+- **Notifiche.** Il telefono genera una chiave di 256 bit al primo sblocco (iOS: portachiavi con
+  il gruppo condiviso `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa`,
+  `AfterFirstUnlockThisDeviceOnly`; Android: preferenze private avvolte da una chiave AES del
+  Keystore) e la manda al ponte con `RegistraNotifiche { piattaforma, token, chiave }` a ogni
+  collegamento. Il ponte la intercetta prima del filtro, non la passa mai al custode e la tiene
+  nel record del dispositivo (via con la revoca). La **vedetta** del ponte ha una connessione sua
+  al custode: un permesso, una domanda, una proposta, un'apertura, una revisione da confermare o
+  una discussione aperti da 20 secondi diventano una notifica, una volta sola, ai telefoni **non
+  collegati** (l'app in sottofondo chiude il collegamento). Contenuto `ChaCha20-Poly1305` con AAD
+  `jarvis-ccode/notifica/1`; ad Apple vanno solo il ripiego «Jarvis CCode / Una sessione ti
+  aspetta», `mutable-content` e il blob; a Google un messaggio di soli dati.
+- **Azioni.** iPhone: estensione «Notifiche» (Notification Service Extension) che decifra con
+  CryptoKit e sceglie i pulsanti; Android: `FirebaseMessagingService` che decifra con
+  `ChaCha20/Poly1305` (Android 9+, prima resta il ripiego). «Consenti…» c'è solo per un permesso
+  `completo` con il dettaglio intero (al più 1500 byte); tutti i pulsanti aprono l'app, che
+  chiede la biometria, mostra il comando decifrato per intero e manda `ConsentiLetto` con
+  l'impronta di quel contenuto. «Nega» aspetta il collegamento e poi nega.
+- **Credenziali.** Impostazioni → Telefono → Notifiche push: Team ID, Key ID, chiave .p8,
+  «Sandbox», account di servizio FCM. La finestra legge i file e li passa al custode, che li dà
+  al ponte; il ponte li controlla (chiave P-256, JSON di servizio con `token_uri` di Google e
+  nessun altro) e li salva nel suo portachiavi (voce `push`). Non tornano mai indietro: la
+  finestra vede solo «configurato sì/no» e l'ultimo errore. APNs con JWT ES256 su HTTP/2, FCM v1
+  con JWT RS256 scambiato per un token di accesso; redirect spenti; un token scaduto (APNs 410,
+  FCM `UNREGISTERED`) si dimentica.
+- **App.** Nuova sessione con profili (★ il predefinito) e ricerca dei progetti; coordinatore come
+  chat (il suo schermo, il campo, il modo); dettatura con `speech_to_text` in italiano che riempie
+  il campo e non invia; sessioni in pila e in standby con «Riprendi»; sblocco anche dopo 5 minuti
+  senza tocchi in primo piano; errori del portachiavi o del collegamento con «Riprova»; la X
+  durante l'abbinamento ferma davvero il tentativo; «Tieni ferma» rimandata a ogni
+  ricollegamento; pulsante «+» rotondo.
+
+### Che cosa deve fare l'utente per le notifiche vere
+
+1. **Apple**: nel portale sviluppatori (team `J9B2J29CRS`) abilitare «Push Notifications»
+   sull'identificativo `it.deduzzo.jarvisccode`, creare l'identificativo
+   `it.deduzzo.jarvisccode.Notifiche` per l'estensione e un gruppo portachiavi condiviso (lo
+   gestisce Xcode con la firma automatica), poi in *Keys* creare una chiave APNs e scaricare il
+   file `AuthKey_XXXXXXXXXX.p8` (si scarica una volta sola).
+2. In Xcode aprire `app/ios/Runner.xcworkspace`, scegliere il team per i target **Runner** e
+   **Notifiche**, installare sul telefono. Un'app installata da Xcode usa i server di sviluppo:
+   in Impostazioni → Telefono spuntare «Sandbox».
+3. **Android**: creare un progetto Firebase con un'app Android `it.deduzzo.jarvisccode`,
+   scaricare `google-services.json` in `app/android/app/` (è nel `.gitignore`) e, in Impostazioni
+   del progetto → Account di servizio, generare una chiave privata (un JSON).
+4. Sul Mac: Impostazioni → Telefono → Notifiche push, inserire Team ID, Key ID, il percorso del
+   `.p8` e del JSON di servizio, «Salva nel portachiavi», poi «Notifica di prova».
+5. Sul telefono: aprire l'app una volta e consentire le notifiche (al primo sblocco).
+
+## Prova della Fase 2 (20 dicembre 2026)
+
+Stessa prova automatica della Fase 1 (`app/strumenti/prova-completa.sh ios|android`), allungata.
+Il custode di prova gira con una HOME finta (`$T/casa`, tre progetti finti in `dev/`): la ricerca
+non vede mai le cartelle dell'utente. Il ponte ha `--ritardo-notifiche 3` e `--push-su-file`:
+scrive il corpo che manderebbe ad APNs o FCM in un file invece di spedirlo. Passi riusciti su
+**entrambi**, oltre a quelli della Fase 1:
+
+5. nuova sessione con i profili (★ Claude predefinito) e l'elenco dei progetti trovati sul Mac;
+6. pagina del coordinatore (spento, Claude, Codex);
+7. l'app va in sottofondo (lo script apre le Impostazioni): chiude il collegamento, il ponte la
+   vede scollegata, il banco apre un secondo permesso (`rm -rf build-di-prova`), dopo 3 secondi
+   la vedetta scrive **una** notifica cifrata; lo script controlla che il comando non compaia in
+   chiaro nel file e la consegna al sistema;
+8. il telefono la decifra: su Android il servizio la mostra già decifrata con «Consenti…» e
+   «Nega» (foto `android-11b`); su iOS vedi la nota sotto;
+9. «Consenti…» dalla notifica: l'app mostra il comando decifrato per intero, Consenti, biometria,
+   e l'hook riceve `{"esito": "consenti"}` tramite `ConsentiLetto` con l'impronta.
+
+Foto nuove: `ios-10…13-*.png`, `android-10…13-*.png` e `android-11b-notifica-di-sistema.png`.
+
+Note per chi la ripete:
+
+- **iOS: `simctl push` non passa dall'estensione.** Con Xcode 27 e il simulatore iOS 18.6 il
+  `CoreSimulatorBridge` aggiunge la notifica direttamente al centro notifiche: l'estensione
+  «Notifiche» non viene avviata e si vede il ripiego. Per questo il codice dell'estensione
+  (`preparaNotifica` in `ios/Notifiche/Condivisa.swift`) è condiviso con l'app, e la prova lo
+  esegue dall'app sul blob arrivato (con la chiave letta dal portachiavi condiviso): prova
+  cifratura compatibile (ring ↔ CryptoKit), chiave nel gruppo condiviso e scelta dei pulsanti
+  (`JC_CONSENTI`), non l'avvio dell'estensione da parte di iOS. Quello va visto su un iPhone vero
+  con APNs.
+- Sul simulatore la domanda di permesso delle notifiche non si può toccare: la prova chiede
+  l'autorizzazione provvisoria (niente banner); su Android il permesso lo dà lo script con
+  `pm grant`.
+- Il tocco sul pulsante della notifica non è automatizzato: la prova manda all'app il messaggio
+  nativo che il tocco produrrebbe (azione + blob vero arrivato).
+- Su Android 16 lo sblocco di sistema vieta ancora le schermate (foto 01 e 08 assenti).
+- Il ponte vede l'app scollegata quando chiude il collegamento andando in sottofondo (iOS le dà
+  qualche secondo con `beginBackgroundTask`); se il sistema la sospende prima, solo alla
+  scadenza della connessione QUIC.
+
+Che cosa **non** è provato e resta a mano: invio vero ad APNs e FCM (servono le credenziali, vedi
+sopra), l'estensione avviata da iOS, la notifica a telefono bloccato, «Consenti» dalla notifica
+con l'app chiusa del tutto su un telefono vero.
+
 ## Rischi
 
 - **Potenza del livello Completo**: chi ha il telefono sbloccato e la biometria ha in mano il Mac.
