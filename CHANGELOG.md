@@ -27,15 +27,12 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - La tessera che hai ingrandito resta in primo piano anche se scrivi altrove. Per sospenderla, riportala prima al mosaico con ⤡.
 
-### Miglioramenti
-
 - Il telefono ricorda il filtro scelto, apre le notifiche sul Mac di origine e mostra nel riquadro e nella Live Activity il totale delle attese.
 - Sui telefoni stretti i pulsanti dei mockup, le opzioni del coordinatore e i messaggi di abbinamento vanno a capo quando serve.
 
 ### Correzioni
 
 - Su Windows, macOS e Linux ogni revisione con Codex usa una cartella temporanea privata e non può più modificare le tue impostazioni di Codex.
-- La prova completa sul telefono aspetta che il terminale sia aperto prima di scrivere, così non confonde più il comando con la ricerca fra le sessioni.
 - In una pagina aperta da una notifica vedi gli errori del Mac anche se è escluso dal filtro. Se manca il collegamento, il testo da inviare resta nel campo.
 - Il terminale aperto da una notifica conserva la bozza quando torni all’app dopo una breve pausa e verifica che la sessione sia ancora nello stesso progetto.
 - Se tocchi una notifica di una sessione in standby, puoi riprenderla sul Mac di origine prima di aprire il terminale.
