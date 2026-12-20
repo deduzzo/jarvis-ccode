@@ -203,9 +203,8 @@ pub fn lancia(nuova: &Path, app: &Path) -> Result<(), String> {
 
 /// Una cartella tutta sua per ogni preparazione: due Jarvis CCode aperte non si pestano i piedi.
 pub fn cache() -> PathBuf {
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let ora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    casa.join(format!("Library/Caches/jarvis-ccode/aggiornamento/{}-{ora}", std::process::id()))
+    sistema::cartelle::cache(&sistema::cartelle::casa()).join(format!("aggiornamento/{}-{ora}", std::process::id()))
 }
 
 #[cfg(test)]

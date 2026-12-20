@@ -438,10 +438,9 @@ pub(crate) fn conversazione_salvata(radice: &std::path::Path, uuid: &str) -> boo
         .unwrap_or(false)
 }
 
-/// `~/Library/Application Support/jarvis-ccode`.
+/// La cartella dei dati del sistema (su macOS `~/Library/Application Support/jarvis-ccode`).
 pub fn dati_predefiniti() -> PathBuf {
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Application Support/jarvis-ccode")
+    sistema::cartelle::dati(&sistema::cartelle::casa())
 }
 
 pub struct Custode {

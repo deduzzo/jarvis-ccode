@@ -1,0 +1,10 @@
+[package]
+name = "sistema"
+edition.workspace = true
+version.workspace = true
+
+# Tutto ciò che cambia tra macOS, Linux e Windows, con la stessa interfaccia per tutti.
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"

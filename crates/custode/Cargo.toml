@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+sistema = { path = "../sistema" }
 protocollo = { path = "../protocollo" }
 alacritty_terminal = "0.26.0"
 base64 = "0.22"

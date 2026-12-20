@@ -8,6 +8,7 @@ name = "regia-finestra"
 path = "src/main.rs"
 
 [dependencies]
+sistema = { path = "../sistema" }
 protocollo = { path = "../protocollo" }
 mosaico = { path = "../mosaico" }
 base64 = "0.22"

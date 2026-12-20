@@ -3,12 +3,13 @@
 use std::path::Path;
 
 /// Il nome delle cartelle di dati, diari e cache.
-pub const NOME: &str = "jarvis-ccode";
+pub const NOME: &str = sistema::cartelle::NOME;
 /// I nomi di prima, dal più recente: si sposta il primo che c'è.
 const VECCHI: [&str; 2] = ["JCCode", "Regia"];
 
 /// Sposta dati e diari dalle cartelle col nome vecchio a quelle nuove, una volta sola: solo se le
 /// nuove non ci sono ancora. Va chiamata prima di aprire qualunque file dei dati.
+#[cfg(target_os = "macos")]
 pub fn migra(casa: &Path) {
     // Un custode vivo con un nome vecchio usa ancora quei dati: si aspetta che si fermi.
     let vivo = VECCHI.iter().any(|v| {
@@ -38,12 +39,11 @@ pub fn migra_se_serve() {
     if std::env::var_os("REGIA_DATI").is_some() {
         return;
     }
-    if let Some(casa) = std::env::var_os("HOME") {
-        migra(Path::new(&casa));
-    }
+    #[cfg(target_os = "macos")]
+    migra(&sistema::cartelle::casa());
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     #[test]
     fn i_dati_vecchi_passano_al_nome_nuovo_una_volta() {

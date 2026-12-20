@@ -67,8 +67,7 @@ fn dati() -> PathBuf {
     if let Some(d) = std::env::var_os("REGIA_DATI") {
         return PathBuf::from(d);
     }
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Application Support/jarvis-ccode")
+    sistema::cartelle::dati(&sistema::cartelle::casa())
 }
 
 pub struct Tessera {

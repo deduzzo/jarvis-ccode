@@ -27,8 +27,7 @@ pub fn cartella() -> PathBuf {
     if let Some(d) = std::env::var_os("REGIA_DIARI") {
         return PathBuf::from(d);
     }
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Logs/jarvis-ccode")
+    sistema::cartelle::diari(&sistema::cartelle::casa())
 }
 
 /// Apre il diario `nome` (finestra, custode, regia). Senza cartella scrivibile il diario tace.

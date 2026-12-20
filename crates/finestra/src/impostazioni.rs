@@ -139,8 +139,7 @@ pub fn percorso() -> PathBuf {
     if let Some(p) = std::env::var_os("REGIA_IMPOSTAZIONI") {
         return PathBuf::from(p);
     }
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    casa.join("Library/Application Support/jarvis-ccode/impostazioni.json")
+    sistema::cartelle::dati(&sistema::cartelle::casa()).join("impostazioni.json")
 }
 
 /// Dimensioni dei caratteri, in punti, per la tessera in primo piano e per le altre.
