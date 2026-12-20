@@ -289,6 +289,17 @@ fn segno_prompt(r: &str) -> bool {
     t.starts_with('❯') || t.starts_with('>') || t.starts_with('›') || t.starts_with("( O)>")
 }
 
+/// Una scelta numerata di un dialogo (`› 1. Sì` di Codex, `❯ 2. No` di Claude Code): ha il segno
+/// del prompt ma non è il prompt.
+fn scelta(r: &str) -> bool {
+    let t = r.trim_start().trim_start_matches(['│', '❯', '>', '›']).trim_start();
+    let cifre = t.chars().take_while(char::is_ascii_digit).count();
+    cifre > 0 && t[cifre..].starts_with('.')
+}
+
+/// Righe dopo il riquadro di input di Claude Code: suggerimenti, modo, completamenti.
+const PIEDE_MAX: usize = 8;
+
 /// Da quale riga dello schermo comincia la bozza da non far leggere al coordinatore; `None` se
 /// non c'è niente da togliere.
 ///
@@ -308,19 +319,28 @@ fn segno_prompt(r: &str) -> bool {
 ///   riga non vuota. Meglio togliere una riga in più che mostrare la bozza.
 pub fn taglio_bozza(righe: &[&str], cursore: Option<usize>, claude: bool, bozza: bool) -> Option<usize> {
     if claude {
+        // Solo gli ultimi due bordi, con sotto al più il piede: una citazione `> …` fra due bordi
+        // più su, seguita da un dialogo, non è il riquadro di input.
         let bordi: Vec<usize> = (0..righe.len()).filter(|&i| bordo(righe[i])).collect();
-        return bordi.windows(2).rev().find(|w| w[1] > w[0] + 1 && segno_prompt(righe[w[0] + 1])).map(|w| w[0]);
+        let [.., su, giu] = bordi[..] else { return None };
+        let piede = righe[giu + 1..].iter().filter(|r| !r.trim().is_empty()).count();
+        return (giu > su + 1 && segno_prompt(righe[su + 1]) && !scelta(righe[su + 1]) && piede <= PIEDE_MAX).then_some(su);
     }
     if !bozza {
         return None;
     }
+    let prompt = |i: &usize| segno_prompt(righe[*i]) && !scelta(righe[*i]);
     let ultima = righe.iter().rposition(|r| !r.trim().is_empty())?;
-    if let Some(c) = cursore.filter(|c| *c < righe.len()) {
-        let su = c.saturating_sub(10);
-        return Some((su..=c).rev().find(|&i| segno_prompt(righe[i])).unwrap_or(c));
+    let fondo = cursore.filter(|c| *c < righe.len()).unwrap_or(ultima);
+    let su = fondo.saturating_sub(10);
+    if let Some(i) = (su..=fondo).rev().find(prompt) {
+        return Some(i);
     }
-    let su = ultima.saturating_sub(10);
-    Some((su..=ultima).rev().find(|&i| segno_prompt(righe[i])).unwrap_or(ultima))
+    // Niente prompt ma scelte numerate in fondo: è un dialogo, che copre la riga del prompt.
+    if (su..=ultima).any(|i| scelta(righe[i])) {
+        return None;
+    }
+    Some(fondo)
 }
 
 /// Un lucchetto alla volta, mai annidati: gli hook li prendono in un altro ordine.
@@ -413,6 +433,20 @@ mod tests {
         // taglia dal riquadro in fondo.
         let r = [BORDO, "> citazione", BORDO, "testo", BORDO, "❯ bozza", BORDO];
         assert_eq!(taglio_bozza(&r, None, true, false), Some(4));
+        // Una citazione fra due bordi e sotto un dialogo: il dialogo resta.
+        let r = [BORDO, "> citazione", BORDO, "⏺ Bash(ls)", BORDO, " Bash command", " Do you want to proceed?", " ❯ 1. Yes", "   2. No"];
+        assert_eq!(taglio_bozza(&r, None, true, true), None);
+    }
+
+    #[test]
+    fn scelte_dei_dialoghi_non_sono_il_prompt() {
+        // Codex con una bozza scritta e cancellata, poi un dialogo: le scelte restano.
+        let r = ["• Vuole eseguire rm -rf build", "› 1. Sì", "  2. No", "› bozza"];
+        assert_eq!(taglio_bozza(&r, None, false, true), Some(3));
+        let r = ["• Vuole eseguire rm -rf build", "› 1. Sì", "  2. No"];
+        assert_eq!(taglio_bozza(&r, Some(1), false, true), None);
+        assert_eq!(taglio_bozza(&r, None, false, true), None);
+        assert!(scelta("› 1. Sì") && scelta(" ❯ 12. No") && !scelta("› 1 mela") && !scelta("› bozza"));
     }
 
     #[test]

@@ -184,6 +184,8 @@ fn radice_worktree(cartella: &Path, d: &Path, g: &Path) -> Option<PathBuf> {
         return None;
     }
     let indietro = PathBuf::from(std::fs::read_to_string(dir.join("gitdir")).ok()?.trim());
+    // Con `git worktree add --relative-paths` il percorso è relativo alla cartella del worktree nel repository.
+    let indietro = if indietro.is_absolute() { indietro } else { dir.join(indietro) };
     (std::fs::canonicalize(indietro).ok()? == std::fs::canonicalize(g).ok()?).then(|| git.parent().map(Path::to_path_buf))?
 }
 
@@ -502,6 +504,9 @@ mod tests {
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", altro.join(".git/worktrees/wt").display())).unwrap();
         std::fs::write(altro.join(".git/worktrees/wt/gitdir"), format!("{}\n", wt.join(".git").display())).unwrap();
+        assert!(memorie_di_claude(&wt).contains(&nome_progetto_claude(&altro)));
+        // Anche con i percorsi relativi di `git worktree add --relative-paths`.
+        std::fs::write(altro.join(".git/worktrees/wt/gitdir"), "../../../../wt/.git\n").unwrap();
         assert!(memorie_di_claude(&wt).contains(&nome_progetto_claude(&altro)));
         // Un percorso che non è `<radice>/.git/worktrees/<nome>`: niente.
         std::fs::create_dir_all(d.join("x/worktrees/wt")).unwrap();
