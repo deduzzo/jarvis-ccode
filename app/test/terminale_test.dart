@@ -22,6 +22,7 @@ SchermoApp schermo(int id, List<String> righe) => SchermoApp(
 Future<(NucleoFinto, Collegamento)> apri(WidgetTester t) async {
   final nuc = NucleoFinto();
   final c = Collegamento(nuc);
+  c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, messaggio: ''));
   c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa')]));
   await t.pumpWidget(MaterialApp(
     home: Builder(
@@ -87,6 +88,19 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(SchermataTerminale), findsNothing);
     expect(find.text('apri'), findsOneWidget);
+  });
+
+  testWidgets('un id riusato per un altro progetto non riapre il terminale della bozza', (t) async {
+    final (nuc, c) = await apri(t);
+    await t.enterText(find.byType(TextField), 'solo per alfa');
+    await c.ferma();
+    nuc.chiamate.clear();
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, messaggio: ''));
+    c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'beta')]));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, isNot(contains('guarda(1)')));
+    expect(nuc.chiamate, isNot(contains('ferma(1,true)')));
+    expect(find.byType(SchermataTerminale), findsNothing);
   });
 
   /// Le chiamate `scorri` mandate, in ordine.

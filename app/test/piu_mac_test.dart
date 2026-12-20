@@ -12,6 +12,7 @@ import 'package:jarvis_ccode/schermate/coordinatore.dart';
 import 'package:jarvis_ccode/schermate/sessioni.dart';
 import 'package:jarvis_ccode/schermate/terminale.dart';
 
+import 'app_test.dart' show inSfondo;
 import 'finti.dart';
 import 'notifiche_test.dart' show attesaVera, collegato, permesso;
 
@@ -50,10 +51,14 @@ class Banco {
   }
 
   void sessioni() {
-    collegato(a);
-    collegato(b);
-    a.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'cucina', contestoPct: 90)]));
-    b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda', sintesi: 'aspetta_te', bloccataMin: 8)]));
+    for (final (mac, sessione) in [
+      (a, sessioneProva(1, 'cucina', contestoPct: 90)),
+      (b, sessioneProva(1, 'agenda', sintesi: 'aspetta_te', bloccataMin: 8)),
+    ]) {
+      mac.notizie.add(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
+      mac.notizie.add(NotiziaApp.sessioni(sessioni: [sessione]));
+      mac.notizie.add(const NotiziaApp.attese(attese: []));
+    }
   }
 }
 
@@ -186,6 +191,127 @@ void main() {
     expect(p.b.chiamate, contains('guarda(1)'));
     expect(p.a.chiamate, isNot(contains('guarda(1)')));
     expect(p.custodia.scelto, casa.nodo);
+  });
+
+  testWidgets('nel terminale da notifica si vedono gli avvisi del Mac escluso dal filtro e la bozza resta fuori linea', (t) async {
+    final p = Banco();
+    p.custodia.scelto = casa.nodo;
+    await p.avvia(t);
+    p.sessioni();
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'ufficio'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'da non perdere');
+    p.b.notizie.add(const NotiziaApp.collegamento(stato: StatoCollegamento.riconnessione, messaggio: 'rete assente'));
+    await t.pumpAndSettle();
+    await tocca(t, find.text('Invia'));
+    expect(find.text('da non perdere'), findsOneWidget);
+    expect(find.textContaining('Non collegato'), findsOneWidget);
+    expect(p.b.chiamate.where((x) => x.startsWith('scrivi') || x.startsWith('tasto')), isEmpty);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    p.b.notizie.add(const NotiziaApp.avviso(testo: 'Errore dal ponte'));
+    await t.pumpAndSettle();
+    expect(find.text('Mac ufficio · Errore dal ponte'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    p.sessioni();
+    await t.pumpAndSettle();
+    await tocca(t, find.text('Invia'));
+    expect(p.b.chiamate, containsAllInOrder(['scrivi(1,da non perdere)', 'tasto(1,invio)']));
+    expect(find.text('da non perdere'), findsNothing);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    p.b.notizie.add(const NotiziaApp.avviso(testo: 'Altro errore'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Altro errore'), findsNothing);
+    expect(find.text('cucina'), findsOneWidget);
+    expect(find.text('agenda'), findsNothing);
+  });
+
+  testWidgets('la bozza del terminale aperto da notifica sopravvive allo sfondo fino alla chiusura confermata', (t) async {
+    final p = Banco();
+    p.notifiche.primo = const RispostaNotifica(azione: 'apri', blob: 'ufficio');
+    await p.avvia(t);
+    p.sessioni();
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'bozza prima della pausa');
+    final stato = t.state(find.byType(SchermataTerminale));
+    await inSfondo(t, (_) {}, const Duration(seconds: 2));
+    expect(find.text('bozza prima della pausa'), findsOneWidget);
+    expect(p.b.chiamate, contains('scollega'));
+    // La chiusura del flusso precedente si completa fuori dall'orologio finto.
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(p.b.notizie.hasListener, isTrue);
+    p.sessioni();
+    await t.pumpAndSettle();
+    expect(t.state(find.byType(SchermataTerminale)), same(stato));
+    expect(find.text('bozza prima della pausa'), findsOneWidget);
+    expect(p.b.chiamate.where((x) => x == 'guarda(1)'), hasLength(2));
+    p.b.notizie.add(const NotiziaApp.sessioni(sessioni: []));
+    await t.pumpAndSettle();
+    expect(find.byType(SchermataTerminale), findsNothing);
+    expect(find.text('cucina'), findsOneWidget);
+  });
+
+  testWidgets('una push propone di riprendere la sessione in standby solo sul mittente e attende il processo', (t) async {
+    final p = Banco();
+    p.custodia.scelto = casa.nodo;
+    await p.avvia(t);
+    collegato(p.a);
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'ufficio'));
+    await t.pumpAndSettle();
+    // Anche se arriva un elenco di sessioni attive nello stesso frame, conta l'ultimo.
+    collegato(p.b);
+    p.b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda', standby: true)]));
+    await t.pumpAndSettle();
+    expect(find.byType(SchermataTerminale), findsNothing);
+    expect(find.text('Mac ufficio'), findsOneWidget);
+    expect(p.b.chiamate, isNot(contains('riprendi(1)')));
+    await tocca(t, find.text('Riprendi'));
+    expect(p.b.chiamate, contains('riprendi(1)'));
+    expect(p.a.chiamate, isNot(contains('riprendi(1)')));
+    // Il custode manda FuoriStandby prima di Aperta.
+    p.b.notizie.add(const NotiziaApp.sessioni(sessioni: []));
+    await t.pumpAndSettle();
+    expect(find.text('Sessione già chiusa'), findsNothing);
+    expect(find.byType(SchermataTerminale), findsNothing);
+    expect(p.b.chiamate, isNot(contains('guarda(1)')));
+    p.b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda')]));
+    await t.pumpAndSettle();
+    expect(find.byType(SchermataTerminale), findsOneWidget);
+    expect(p.b.chiamate, containsAllInOrder(['riprendi(1)', 'guarda(1)']));
+    expect(p.a.chiamate, isNot(contains('guarda(1)')));
+  });
+
+  testWidgets('dimenticare il Mac filtrato da una notifica ripristina la scelta salvata fra tre Mac', (t) async {
+    final p = Banco();
+    p.custodia.elenco.add(MacSalvato(macProva.replaceFirst(casa.nodo, 'aaaabbbbccccdddd').replaceFirst('di casa', 'studio'), null));
+    p.custodia.scelto = casa.nodo;
+    await p.avvia(t);
+    p.sessioni();
+    p.nucleo.notificheFinte['ufficio'] = NotificaApp(
+      tipo: 'prova',
+      titolo: 'Prova',
+      testo: '',
+      sessione: BigInt.zero,
+      nome: '',
+      numero: BigInt.zero,
+      strumento: '',
+      dettaglio: '',
+      consentibile: false,
+    );
+    p.notifiche.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'ufficio'));
+    await t.pumpAndSettle();
+    expect(find.text('agenda'), findsOneWidget);
+    expect(find.text('cucina'), findsNothing);
+    expect(p.custodia.scelto, casa.nodo);
+    await tocca(t, find.byType(PopupMenuButton<String>));
+    await tocca(t, find.text('Dimentica il Mac'));
+    await tocca(t, find.text('Dimentica'));
+    expect(p.custodia.elenco, hasLength(2));
+    expect(p.custodia.scelto, casa.nodo);
+    expect(t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Solo Mac di casa')).selected, isTrue);
+    expect(find.text('cucina'), findsOneWidget);
   });
 
   testWidgets('notifica con numero uguale su due Mac, consenti e nega vanno all’ufficio', (t) async {

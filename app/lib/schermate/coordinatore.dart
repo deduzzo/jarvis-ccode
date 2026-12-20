@@ -217,6 +217,9 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
     if (id == null) return;
     _contoTimer?.cancel();
     _mancano = null;
+    if (widget.collegamento.stato != StatoCollegamento.collegato) {
+      return avvisaScollegato(context, widget.collegamento);
+    }
     final t = _testo.text;
     if (t.isNotEmpty) widget.collegamento.nucleo.scrivi(id, t);
     widget.collegamento.nucleo.tasto(id, TastoApp.invio);

@@ -10,6 +10,7 @@ Future<(NucleoFinto, Collegamento, DettaturaFinta)> mostra(WidgetTester t, {BigI
   final nuc = NucleoFinto();
   final c = Collegamento(nuc);
   final voce = DettaturaFinta();
+  c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, messaggio: ''));
   c.applica(NotiziaApp.coordinatore(coordinatore: CoordinatoreApp(modo: id == null ? 'nessuno' : 'claude', voce: false, id: id)));
   await t.pumpWidget(MaterialApp(home: SchermataCoordinatore(collegamento: c, dettatura: voce)));
   await t.pumpAndSettle();
@@ -37,6 +38,18 @@ void main() {
     await t.tap(find.text('Invia'));
     await t.pump();
     expect(nuc.chiamate, containsAllInOrder(['scrivi(9,fai il punto)', 'tasto(9,invio)']));
+  });
+
+  testWidgets('in riconnessione anche il coordinatore conserva la bozza e avvisa', (t) async {
+    final (nuc, c, _) = await mostra(t, id: BigInt.from(9));
+    await t.enterText(find.byType(TextField), 'fai il punto');
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.riconnessione, messaggio: 'spento'));
+    await t.pumpAndSettle();
+    await t.testTextInput.receiveAction(TextInputAction.send);
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((x) => x.startsWith('scrivi') || x.startsWith('tasto')), isEmpty);
+    expect(find.text('fai il punto'), findsOneWidget);
+    expect(find.textContaining('Non collegato'), findsOneWidget);
   });
 
   testWidgets('dettatura riempie il campo senza inviare', (t) async {

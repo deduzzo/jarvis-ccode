@@ -27,6 +27,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   bool _fermata = false;
   bool _uscita = false;
   bool _daRiaprire = false;
+  String? _cartella;
 
   /// Quante righe indietro nello storico si sta guardando (0: in fondo, dal vivo).
   int _indietro = 0;
@@ -38,6 +39,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   @override
   void initState() {
     super.initState();
+    _cartella = widget.collegamento.sessione(widget.id)?.cartella;
     widget.collegamento.guarda(this, widget.id);
     widget.collegamento.addListener(_cambio);
     // Mentre scrivi, il coordinatore non scrive nella stessa sessione.
@@ -45,24 +47,30 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   }
 
   void _ferma(bool f) {
-    if (f == _fermata) return;
+    if (_uscita || f == _fermata) return;
     _fermata = f;
     widget.collegamento.nucleo.tieniFerma(widget.id, f);
   }
 
   void _cambio() {
+    if (_uscita) return;
     final c = widget.collegamento;
+    if (c.sessioniArrivate) {
+      final s = c.sessione(widget.id);
+      // Anche se il custode ha riusato il numero, la bozza non deve
+      // passare al terminale di un altro progetto.
+      if (s == null || (_cartella != null && s.cartella != _cartella)) {
+        _uscita = true;
+        if (ModalRoute.isCurrentOf(context) == true) Navigator.of(context).maybePop();
+        return;
+      }
+      _cartella ??= s.cartella;
+    }
     if (!c.attivo && c.stato == null && !c.sessioniArrivate) _daRiaprire = true;
-    if (_daRiaprire && c.sessioniArrivate && c.sessione(widget.id) != null && ModalRoute.isCurrentOf(context) == true) {
+    if (_daRiaprire && _pronta && ModalRoute.isCurrentOf(context) == true) {
       _daRiaprire = false;
       c.guarda(this, widget.id);
       if (_fermata) c.nucleo.tieniFerma(widget.id, true);
-    }
-    if (!_uscita && c.sessioniArrivate && c.sessione(widget.id) == null) {
-      // La sessione si è chiusa: si torna all'elenco, dove arriva l'avviso.
-      _uscita = true;
-      if (ModalRoute.isCurrentOf(context) == true) Navigator.of(context).maybePop();
-      return;
     }
     setState(() {});
   }
@@ -106,7 +114,19 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
     super.dispose();
   }
 
+  bool get _pronta {
+    final c = widget.collegamento;
+    return !_uscita && c.stato == StatoCollegamento.collegato && c.sessioniArrivate && c.sessione(widget.id)?.inStandby == false;
+  }
+
+  bool _puoScrivere() {
+    if (_pronta) return true;
+    avvisaScollegato(context, widget.collegamento);
+    return false;
+  }
+
   void _invia() {
+    if (!_puoScrivere()) return;
     _inFondo();
     final t = _testo.text;
     if (t.isNotEmpty) widget.collegamento.nucleo.scrivi(widget.id, t);
@@ -115,6 +135,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
   }
 
   void _tasto(TastoApp t) {
+    if (!_puoScrivere()) return;
     _inFondo();
     widget.collegamento.nucleo.tasto(widget.id, t);
   }
@@ -134,6 +155,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
       ('→', () => _tasto(TastoApp.destra)),
       ('⌃C', () => _tasto(TastoApp.ctrlC)),
       ('/', () {
+        if (!_puoScrivere()) return;
         _inFondo();
         widget.collegamento.nucleo.scrivi(widget.id, '/');
       }),

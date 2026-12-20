@@ -17,7 +17,6 @@ import 'nucleo.dart';
 import 'sblocco.dart';
 import 'schermate/abbina.dart';
 import 'schermate/coordinatore.dart';
-import 'schermate/terminale.dart';
 import 'schermate/notifica.dart';
 import 'schermate/sessioni.dart';
 import 'tema.dart';
@@ -107,7 +106,9 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   final _navigatore = GlobalKey<NavigatorState>();
   StreamSubscription<String>? _link;
   Uint8List? _segreto;
-  String? _filtro;
+  String? _filtroSalvato;
+  String? _filtroNotifica;
+  String? get _filtro => _filtroNotifica ?? _filtroSalvato;
   String? _filtroProva;
   Future<void> _salvataggioFiltro = Future.value();
   bool _pronto = false;
@@ -181,7 +182,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       if (!_pronto) {
         await mac.carica();
         final filtro = await widget.custodia.filtro();
-        _filtro = mac.tutti.length > 1 && mac.tutti.any((c) => c.nodo == filtro) ? filtro : null;
+        _filtroSalvato = mac.tutti.length > 1 && mac.tutti.any((c) => c.nodo == filtro) ? filtro : null;
       }
     } catch (e) {
       if (mounted) setState(() => _erroreAvvio = 'Il portachiavi del telefono non risponde: $e');
@@ -219,7 +220,10 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   void _filtra(String? nodo) {
-    setState(() => _filtro = nodo);
+    setState(() {
+      _filtroNotifica = null;
+      _filtroSalvato = nodo;
+    });
     _salvataggioFiltro = _salvataggioFiltro.then((_) => widget.custodia.salvaFiltro(nodo)).catchError((Object _) {
       if (mounted) _avvisa('Impossibile salvare il filtro');
     });
@@ -256,46 +260,32 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       _abbinaAltro = false;
       _linkInArrivo = null;
     });
+
+    void apri(WidgetBuilder builder) {
+      if (nav == null) return;
+      final pagina = MaterialPageRoute<void>(builder: builder);
+      // L'elenco mostra già gli avvisi dei Mac visibili. Per un mittente escluso
+      // dal filtro li mostriamo solo finché la sua pagina è in primo piano.
+      final avvisi = _filtro != null && _filtro != c.nodo
+          ? c.avvisi.listen((testo) {
+              if (pagina.isCurrent) _avvisa('${c.nomeMac} · $testo');
+            })
+          : null;
+      nav.push(pagina).whenComplete(() => avvisi?.cancel());
+    }
+
     if (r.azione == 'consenti' && n.tipo == 'permesso' && n.consentibile) {
-      nav?.push(
-        MaterialPageRoute<void>(
-          builder: (_) => SchermataNotifica(notifica: n, collegamento: c, sblocco: sblocco),
-        ),
-      );
+      apri((_) => SchermataNotifica(notifica: n, collegamento: c, sblocco: sblocco));
     } else if (r.azione == 'nega' && n.tipo == 'permesso') {
       _negaSeAperta(c, n);
     } else if (r.azione == 'apri' && (n.sessione != BigInt.zero || n.tipo == 'coordinatore')) {
-      nav?.push(
-        MaterialPageRoute<void>(
-          builder: (_) => ListenableBuilder(
-            listenable: c,
-            builder: (context, _) {
-              if (n.tipo == 'coordinatore' || c.sessione(n.sessione)?.tipo == 'coordinatore') {
-                return SchermataCoordinatore(collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore);
-              }
-              if (c.sessione(n.sessione) != null) {
-                return SchermataTerminale(id: n.sessione, collegamento: c, dettatura: widget.dettatura);
-              }
-              return Scaffold(
-                appBar: AppBar(title: Text(c.nomeMac ?? n.nome)),
-                body: Center(
-                  child: Text(
-                    c.sessioniArrivate || n.tipo == 'uscita'
-                        ? 'Sessione già chiusa'
-                        : c.stato == StatoCollegamento.revocato || c.errore != null
-                        ? 'Mac non raggiungibile'
-                        : 'In attesa della sessione…',
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      );
+      apri((_) => n.tipo == 'coordinatore'
+          ? SchermataCoordinatore(collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore)
+          : SessioneDaNotifica(notifica: n, collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore));
     } else if (mac.tutti.length > 1) {
       // Senza sessione mostriamo le attese del mittente. Il filtro scelto
       // esplicitamente resta nel portachiavi per il prossimo avvio.
-      setState(() => _filtro = c.nodo);
+      setState(() => _filtroNotifica = c.nodo);
     }
   }
 
@@ -439,8 +429,13 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       final tolta = await mac.dimentica(c);
       if (!mounted) return;
       if (!tolta) _avvisa("Non sono riuscito a togliere la chiave delle notifiche di quel Mac: riapri l'app e riprova");
-      if (_filtro == c.nodo || mac.tutti.length < 2) _filtra(null);
-      setState(() {});
+      if (_filtroSalvato == c.nodo || mac.tutti.length < 2) {
+        _filtra(null);
+      } else {
+        setState(() {
+          if (_filtroNotifica == c.nodo) _filtroNotifica = null;
+        });
+      }
     } catch (e) {
       _avvisa('Il portachiavi non risponde: $e');
     }

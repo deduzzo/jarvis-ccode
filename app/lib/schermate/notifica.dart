@@ -3,11 +3,97 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../collegamento.dart';
+import '../dettatura.dart';
+import '../lettore.dart';
 import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
-import 'mac.dart';
 import 'attese.dart';
+import 'coordinatore.dart';
+import 'mac.dart';
+import 'terminale.dart';
+
+/// Attende il primo elenco valido del mittente. Una volta aperta, la pagina
+/// gestisce da sé le riconnessioni e conserva la bozza anche durante ferma().
+class SessioneDaNotifica extends StatefulWidget {
+  const SessioneDaNotifica({super.key, required this.notifica, required this.collegamento, this.dettatura, this.lettore});
+
+  final NotificaApp notifica;
+  final Collegamento collegamento;
+  final Dettatura? dettatura;
+  final Lettore? lettore;
+
+  @override
+  State<SessioneDaNotifica> createState() => _SessioneDaNotificaState();
+}
+
+class _SessioneDaNotificaState extends State<SessioneDaNotifica> {
+  Widget? _pagina;
+  Timer? _ripresa;
+
+  SessioneApp? get _sessione {
+    final c = widget.collegamento;
+    return c.stato == StatoCollegamento.collegato && c.sessioniArrivate ? c.sessione(widget.notifica.sessione) : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.collegamento.addListener(_cambio);
+  }
+
+  void _cambio() => setState(() {});
+
+  void _riprendi() {
+    if (_ripresa != null || _sessione?.inStandby != true) return;
+    widget.collegamento.nucleo.riprendi(widget.notifica.sessione);
+    // Tra FuoriStandby e Aperta l'id può mancare per un istante.
+    // Se il Mac non riparte, dopo l'attesa si può riprovare.
+    setState(() => _ripresa = Timer(const Duration(seconds: 10), () => setState(() => _ripresa = null)));
+  }
+
+  @override
+  void dispose() {
+    _ripresa?.cancel();
+    widget.collegamento.removeListener(_cambio);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_pagina != null) return _pagina!;
+    final c = widget.collegamento;
+    final s = _sessione;
+    // Tra due frame possono arrivare più elenchi. Vale l'ultimo prima di
+    // montare il terminale, che da qui in poi ascolterà il Mac direttamente.
+    if (s != null && !s.inStandby) {
+      _ripresa?.cancel();
+      c.removeListener(_cambio);
+      return _pagina = s.tipo == 'coordinatore'
+          ? SchermataCoordinatore(collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore)
+          : SchermataTerminale(id: s.id, collegamento: c, dettatura: widget.dettatura);
+    }
+    final messaggio = c.stato == StatoCollegamento.revocato || c.errore != null
+        ? 'Mac non raggiungibile'
+        : _ripresa != null
+        ? 'Ripresa in corso…'
+        : c.sessioniArrivate || widget.notifica.tipo == 'uscita'
+        ? 'Sessione già chiusa'
+        : 'In attesa della sessione…';
+    return Scaffold(
+      appBar: AppBar(title: TitoloMac(c, s?.nome ?? widget.notifica.nome)),
+      body: Center(
+        child: s != null && _ripresa == null
+            ? Column(mainAxisSize: MainAxisSize.min, children: [
+                const Text('Sessione in standby'),
+                const SizedBox(height: 16),
+                PulsanteNeon(testo: 'Riprendi', icona: Icons.play_arrow_rounded, onPressed: _riprendi),
+              ])
+            : Text(messaggio),
+      ),
+    );
+  }
+}
 
 /// Il permesso arrivato con una notifica e toccato su «Consenti»: si mostra il comando decifrato
 /// per intero, da leggere fino in fondo; Consenti chiede la biometria e manda l'impronta di

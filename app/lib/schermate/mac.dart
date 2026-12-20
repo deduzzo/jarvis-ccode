@@ -3,6 +3,12 @@ import 'package:flutter/material.dart';
 import '../collegamento.dart';
 import '../tema.dart';
 
+void avvisaScollegato(BuildContext context, Collegamento c) {
+  const messaggio = 'Non collegato alla sessione. Riprova fra poco.';
+  final testo = c.nomeMac == null ? messaggio : '${c.nomeMac} · $messaggio';
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(testo)));
+}
+
 /// Lo stesso colore in filtri, stato e schede, anche selezionando un solo Mac.
 Color coloreMac(Collegamento c) {
   const colori = [Colori.azzurro, Colori.viola, Colori.verde, Colori.ambra, Color(0xFFFF98C3)];

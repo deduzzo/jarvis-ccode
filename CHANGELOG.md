@@ -35,6 +35,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Su Windows, macOS e Linux ogni revisione con Codex usa una cartella temporanea privata e non può più modificare le tue impostazioni di Codex.
+- In una pagina aperta da una notifica vedi gli errori del Mac anche se è escluso dal filtro. Se manca il collegamento, il testo da inviare resta nel campo.
+- Il terminale aperto da una notifica conserva la bozza quando torni all’app dopo una breve pausa e verifica che la sessione sia ancora nello stesso progetto.
+- Se tocchi una notifica di una sessione in standby, puoi riprenderla sul Mac di origine prima di aprire il terminale.
+- Se dimentichi il Mac mostrato temporaneamente da una notifica, il telefono ripristina il filtro che avevi scelto.
 - Se un Mac si scollega mentre tocchi la scheda del coordinatore, al rilascio del dito non si apre più il coordinatore di un altro Mac.
 - Dopo una riconnessione, la schermata della nuova sessione recupera la ricerca e verifica il profilo scelto prima di aprire la cartella.
 - Se la connessione si interrompe durante la lettura di un rapporto, il telefono lo ricarica appena il Mac conferma la stessa revisione.
