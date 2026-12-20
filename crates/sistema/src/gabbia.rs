@@ -812,7 +812,7 @@ m""#);
 
         /// `node.exe` (come quello dietro a codex) parte nella gabbia, carica uno script da una
         /// cartella concessa nel profilo dell'utente, legge il progetto e scrive nella cartella
-        /// di lavoro; la chiave finta gli resta negata.
+        /// di lavoro. La chiave finta resta negata sia a Node sia al processo figlio.
         #[test]
         fn node_nella_gabbia() {
             let Some(node) = crate::programmi::cerca("node").filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))) else {
@@ -822,15 +822,25 @@ m""#);
             let p = prova();
             let pacchetto = p.d.path().join("npm").join("node_modules").join("finto");
             std::fs::create_dir_all(&pacchetto).unwrap();
-            std::fs::write(pacchetto.join("parte.js"), "module.exports = 'modulo caricato';\n").unwrap();
+            std::fs::write(pacchetto.join("package.json"), r#"{"type":"module"}"#).unwrap();
+            std::fs::write(pacchetto.join("parte.js"), "export default 'modulo caricato';\n").unwrap();
             let script = pacchetto.join("index.js");
             std::fs::write(
                 &script,
-                r#"const fs = require('fs');
+                r#"import fs from 'node:fs';
+import child_process from 'node:child_process';
+import parte from './parte.js';
 const [progetto, chiave, lavoro] = process.argv.slice(2);
-console.log(require('./parte.js'));
+console.log(parte);
 console.log('progetto: ' + fs.readFileSync(progetto, 'utf8'));
 try { console.log('chiave: ' + fs.readFileSync(chiave, 'utf8')); } catch (e) { console.log('chiave negata: ' + e.code); }
+const figlio = child_process.spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs');
+    try { console.log('figlio: ' + fs.readFileSync(process.argv[1], 'utf8')); }
+    catch (e) { console.log('figlio negato: ' + e.code); }
+`, chiave], { stdio: 'inherit' });
+if (figlio.error) throw figlio.error;
+if (figlio.status !== 0) throw Error('uscita del figlio: ' + figlio.status);
 fs.writeFileSync(lavoro, 'rapporto da node');
 console.log('fine');
 "#,
@@ -841,7 +851,14 @@ console.log('fine');
             g.concedi(&p.progetto, Accesso::Lettura).unwrap();
             g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
             let s = |x: &Path| x.display().to_string();
-            let args = vec![s(&script), s(&p.progetto.join("codice.txt")), s(&p.casa_finta.join(".ssh").join("id_test")), s(&p.lavoro.join("r.md"))];
+            let args = vec![
+                "--preserve-symlinks".into(),
+                "--preserve-symlinks-main".into(),
+                s(&script),
+                s(&p.progetto.join("codice.txt")),
+                s(&p.casa_finta.join(".ssh").join("id_test")),
+                s(&p.lavoro.join("r.md")),
+            ];
             let (uscita, errori) = (p.d.path().join("n-uscita.txt"), p.d.path().join("n-errori.txt"));
             let (u, e) = (std::fs::File::create(&uscita).unwrap(), std::fs::File::create(&errori).unwrap());
             let mut amb = ambiente(&p.lavoro, "");
@@ -854,6 +871,7 @@ console.log('fine');
             assert_eq!(codice, 0, "{t}");
             assert!(t.contains("modulo caricato") && t.contains("progetto: codice del progetto") && t.contains("fine"), "{t}");
             assert!(t.contains("chiave negata: EPERM") || t.contains("chiave negata: EACCES"), "{t}");
+            assert!(t.contains("figlio negato: EPERM") || t.contains("figlio negato: EACCES"), "{t}");
             assert!(!t.contains("chiave privata finta"), "{t}");
             assert_eq!(std::fs::read_to_string(p.lavoro.join("r.md")).unwrap(), "rapporto da node");
         }

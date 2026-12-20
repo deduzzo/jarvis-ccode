@@ -188,7 +188,9 @@ pub fn lancia(
             Some(e) if e.eq_ignore_ascii_case("cmd") => {
                 let (node, script) = sistema::programmi::da_comando_npm(programma).map_err(|e| e.to_string())?;
                 let radice = radice_pacchetto(&script).ok_or_else(|| format!("pacchetto npm non riconosciuto: {}", script.display()))?;
-                args.insert(0, script.display().to_string());
+                // Nell'AppContainer il realpath di Node fallisce con EPERM su lstat di C:\.
+                // Evitalo sia per i moduli importati sia per lo script principale.
+                args.splice(0..0, ["--preserve-symlinks".into(), "--preserve-symlinks-main".into(), script.display().to_string()]);
                 (node, Some(radice))
             }
             _ => return Err(format!("{} non è un .exe né un comando di npm (.cmd)", programma.display())),
@@ -1001,8 +1003,10 @@ mod tests {
         // Fuori dalla casa finta, così la lettura del pacchetto dipende dalla
         // concessione per lo scope e non da quella per la cartella dello shim.
         let npm = if node.starts_with(&vera) { casa.join("npm") } else { d.path().join("npm") };
-        let script = npm.join("node_modules/@openai/codex/bin/codex.js");
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        let pacchetto = npm.join("node_modules/@openai/codex");
+        let script = pacchetto.join("bin/codex.js");
+        fs::create_dir_all(pacchetto.join("bin")).unwrap();
+        fs::write(pacchetto.join("package.json"), r#"{"type":"module"}"#).unwrap();
         let nativo = npm.join("node_modules/@openai/codex-win32-x64");
         fs::create_dir(&nativo).unwrap();
         fs::write(nativo.join("prova.txt"), "pacchetto letto").unwrap();
@@ -1013,12 +1017,13 @@ mod tests {
         let shim = npm.join("codex.cmd");
         fs::write(&shim, "@SETLOCAL\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n").unwrap();
         let percorsi = serde_json::to_string(&[chiave.as_path(), privato.as_ref()]).unwrap();
-        let js = r#"const fs = require('fs'), path = require('path');
+        let js = r#"import fs from 'node:fs';
+import path from 'node:path';
 const [chiave, privato] = PERCORSI;
 const arg = nome => process.argv[process.argv.indexOf(nome) + 1];
 const progetto = arg('-C'), rapporto = arg('-o');
 const esiti = [path.dirname(rapporto), fs.readFileSync(path.join(progetto, 'codice.txt'), 'utf8')];
-esiti.push(fs.readFileSync(path.join(__dirname, '../../codex-win32-x64/prova.txt'), 'utf8'));
+esiti.push(fs.readFileSync(new URL('../../codex-win32-x64/prova.txt', import.meta.url), 'utf8'));
 if (process.env.TEMP !== esiti[0] || process.env.TMP !== esiti[0]) throw Error('cartella temporanea diversa');
 fs.writeFileSync(path.join(process.env.CODEX_HOME, 'lavoro.txt'), esiti[0]);
 function prova(nome, operazione) {
