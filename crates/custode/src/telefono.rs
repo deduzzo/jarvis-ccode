@@ -8,7 +8,8 @@
 //! telefoni abbinati sta nel portachiavi del Mac.
 
 use crate::server::Ordine;
-use protocollo::Evento;
+use protocollo::{AzioneDispositivo, Evento, InfoDispositivo};
+use std::collections::{HashMap, VecDeque};
 use protocollo::telefono::{ComandoPonte, NotiziaPonte};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -75,6 +76,21 @@ struct Stato {
     finito: bool,
     /// L'ultimo `StatoPush` del ponte, per chi si iscrive.
     push: Option<Evento>,
+    /// L'ultimo elenco dei dispositivi dal ponte, per rimandarlo quando cambiano le azioni.
+    dispositivi: Option<Vec<InfoDispositivo>>,
+    /// Le ultime azioni di ogni telefono (per chiave), la più recente davanti.
+    azioni: HashMap<String, VecDeque<AzioneDispositivo>>,
+}
+
+/// Quante azioni si ricordano per telefono.
+pub const AZIONI_MAX: usize = 20;
+
+fn percorso_azioni(dati: &Path) -> PathBuf {
+    dati.join("telefono-azioni.json")
+}
+
+fn adesso() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 pub struct Telefono {
@@ -98,7 +114,14 @@ impl Telefono {
     pub fn nuovo(dati: &Path, avvio: AvvioPonte, ordini: Sender<Ordine>) -> Arc<Telefono> {
         let scelta = std::fs::read(percorso(dati)).ok().and_then(|b| serde_json::from_slice::<Scelta>(&b).ok()).unwrap_or_default();
         let scelta = if relay_valido(&scelta.relay) { scelta } else { Scelta { relay: String::new(), ..scelta } };
-        Arc::new(Telefono { dati: dati.to_path_buf(), avvio, ordini: Mutex::new(ordini), stato: Mutex::new(Stato { scelta, ..Default::default() }), sveglia: Condvar::new() })
+        let azioni = std::fs::read(percorso_azioni(dati)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Arc::new(Telefono {
+            dati: dati.to_path_buf(),
+            avvio,
+            ordini: Mutex::new(ordini),
+            stato: Mutex::new(Stato { scelta, azioni, ..Default::default() }),
+            sveglia: Condvar::new(),
+        })
     }
 
     fn blocca(&self) -> std::sync::MutexGuard<'_, Stato> {
@@ -163,8 +186,51 @@ impl Telefono {
         Ok(())
     }
 
+    /// Un'azione del telefono `chiave`: si ricorda (anche dopo un riavvio) e la finestra la vede
+    /// nell'elenco dei dispositivi.
+    pub fn azione(&self, chiave: &str, testo: String) {
+        let (ev, salva) = {
+            let mut s = self.blocca();
+            let v = s.azioni.entry(chiave.to_string()).or_default();
+            v.push_front(AzioneDispositivo { quando: adesso(), testo });
+            v.truncate(AZIONI_MAX);
+            let salva = serde_json::to_vec(&s.azioni).ok();
+            (s.dispositivi.clone().map(|d| Evento::Dispositivi { dispositivi: Self::con_azioni(&s, d) }), salva)
+        };
+        if let Some(j) = salva
+            && let Err(e) = std::fs::write(percorso_azioni(&self.dati), j)
+        {
+            protocollo::guaio!("telefono: azioni non salvate ({e})");
+        }
+        if let Some(ev) = ev {
+            self.pubblica(ev);
+        }
+    }
+
+    /// Le ultime azioni del telefono `chiave`, la più recente per prima.
+    pub fn azioni(&self, chiave: &str) -> Vec<AzioneDispositivo> {
+        self.blocca().azioni.get(chiave).map(|v| v.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    fn con_azioni(s: &Stato, mut d: Vec<InfoDispositivo>) -> Vec<InfoDispositivo> {
+        for x in &mut d {
+            x.azioni = s.azioni.get(&x.chiave).map(|v| v.iter().cloned().collect()).unwrap_or_default();
+        }
+        d
+    }
+
     /// Un comando per il ponte; errore se il telefono è spento o il ponte non è ancora pronto.
     pub fn comanda(&self, c: ComandoPonte) -> Result<(), String> {
+        if let ComandoPonte::Revoca { chiave } = &c {
+            // Revocato: le sue azioni non servono più.
+            let salva = {
+                let mut s = self.blocca();
+                s.azioni.remove(chiave).map(|_| serde_json::to_vec(&s.azioni).ok()).flatten()
+            };
+            if let Some(j) = salva {
+                let _ = std::fs::write(percorso_azioni(&self.dati), j);
+            }
+        }
         let mut s = self.blocca();
         if !s.scelta.attivo {
             return Err("telefono spento: accendilo nelle impostazioni".into());
@@ -351,7 +417,11 @@ impl Telefono {
             NotiziaPonte::Invito { url, scade_s } => Evento::QrAbbinamento { url, scade_s },
             NotiziaPonte::DaConfermare { abbinamento, nome, codice } => Evento::DaConfermare { abbinamento, nome, codice },
             NotiziaPonte::AbbinamentoChiuso { abbinamento, esito } => Evento::AbbinamentoChiuso { abbinamento, esito },
-            NotiziaPonte::Dispositivi { dispositivi } => Evento::Dispositivi { dispositivi },
+            NotiziaPonte::Dispositivi { dispositivi } => {
+                let mut s = self.blocca();
+                s.dispositivi = Some(dispositivi.clone());
+                Evento::Dispositivi { dispositivi: Self::con_azioni(&s, dispositivi) }
+            }
             NotiziaPonte::StatoPush { apns, fcm, errore } => {
                 let e = Evento::StatoPush { apns, fcm, errore };
                 self.blocca().push = Some(e.clone());

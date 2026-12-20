@@ -130,6 +130,14 @@ pub fn adesso() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Quante azioni di un telefono si mostrano nelle impostazioni.
+pub const AZIONI_MOSTRATE: usize = 5;
+
+/// Le ultime azioni di un telefono, una riga ciascuna: «ha consentito Bash in jarvis-code, oggi alle 14:02».
+pub fn righe_azioni(d: &InfoDispositivo, ora: u64) -> Vec<String> {
+    d.azioni.iter().take(AZIONI_MOSTRATE).map(|a| format!("{}, {}", a.testo, quando(a.quando, ora))).collect()
+}
+
 /// Un istante (secondi dall'epoca Unix) detto alla buona rispetto a `ora`, nell'ora locale:
 /// «oggi alle 14:02», «ieri alle 9:05», «il 18/12» (con l'anno se non è quello di `ora`).
 pub fn quando(secondi: u64, ora: u64) -> String {
@@ -774,6 +782,7 @@ impl Finestra {
                     (None, _) => "ultimo collegamento: non ancora".to_string(),
                 };
                 let in_revoca = p.revoca.as_deref() == Some(d.chiave.as_str());
+                let azioni = righe_azioni(d, ora);
                 let chiave = d.chiave.clone();
                 let mut riga = div()
                     .id(("dispositivo", i))
@@ -804,7 +813,12 @@ impl Finestra {
                                             .when(d.collegato, |r| r.child(div().text_size(px(12.)).text_color(rgb(VERDE)).child("● collegato ora"))),
                                     )
                                     .child(div().text_size(px(12.)).text_color(rgb(SPIEGA)).child(format!("abbinato {}", quando(d.abbinato, ora))))
-                                    .child(div().text_size(px(12.)).text_color(rgb(SPIEGA)).child(ultimo)),
+                                    .child(div().text_size(px(12.)).text_color(rgb(SPIEGA)).child(ultimo))
+                                    .when(!azioni.is_empty(), |c| {
+                                        c.child(div().mt_1().text_size(px(11.)).text_color(rgb(ACCENTO)).child("Ultime azioni")).children(
+                                            azioni.into_iter().map(|a| div().text_size(px(12.)).text_color(rgb(SPIEGA)).truncate().child(format!("· {a}"))),
+                                        )
+                                    }),
                             )
                             .when(!in_revoca, |r| {
                                 r.child(bottone("revoca", "Revoca", 0x3a2030).id(("revoca", i)).on_click(cx.listener(move |this, _, _, cx| {
@@ -999,7 +1013,7 @@ mod tests {
     use super::*;
 
     fn disp(nome: &str) -> InfoDispositivo {
-        InfoDispositivo { chiave: format!("k-{nome}"), nome: nome.into(), abbinato: 1, ultimo: None, diretto: None, collegato: false }
+        InfoDispositivo { chiave: format!("k-{nome}"), nome: nome.into(), abbinato: 1, ultimo: None, diretto: None, collegato: false, azioni: vec![] }
     }
 
     #[test]
@@ -1103,5 +1117,16 @@ mod tests {
         assert_eq!(quando_con(ora, tardi, 3600), "ieri alle 15:02");
         // Il fuso del sistema non rompe niente.
         assert!(quando(ora, ora).starts_with("oggi alle "));
+    }
+
+    #[test]
+    fn ultime_azioni_del_telefono() {
+        let ora = adesso();
+        let mut d = disp("iPhone");
+        assert!(righe_azioni(&d, ora).is_empty());
+        d.azioni = (0..8).map(|i| protocollo::AzioneDispositivo { quando: ora, testo: format!("ha consentito Bash in p{i}") }).collect();
+        let r = righe_azioni(&d, ora);
+        assert_eq!(r.len(), AZIONI_MOSTRATE);
+        assert!(r[0].starts_with("ha consentito Bash in p0, oggi alle "), "{}", r[0]);
     }
 }

@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 pub use crate::cliente::StatoCollegamento;
 pub use crate::stato::{
-    Attesa, CoordinatoreApp, DomandaApp, LineaApp, MockupApp, ModelloApp, ProfiliApp, ProfiloApp, ProgettoApp, RevisioneApp, RisorseApp, SchermoApp, SessioneApp, TrattoApp, VoceApp,
+    AnteprimaApp, Attesa, CoordinatoreApp, DomandaApp, LineaApp, MockupApp, ModelloApp, ProfiliApp, ProfiloApp, ProgettoApp, RevisioneApp, RisorseApp, SchermoApp, SessioneApp, TrattoApp, VoceApp,
 };
 
 use crate::frb_generated::StreamSink;
@@ -141,6 +141,8 @@ pub enum NotiziaApp {
     /// Le ultime voci della chat del coordinatore `id`.
     Risposte { id: u64, voci: Vec<VoceApp>, errore: Option<String> },
     Rapporto { revisione: u64, testo: String },
+    /// Le anteprime degli schermi delle sessioni, per il mosaico.
+    Anteprime { anteprime: Vec<AnteprimaApp> },
 }
 
 impl From<Notizia> for NotiziaApp {
@@ -160,6 +162,7 @@ impl From<Notizia> for NotiziaApp {
             Notizia::Mockup(mockup) => NotiziaApp::Mockup { mockup },
             Notizia::Risposte { id, voci, errore } => NotiziaApp::Risposte { id, voci, errore },
             Notizia::Rapporto { revisione, testo } => NotiziaApp::Rapporto { revisione, testo },
+            Notizia::Anteprime(anteprime) => NotiziaApp::Anteprime { anteprime },
         }
     }
 }
@@ -362,7 +365,8 @@ pub fn registra_notifiche(piattaforma: String, token: String, chiave: Vec<u8>) {
 /// Il contenuto di una notifica, decifrato.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NotificaApp {
-    /// `permesso`, `domanda`, `proposta`, `apertura`, `revisione`, `discussione`, `prova`.
+    /// `permesso`, `domanda`, `proposta`, `apertura`, `revisione`, `discussione`, `prova`,
+    /// `uscita` (sessione uscita con un errore), `coordinatore` (coordinatore fermo).
     pub tipo: String,
     pub titolo: String,
     pub testo: String,
@@ -465,6 +469,13 @@ pub fn nome_del_mac(mac: String) -> anyhow::Result<InvitoApp> {
 pub fn nodo_del_mac(mac: String) -> anyhow::Result<String> {
     let q: InvitoQr = serde_json::from_str(&mac).map_err(|_| anyhow::anyhow!("Mac salvato illeggibile"))?;
     Ok(q.nodo)
+}
+
+/// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde
+/// `NotiziaApp::Anteprime`.
+#[frb(sync)]
+pub fn anteprime() {
+    manda(Richiesta::Anteprime);
 }
 
 #[frb(sync)]

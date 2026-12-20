@@ -290,7 +290,7 @@ mod tests {
         let c = ComandoPonte::Conferma { abbinamento: 3, si: true };
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"op":"conferma","abbinamento":3,"si":true}"#);
         assert_eq!(serde_json::to_string(&NotiziaPonte::Pronto).unwrap(), r#"{"ev":"pronto"}"#);
-        let d = crate::InfoDispositivo { chiave: "k".into(), nome: "n".into(), abbinato: 1, ultimo: Some(2), diretto: Some(false), collegato: true };
+        let d = crate::InfoDispositivo { chiave: "k".into(), nome: "n".into(), abbinato: 1, ultimo: Some(2), diretto: Some(false), collegato: true, azioni: vec![] };
         for c in [ComandoPonte::Invito, ComandoPonte::AnnullaInvito, c, ComandoPonte::Dispositivi, ComandoPonte::Revoca { chiave: "k".into() }] {
             let j = serde_json::to_string(&c).unwrap();
             assert_eq!(serde_json::from_str::<ComandoPonte>(&j).unwrap(), c);

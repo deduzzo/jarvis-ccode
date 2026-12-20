@@ -50,6 +50,8 @@ pub struct Cliente {
     iscritto: AtomicBool,
     /// Sessioni che questo cliente tiene ferme: si liberano quando se ne va.
     ferme: Mutex<HashSet<u64>>,
+    /// Il telefono dall'altra parte (chiave e nome), se è una connessione del ponte; `None`: il Mac.
+    provenienza: Mutex<Option<(String, String)>>,
 }
 
 impl Cliente {
@@ -660,12 +662,16 @@ fn coordinatore_uscito(st: &Condiviso, uscite: &[u64]) {
             Err(e) => {
                 protocollo::guaio!("coordinatore: non riparte: {e}");
                 st.ordina(Ordine::Tutti(errore(format!("Il coordinatore non riparte: {e}"))));
+                st.ordina(Ordine::Tutti(Evento::CoordinatoreFermo { motivo: "Si è chiuso e non riparte: sceglilo di nuovo dal Mac o dal telefono.".into() }));
             }
         }
     } else if modo != protocollo::ModoCoordinatore::Nessuno {
         st.ordina(Ordine::Tutti(errore(
             "Il coordinatore si è chiuso tre volte in due minuti e non lo riapro più da solo: sceglilo di nuovo dalla sua barra (⇄) quando vuoi riprovare.",
         )));
+        st.ordina(Ordine::Tutti(Evento::CoordinatoreFermo {
+            motivo: "Si è chiuso tre volte in due minuti e non si riapre da solo: sceglilo di nuovo dal Mac o dal telefono.".into(),
+        }));
     }
     st.ordina(Ordine::Tutti(st.coord.lock().unwrap().evento()));
     st.salva();
@@ -1788,6 +1794,96 @@ fn pid_di(f: &Flusso) -> Option<i32> {
     sistema::ipc::pid_compagno(f)
 }
 
+/// Chi ha fatto un'azione, per il diario: il Mac o un telefono (nome e inizio della chiave).
+fn origine(p: &Option<(String, String)>) -> String {
+    match p {
+        None => "dal Mac".into(),
+        Some((chiave, nome)) => {
+            let breve: String = chiave.chars().take(10).collect();
+            if nome.is_empty() { format!("dal telefono {breve}") } else { format!("dal telefono «{nome}» ({breve})") }
+        }
+    }
+}
+
+/// L'azione di una richiesta, scritta per chi legge l'elenco dei dispositivi («ha consentito Bash
+/// in jarvis-code»): mai il contenuto (comandi, testi, risposte). Il secondo valore dice se si
+/// registra anche quando viene dal Mac (le risposte alle richieste sì, le scritture no).
+fn descrivi_azione(st: &Condiviso, r: &Richiesta) -> Option<(String, bool)> {
+    let nome = |id: u64| st.trova(id).map(|s| s.nome.clone()).unwrap_or_else(|| format!("sessione {id}"));
+    let aperta = |n: u64| st.richieste.lock().unwrap().info(Instant::now()).into_iter().find(|i| i.richiesta == n);
+    let permesso = |n: u64, verbo: &str| {
+        let i = aperta(n)?;
+        Some(match &i.tipo {
+            protocollo::TipoRichiesta::Permesso { strumento, .. } => format!("ha {verbo} {strumento} in {}", nome(i.id)),
+            protocollo::TipoRichiesta::Domanda { .. } => format!("ha {verbo} una domanda di {}", nome(i.id)),
+        })
+    };
+    let testo = match r {
+        Richiesta::RispondiPermesso { richiesta, consenti } => permesso(*richiesta, if *consenti { "consentito" } else { "negato" })?,
+        Richiesta::ConsentiLetto { richiesta, .. } => permesso(*richiesta, "consentito")?,
+        Richiesta::RispondiDomanda { richiesta, .. } => format!("ha risposto a una domanda di {}", nome(aperta(*richiesta)?.id)),
+        Richiesta::Lascia { richiesta } => format!("ha lasciato al terminale una richiesta di {}", nome(aperta(*richiesta)?.id)),
+        Richiesta::Rispondi { domanda, si } => {
+            let progetto = st.domande.lock().unwrap().get(domanda)?.cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            format!("ha {} l'apertura di {progetto}", if *si { "accettato" } else { "rifiutato" })
+        }
+        Richiesta::InviaProposta { proposta } => format!("ha inviato una proposta del coordinatore a {}", nome(st.proposte.lock().unwrap().di(*proposta)?.id)),
+        Richiesta::ScartaProposta { proposta } => format!("ha scartato una proposta del coordinatore per {}", nome(st.proposte.lock().unwrap().di(*proposta)?.id)),
+        Richiesta::ConfermaRevisione { revisione, si } => format!("ha {} la revisione {revisione}", if *si { "consentito" } else { "rifiutato" }),
+        Richiesta::ConfermaDiscussione { discussione, si } => format!("ha {} la discussione {discussione}", if *si { "accettato" } else { "rifiutato" }),
+        Richiesta::RispondiMockup { mockup, .. } => format!("ha risposto al mockup {mockup}"),
+        // Solo dai telefoni: dal Mac sono il lavoro di ogni momento.
+        Richiesta::Incolla { id, testo } => return Some((format!("ha scritto {} caratteri in {}", testo.chars().count(), nome(*id)), false)),
+        Richiesta::Chiudi { id } => return Some((format!("ha chiuso {}", nome(*id)), false)),
+        Richiesta::Riprendi { id } => return Some((format!("ha ripreso {}", nome(*id)), false)),
+        Richiesta::Apri { cartella } | Richiesta::ApriSolaLettura { cartella } | Richiesta::ApriProfilo { cartella, .. } | Richiesta::ApriLocale { cartella, .. } => {
+            let progetto = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            return Some((format!("ha aperto una sessione in {progetto}"), false));
+        }
+        Richiesta::ScegliCoordinatore { modo, .. } => {
+            let modo = match modo {
+                protocollo::ModoCoordinatore::Nessuno => "spento",
+                protocollo::ModoCoordinatore::Claude => "Claude",
+                protocollo::ModoCoordinatore::Codex => "Codex",
+            };
+            return Some((format!("ha scelto il coordinatore: {modo}"), false));
+        }
+        _ => return None,
+    };
+    Some((testo, true))
+}
+
+/// Scrive nel diario chi ha fatto l'azione e, se è un telefono, la aggiunge alle sue ultime azioni.
+fn registra_azione(st: &Condiviso, cliente: &Cliente, testo: String, sempre: bool) {
+    let p = cliente.provenienza.lock().unwrap().clone();
+    if p.is_none() && !sempre {
+        return;
+    }
+    protocollo::nota!("{} {testo}", origine(&p));
+    if let Some((chiave, _)) = p {
+        st.telefono.azione(&chiave, testo);
+    }
+}
+
+/// Quante righe ha un'anteprima del mosaico del telefono, e quante colonne al più.
+pub const ANTEPRIMA_RIGHE: usize = 12;
+pub const ANTEPRIMA_COLONNE: u16 = 80;
+
+/// L'anteprima di uno schermo: le ultime righe scritte (senza le vuote in fondo), tagliate.
+pub fn anteprima(id: u64, schermo: &crate::sessione::Schermo) -> protocollo::Anteprima {
+    let fine = schermo.linee.iter().rposition(|l| !l.t.trim().is_empty()).map_or(0, |i| i + 1);
+    let inizio = fine.saturating_sub(ANTEPRIMA_RIGHE);
+    let cols = schermo.cols.min(ANTEPRIMA_COLONNE);
+    let linee = schermo.linee[inizio..fine]
+        .iter()
+        .map(|l| protocollo::Linea {
+            t: l.t.chars().take(cols as usize).collect::<String>().trim_end().to_string(),
+            s: l.s.iter().filter(|t| t.da < cols).map(|t| protocollo::Tratto { a: t.a.min(cols), ..t.clone() }).collect(),
+        })
+        .collect();
+    protocollo::Anteprima { id, cols, linee }
+}
+
 /// Questi tasti possono lasciare una bozza nella riga del prompt? No se rispondono a un dialogo
 /// («aspetta te»), né se sono solo tasti di controllo o sequenze (Esc, frecce, Ctrl-C, Invio).
 fn forse_bozza(s: &Sessione, b: &[u8]) -> bool {
@@ -1799,7 +1895,14 @@ fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richie
     if let Some(b) = protocollo::diario::richiesta(&r) {
         protocollo::traccia!("← {b} ({porta:?})");
     }
+    // Che cosa fa, letto prima della risposta (dopo la richiesta è chiusa).
+    let azione = if porta == Porta::Comandi { descrivi_azione(st, &r) } else { None };
     let risposta = rispondi_dentro(st, cliente, porta, r);
+    if let Some((testo, sempre)) = azione
+        && !matches!(risposta, Some(Evento::Errore { .. }))
+    {
+        registra_azione(st, cliente, testo, sempre);
+    }
     match &risposta {
         Some(Evento::Errore { messaggio }) => protocollo::guaio!("→ errore: {messaggio}"),
         Some(e) => {
@@ -1832,6 +1935,18 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             None
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
+        // Dal ponte, una volta per connessione: la prima vale, chi viene dopo non la cambia.
+        Richiesta::Provenienza { chiave, nome } => {
+            let mut p = cliente.provenienza.lock().unwrap();
+            if p.is_none() {
+                *p = Some((chiave, nome));
+            }
+            None
+        }
+        Richiesta::Anteprime => {
+            let anteprime = st.sessioni().into_iter().filter(|s| !s.libera && !s.uscita()).map(|s| anteprima(s.id, &s.istantanea())).collect();
+            Some(Evento::Anteprime { anteprime })
+        }
         // Le sessioni nuove partono con il profilo predefinito (Claude se non ce n'è uno).
         Richiesta::Apri { cartella } => match crate::profili::Profili::carica(&st.cfg.dati).predefinito() {
             p if p.tipo == crate::profili::Tipo::Claude => {
@@ -2537,6 +2652,7 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
         morto: morto.clone(),
         iscritto: AtomicBool::new(false),
         ferme: Mutex::new(HashSet::new()),
+        provenienza: Mutex::new(None),
     });
     // Scrittore dedicato. Non tiene il cliente: quando il cliente sparisce, sparisce anche il
     // mittente della coda e il ciclo finisce.
@@ -2714,6 +2830,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
         prossimo_giro = Instant::now() + FOTOGRAMMA;
         consegna_compiti_iniziali(&st);
         let mut uscite = Vec::new();
+        let mut con_errore = Vec::new();
         for s in st.sessioni() {
             // Prima si legge «uscito», poi lo schermo: l'ultimo schermo arriva prima dell'uscita.
             let uscito = s.proxy.uscito.load(Ordering::Acquire);
@@ -2733,6 +2850,12 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             }
             if uscito && !s.uscita_annunciata.swap(true, Ordering::AcqRel) {
                 uscite.push(s.id);
+                if let Some(codice) = s.uscita_con_errore()
+                    && !st.fine.load(Ordering::Acquire)
+                {
+                    protocollo::guaio!("sessione {}: uscita da sola con il codice {codice}", s.id);
+                    con_errore.push((s.id, codice));
+                }
             }
         }
         if !uscite.is_empty() {
@@ -2808,6 +2931,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 {
                     protocollo::guaio!("sessione {id}: {e}");
                 }
+            }
+            for (id, codice) in con_errore {
+                a_tutti(&iscritti, &Evento::UscitaConErrore { id, codice });
             }
             for id in uscite {
                 ultime.retain(|(i, _), _| *i != id);

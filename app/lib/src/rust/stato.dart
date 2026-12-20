@@ -8,6 +8,31 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'stato.freezed.dart';
 
+/// L'anteprima dello schermo di una sessione, per il mosaico: le ultime righe scritte.
+class AnteprimaApp {
+  final BigInt id;
+  final int cols;
+  final List<LineaApp> linee;
+
+  const AnteprimaApp({
+    required this.id,
+    required this.cols,
+    required this.linee,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ cols.hashCode ^ linee.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AnteprimaApp &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          cols == other.cols &&
+          linee == other.linee;
+}
+
 @freezed
 sealed class Attesa with _$Attesa {
   const Attesa._();
@@ -449,6 +474,12 @@ class SessioneApp {
   /// Container Docker del suo progetto attivi.
   final bool docker;
 
+  /// Allarme: il contesto della conversazione è pieno a questa percentuale (dall'85%).
+  final int? contestoPct;
+
+  /// Allarme: lavora senza progressi da questi minuti (da 10).
+  final int? bloccataMin;
+
   const SessioneApp({
     required this.id,
     required this.nome,
@@ -466,6 +497,8 @@ class SessioneApp {
     required this.inStandby,
     required this.appesi,
     required this.docker,
+    this.contestoPct,
+    this.bloccataMin,
   });
 
   @override
@@ -485,7 +518,9 @@ class SessioneApp {
       inPila.hashCode ^
       inStandby.hashCode ^
       appesi.hashCode ^
-      docker.hashCode;
+      docker.hashCode ^
+      contestoPct.hashCode ^
+      bloccataMin.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -507,7 +542,9 @@ class SessioneApp {
           inPila == other.inPila &&
           inStandby == other.inStandby &&
           appesi == other.appesi &&
-          docker == other.docker;
+          docker == other.docker &&
+          contestoPct == other.contestoPct &&
+          bloccataMin == other.bloccataMin;
 }
 
 /// Un tratto di stile: `[da, a)` in unità UTF-16 del testo della riga (come le stringhe di Dart).

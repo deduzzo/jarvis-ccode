@@ -61,6 +61,10 @@ impl Archivio for Guastabile {
         self.ok()?;
         self.dentro.dimentica_push(chiave, token)
     }
+    fn visto(&self, chiave: &str, quando: u64, diretto: Option<bool>) -> Result<bool, String> {
+        self.ok()?;
+        self.dentro.visto(chiave, quando, diretto)
+    }
     fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String> {
         self.ok()?;
         self.dentro.credenziali_push()
@@ -339,6 +343,75 @@ async fn schermo_e_permesso() {
     let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!("nessuna risposta") };
     assert!(!messaggio.contains("Dal telefono"), "{messaggio}");
     assert!(messaggio.contains("chiusa"), "{messaggio}");
+    b.chiudi().await;
+}
+
+/// Il custode sa da quale telefono arriva ogni azione: il ponte lo dice prima di ogni richiesta,
+/// e un telefono non può dirlo per un altro.
+#[tokio::test(flavor = "multi_thread")]
+async fn azioni_del_telefono_nel_custode() {
+    let mut b = banco().await;
+    let (id, _, r) = b.abbina("iPhone di Ada", true).await;
+    let mut c = r.unwrap();
+    // Il telefono prova a spacciarsi per un altro: il filtro lo ferma.
+    c.manda(&Richiesta::Provenienza { chiave: "altro".into(), nome: "altro".into() }).await.unwrap();
+    let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!("nessun rifiuto") };
+    assert!(messaggio.contains("Dal telefono non si può"), "{messaggio}");
+    let cartella = b.dati.join("progetto");
+    std::fs::create_dir_all(&cartella).unwrap();
+    c.manda(&Richiesta::Apri { cartella }).await.unwrap();
+    let Some(Evento::Aperta { info }) = aspetta(&mut c, |e| matches!(e, Evento::Aperta { .. })).await else { panic!("nessuna sessione aperta") };
+    c.manda(&Richiesta::Incolla { id: info.id, testo: "ciao".into() }).await.unwrap();
+    let file = b.dati.join("telefono-azioni.json");
+    let fine = std::time::Instant::now() + S;
+    let azioni = loop {
+        let lette: std::collections::HashMap<String, Vec<protocollo::AzioneDispositivo>> =
+            std::fs::read(&file).ok().and_then(|x| serde_json::from_slice(&x).ok()).unwrap_or_default();
+        if lette.get(&id.chiave_pubblica()).is_some_and(|v| v.len() >= 2) || std::time::Instant::now() > fine {
+            break lette;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(azioni.keys().collect::<Vec<_>>(), vec![&id.chiave_pubblica()], "solo il telefono vero");
+    let testi: Vec<&str> = azioni[&id.chiave_pubblica()].iter().map(|a| a.testo.as_str()).collect();
+    assert_eq!(testi, vec!["ha scritto 4 caratteri in progetto", "ha aperto una sessione in progetto"]);
+    b.chiudi().await;
+}
+
+/// L'ultimo collegamento resta nel portachiavi: un ponte riavviato lo mostra ancora.
+#[tokio::test(flavor = "multi_thread")]
+async fn ultimo_collegamento_ricordato() {
+    let mut b = banco().await;
+    let (id, _, r) = b.abbina("iPhone", true).await;
+    let c = r.unwrap();
+    let fine = std::time::Instant::now() + S;
+    while b.archivio.dispositivi().first().and_then(|d| d.ultimo).is_none() {
+        assert!(std::time::Instant::now() < fine, "ultimo collegamento mai salvato");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(c);
+    let salvato = b.archivio.dispositivi()[0].ultimo.unwrap();
+    // Un ponte nuovo sullo stesso portachiavi, senza nessun telefono collegato in questa accensione.
+    b.ponte.ferma().await;
+    let altro = Ponte::avvia(
+        Opzioni {
+            dati: b.dati.clone(),
+            relay: Relay::Nessuno,
+            nome_mac: "Mac di prova".into(),
+            intervallo: Duration::from_millis(100),
+            validita_invito: Duration::from_secs(300),
+            coda_byte: ponte::coda::CODA_BYTE,
+            porta: None,
+            ritardo_notifiche: Duration::from_secs(20),
+            invio: b.postino.clone(),
+        },
+        b.archivio.clone(),
+    )
+    .await
+    .unwrap();
+    let d = altro.dispositivi();
+    assert_eq!((d[0].chiave.as_str(), d[0].ultimo, d[0].collegato), (id.chiave_pubblica().as_str(), Some(salvato), false));
+    b.ponte = altro;
     b.chiudi().await;
 }
 

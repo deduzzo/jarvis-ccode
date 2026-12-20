@@ -21,6 +21,10 @@ enum Genere {
     Apertura,
     Revisione,
     Discussione,
+    /// Una sessione uscita con un errore: un fatto, non un'attesa che si chiude.
+    Uscita,
+    /// Il coordinatore fermo: si chiude quando torna (o l'utente lo spegne).
+    Coordinatore,
 }
 
 impl Genere {
@@ -31,7 +35,21 @@ impl Genere {
             Genere::Apertura => "a",
             Genere::Revisione => "v",
             Genere::Discussione => "d",
+            Genere::Uscita => "u",
+            Genere::Coordinatore => "c",
         }
+    }
+
+    /// Un fatto che succede una volta: esce una volta, non si riconsegna e non si riconosce dal
+    /// contenuto (due uscite uguali della stessa sessione suonano tutte e due).
+    fn fatto(self) -> bool {
+        matches!(self, Genere::Uscita)
+    }
+
+    /// Si riconosce ciò che è già uscito dal contenuto: serve alle attese che il custode rimanda
+    /// a ogni iscrizione. Uscite e coordinatore fermo arrivano una volta sola, e ogni volta valgono.
+    fn ricorda(self) -> bool {
+        !matches!(self, Genere::Uscita | Genere::Coordinatore)
     }
 }
 
@@ -44,6 +62,8 @@ pub struct Vedetta {
     uscite: BTreeMap<(Genere, u64), (String, ContenutoNotifica)>,
     mandate: HashSet<[u8; 32]>,
     ordine: VecDeque<[u8; 32]>,
+    /// Numera le uscite con errore: ciascuna ha la sua notifica.
+    uscite_con_errore: u64,
 }
 
 fn firma(g: Genere, c: &ContenutoNotifica) -> [u8; 32] {
@@ -55,7 +75,7 @@ fn firma(g: Genere, c: &ContenutoNotifica) -> [u8; 32] {
 
 impl Vedetta {
     pub fn nuova(ritardo: Duration) -> Vedetta {
-        Vedetta { ritardo, nomi: HashMap::new(), aperte: BTreeMap::new(), uscite: BTreeMap::new(), mandate: HashSet::new(), ordine: VecDeque::new() }
+        Vedetta { ritardo, nomi: HashMap::new(), aperte: BTreeMap::new(), uscite: BTreeMap::new(), mandate: HashSet::new(), ordine: VecDeque::new(), uscite_con_errore: 0 }
     }
 
     fn nome(&self, id: u64) -> String {
@@ -90,7 +110,8 @@ impl Vedetta {
             Evento::Uscita { id } => {
                 // Ogni attesa di una sessione chiusa: anche aperture, revisioni e discussioni che
                 // il custode non chiude subito non devono suonare per una sessione che non c'è più.
-                self.aperte.retain(|_, (_, c)| c.sessione != *id);
+                // L'uscita con errore della stessa sessione, arrivata appena prima, resta.
+                self.aperte.retain(|(g, _), (_, c)| g.fatto() || c.sessione != *id);
                 self.uscite.retain(|_, (_, c)| c.sessione != *id);
                 self.nomi.remove(id);
             }
@@ -142,6 +163,18 @@ impl Vedetta {
                 }
             }
             Evento::DiscussioneChiusa { discussione } => self.chiudi(Genere::Discussione, *discussione),
+            Evento::UscitaConErrore { id, codice } => {
+                self.uscite_con_errore += 1;
+                let c = ContenutoNotifica::uscita(*id, &self.nome(*id), *codice);
+                self.apri(Genere::Uscita, self.uscite_con_errore, ora, c);
+            }
+            Evento::CoordinatoreFermo { motivo } => {
+                self.apri(Genere::Coordinatore, 0, ora, ContenutoNotifica::coordinatore_fermo(motivo));
+            }
+            // Il coordinatore è tornato, o l'utente l'ha spento: non è più fermo.
+            Evento::StatoCoordinatore { modo, id, .. } if id.is_some() || *modo == protocollo::ModoCoordinatore::Nessuno => {
+                self.chiudi(Genere::Coordinatore, 0);
+            }
             _ => {}
         }
     }
@@ -157,18 +190,22 @@ impl Vedetta {
         let mut fuori = Vec::new();
         for k in pronte {
             let Some((_, c)) = self.aperte.remove(&k) else { continue };
-            let f = firma(k.0, &c);
-            if !self.mandate.insert(f) {
-                continue;
-            }
-            self.ordine.push_back(f);
-            if self.ordine.len() > RICORDO_MAX
-                && let Some(vecchia) = self.ordine.pop_front()
-            {
-                self.mandate.remove(&vecchia);
-            }
             let collasso = format!("{}{}", k.0.prefisso(), k.1);
-            self.uscite.insert(k, (collasso.clone(), c.clone()));
+            if k.0.ricorda() {
+                let f = firma(k.0, &c);
+                if !self.mandate.insert(f) {
+                    continue;
+                }
+                self.ordine.push_back(f);
+                if self.ordine.len() > RICORDO_MAX
+                    && let Some(vecchia) = self.ordine.pop_front()
+                {
+                    self.mandate.remove(&vecchia);
+                }
+            }
+            if !k.0.fatto() {
+                self.uscite.insert(k, (collasso.clone(), c.clone()));
+            }
             fuori.push((collasso, c));
         }
         fuori
@@ -314,6 +351,41 @@ mod tests {
         v.applica(&Evento::Uscita { id: 3 }, t);
         assert!(v.scadute(t + R * 2).is_empty());
         assert!(v.in_consegna().is_empty());
+    }
+
+    #[test]
+    fn uscita_con_errore_dopo_il_ritardo() {
+        let (mut v, t) = con_sessione();
+        v.applica(&Evento::UscitaConErrore { id: 3, codice: 1 }, t);
+        // Subito dopo arriva l'uscita vera: la notifica dell'errore resta.
+        v.applica(&Evento::Uscita { id: 3 }, t);
+        assert!(v.scadute(t + Duration::from_secs(19)).is_empty());
+        let s = v.scadute(t + R);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].1.tipo, s[0].1.titolo.as_str(), s[0].1.sessione), (TipoNotifica::Uscita, "jarvis-code si è chiusa con un errore", 3));
+        assert!(v.in_consegna().is_empty(), "un fatto non si riconsegna");
+        // Un'altra uscita uguale (sessione ripresa e caduta di nuovo) suona ancora.
+        v.applica(&Evento::Sessioni { sessioni: vec![info(3, "jarvis-code")] }, t + R);
+        v.applica(&Evento::UscitaConErrore { id: 3, codice: 1 }, t + R);
+        assert_eq!(v.scadute(t + R * 2).len(), 1);
+    }
+
+    #[test]
+    fn coordinatore_fermo_e_ripartito() {
+        let (mut v, t) = con_sessione();
+        v.applica(&Evento::CoordinatoreFermo { motivo: "si è chiuso tre volte".into() }, t);
+        let s = v.scadute(t + R);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].0.as_str(), s[0].1.tipo), ("c0", TipoNotifica::Coordinatore));
+        // Rimesso in piedi prima dei 20 secondi: niente notifica.
+        v.applica(&Evento::CoordinatoreFermo { motivo: "non riparte: x".into() }, t + R);
+        v.applica(&Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false, id: Some(9) }, t + R + Duration::from_secs(5));
+        assert!(v.scadute(t + R * 3).is_empty());
+        // Fermo di nuovo, con lo stesso motivo della prima volta: suona ancora. Lo stato senza
+        // sessione (modo scelto, nessun id) non lo chiude.
+        v.applica(&Evento::CoordinatoreFermo { motivo: "si è chiuso tre volte".into() }, t + R * 3);
+        v.applica(&Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false, id: None }, t + R * 3);
+        assert_eq!(v.scadute(t + R * 4).len(), 1);
     }
 
     #[test]

@@ -31,7 +31,9 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         // Sola lettura: la chat del coordinatore (il custode la dà solo per la sua sessione) e il
         // testo di un rapporto di revisione.
         | R::UltimeRisposte { .. }
-        | R::Rapporto { .. } => Livello::Osserva,
+        | R::Rapporto { .. }
+        // Le anteprime degli schermi per il mosaico: sola lettura, come `Schermo`.
+        | R::Anteprime => Livello::Osserva,
         R::RispondiPermesso { consenti: false, .. }
         | R::ConsentiLetto { .. }
         | R::RispondiDomanda { .. }
@@ -89,7 +91,9 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         // e la prova stanno nella finestra.
         | R::RegistraNotifiche { .. }
         | R::CredenzialiPush { .. }
-        | R::ProvaNotifica => return false,
+        | R::ProvaNotifica
+        // Chi risponde lo dice il ponte, mai il telefono: un telefono non si spaccia per un altro.
+        | R::Provenienza { .. } => return false,
     };
     l >= serve
 }
@@ -102,6 +106,9 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
         E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } | E::StatoPush { .. } => false,
         // Riguarda il mosaico del Mac: un telefono di una versione precedente non lo conosce.
         E::PrimoPiano { .. } => false,
+        // Arrivano al telefono come notifiche push; l'app aperta vede già la sessione sparire e il
+        // coordinatore spento, e una versione precedente non conosce questi eventi.
+        E::UscitaConErrore { .. } | E::CoordinatoreFermo { .. } => false,
         E::ModelliLocali { .. }
         | E::ResiduiDocker { .. }
         | E::DockerRimossi { .. }
@@ -140,6 +147,7 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
         | E::Errore { .. }
         | E::Risposte { .. }
         | E::Rapporto { .. }
+        | E::Anteprime { .. }
         | E::Fatto => true,
     }
 }
@@ -159,6 +167,7 @@ mod tests {
             R::ModelliLocali,
             R::UltimeRisposte { id: 1 },
             R::Rapporto { revisione: 1 },
+            R::Anteprime,
         ]
     }
     fn risponde() -> Vec<R> {
@@ -226,6 +235,8 @@ mod tests {
             R::RegistraNotifiche { piattaforma: "apns".into(), token: s(), chiave: s().into() },
             R::CredenzialiPush { apns: None, fcm: Some(s().into()) },
             R::ProvaNotifica,
+            // Chi risponde lo dice solo il ponte.
+            R::Provenienza { chiave: s(), nome: s() },
         ]
     }
 
@@ -239,6 +250,8 @@ mod tests {
             E::Dispositivi { dispositivi: vec![] },
             E::StatoTelefono { attivo: true, relay: String::new(), acceso: true, errore: None },
             E::StatoPush { apns: true, fcm: false, errore: None },
+            E::UscitaConErrore { id: 1, codice: 1 },
+            E::CoordinatoreFermo { motivo: "m".into() },
         ];
         for e in no {
             assert!(!evento_al_telefono(&e), "{e:?}");
@@ -248,6 +261,7 @@ mod tests {
             E::Sessioni { sessioni: vec![] },
             E::Righe { id: 1, cols: 80, righe: 24, cursore: None, completo: true, linee: vec![], app_cursore: false, scorrimento: 0 },
             E::RichiestaAperta { info },
+            E::Anteprime { anteprime: vec![] },
         ];
         for e in si {
             assert!(evento_al_telefono(&e), "{e:?}");

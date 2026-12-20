@@ -32,6 +32,10 @@ pub enum TipoNotifica {
     Discussione,
     /// La notifica di prova dalle impostazioni del Mac.
     Prova,
+    /// Una sessione è uscita da sola con un errore.
+    Uscita,
+    /// Il coordinatore si è fermato e non si riapre da solo.
+    Coordinatore,
 }
 
 /// Ciò che il telefono mostra e ciò che serve alle azioni della notifica.
@@ -118,6 +122,17 @@ impl ContenutoNotifica {
             c.testo = taglia(dettaglio, 60);
         }
         c
+    }
+
+    /// Una sessione uscita con un errore: nome e codice, niente di quello che c'era sullo schermo.
+    pub fn uscita(sessione: u64, nome: &str, codice: i32) -> Self {
+        let come = if codice < 0 { format!("fermata dal segnale {}", -codice) } else { format!("codice d'uscita {codice}") };
+        Self::semplice(TipoNotifica::Uscita, &format!("{nome} si è chiusa con un errore"), &format!("La sessione è uscita da sola ({come})."), sessione, nome, 0)
+    }
+
+    /// Il coordinatore fermo: il motivo è un testo di Jarvis CCode, mai le righe del suo schermo.
+    pub fn coordinatore_fermo(motivo: &str) -> Self {
+        Self::semplice(TipoNotifica::Coordinatore, "Il coordinatore si è fermato", motivo, 0, "", 0)
     }
 
     /// I byte del JSON in chiaro, cioè quanto pesa il blob prima di cifratura e base64.
@@ -259,6 +274,21 @@ mod tests {
         assert_eq!(c.testo.chars().count(), TESTO_MAX);
         assert!(c.testo.ends_with('…'));
         assert_eq!(taglia("breve", 10), "breve");
+    }
+
+    #[test]
+    fn uscita_e_coordinatore_fermo() {
+        let k = nuova_chiave();
+        let u = ContenutoNotifica::uscita(4, "beta", 1);
+        assert_eq!((u.tipo, u.sessione, u.nome.as_str()), (TipoNotifica::Uscita, 4, "beta"));
+        assert_eq!(u.titolo, "beta si è chiusa con un errore");
+        assert!(u.testo.contains("codice d'uscita 1"), "{}", u.testo);
+        assert!(ContenutoNotifica::uscita(4, "beta", -9).testo.contains("segnale 9"));
+        assert_eq!(decifra(&k, &cifra(&k, &u).unwrap()).unwrap(), u);
+        let c = ContenutoNotifica::coordinatore_fermo("si è chiuso tre volte");
+        assert_eq!((c.tipo, c.sessione, c.consentibile), (TipoNotifica::Coordinatore, 0, false));
+        assert_eq!(serde_json::to_value(c.tipo).unwrap(), "coordinatore");
+        assert_eq!(serde_json::to_value(TipoNotifica::Uscita).unwrap(), "uscita");
     }
 
     #[test]

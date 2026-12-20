@@ -11,6 +11,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Telefono: arriva una notifica quando una sessione si chiude da sola con un errore e quando il coordinatore si ferma e non si riapre più da solo. Come le altre è cifrata e dice solo il nome della sessione e il codice d'uscita, mai quello che c'era sullo schermo.
+- Impostazioni → Telefono: sotto ogni telefono abbinato si leggono le sue ultime azioni («ha consentito Bash in jarvis-code, oggi alle 14:02», «ha scritto 42 caratteri in api»), mai il contenuto. Il diario del Mac dice per ogni risposta a un permesso o a una domanda se è arrivata dal Mac o da quale telefono.
+
+### Miglioramenti
+
+- Impostazioni → Telefono: l'«ultimo collegamento» di ogni telefono resta anche dopo un riavvio del Mac o del ponte.
+
 ## [v0.5.6] - 2026-12-20 19:17
 
 ### Novità

@@ -208,6 +208,10 @@ InvitoApp nomeDelMac({required String mac}) =>
 String nodoDelMac({required String mac}) =>
     RustLib.instance.api.crateApiNodoDelMac(mac: mac);
 
+/// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde
+/// `NotiziaApp::Anteprime`.
+void anteprime() => RustLib.instance.api.crateApiAnteprime();
+
 void scorri({required BigInt id, required int righe}) =>
     RustLib.instance.api.crateApiScorri(id: id, righe: righe);
 
@@ -244,7 +248,8 @@ class InvitoApp {
 
 /// Il contenuto di una notifica, decifrato.
 class NotificaApp {
-  /// `permesso`, `domanda`, `proposta`, `apertura`, `revisione`, `discussione`, `prova`.
+  /// `permesso`, `domanda`, `proposta`, `apertura`, `revisione`, `discussione`, `prova`,
+  /// `uscita` (sessione uscita con un errore), `coordinatore` (coordinatore fermo).
   final String tipo;
   final String titolo;
   final String testo;
@@ -337,6 +342,10 @@ sealed class NotiziaApp with _$NotiziaApp {
     required BigInt revisione,
     required String testo,
   }) = NotiziaApp_Rapporto;
+
+  /// Le anteprime degli schermi delle sessioni, per il mosaico.
+  const factory NotiziaApp.anteprime({required List<AnteprimaApp> anteprime}) =
+      NotiziaApp_Anteprime;
 }
 
 @freezed

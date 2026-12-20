@@ -95,6 +95,8 @@ pub struct Proxy {
     pub ultimo_output: Arc<std::sync::atomic::AtomicU64>,
     pub nato: std::time::Instant,
     pub uscito: Arc<AtomicBool>,
+    /// Il codice d'uscita del programma, quando il sistema lo dà: il segnale col segno meno.
+    pub codice: Arc<Mutex<Option<i32>>>,
     tx: Arc<OnceLock<EventLoopSender>>,
     dim: Arc<Mutex<WindowSize>>,
 }
@@ -116,7 +118,11 @@ impl EventListener for Proxy {
                 self.ultimo_output.store(ns, Ordering::Release);
             }
             // L'uscita vera la segna la sorveglianza, dopo che l'ultimo output è stato letto.
-            Event::ChildExit(_) | Event::Exit => self.cambiato.store(true, Ordering::Release),
+            Event::ChildExit(stato) => {
+                *self.codice.lock().unwrap_or_else(|e| e.into_inner()) = codice_uscita(&stato);
+                self.cambiato.store(true, Ordering::Release);
+            }
+            Event::Exit => self.cambiato.store(true, Ordering::Release),
             Event::PtyWrite(s) => self.scrivi(s),
             Event::TextAreaSizeRequest(f) => self.scrivi(f(*self.dim.lock().unwrap())),
             Event::ColorRequest(i, f) => {
@@ -125,6 +131,19 @@ impl EventListener for Proxy {
             }
             _ => {}
         }
+    }
+}
+
+/// Il codice d'uscita di un processo; se l'ha fermato un segnale, il segnale col segno meno.
+fn codice_uscita(stato: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        stato.code().or_else(|| stato.signal().map(|s| -s))
+    }
+    #[cfg(not(unix))]
+    {
+        stato.code()
     }
 }
 
@@ -167,6 +186,8 @@ pub struct Sessione {
     tx: EventLoopSender,
     pub proxy: Proxy,
     pub uscita_annunciata: AtomicBool,
+    /// Chiusa da Jarvis CCode (utente, standby, arresto): l'uscita non è un errore della sessione.
+    pub chiusa_da_noi: AtomicBool,
     /// Clienti che la tengono ferma (qualcuno la sta usando).
     pub ferme: Mutex<std::collections::HashSet<usize>>,
     /// Una persona ha scritto dall'ultimo prompt inviato: forse c'è una bozza nella riga.
@@ -315,6 +336,7 @@ impl Sessione {
             nato: std::time::Instant::now(),
             cambiato: Arc::new(AtomicBool::new(true)),
             uscito: Arc::new(AtomicBool::new(false)),
+            codice: Arc::new(Mutex::new(None)),
             tx: Arc::new(OnceLock::new()),
             dim: Arc::new(Mutex::new(ws)),
         };
@@ -451,6 +473,7 @@ impl Sessione {
             tx,
             proxy,
             uscita_annunciata: AtomicBool::new(false),
+            chiusa_da_noi: AtomicBool::new(false),
             ferme: Mutex::new(Default::default()),
             bozza: AtomicBool::new(false),
             attesa_da: Mutex::new(None),
@@ -594,6 +617,7 @@ impl Sessione {
     /// leggere l'output (Claude, uscendo, ripristina lo schermo: senza lettore resterebbe bloccato
     /// a scrivere). Poi SIGKILL; fermare il ciclo è solo l'ultima risorsa.
     pub fn chiudi(&self) {
+        self.chiusa_da_noi.store(true, Ordering::Release);
         let (pid, uscito, tx) = (self.pid as i32, self.proxy.uscito.clone(), self.tx.clone());
         if pid <= 1 {
             return;
@@ -626,8 +650,18 @@ impl Sessione {
         self.proxy.uscito.load(Ordering::Acquire)
     }
 
+    /// Uscita da sola con un errore: il codice (o il segnale col segno meno). Non per i terminali
+    /// liberi, il coordinatore (ha il suo avviso) e le sessioni chiuse da Jarvis CCode.
+    pub fn uscita_con_errore(&self) -> Option<i32> {
+        if self.libera || self.coordinatore || self.chiusa_da_noi.load(Ordering::Acquire) {
+            return None;
+        }
+        self.proxy.codice.lock().unwrap_or_else(|e| e.into_inner()).filter(|c| *c != 0)
+    }
+
     /// Ultima risorsa, quando la chiusura gentile non è bastata.
     pub fn uccidi(&self) {
+        self.chiusa_da_noi.store(true, Ordering::Release);
         if !self.uscita() {
             // Il processo figlio di questa sessione.
             sistema::processi::segnala(self.pid as i32, sistema::processi::Segnale::Uccidi);
