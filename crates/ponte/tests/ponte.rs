@@ -1,4 +1,6 @@
 //! Prove del ponte: custode vero in una cartella temporanea, archivio in memoria, relay spento.
+// Il custode e il ponte parlano su socket Unix: queste prove girano su macOS e Linux.
+#![cfg(unix)]
 
 use custode::{Comando, Config, Custode};
 use ponte::archivio::{Archivio, Dispositivo, Memoria, RegistroPush};
