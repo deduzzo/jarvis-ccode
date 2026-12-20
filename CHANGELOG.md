@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Telefono: un telefono abbinato che manda troppe richieste in poco tempo viene frenato dal Mac. Le richieste in più non vengono eseguite e il telefono riceve l'avviso di rallentare, ma resta collegato.
+
 ## [v0.5.5] - 2026-12-20 18:19
 
 ### Novità

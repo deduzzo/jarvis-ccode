@@ -6,6 +6,7 @@ pub use filtro::{Livello, ammessa, evento_al_telefono};
 pub mod archivio;
 pub mod coda;
 pub mod dosatore;
+pub mod freno;
 pub mod mockup;
 pub mod ponte;
 pub mod postino;

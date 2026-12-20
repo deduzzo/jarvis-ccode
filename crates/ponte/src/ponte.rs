@@ -7,6 +7,7 @@ use crate::vedetta::Vedetta;
 use protocollo::notifica::{ContenutoNotifica, TipoNotifica};
 use crate::coda::{self, Mittente, Ricevente};
 use crate::dosatore::Dosatore;
+use crate::freno::{Esito, Freno};
 use crate::filtro::{Livello, ammessa, evento_al_telefono};
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
@@ -687,6 +688,8 @@ fn sessione_di(r: &Richiesta) -> Option<u64> {
 /// Perché si chiude un telefono, scritto nell'ultimo `Errore` e nel motivo della chiusura.
 const LENTO: &str = "il telefono non tiene il passo: collegamento chiuso";
 const TROPPE: &str = "troppe richieste in coda: collegamento chiuso";
+/// Il freno ha scartato delle richieste: il collegamento resta aperto.
+const TROPPO_SVELTO: &str = "troppe richieste dal telefono: alcune non sono state eseguite, rallenta";
 
 /// Un telefono riconosciuto: righe del telefono → filtro → custode; eventi del custode →
 /// dosatore → telefono.
@@ -716,6 +719,7 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone()));
 
     let pagine = Arc::new(tokio::sync::Semaphore::new(PAGINE_INSIEME));
+    let mut freno = Freno::telefono(std::time::Instant::now());
     let chiusura = loop {
         tokio::select! {
             _ = conn.closed() => break None,
@@ -737,6 +741,16 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
                 Ok(None) => break None,
                 Err(ErroreRiga::TroppoLunga) => break Some("riga troppo lunga: collegamento chiuso"),
                 Err(ErroreRiga::Flusso(_)) => break None,
+                // Troppe richieste: questa si scarta, il collegamento resta aperto.
+                Ok(Some(_)) if let Esito::Rifiuta { avvisa } = freno.richiesta(std::time::Instant::now()) => {
+                    if avvisa {
+                        protocollo::nota!("telefono {breve}: troppe richieste, {} rifiutate", freno.rifiutate);
+                        freno.rifiutate = 0;
+                        if tx_tel.manda(errore(TROPPO_SVELTO)).is_err() {
+                            break Some(LENTO);
+                        }
+                    }
+                }
                 Ok(Some(l)) => match serde_json::from_str::<Richiesta>(&l) {
                     Err(_) => break Some("richiesta non valida: collegamento chiuso"),
                     // La registrazione delle notifiche resta qui: il custode non la vede mai.

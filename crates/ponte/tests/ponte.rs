@@ -359,6 +359,42 @@ async fn riga_troppo_lunga() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn troppe_richieste_rifiutate_senza_chiudere() {
+    let mut b = banco().await;
+    let (_, _, r) = b.abbina("inondatore", true).await;
+    let mut c = r.unwrap();
+    // Molte più richieste di quante ne passino in una raffica: `Schermo { id: 0 }` resta nel ponte.
+    for _ in 0..(ponte::freno::CAPIENZA * 3) {
+        c.manda(&Richiesta::Schermo { id: 0 }).await.unwrap();
+    }
+    let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!("nessun errore") };
+    assert!(messaggio.contains("troppe richieste dal telefono"), "{messaggio}");
+    // Il collegamento resta aperto: dopo una pausa le richieste passano di nuovo.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    c.manda(&Richiesta::Elenco).await.unwrap();
+    assert!(aspetta(&mut c, |e| matches!(e, Evento::Sessioni { .. })).await.is_some(), "ancora collegato");
+    assert!(c.motivo_chiusura().is_none(), "{:?}", c.motivo_chiusura());
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nome_del_telefono_ripulito() {
+    let mut b = banco().await;
+    let qr = b.ponte.invito().await.unwrap();
+    let id = Identita::nuova();
+    let (id2, qr2) = (id.clone(), qr.clone());
+    let compito = tokio::spawn(async move { telefono::abbina(&id2, &qr2, "iPhone\u{202E} di\u{200B} Anna\n", |_| {}).await });
+    let d = tokio::time::timeout(S, b.conferme.recv()).await.unwrap().unwrap();
+    // Sul Mac il nome arriva senza caratteri invisibili, né per la conferma né nell'elenco.
+    assert_eq!(d.nome, "iPhone di Anna");
+    d.rispondi.send(true).unwrap();
+    tokio::time::timeout(S, compito).await.unwrap().unwrap().expect("abbinato");
+    let elenco = b.archivio.dispositivi();
+    assert_eq!((elenco.len(), elenco[0].nome.as_str()), (1, "iPhone di Anna"));
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn riga_non_json_chiude() {
     let mut b = banco().await;
     let (_, _, r) = b.abbina("primo", true).await;
