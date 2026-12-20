@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -26,29 +27,57 @@ class _SchermataMockupState extends State<SchermataMockup> {
   WebViewController? _web;
   String? _errore;
   final _commento = TextEditingController();
+  DialogRoute<bool>? _dialogo;
+  bool _scaduto = false;
 
   @override
   void initState() {
     super.initState();
     widget.collegamento.addListener(_cambio);
-    _apri(0);
+    if (_aperto) {
+      _apri(0);
+    } else {
+      _scaduto = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _chiudi();
+      });
+    }
   }
 
-  bool get _aperto => widget.collegamento.mockup.any((m) => m.mockup == widget.mockup.mockup);
+  bool get _aperto {
+    final letto = widget.mockup;
+    return !_scaduto && widget.collegamento.mockup.any((m) =>
+        m.mockup == letto.mockup &&
+        m.id == letto.id &&
+        m.sessione == letto.sessione &&
+        m.domanda == letto.domanda &&
+        listEquals(m.varianti, letto.varianti));
+  }
 
   void _cambio() {
-    // Risposto sul Mac o chiuso: si torna indietro.
-    if (!_aperto && mounted && ModalRoute.isCurrentOf(context) == true) Navigator.of(context).maybePop();
+    if (!mounted || _scaduto || _aperto) return;
+    // Il custode può riusare i numeri, anche prima che si concluda «Manda».
+    _scaduto = true;
+    _chiudi();
+  }
+
+  void _chiudi() {
+    // Togliamo solo il nostro dialogo e la nostra pagina, mai una notifica sopra di loro.
+    final dialogo = _dialogo;
+    if (dialogo != null && dialogo.isActive) dialogo.navigator!.removeRoute(dialogo);
+    final pagina = ModalRoute.of(context);
+    if (pagina != null && pagina.isActive && !pagina.isFirst) pagina.navigator!.removeRoute(pagina);
   }
 
   Future<void> _apri(int v) async {
+    if (!_aperto) return;
     setState(() {
       _variante = v;
       _errore = null;
     });
     try {
       final url = await widget.collegamento.nucleo.apriMockup(widget.mockup.mockup, v);
-      if (!mounted || !widget.vista) return;
+      if (!mounted || !_aperto || !widget.vista) return;
       final w = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(Colori.fondo)
@@ -72,25 +101,35 @@ class _SchermataMockupState extends State<SchermataMockup> {
   }
 
   void _rispondi(String esito) {
+    if (!mounted || !_aperto || ModalRoute.isCurrentOf(context) != true) return;
     final nome = widget.mockup.varianti.isEmpty ? '' : widget.mockup.varianti[_variante];
     widget.collegamento.nucleo.rispondiMockup(widget.mockup.mockup, esito, nome, _commento.text);
     Navigator.of(context).maybePop();
   }
 
   Future<void> _modifica() async {
-    final si = await showDialog<bool>(
+    if (!_aperto || _dialogo != null) return;
+    late final DialogRoute<bool> dialogo;
+    void chiudi(bool manda) {
+      if (dialogo.isCurrent) dialogo.navigator!.pop(manda);
+    }
+
+    dialogo = DialogRoute<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (_) => AlertDialog(
         backgroundColor: const Color(0xFF141926),
         title: Text('Modifica «${widget.mockup.varianti[_variante]}»'),
         content: TextField(controller: _commento, autofocus: true, minLines: 2, maxLines: 5, decoration: const InputDecoration(hintText: 'Che cosa cambiare?')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annulla')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Manda')),
+          TextButton(onPressed: () => chiudi(false), child: const Text('Annulla')),
+          TextButton(onPressed: () => chiudi(true), child: const Text('Manda')),
         ],
       ),
     );
-    if (si == true && _commento.text.trim().isNotEmpty) _rispondi('modifica');
+    _dialogo = dialogo;
+    final si = await Navigator.of(context).push(dialogo);
+    _dialogo = null;
+    if (mounted && si == true && _commento.text.trim().isNotEmpty) _rispondi('modifica');
   }
 
   @override
