@@ -4,18 +4,44 @@
 
 [Italiano](README.md) · [English](README.en.md) · [Español](README.es.md) · [Français](README.fr.md) · **Deutsch**
 
-Jarvis CCode ist eine Mac-App, die alle deine **Claude Code**-Sitzungen in einem Fenster zusammenführt: ein Mosaik echter Terminals, das die Sitzung nach vorn holt, die auf deine Entscheidung wartet.
+Jarvis CCode ist eine Regie für **Claude Code**: Es hält Dutzende Sitzungen in einem Fenster offen, als Mosaik echter Terminals, und übergibt sie einem **Koordinator**. Der Koordinator ist selbst ein Agent, Claude Code oder Codex nach Wahl: Er verfolgt alle, erkennt, welche feststeckt und warum, und bringt sie wieder in Gang. Dir bleiben nur die Entscheidungen, die zählen.
 
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Zwölf Claude-Code-Sitzungen im Mosaik von Jarvis CCode: Sie arbeiten, warten auf einen Prompt, öffnen eine Browser-Vorschau und ein Mockup; der Koordinator öffnet neue Sitzungen, schlägt Prompts vor und legt ruhende auf den Stapel; eine Sitzung bittet um eine Erlaubnis"></p>
 
-- **Ein Mosaik echter Terminals**: Du tippst direkt hinein; die Kachel, in der du tippst, bleibt stehen.
-- **Berechtigungen und Fragen im Vordergrund**, mit Schaltflächen für die Antworten. Keine Sitzung genehmigt etwas selbst: Du entscheidest immer.
-- **Sitzungen bleiben am Leben**: Ein eigener Prozess, der Wächter, hält sie, auch wenn du das Fenster schließt. Ruhende Sitzungen verlassen das Mosaik und gehen nach einer Weile in den Standby, um Speicher freizugeben; sie machen in derselben Unterhaltung weiter.
-- **Koordinator** (Claude oder ChatGPT/Codex): verfolgt die Sitzungen, berät, schreibt ihnen und schlägt vor, Projekte zu öffnen, auch per Sprache.
-- **Reviews durch andere Modelle**: adversarial mit Codex oder GLM, regelmäßige Sicherheitsreviews mit GLM und zur Nutzung von Werkzeugen und Skills. Die Reviewer laufen in einer Sandbox ohne Zugriff auf Zugangsdaten.
-- **Editor, Bilder, Mockups und freies Terminal** über dem Mosaik, mit ⌘+Klick aus einem Terminal.
-- **Diktat** mit Live-Transkription, Themes, Retro-Effekt pro Terminal, Docker-Aufräumen und Ressourcenanzeige.
-- **Automatische Updates** aus den GitHub-Releases, mit sha256-Prüfung und Rückkehr zur vorherigen Version, falls die neue nicht startet.
+### Der Koordinator
+
+- **Claude Code oder Codex**, mit einem Klick (⇄) in seiner Leiste umschaltbar. Er nutzt dein Abo, ohne API-Schlüssel, und startet mit dem nativen Sprachmodus des gewählten Programms.
+- **Verfolgt jede Sitzung**: Für jede führt er eine Karte mit Aufgabe, Tätigkeit, einem Rat und Tags, die auf der Kachel erscheint.
+- **Wird von selbst benachrichtigt**, wenn eine Sitzung eine Frage stellt, mit einem Fehler stehen bleibt oder einen Durchgang mit Problemen beendet. Ruhige Durchgangsenden kommen gesammelt in einer Zusammenfassung, damit er nicht ständig unterbrochen wird.
+- **Bringt festgefahrene Sitzungen wieder in Gang**: Er schlägt in der Sitzung den passenden Prompt vor, der startet, wenn du «Invia» drückst.
+- **Öffnet und schließt**: Er öffnet bei Bedarf eine Sitzung zu einem anderen Projekt (im Zweifel fragt er dich), legt ruhende Sitzungen auf den Stapel und in den Standby und setzt sie im selben Gespräch fort.
+- **Lässt die Arbeit prüfen** von anderen Modellen: adversariale Reviews mit Codex oder GLM bei heiklen Änderungen, regelmäßige Sicherheitsreviews, Prüfung des Einsatzes von Tools und Skills. Die Prüfer arbeiten in einer Sandbox ohne Zugriff auf Zugangsdaten.
+- **Genehmigt nie eine Erlaubnis**: Mit Absicht kann das weder eine Sitzung noch ein Koordinator. Du entscheidest immer.
+
+### Das Mosaik
+
+- **Echte Terminals**, bis zu 30 Sitzungen gleichzeitig: Du schreibst direkt hinein, und die Kachel, in der du schreibst, bleibt stehen.
+- **Wer dich braucht, kommt nach vorn**: Erlaubnisse und Fragen heben sich mit ihren Antwortknöpfen; jede Kachel zeigt ihren Zustand (arbeitet, wartet auf einen Prompt, bittet um Erlaubnis), aktive und hängende Subagenten.
+- **Sitzungen, die weiterleben**: Ein eigener Prozess, der Hüter, hält sie, auch wenn du das Fenster schließt. Ruhende verlassen das Mosaik, kommen auf den Stapel und später in den Standby, um Speicher freizugeben.
+- **Projekte griffbereit**: ⌘K sucht in Projekten und Sitzungen; jedes Projekt kann sich in einer `REGIA.md` beschreiben, und eine Sitzung kann ein anderes Projekt öffnen lassen, wenn die Arbeit es verlangt.
+- **Schrift, die sich anpasst** an die Zahl der Kacheln und an das Fenster, mit einstellbarem Faktor.
+
+### Über dem Mosaik
+
+⌘+Klick auf das, was in einem Terminal erscheint:
+
+- **Datei** → Editor mit Zeilennummern, Suche und Speichern;
+- **Bild** → große Vorschau;
+- **Link** → Browser, nach Bestätigung;
+- **Befehl** → freies Terminal mit dem bereits geschriebenen Befehl, der erst mit deinem Enter startet;
+- **Mockup** → eine Sitzung zeigt dir Varianten einer Seite, du gibst frei, bittest um eine Änderung oder verschiebst, und die Antwort geht an die Sitzung zurück.
+
+### Und mehr
+
+- **Ressourcen im Blick**: Prozessor und Speicher des Mac und jeder Sitzung, vergessene Prozesse und Subagenten (er fragt zuerst die Sitzung, dann prüft er), Aufräumen liegen gebliebener Docker-Ressourcen.
+- **Diktat** mit Live-Transkription, **Themes** auch pro Terminal, ein **Retro-Effekt** getreu cool-retro-term.
+- **Automatische Updates** von GitHub, mit sha256-Prüfung und Rückkehr zur vorherigen Version, falls die neue nicht startet. Von Apple signiert und notarisiert.
+- **Ein Protokoll** von allem, was es tut, ohne je Text, Tasten oder Geheimnisse aufzuzeichnen.
 
 Die Oberfläche und die vollständige Anleitung ([docs/guida.md](docs/guida.md), auch in der App unter **Aiuto → Guida di Jarvis CCode**, ⌘?) sind auf Italienisch.
 

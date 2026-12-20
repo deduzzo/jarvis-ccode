@@ -4,18 +4,44 @@
 
 [Italiano](README.md) · [English](README.en.md) · **Español** · [Français](README.fr.md) · [Deutsch](README.de.md)
 
-Jarvis CCode es una app para Mac que reúne todas tus sesiones de **Claude Code** en una sola ventana: un mosaico de terminales reales que pone delante la sesión que espera tu decisión.
+Jarvis CCode es una sala de control para **Claude Code**: mantiene abiertas decenas de sesiones en una sola ventana, como un mosaico de terminales reales, y las confía a un **coordinador**. El coordinador es a su vez un agente, Claude Code o Codex a tu elección: las sigue todas, entiende cuál está parada y por qué, y la vuelve a poner en marcha. A ti te quedan solo las decisiones que importan.
 
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Doce sesiones de Claude Code en el mosaico de Jarvis CCode: trabajan, esperan un prompt, abren una vista previa del navegador y un mockup; el coordinador abre sesiones nuevas, propone prompts y manda a la pila las inactivas; una sesión pide un permiso"></p>
 
-- **Mosaico de terminales reales**: escribes directamente en ellos; la tesela en la que escribes no se mueve.
-- **Permisos y preguntas en primer plano**, con botones para las respuestas. Ninguna sesión aprueba nada sola: siempre decides tú.
-- **Sesiones siempre vivas**: las mantiene un proceso aparte, el custodio, aunque cierres la ventana. Las sesiones paradas salen del mosaico y, al rato, pasan a reposo para liberar memoria; se reanudan desde la misma conversación.
-- **Coordinador** (Claude o ChatGPT/Codex): sigue las sesiones, aconseja, les escribe y propone abrir proyectos, también por voz.
-- **Revisiones con otros modelos**: adversariales con Codex o GLM, de seguridad periódicas con GLM, y sobre el uso de herramientas y skills. Los revisores trabajan en un sandbox sin acceso a credenciales.
-- **Editor, imágenes, maquetas y terminal libre** sobre el mosaico, con ⌘+clic desde un terminal.
-- **Dictado** con transcripción en tiempo real, temas, efecto retro por terminal, limpieza de Docker y uso de recursos.
-- **Actualización automática** desde las releases de GitHub, con verificación sha256 y vuelta a la versión anterior si la nueva no arranca.
+### El coordinador
+
+- **Claude Code o Codex**, se cambia con un clic (⇄) en su barra. Usa tu suscripción, sin claves de API, y arranca con la voz nativa del programa elegido.
+- **Sigue todas las sesiones**: para cada una lleva una ficha con la tarea, la actividad, un consejo y etiquetas, que se muestra en el mosaico.
+- **Recibe avisos por sí solo** cuando una sesión hace una pregunta, se para con un error o termina un turno con problemas. Los finales de turno tranquilos llegan juntos en un resumen, para no interrumpirlo continuamente.
+- **Vuelve a poner en marcha las sesiones paradas**: propone el prompt adecuado en la sesión, que arranca cuando pulsas «Invia».
+- **Abre y cierra**: abre una sesión sobre otro proyecto cuando hace falta (si duda, te pregunta), manda a la pila y en espera las sesiones paradas y las reanuda desde la misma conversación.
+- **Hace revisar el trabajo** por otros modelos: revisiones adversariales con Codex o GLM en los cambios delicados, revisiones de seguridad periódicas, control del uso de herramientas y skills. Los revisores trabajan en un sandbox sin acceso a las credenciales.
+- **Nunca aprueba un permiso**: por diseño, ninguna sesión ni ningún coordinador puede hacerlo. Decides siempre tú.
+
+### El mosaico
+
+- **Terminales reales**, hasta 30 sesiones a la vez: escribes directamente en ellos, y el que estás usando no se mueve.
+- **Quien te necesita pasa al frente**: permisos y preguntas se elevan con los botones de respuesta; cada terminal muestra su estado (trabaja, espera un prompt, pide un permiso), los subagentes activos y los colgados.
+- **Sesiones siempre vivas**: las mantiene un proceso aparte, el custodio, aunque cierres la ventana. Las paradas salen del mosaico, van a la pila y después a espera para liberar memoria.
+- **Proyectos a mano**: ⌘K busca entre proyectos y sesiones; cada proyecto puede describirse en un archivo `REGIA.md`, y una sesión puede pedir abrir otro proyecto cuando el trabajo lo requiere.
+- **Texto que se adapta** al número de terminales y a la ventana, con un factor ajustable.
+
+### Sobre el mosaico
+
+Con ⌘+clic sobre lo que aparece en un terminal:
+
+- **archivo** → editor con números de línea, búsqueda y guardado;
+- **imagen** → vista previa en grande;
+- **enlace** → navegador, tras confirmar;
+- **comando** → terminal libre con el comando ya escrito, que solo arranca con tu Intro;
+- **mockup** → una sesión te muestra las variantes de una página, tú apruebas, pides un cambio o lo aplazas, y la respuesta vuelve a la sesión.
+
+### Y más
+
+- **Recursos bajo control**: CPU y memoria del Mac y de cada sesión, procesos y subagentes olvidados (primero pregunta a la sesión, luego verifica), limpieza de los recursos Docker que quedan atrás.
+- **Dictado** con transcripción en tiempo real, **temas** incluso por terminal, **efecto retro** fiel a cool-retro-term.
+- **Actualización automática** desde GitHub, con verificación sha256 y vuelta a la versión anterior si la nueva no arranca. Firmada y notarizada por Apple.
+- **Registro** de todo lo que hace, sin guardar nunca texto, teclas ni secretos.
 
 La interfaz y la guía completa ([docs/guida.md](docs/guida.md), también en la app en **Aiuto → Guida di Jarvis CCode**, ⌘?) están en italiano.
 

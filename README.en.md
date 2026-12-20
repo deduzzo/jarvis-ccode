@@ -4,18 +4,44 @@
 
 [Italiano](README.md) · **English** · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
-Jarvis CCode is a Mac app that gathers all your **Claude Code** sessions in one window: a mosaic of real terminals that brings forward the session waiting for your decision.
+Jarvis CCode is a control room for **Claude Code**: it keeps dozens of sessions open in one window, as a mosaic of real terminals, and hands them to a **coordinator**. The coordinator is itself an agent, Claude Code or Codex as you prefer: it follows them all, understands who is stuck and why, and gets them moving again. You are left with only the decisions that matter.
 
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Twelve Claude Code sessions in the Jarvis CCode mosaic: they work, wait for a prompt, open a browser preview and a mockup; the coordinator opens new sessions, proposes prompts and moves idle ones to the stack; a session asks for permission"></p>
 
-- **A mosaic of real terminals**: type straight into them; the tile you are typing in stays put.
-- **Permissions and questions up front**, with buttons for the answers. No session approves anything by itself: you always decide.
-- **Sessions that stay alive**: a separate process, the keeper, holds them even when you close the window. Idle sessions leave the mosaic and, after a while, go to standby to free memory; they resume from the same conversation.
-- **Coordinator** (Claude or ChatGPT/Codex): follows the sessions, gives advice, writes to them and suggests opening projects, also by voice.
-- **Reviews by other models**: adversarial with Codex or GLM, periodic security reviews with GLM, and on the use of tools and skills. Reviewers run in a sandbox with no access to credentials.
-- **Editor, images, mockups and a free terminal** over the mosaic, with ⌘+click from a terminal.
-- **Dictation** with live transcription, themes, a per-terminal retro effect, Docker cleanup and resource usage.
-- **Automatic updates** from GitHub releases, with sha256 check and rollback if the new version does not start.
+### The coordinator
+
+- **Claude Code or Codex**, switched with one click (⇄) in its bar. It uses your subscription, no API keys, and starts with the native voice mode of the chosen program.
+- **Follows every session**: for each one it keeps a card with the task, the activity, a suggestion and tags, shown on the tile.
+- **Gets notified on its own** when a session asks a question, stops on an error or ends a turn with problems. Quiet turn ends arrive bundled in a summary, so it is not interrupted all the time.
+- **Gets stuck sessions moving again**: it proposes the right prompt in the session, which starts when you press «Invia».
+- **Opens and closes**: it opens a session on another project when needed (and asks you when in doubt), moves idle sessions to the stack and to standby, and resumes them from the same conversation.
+- **Has the work reviewed** by other models: adversarial reviews with Codex or GLM on delicate changes, periodic security reviews, checks on the use of tools and skills. Reviewers work in a sandbox with no access to credentials.
+- **Never approves a permission**: by design, no session and no coordinator can. You always decide.
+
+### The mosaic
+
+- **Real terminals**, up to 30 sessions at once: you type straight into them, and the tile you are typing in stays put.
+- **Whoever needs you comes forward**: permissions and questions lift up with their answer buttons; every tile shows its state (working, waiting for a prompt, asking permission), active subagents and hung ones.
+- **Sessions that stay alive**: a separate process, the keeper, holds them even when you close the window. Idle ones leave the mosaic, go to the stack and later to standby to free memory.
+- **Projects at hand**: ⌘K searches projects and sessions; each project can describe itself in a `REGIA.md` file, and a session can ask to open another project when the work needs it.
+- **Text that adapts** to the number of tiles and to the window, with an adjustable factor.
+
+### Above the mosaic
+
+⌘+click on what appears in a terminal:
+
+- **file** → editor with line numbers, search and save;
+- **image** → large preview;
+- **link** → browser, after confirmation;
+- **command** → free terminal with the command already typed, which runs only when you press Enter;
+- **mockup** → a session shows you the variants of a page, you approve, ask for a change or postpone, and the answer goes back to the session.
+
+### And more
+
+- **Resources in check**: CPU and memory of the Mac and of every session, forgotten processes and subagents (it asks the session first, then verifies), cleanup of leftover Docker resources.
+- **Dictation** with live transcription, **themes** even per terminal, a **retro effect** faithful to cool-retro-term.
+- **Automatic updates** from GitHub, with sha256 check and rollback if the new version does not start. Signed and notarized by Apple.
+- **A log** of everything it does, never recording text, keystrokes or secrets.
 
 The interface and the full guide ([docs/guida.md](docs/guida.md), also in the app under **Aiuto → Guida di Jarvis CCode**, ⌘?) are in Italian.
 
