@@ -38,6 +38,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - A ogni modifica Jarvis CCode si compila e si prova da solo su macOS, Linux e Windows, così le tre versioni restano allineate.
 
 ### Correzioni
+- Telefono Android: inserire il PIN invece dell'impronta per «Consenti» non chiude più il collegamento con il Mac, e il consenso arriva subito.
 - Telefono: Apple e Google non vedono più di che tipo è una notifica né il suo numero: il raggruppamento è un valore cifrato con la chiave del telefono.
 - Notifiche push: cambiando le credenziali di Apple o Google, il Mac smette subito di usare i gettoni d'accesso di quelle vecchie; se le credenziali salvate non si leggono più, salvarne una sola non cancella più in silenzio l'altra (il Mac chiede di inserirle entrambe).
 - Telefono: un token scaduto non cancella più quello nuovo registrato nello stesso momento, e le notifiche di aperture, revisioni e discussioni di una sessione chiusa non arrivano più.

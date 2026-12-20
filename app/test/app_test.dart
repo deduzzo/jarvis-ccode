@@ -136,6 +136,52 @@ void main() {
     expect(find.text('Sblocca').hitTestable(), findsNothing, reason: 'un minuto non basta per richiudere');
   });
 
+  testWidgets('il codice del telefono (Android) mette in pausa ma non scollega il Consenti', (t) async {
+    final nuc = NucleoFinto();
+    final (bio, _, avanti) = await avviaAbbinata(t, nucleo: nuc);
+    nuc.notizie.add(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, diretto: true, messaggio: ''));
+    nuc.notizie.add(NotiziaApp.attese(attese: [
+      Attesa.permesso(richiesta: BigInt.from(7), id: BigInt.one, sessione: 'alfa', strumento: 'Bash', dettaglio: 'ls', completo: true),
+    ]));
+    await t.pumpAndSettle();
+    bio.sospesa = Completer<bool>();
+    await t.tap(find.text('Consenti'));
+    await t.pump();
+    // La schermata del codice copre l'app: pausa e ritorno, il collegamento resta.
+    await inSfondo(t, avanti, const Duration(seconds: 10));
+    expect(nuc.chiamate, isNot(contains('scollega')));
+    bio.sospesa!.complete(true);
+    bio.sospesa = null;
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('consenti(7)'));
+    expect(nuc.chiamate, isNot(contains('scollega')));
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')), hasLength(1));
+    // Se invece l'utente esce davvero durante la richiesta, si scollega appena finisce.
+    bio.sospesa = Completer<bool>();
+    nuc.notizie.add(NotiziaApp.attese(attese: [
+      Attesa.permesso(richiesta: BigInt.from(8), id: BigInt.one, sessione: 'alfa', strumento: 'Bash', dettaglio: 'pwd', completo: true),
+    ]));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Consenti'));
+    await t.pump();
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pump();
+    bio.sospesa!.complete(false);
+    await t.pump();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pump();
+    expect(nuc.chiamate, contains('scollega'));
+    // Al ritorno si ricollega.
+    for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((c) => c.startsWith('collega(')), hasLength(2));
+  });
+
   testWidgets('il pulsante «+» è un cerchio senza ombra quadrata', (t) async {
     await avviaAbbinata(t);
     expect(find.byType(FloatingActionButton), findsNothing);

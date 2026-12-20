@@ -59,6 +59,11 @@ class Sblocco extends ChangeNotifier {
 
   bool get inCorso => _inCorso;
 
+  /// Il sistema sta chiedendo biometria o codice (sblocco o conferma). Su Android il codice
+  /// apre una schermata del sistema e l'app va in pausa: non è uscire dall'app.
+  bool get chiedendo => _inCorso || _conferme > 0;
+  int _conferme = 0;
+
   Future<bool> sblocca() async {
     if (_aperto) return true;
     if (_inCorso) return false;
@@ -87,7 +92,13 @@ class Sblocco extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    return biometria.chiedi(motivo);
+    _conferme++;
+    try {
+      return await biometria.chiedi(motivo);
+    } finally {
+      _conferme--;
+      notifyListeners();
+    }
   }
 
   void inBackground(DateTime t) {

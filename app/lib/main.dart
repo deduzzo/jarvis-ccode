@@ -100,6 +100,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   bool _privato = false;
   bool _daSfondo = false;
   bool _abbinaAltro = false;
+  AppLifecycleState? _vita;
   String? _erroreAvvio;
   Timer? _orologio;
   final _messaggi = GlobalKey<ScaffoldMessengerState>();
@@ -353,6 +354,12 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   void _sbloccoCambiato() {
+    // Finita la richiesta di biometria con l'app davvero in sfondo: ora sì, si scollega.
+    if (!sblocco.chiedendo && _vita == AppLifecycleState.paused && collegamento.attivo) {
+      sblocco.inBackground(widget.adesso());
+      _daSfondo = true;
+      collegamento.ferma();
+    }
     if (!sblocco.aperto) {
       // Chiuso: via il terminale e le finestre aperte; sbloccata, si riparte dall'elenco.
       _navigatore.currentState?.popUntil((r) => r.isFirst);
@@ -363,7 +370,15 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState stato) {
+    _vita = stato;
     final ora = widget.adesso();
+    // Il codice del telefono su Android mette l'app in pausa: non è un'uscita, e il collegamento
+    // deve restare per mandare il Consenti appena confermato.
+    if (sblocco.chiedendo) {
+      if (stato == AppLifecycleState.resumed) _daSfondo = false;
+      setState(() => _privato = stato != AppLifecycleState.resumed && sblocco.aperto);
+      return;
+    }
     switch (stato) {
       case AppLifecycleState.paused || AppLifecycleState.hidden || AppLifecycleState.detached:
         sblocco.inBackground(ora);
