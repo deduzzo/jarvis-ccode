@@ -12,7 +12,7 @@
 //! solo quella verso Internet (capacità `internetClient`): niente rete locale, niente `localhost`.
 //!
 //! Su macOS e Linux le gabbie sono altre (`sandbox-exec`, `bwrap`, nel custode): qui resta solo
-//! la riga di comando, comune a tutti per poterla provare ovunque.
+//! la preparazione della riga di comando e dell'ambiente, che si può provare ovunque.
 
 /// La riga di comando di Windows per `programma` e `argomenti`, citati come li rilegge il C
 /// runtime di Microsoft (e quindi `node.exe` e i programmi Rust): virgolette attorno a ciò che
@@ -50,6 +50,30 @@ pub fn riga_di_comando(programma: &str, argomenti: &[String]) -> Option<String> 
         r.push('"');
     }
     Some(r)
+}
+
+#[cfg(any(windows, test))]
+fn blocco_ambiente(ambiente: &[(String, String)], leggi: impl Fn(&str) -> Option<String>) -> Vec<u16> {
+    let mut variabili = ambiente.to_vec();
+    for nome in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+        if !ambiente.iter().any(|(k, _)| k.eq_ignore_ascii_case(nome))
+            && let Some(valore) = leggi(nome)
+        {
+            variabili.push((nome.into(), valore));
+        }
+    }
+    // Windows ordina per nome in UTF-16, ignorando le maiuscole e la lingua del sistema.
+    variabili.sort_by_cached_key(|(k, _)| k.to_uppercase().encode_utf16().collect::<Vec<_>>());
+    let mut blocco = Vec::new();
+    for (k, v) in variabili {
+        blocco.extend(format!("{k}={v}").encode_utf16());
+        blocco.push(0);
+    }
+    if blocco.is_empty() {
+        blocco.push(0);
+    }
+    blocco.push(0);
+    blocco
 }
 
 #[cfg(windows)]
@@ -326,9 +350,14 @@ mod imp {
         }
 
         /// Avvia `programma` con `argomenti` nel container, nella cartella `cartella`, con
-        /// solo l'ambiente `ambiente`, l'uscita in `uscita` e gli errori in `errori` (l'ingresso
-        /// è vuoto). Il processo parte in un job suo: fermarlo ferma anche i figli, e i figli
-        /// non sopravvivono al [`Prigioniero`] né alla gabbia.
+        /// l'uscita in `uscita` e gli errori in `errori` (l'ingresso è vuoto). Il processo parte
+        /// in un job suo: fermarlo ferma anche i figli, e i figli non sopravvivono al
+        /// [`Prigioniero`] né alla gabbia.
+        ///
+        /// Per trovare il profilo dell'AppContainer sotto `%LOCALAPPDATA%\Packages`,
+        /// `CreateProcessW` cerca `LOCALAPPDATA` nel blocco del figlio. Se manca può fallire
+        /// con errore 203. Completiamo `ambiente` solo con i percorsi del profilo
+        /// (`USERPROFILE`, `LOCALAPPDATA`, `APPDATA`) assenti, presi dal processo corrente.
         pub fn avvia(
             &self,
             programma: &Path,
@@ -343,15 +372,7 @@ mod imp {
             let mut riga: Vec<u16> = riga.encode_utf16().chain(Some(0)).collect();
             let app = largo(programma.as_os_str());
             let dir = largo(cartella.as_os_str());
-            let mut blocco: Vec<u16> = Vec::new();
-            for (k, v) in ambiente {
-                blocco.extend(format!("{k}={v}").encode_utf16());
-                blocco.push(0);
-            }
-            if blocco.is_empty() {
-                blocco.push(0);
-            }
-            blocco.push(0);
+            let blocco = super::blocco_ambiente(ambiente, |nome| std::env::var(nome).ok());
             let nulla = std::fs::File::open("NUL")?;
 
             // Copie ereditabili dei tre handle: solo queste passano al figlio (HANDLE_LIST).
@@ -553,6 +574,20 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiente_ordinato_con_le_sole_cartelle_mancanti_del_profilo() {
+        let ambiente = [("TEMP".into(), "lavoro".into()), ("appData".into(), "scelta".into())];
+        let blocco = blocco_ambiente(&ambiente, |nome| Some(match nome {
+            "LOCALAPPDATA" => "locale".into(),
+            "USERPROFILE" => "casa".into(),
+            _ => "da escludere".into(),
+        }));
+        assert_eq!(String::from_utf16(&blocco).unwrap(), "appData=scelta\0LOCALAPPDATA=locale\0TEMP=lavoro\0USERPROFILE=casa\0\0");
+        let blocco = blocco_ambiente(&[], |nome| (nome == "APPDATA").then(|| "dati".into()));
+        assert_eq!(String::from_utf16(&blocco).unwrap(), "APPDATA=dati\0\0");
+        assert_eq!(blocco_ambiente(&[], |_| None), [0, 0]);
+    }
 
     #[test]
     fn riga_di_comando_come_la_rilegge_windows() {
