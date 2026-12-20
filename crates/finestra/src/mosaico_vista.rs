@@ -110,6 +110,8 @@ pub fn titolo(nome: &str, agenti: u32) -> String {
 /// Colori dei motori diversi da Claude, gli stessi del pannello «Nuova sessione».
 pub const COLORE_CODEX: u32 = 0x7fd8a8;
 pub const COLORE_GOOSE: u32 = 0x8fc7ff;
+// Tre colori diversi fra loro.
+const _: () = assert!(crate::locali_vista::COLORE_LOCALE != COLORE_CODEX && COLORE_CODEX != COLORE_GOOSE);
 
 /// Il marchio della tessera per le sessioni che non usano Claude: «locale · <modello>» con il
 /// colore delle sessioni locali, «Codex» e «Goose» con i loro. `None` per Claude.
@@ -190,8 +192,6 @@ mod tests {
         assert_eq!(marchio(&info(None, true, false)), Some(("Codex".into(), COLORE_CODEX)));
         assert_eq!(marchio(&info(None, false, true)), Some(("Goose".into(), COLORE_GOOSE)));
         assert_eq!(marchio(&info(None, false, false)), None);
-        // Tre colori diversi fra loro.
-        assert!(crate::locali_vista::COLORE_LOCALE != COLORE_CODEX && COLORE_CODEX != COLORE_GOOSE);
     }
 
     #[test]
