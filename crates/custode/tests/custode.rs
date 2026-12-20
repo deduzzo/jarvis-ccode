@@ -1149,6 +1149,27 @@ fn permesso_consentito_dalla_finestra() {
 }
 
 #[test]
+fn consenso_dal_telefono_legato_al_contenuto_letto() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("rm -rf ~/lavoro"));
+    let info = richiesta_aperta(&mut c);
+    // Il telefono aveva letto un altro comando con lo stesso numero: il sì non vale.
+    let letto = protocollo::impronta_permesso(id, "Bash", "ls");
+    c.manda(&Richiesta::ConsentiLetto { richiesta: info.richiesta, impronta: letto });
+    match c.aspetta(S, |e| matches!(e, Evento::Errore { .. })) {
+        Some(Evento::Errore { messaggio }) => assert!(messaggio.contains("non è più quello letto"), "{messaggio}"),
+        altro => panic!("{altro:?}"),
+    }
+    // La richiesta resta aperta: con l'impronta giusta si consente.
+    let giusta = protocollo::impronta_permesso(id, "Bash", "rm -rf ~/lavoro");
+    c.manda(&Richiesta::ConsentiLetto { richiesta: info.richiesta, impronta: giusta });
+    let fuori = filo.join().unwrap();
+    assert!(fuori.contains(r#""behavior":"allow""#), "{fuori}");
+    cu.ferma();
+}
+
+#[test]
 fn permesso_negato() {
     let d = tempfile::tempdir().unwrap();
     let (cu, mut c, id, segreto) = con_una_sessione(d.path());

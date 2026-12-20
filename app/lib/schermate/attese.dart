@@ -34,15 +34,16 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
   Nucleo get n => widget.nucleo;
 
   /// Consenti chiede sempre la biometria, anche ad app sbloccata.
-  Future<void> _consenti(BigInt richiesta, String strumento, String sessione, String dettaglio) async {
+  Future<void> _consenti(Attesa_Permesso letto) async {
     if (_occupata || !_lettoTutto) return;
-    final firma = firmaAttesa(widget.attesa);
+    final Attesa_Permesso(:strumento, :sessione, :dettaglio) = letto;
+    final firma = firmaAttesa(letto);
     setState(() => _occupata = true);
     try {
       final motivo = 'Consenti $strumento in $sessione, ${migliaia(dettaglio.characters.length)} caratteri';
       final si = await widget.sblocco.conferma(motivo);
       // Si consente solo ciò che il motivo descriveva: se nel frattempo è cambiato, niente.
-      if (si && mounted && firmaAttesa(widget.attesa) == firma && _lettoTutto) n.consenti(richiesta);
+      if (si && mounted && firmaAttesa(widget.attesa) == firma && _lettoTutto) n.consenti(letto);
     } finally {
       if (mounted) setState(() => _occupata = false);
     }
@@ -80,7 +81,7 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
 
   List<Widget> _corpo(Attesa a) {
     switch (a) {
-      case Attesa_Permesso(:final richiesta, :final sessione, :final strumento, :final dettaglio, :final completo):
+      case Attesa_Permesso(:final richiesta, :final dettaglio, :final completo):
         return [
           // Sempre per intero: niente di nascosto dopo i puntini.
           DettaglioPermesso(
@@ -103,7 +104,7 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
             if (completo)
               PulsanteNeon(
                 testo: 'Consenti',
-                onPressed: _occupata || !_lettoTutto ? null : () => _consenti(richiesta, strumento, sessione, dettaglio),
+                onPressed: _occupata || !_lettoTutto ? null : () => _consenti(a),
               ),
             PulsanteVetro(testo: 'Nega', colore: Colori.rosso, onPressed: () => n.nega(richiesta)),
             PulsanteVetro(testo: 'Al terminale', onPressed: () => n.lascia(richiesta)),

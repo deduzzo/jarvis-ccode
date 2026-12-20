@@ -92,7 +92,7 @@ class NucleoFinto implements Nucleo {
   @override
   void tasto(BigInt id, TastoApp t) => chiamate.add('tasto($id,${t.name})');
   @override
-  void consenti(BigInt richiesta) => chiamate.add('consenti($richiesta)');
+  void consenti(Attesa_Permesso letto) => chiamate.add('consenti(${letto.richiesta})');
   @override
   void nega(BigInt richiesta) => chiamate.add('nega($richiesta)');
   @override

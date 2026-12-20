@@ -109,7 +109,17 @@ async fn main() {
         [verbo @ ("consenti" | "nega"), n] => {
             let richiesta: u64 = n.parse().unwrap_or_else(|_| esci(USO));
             let mut c = collega(&dir).await;
-            c.manda(&Richiesta::RispondiPermesso { richiesta, consenti: *verbo == "consenti" }).await.unwrap_or_else(|e| esci(&e));
+            let r = if *verbo == "consenti" {
+                // Il sì vale per il contenuto mostrato: prima si legge il permesso aperto.
+                c.manda(&Richiesta::Iscriviti).await.unwrap_or_else(|e| esci(&e));
+                let Some(Evento::RichiestaAperta { info }) = aspetta(&mut c, |e| matches!(e, Evento::RichiestaAperta { info } if info.richiesta == richiesta)).await else { esci("richiesta non aperta") };
+                let protocollo::TipoRichiesta::Permesso { strumento, dettaglio, .. } = &info.tipo else { esci("non è un permesso") };
+                println!("{strumento}: {dettaglio}");
+                Richiesta::ConsentiLetto { richiesta, impronta: protocollo::impronta_permesso(info.id, strumento, dettaglio) }
+            } else {
+                Richiesta::RispondiPermesso { richiesta, consenti: false }
+            };
+            c.manda(&r).await.unwrap_or_else(|e| esci(&e));
             match aspetta(&mut c, |e| matches!(e, Evento::Fatto | Evento::Errore { .. })).await {
                 Some(Evento::Fatto) => println!("Fatto."),
                 Some(Evento::Errore { messaggio }) => println!("Il Mac risponde: {messaggio}"),

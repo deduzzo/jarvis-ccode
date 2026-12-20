@@ -102,7 +102,12 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiConfermaRevisione({required BigInt revisione, required bool si});
 
-  void crateApiConsenti({required BigInt richiesta});
+  void crateApiConsenti({
+    required BigInt richiesta,
+    required BigInt sessione,
+    required String strumento,
+    required String dettaglio,
+  });
 
   void crateApiGuarda({required BigInt id});
 
@@ -334,12 +339,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  void crateApiConsenti({required BigInt richiesta}) {
+  void crateApiConsenti({
+    required BigInt richiesta,
+    required BigInt sessione,
+    required String strumento,
+    required String dettaglio,
+  }) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(richiesta, serializer);
+          sse_encode_u_64(sessione, serializer);
+          sse_encode_String(strumento, serializer);
+          sse_encode_String(dettaglio, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
         },
         codec: SseCodec(
@@ -347,14 +360,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiConsentiConstMeta,
-        argValues: [richiesta],
+        argValues: [richiesta, sessione, strumento, dettaglio],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiConsentiConstMeta =>
-      const TaskConstMeta(debugName: "consenti", argNames: ["richiesta"]);
+  TaskConstMeta get kCrateApiConsentiConstMeta => const TaskConstMeta(
+    debugName: "consenti",
+    argNames: ["richiesta", "sessione", "strumento", "dettaglio"],
+  );
 
   @override
   void crateApiGuarda({required BigInt id}) {

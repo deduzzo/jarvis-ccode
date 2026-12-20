@@ -57,8 +57,17 @@ void scrivi({required BigInt id, required String testo}) =>
 void tasto({required BigInt id, required TastoApp t}) =>
     RustLib.instance.api.crateApiTasto(id: id, t: t);
 
-void consenti({required BigInt richiesta}) =>
-    RustLib.instance.api.crateApiConsenti(richiesta: richiesta);
+void consenti({
+  required BigInt richiesta,
+  required BigInt sessione,
+  required String strumento,
+  required String dettaglio,
+}) => RustLib.instance.api.crateApiConsenti(
+  richiesta: richiesta,
+  sessione: sessione,
+  strumento: strumento,
+  dettaglio: dettaglio,
+);
 
 void nega({required BigInt richiesta}) =>
     RustLib.instance.api.crateApiNega(richiesta: richiesta);

@@ -5,6 +5,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show
 
 import 'src/rust/api.dart' as rust;
 import 'src/rust/frb_generated.dart' show RustLib;
+import 'src/rust/stato.dart' show Attesa_Permesso;
 import 'src/rust/api.dart' show InvitoApp, NotiziaApp, PassoAbbinamento, TastoApp;
 
 export 'src/rust/api.dart'
@@ -34,7 +35,8 @@ abstract class Nucleo {
   void smetti();
   void scrivi(BigInt id, String testo);
   void tasto(BigInt id, TastoApp t);
-  void consenti(BigInt richiesta);
+  /// Consente il permesso letto: il Mac lo accetta solo se ha ancora quel contenuto.
+  void consenti(Attesa_Permesso letto);
   void nega(BigInt richiesta);
   void lascia(BigInt richiesta);
   void rispondiDomanda(BigInt richiesta, List<String> risposte);
@@ -72,7 +74,8 @@ class NucleoRust implements Nucleo {
   @override
   void tasto(BigInt id, TastoApp t) => rust.tasto(id: id, t: t);
   @override
-  void consenti(BigInt richiesta) => rust.consenti(richiesta: richiesta);
+  void consenti(Attesa_Permesso letto) =>
+      rust.consenti(richiesta: letto.richiesta, sessione: letto.id, strumento: letto.strumento, dettaglio: letto.dettaglio);
   @override
   void nega(BigInt richiesta) => rust.nega(richiesta: richiesta);
   @override

@@ -281,10 +281,13 @@ fn wire__crate__api__consenti_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_richiesta = <u64>::sse_decode(&mut deserializer);
+            let api_sessione = <u64>::sse_decode(&mut deserializer);
+            let api_strumento = <String>::sse_decode(&mut deserializer);
+            let api_dettaglio = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
-                    crate::api::consenti(api_richiesta);
+                    crate::api::consenti(api_richiesta, api_sessione, api_strumento, api_dettaglio);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())

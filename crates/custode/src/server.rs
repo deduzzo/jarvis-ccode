@@ -1767,6 +1767,22 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             let esito = if consenti { protocollo::Esito::Consenti } else { protocollo::Esito::Nega };
             Some(risposta_dell_utente(st, richiesta, esito))
         }
+        Richiesta::ConsentiLetto { richiesta, impronta } => {
+            if !st.attese.lock().unwrap().contains_key(&richiesta) {
+                return Some(errore("richiesta già chiusa"));
+            }
+            let esito = st.richieste.lock().unwrap().consenti_letto(richiesta, &impronta, Instant::now());
+            Some(match esito {
+                Ok(_) => {
+                    if let Some(tx) = st.attese.lock().unwrap().remove(&richiesta) {
+                        let _ = tx.send(Some(protocollo::Esito::Consenti));
+                    }
+                    st.ordina(Ordine::Tutti(Evento::RichiestaChiusa { richiesta }));
+                    Evento::Fatto
+                }
+                Err(m) => errore(m),
+            })
+        }
         Richiesta::Mockup { id, segreto, varianti, domanda } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
             Some(Evento::RispostaMockup { esito: attendi_mockup(st, cliente, &s, &varianti, &domanda) })

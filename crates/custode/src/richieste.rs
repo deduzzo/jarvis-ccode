@@ -57,6 +57,18 @@ impl Registro {
         Ok(self.aperte.remove(&n).expect("appena letta").sessione)
     }
 
+    /// «Consenti» dal telefono: vale solo se il permesso aperto ha ancora il contenuto letto.
+    pub fn consenti_letto(&mut self, n: u64, impronta: &str, ora: Instant) -> Result<u64, String> {
+        let a = self.aperte.get(&n).ok_or("richiesta già chiusa")?;
+        let TipoRichiesta::Permesso { strumento, dettaglio, .. } = &a.tipo else {
+            return Err("risposta non adatta alla richiesta".into());
+        };
+        if protocollo::impronta_permesso(a.sessione, strumento, dettaglio) != impronta {
+            return Err("il permesso non è più quello letto".into());
+        }
+        self.rispondi(n, Esito::Consenti, ora)
+    }
+
     /// Le richieste scadute, tolte dal registro.
     pub fn scadute(&mut self, ora: Instant) -> Vec<u64> {
         let via: Vec<u64> = self.aperte.iter().filter(|(_, a)| ora.duration_since(a.da) > SCADENZA).map(|(n, _)| *n).collect();
@@ -235,6 +247,20 @@ mod tests {
 
     fn permesso() -> TipoRichiesta {
         TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true }
+    }
+
+    #[test]
+    fn consenti_letto_vale_solo_per_il_contenuto_letto() {
+        let t = Instant::now();
+        let mut r = Registro::default();
+        let n = r.apri(7, permesso(), t).unwrap();
+        let altra = protocollo::impronta_permesso(7, "Bash", "rm -rf ~");
+        assert!(r.consenti_letto(n, &altra, t).is_err(), "contenuto diverso: niente");
+        assert!(r.ha_aperte(7), "e la richiesta resta aperta");
+        let giusta = protocollo::impronta_permesso(7, "Bash", "ls");
+        assert_eq!(r.consenti_letto(n, &giusta, t), Ok(7));
+        let d = r.apri(7, TipoRichiesta::Domanda { domande: vec![] }, t).unwrap();
+        assert!(r.consenti_letto(d, &giusta, t).is_err(), "una domanda non si consente");
     }
 
     #[test]

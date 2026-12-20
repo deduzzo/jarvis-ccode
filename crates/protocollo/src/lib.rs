@@ -75,6 +75,9 @@ pub enum Richiesta {
     Attendi { id: u64, segreto: String, evento: serde_json::Value },
     /// Dalla finestra (solo porta comandi): risposta a un permesso.
     RispondiPermesso { richiesta: u64, consenti: bool },
+    /// Dal telefono: consente un permesso solo se è ancora quello letto. `impronta` è
+    /// `impronta_permesso` di sessione, strumento e dettaglio mostrati.
+    ConsentiLetto { richiesta: u64, impronta: String },
     /// Da `regia mcp` (porta dei segnali): mostra un mockup e aspetta la risposta dell'utente.
     Mockup { id: u64, segreto: String, varianti: Vec<Variante>, domanda: String },
     /// Dalla finestra (solo porta comandi): risposta a un mockup.
@@ -185,6 +188,14 @@ pub enum TipoRichiesta {
     /// Jarvis CCode, altrimenti si può solo negare (e consentire dal terminale, che mostra tutto).
     Permesso { strumento: String, dettaglio: String, completo: bool },
     Domanda { domande: Vec<DomandaClaude> },
+}
+
+/// Impronta del contenuto di un permesso: lega un «Consenti» a ciò che è stato letto. Le
+/// lunghezze davanti a ogni parte impediscono che due contenuti diversi diano la stessa stringa.
+pub fn impronta_permesso(sessione: u64, strumento: &str, dettaglio: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(format!("{sessione}|{}:{strumento}|{}:{dettaglio}", strumento.len(), dettaglio.len()).as_bytes());
+    h.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Una richiesta aperta di una sessione, con l'id del custode.

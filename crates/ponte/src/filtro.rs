@@ -23,7 +23,8 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
     use Richiesta as R;
     let serve = match r {
         R::Iscriviti | R::Elenco | R::Schermo { .. } | R::Scorri { .. } | R::Cerca { .. } | R::ModelliLocali => Livello::Osserva,
-        R::RispondiPermesso { .. }
+        R::RispondiPermesso { consenti: false, .. }
+        | R::ConsentiLetto { .. }
         | R::RispondiDomanda { .. }
         | R::Rispondi { .. }
         | R::Lascia { .. }
@@ -42,8 +43,10 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Chiudi { .. }
         | R::ScegliCoordinatore { .. } => Livello::Completo,
         // Mai, a nessun livello: porta dei segnali, terminale libero, impostazioni, Docker e
-        // ciò che la spec non ha ancora assegnato.
-        R::Segnale { .. }
+        // ciò che la spec non ha ancora assegnato. Un «Consenti» senza impronta potrebbe valere
+        // per un comando mai letto (un custode riavviato riusa i numeri): dal telefono no.
+        R::RispondiPermesso { consenti: true, .. }
+        | R::Segnale { .. }
         | R::Strumento { .. }
         | R::Attendi { .. }
         | R::Mockup { .. }
@@ -130,7 +133,8 @@ mod tests {
     }
     fn risponde() -> Vec<R> {
         vec![
-            R::RispondiPermesso { richiesta: 1, consenti: true },
+            R::RispondiPermesso { richiesta: 1, consenti: false },
+            R::ConsentiLetto { richiesta: 1, impronta: "x".into() },
             R::RispondiDomanda { richiesta: 1, risposte: vec![] },
             R::Rispondi { domanda: 1, si: true },
             R::Lascia { richiesta: 1 },
@@ -157,6 +161,8 @@ mod tests {
     fn mai() -> Vec<R> {
         let s = || "s".to_string();
         vec![
+            // Dal telefono si consente solo legando il sì al contenuto letto.
+            R::RispondiPermesso { richiesta: 1, consenti: true },
             R::Segnale { id: 1, segreto: s(), evento: serde_json::json!({}) },
             R::Strumento { id: 1, segreto: s(), nome: s(), argomenti: serde_json::json!({}) },
             R::Attendi { id: 1, segreto: s(), evento: serde_json::json!({}) },

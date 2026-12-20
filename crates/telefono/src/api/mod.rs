@@ -210,8 +210,9 @@ pub fn tasto(id: u64, t: TastoApp) {
 }
 
 #[frb(sync)]
-pub fn consenti(richiesta: u64) {
-    manda(Richiesta::RispondiPermesso { richiesta, consenti: true });
+pub fn consenti(richiesta: u64, sessione: u64, strumento: String, dettaglio: String) {
+    let impronta = protocollo::impronta_permesso(sessione, &strumento, &dettaglio);
+    manda(Richiesta::ConsentiLetto { richiesta, impronta });
 }
 
 #[frb(sync)]
