@@ -15,6 +15,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Jarvis CCode è software libero con licenza MIT: chiunque può usarlo, modificarlo e ridistribuirlo.
 - Su macOS e Linux, quando approvi un mockup, Jarvis CCode spegne il server locale avviato dalla sessione se nessun altro mockup usa la stessa porta. Puoi disattivare questa opzione in Impostazioni → Generali.
+- Con «Sospendi ora» nel menu ◐ della tessera o nel menu Sessione puoi liberare subito la memoria di una sessione ferma e riprenderla più tardi con ⌘K.
 
 ### Correzioni
 

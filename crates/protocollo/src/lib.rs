@@ -104,6 +104,8 @@ pub enum Richiesta {
     MinutiStandby { minuti: u32 },
     /// Dalla finestra (solo porta comandi): se spegnere il server del mockup dopo l'approvazione.
     SpegniServerMockup { attivo: bool },
+    /// Dalla finestra o da `regia` (solo porta comandi): mette subito in standby una sessione ferma.
+    Sospendi { id: u64 },
     /// Dalla finestra: riporta nel mosaico una sessione della pila.
     Riprendi { id: u64 },
     /// Dalla finestra: la sessione in primo piano (non va nella pila).
@@ -914,6 +916,7 @@ mod tests {
             Richiesta::Elenco,
             Richiesta::Apri { cartella: "/tmp/àè".into() },
             Richiesta::Chiudi { id: 1 },
+            Richiesta::Sospendi { id: 3 },
             Richiesta::Tasti { id: 1, b64: "YQ==".into() },
             Richiesta::Dimensione { id: 1, cols: 80, righe: 24 },
             Richiesta::Schermo { id: 1 },

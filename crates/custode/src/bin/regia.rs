@@ -2,6 +2,7 @@
 //!
 //!   regia elenco
 //!   regia apri <cartella>
+//!   regia sospendi <id>                           (mette in standby una sessione ferma)
 //!   regia chiudi <id>
 //!   regia segnale      (dagli hook: evento su stdin; esce sempre 0 e senza output)
 //!   regia mcp [--coordinatore]                     (server MCP su stdio)
@@ -285,7 +286,7 @@ fn sessione() -> Option<(u64, String, PathBuf)> {
     Some((id, segreto, PathBuf::from(std::env::var_os("REGIA_SEGNALI")?)))
 }
 
-const USO: &str = "uso: regia elenco | apri <cartella> | apri-con <profilo> <cartella> | locale <modello> <cartella> [compito] | profili | profilo-predefinito [nome] | chiudi <id> | progetti [parole] | apri-progetto <nome> --motivo \"…\" | aiuto";
+const USO: &str = "uso: regia elenco | apri <cartella> | apri-con <profilo> <cartella> | locale <modello> <cartella> [compito] | profili | profilo-predefinito [nome] | sospendi <id> | chiudi <id> | progetti [parole] | apri-progetto <nome> --motivo \"…\" | aiuto";
 
 fn esci_con(e: std::io::Result<Evento>) -> Evento {
     match e {
@@ -443,7 +444,8 @@ fn main() {
             let p = PathBuf::from(c);
             Richiesta::Apri { cartella: std::fs::canonicalize(&p).unwrap_or(p) }
         }
-        ["chiudi", id] => match id.parse() {
+        [comando @ ("chiudi" | "sospendi"), id] => match id.parse() {
+            Ok(id) if *comando == "sospendi" => Richiesta::Sospendi { id },
             Ok(id) => Richiesta::Chiudi { id },
             Err(_) => {
                 eprintln!("id non valido: {id}");

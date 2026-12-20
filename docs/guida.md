@@ -39,6 +39,12 @@ Una sessione ferma e senza compiti esce dal mosaico dopo un po' (**Minuti prima 
 
 Se resta nella pila a lungo (**Ore nella pila prima dello standby**), Jarvis CCode la chiude per liberare memoria. Quando la scegli riparte da dove era, con la stessa conversazione.
 
+Per liberare memoria subito, apri il menu **◐** della tessera e scegli **Sospendi ora**. Per la tessera attiva puoi anche usare **Sessione → Sospendi ora**. Per riprenderla, cercala con **⌘K** e premi Invio.
+
+Puoi sospendere una sessione quando aspetta un prompt, anche se è in primo piano. Se stai scrivendo, se ci sono permessi, domande o mockup aperti, oppure se restano sottoagenti attivi o processi appesi, Jarvis CCode ti spiega perché la sessione resta aperta. Il coordinatore e i terminali liberi restano sempre fuori dallo standby.
+
+Da un terminale esterno a Jarvis CCode, usa `regia elenco` per trovare l'id e `regia sospendi <id>` per sospendere la sessione. Il comando non è disponibile dal telefono o dall'interno delle sessioni.
+
 ### Aprire file, immagini, link e comandi
 
 Con **⌘+clic** su ciò che compare in un terminale:

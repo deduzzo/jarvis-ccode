@@ -62,7 +62,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, Guida, Novita, ConfigurazioneIniziale]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, SospendiOra, Guida, Novita, ConfigurazioneIniziale]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -190,7 +190,7 @@ pub struct Finestra {
     telefono_sveglia: bool,
     /// Proposta o installazione di SoX in corso, per la dettatura.
     sox: Option<sox_vista::Sox>,
-    /// La tessera con la scelta di tema ed effetto aperta.
+    /// La tessera con il menu «Questo terminale» aperto.
     aspetto_aperto: Option<u64>,
     /// Revisioni chieste dal coordinatore, per tessera.
     revisioni: revisioni_vista::Revisioni,
@@ -317,6 +317,22 @@ fn riga_stilizzata(
 impl Finestra {
     fn tessera(&self, id: u64) -> Option<&Tessera> {
         self.tessere.iter().find(|t| t.info.id == id)
+    }
+
+    /// I comandi del menu «Sessione» devono avere un destinatario in vista.
+    fn attiva_in_vista(&self) -> Option<u64> {
+        let coperta = self.sopra.is_some()
+            || self.pannello.is_some()
+            || self.ricerca.is_some()
+            || self.pulizia.is_some()
+            || self.locali.is_some()
+            || self.benvenuto.is_some()
+            || self.nuovo.is_some()
+            || self.telefono_aperto.is_some()
+            || !self.telefono.attese.is_empty()
+            || self.mockup.in_vista.is_some()
+            || self.mockup.sospeso.is_some();
+        self.attivo.filter(|_| self.attivo_visibile && !coperta)
     }
 
     /// Icone della barra del titolo: appesi rimasti, Docker, CPU e memoria. In una tessera
@@ -1772,7 +1788,7 @@ impl Render for Finestra {
             let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
             let segno_revisione = self.segno_revisione(id, cx);
-            let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(chiave_aspetto.clone(), cx));
+            let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             if intera {
@@ -2418,22 +2434,13 @@ impl Render for Finestra {
                 }
             }))
             .on_action(cx.listener(|this, _: &Salva, _, cx| this.salva_editor(cx)))
+            .on_action(cx.listener(|this, _: &SospendiOra, _, cx| {
+                this.sospendi_ora(this.attiva_in_vista());
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &Dettatura, _, cx| {
                 // Il custode controlla tutto (prompt libero, richieste, bozza, SoX) e spiega se rifiuta.
-                // Solo alla sessione in vista: con editor, terminale libero, ricerca o pannelli aperti
-                // la sessione attiva è coperta e non si sa a chi andrebbe.
-                let coperta = this.sopra.is_some()
-                    || this.pannello.is_some()
-                    || this.ricerca.is_some()
-                    || this.pulizia.is_some()
-                    || this.locali.is_some()
-                    || this.benvenuto.is_some()
-                    || this.nuovo.is_some()
-                    || this.telefono_aperto.is_some()
-                    || !this.telefono.attese.is_empty()
-                    || this.mockup.in_vista.is_some()
-                    || this.mockup.sospeso.is_some();
-                match this.attivo.filter(|_| this.attivo_visibile && !coperta) {
+                match this.attiva_in_vista() {
                     Some(id) => this.coll.manda(Richiesta::Dettatura { id }),
                     None => {
                         this.avviso = Some(("Dettatura: chiudi ciò che copre le sessioni e scegline una.".into(), Instant::now()))
@@ -2649,7 +2656,7 @@ fn main() {
                 MenuItem::separator(),
                 MenuItem::action("Esci da Jarvis CCode", Esci),
             ]),
-            Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
+            Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura), MenuItem::action("Sospendi ora", SospendiOra)]),
             Menu::new("Aiuto").items([
                 MenuItem::action("Guida di Jarvis CCode", Guida),
                 MenuItem::action("Novità", Novita),

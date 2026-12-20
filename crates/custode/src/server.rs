@@ -1521,34 +1521,96 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
     uguale.then_some(s)
 }
 
-/// La sessione può andare in standby: ferma su un prompt, senza sottoagenti né processi appesi,
-/// senza richieste, mockup o domande d'apertura, e non in primo piano. La stessa regola per lo
-/// standby automatico e per quello chiesto dal coordinatore. Un lucchetto alla volta.
-pub fn ferma_senza_compiti(st: &Condiviso, s: &Sessione) -> bool {
-    !st.con_appesi.lock().unwrap().contains(&s.id)
-        && !s.occupata()
-        && st.attiva.load(Ordering::Acquire) != s.id
-        && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
-        && !st.richieste.lock().unwrap().ha_aperte(s.id)
-        && !st.mockup.lock().unwrap().di_sessione(s.id)
-        && {
-            let stato = s.stato.lock().unwrap();
-            stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
-        }
+/// Che cosa impedisce lo standby secondo lo stato del terminale e dei suoi processi.
+fn impedimento_standby(sintesi: Sintesi, occupata: bool, agenti: usize, appesi: bool) -> Option<&'static str> {
+    match sintesi {
+        Sintesi::AspettaTe => Some("la sessione ha una richiesta aperta nel terminale"),
+        Sintesi::Sconosciuto => Some("lo stato della sessione è sconosciuto"),
+        Sintesi::InProduzione => Some("la sessione sta lavorando"),
+        Sintesi::AspettaPrompt if occupata => Some("la sessione è occupata o ha una bozza non inviata"),
+        Sintesi::AspettaPrompt if agenti > 0 => Some("la sessione ha ancora sottoagenti attivi"),
+        Sintesi::AspettaPrompt if appesi => Some("la sessione ha processi o sottoagenti appesi"),
+        Sintesi::AspettaPrompt => None,
+    }
 }
 
-/// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
-pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
+/// Solo l'utente può sospendere la sessione in primo piano. Un lucchetto alla volta.
+fn perche_non_in_standby(st: &Condiviso, s: &Sessione, contano_primo_piano: bool) -> Option<&'static str> {
+    if s.coordinatore {
+        return Some("il coordinatore non va in standby");
+    }
+    if s.libera {
+        return Some("è un terminale libero");
+    }
+    if contano_primo_piano && st.attiva.load(Ordering::Acquire) == s.id {
+        return Some("la sessione è in primo piano");
+    }
+    if st.richieste.lock().unwrap().ha_aperte(s.id) {
+        return Some("la sessione ha una richiesta aperta (permesso o domanda)");
+    }
+    if st.mockup.lock().unwrap().di_sessione(s.id) {
+        return Some("la sessione ha un mockup aperto");
+    }
+    if st.domande.lock().unwrap().values().any(|d| d.chi == s.id) {
+        return Some("la sessione ha una domanda d'apertura in attesa");
+    }
+    let appesi = st.con_appesi.lock().unwrap().contains(&s.id);
+    let (sintesi, agenti) = {
+        let stato = s.stato.lock().unwrap();
+        (stato.sintesi(), stato.agenti())
+    };
+    impedimento_standby(sintesi, s.occupata(), agenti, appesi)
+}
+
+/// Per la pila, lo standby automatico e quello chiesto dal coordinatore.
+pub fn ferma_senza_compiti(st: &Condiviso, s: &Sessione) -> bool {
+    perche_non_in_standby(st, s, true).is_none()
+}
+
+const GIA_IN_STANDBY: &str = "la sessione è già in standby";
+
+/// Sospende su richiesta dell'utente e restituisce i MB liberati.
+fn sospendi_a_mano(st: &Condiviso, id: u64) -> Result<u32, String> {
+    let s = st.trova(id).filter(|s| !s.uscita());
+    if in_standby(st, id) {
+        return Err(GIA_IN_STANDBY.into());
+    }
+    let s = s.ok_or_else(|| format!("sessione {id} inesistente"))?;
+    if let Some(motivo) = perche_non_in_standby(st, &s, false) {
+        return Err(motivo.into());
+    }
+    misura_e_sospendi(st, &s)
+}
+
+/// Fuori dal giro delle misure, calcola l'impronta appena prima dello standby.
+pub fn misura_e_sospendi(st: &Condiviso, s: &Sessione) -> Result<u32, String> {
+    let albero = crate::misure::albero(s.pid as i32);
+    let mb = (crate::misure::campione(&albero).1 / (1 << 20)) as u32;
+    if metti_in_standby(st, s, mb) {
+        Ok(mb)
+    } else {
+        Err(GIA_IN_STANDBY.into())
+    }
+}
+
+/// Chiude la sessione e la ricorda con lo stesso id. Restituisce falso se è già in standby.
+pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) -> bool {
     let g = st.goose.lock().unwrap().get(&s.id).cloned();
     let voce = crate::stato_file::InStandby {
         sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: st.memorie.lock().unwrap().get(&s.id).cloned() },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };
-    st.standby.lock().unwrap().insert(s.id, voce);
+    {
+        // Due sospensioni insieme non devono duplicare l'evento né cancellare una ripresa.
+        let mut standby = st.standby.lock().unwrap();
+        let std::collections::btree_map::Entry::Vacant(posto) = standby.entry(s.id) else { return false };
+        posto.insert(voce);
+    }
     st.salva();
     st.ordina(Ordine::Tutti(Evento::Standby { id: s.id, cartella: s.cartella.clone(), liberati_mb: Some(memoria_mb) }));
     s.chiudi();
+    true
 }
 
 pub fn in_standby(st: &Condiviso, id: u64) -> bool {
@@ -1844,6 +1906,7 @@ fn descrivi_azione(st: &Condiviso, r: &Richiesta) -> Option<(String, bool)> {
         Richiesta::ConfermaRevisione { revisione, si } => format!("ha {} la revisione {revisione}", if *si { "consentito" } else { "rifiutato" }),
         Richiesta::ConfermaDiscussione { discussione, si } => format!("ha {} la discussione {discussione}", if *si { "accettato" } else { "rifiutato" }),
         Richiesta::RispondiMockup { mockup, .. } => format!("ha risposto al mockup {mockup}"),
+        Richiesta::Sospendi { id } => format!("ha sospeso {}", nome(*id)),
         // Solo dai telefoni: dal Mac sono il lavoro di ogni momento.
         Richiesta::Incolla { id, testo } => return Some((format!("ha scritto {} caratteri in {}", testo.chars().count(), nome(*id)), false)),
         Richiesta::Chiudi { id } => return Some((format!("ha chiuso {}", nome(*id)), false)),
@@ -2199,6 +2262,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             st.standby_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
             None
         }
+        Richiesta::Sospendi { id } => Some(match sospendi_a_mano(st, id) {
+            Ok(_) => Evento::Fatto,
+            Err(motivo) => errore(format!("Non sospesa: {motivo}.")),
+        }),
         Richiesta::Riprendi { id } => {
             if let Some(r) = riprendi_standby(st, id, Some(cliente.clone())) {
                 return r.err().map(errore);
@@ -2988,6 +3055,24 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn standby_solo_al_prompt_senza_compiti() {
+        use super::impedimento_standby;
+        use protocollo::Sintesi::*;
+        assert_eq!(impedimento_standby(AspettaPrompt, false, 0, false), None);
+        for (sintesi, occupata, agenti, appesi, motivo) in [
+            (Sconosciuto, false, 0, false, "sconosciuto"),
+            (InProduzione, false, 0, false, "sta lavorando"),
+            (AspettaTe, false, 0, false, "richiesta aperta"),
+            (AspettaPrompt, true, 0, false, "occupata"),
+            (AspettaPrompt, false, 1, false, "sottoagenti"),
+            (AspettaPrompt, false, 0, true, "appesi"),
+        ] {
+            let r = impedimento_standby(sintesi, occupata, agenti, appesi);
+            assert!(r.is_some_and(|m| m.contains(motivo)), "atteso «{motivo}», ricevuto {r:?}");
+        }
+    }
+
     #[test]
     fn istruzioni_solo_con_percorso_scrivibile() {
         use std::path::Path;

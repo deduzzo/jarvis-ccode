@@ -1020,6 +1020,7 @@ fn con_una_domanda_non_va_nella_pila() {
         h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
         assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     }
+    sospensione_rifiutata(&mut c, id, "domanda d'apertura");
     assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
     cu.ferma();
 }
@@ -1422,6 +1423,110 @@ fn uuid_di(c: &mut Cliente, id: u64) -> String {
         Some(Evento::Sessioni { sessioni }) => sessioni.into_iter().find(|s| s.id == id).unwrap().uuid,
         altro => panic!("{altro:?}"),
     }
+}
+
+fn sospensione_rifiutata(c: &mut Cliente, id: u64, motivo: &str) {
+    c.manda(&Richiesta::Sospendi { id });
+    match c.aspetta(S, |e| matches!(e, Evento::Fatto | Evento::Errore { .. })) {
+        Some(Evento::Errore { messaggio }) => assert!(messaggio.starts_with("Non sospesa: ") && messaggio.contains(motivo), "{messaggio}"),
+        altro => panic!("sospensione di {id}: atteso «{motivo}», ricevuto {altro:?}"),
+    }
+}
+
+#[test]
+fn sospendi_in_primo_piano_e_riprendi_con_lo_stesso_id() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let mut comandi = Cliente::nuovo(d.path());
+    comandi.manda(&Richiesta::Attiva { id: Some(id) });
+    comandi.manda(&Richiesta::Ferma { id, ferma: true });
+    sospensione_rifiutata(&mut comandi, id, "occupata");
+    comandi.manda(&Richiesta::Ferma { id, ferma: false });
+    comandi.manda(&Richiesta::Sospendi { id });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Standby { id: x, liberati_mb: Some(_), .. } if *x == id)).is_some());
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    sospensione_rifiutata(&mut comandi, id, "già in standby");
+    c.manda(&Richiesta::Riprendi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == id)).is_some());
+    cu.ferma();
+}
+
+#[test]
+fn sospendi_da_due_finestre_insieme_riesce_una_volta_sola() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, _c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let via = std::sync::Barrier::new(2);
+    let sospendi = || {
+        let mut c = Cliente::nuovo(d.path());
+        via.wait();
+        c.manda(&Richiesta::Sospendi { id });
+        c.aspetta(S, |_| true).unwrap()
+    };
+    let esiti = std::thread::scope(|s| {
+        let altra = s.spawn(sospendi);
+        [sospendi(), altra.join().unwrap()]
+    });
+    assert!(esiti.contains(&Evento::Fatto), "{esiti:?}");
+    assert!(esiti.iter().any(|e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("già in standby"))), "{esiti:?}");
+    cu.ferma();
+}
+
+#[test]
+fn sospendi_rifiuta_sessione_inesistente_coordinatore_e_sessione_al_lavoro() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    sospensione_rifiutata(&mut c, 999, "inesistente");
+    sospensione_rifiutata(&mut c, id, "sconosciuto");
+    let (k, _) = coordinatore(&mut c);
+    sospensione_rifiutata(&mut c, k, "coordinatore");
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name": "UserPromptSubmit"}) });
+    assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
+    sospensione_rifiutata(&mut c, id, "sta lavorando");
+    cu.ferma();
+}
+
+#[test]
+fn sospendi_non_interrompe_un_permesso_o_un_mockup() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    sospensione_rifiutata(&mut c, id, "richiesta aperta");
+    c.manda(&Richiesta::Lascia { richiesta });
+    assert!(filo.join().unwrap().is_empty());
+    ferma(d.path(), id, &segreto);
+    let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
+    let mockup = mockup_aperto(&mut c).mockup;
+    sospensione_rifiutata(&mut c, id, "mockup");
+    c.manda(&Richiesta::RispondiMockup { mockup, esito: protocollo::EsitoMockup::Rimandato });
+    assert!(matches!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), .. })));
+    cu.ferma();
+}
+
+#[test]
+fn regia_sospendi_solo_dalla_porta_dei_comandi() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Sospendi { id });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { messaggio }) if messaggio.contains("solo segnali")));
+    let esito = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .args(["sospendi", &id.to_string()])
+        .env("REGIA_DATI", d.path())
+        .env("REGIA_DIARI", d.path().join("diari"))
+        .env("REGIA_IMPOSTAZIONI", d.path().join("imp.json"))
+        .output()
+        .unwrap();
+    assert!(esito.status.success(), "{esito:?}");
+    assert_eq!(serde_json::from_slice::<Evento>(&esito.stdout).unwrap(), Evento::Fatto);
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
+    cu.ferma();
 }
 
 #[test]
@@ -2124,6 +2229,7 @@ fn terminale_libero_non_salvato_ne_in_pila() {
     c.manda(&Richiesta::Iscriviti);
     let id = apri(&mut c, d.path());
     let info = apri_libero(&mut c, id, "ls");
+    sospensione_rifiutata(&mut c, info.id, "terminale libero");
     c.manda(&Richiesta::MinutiPila { minuti: 0 });
     c.manda(&Richiesta::Chiudi { id });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: u } if *u == id)).is_some());
