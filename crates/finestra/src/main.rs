@@ -26,6 +26,7 @@ mod novita;
 mod aggiornamento_vista;
 mod retro;
 mod revisioni_vista;
+mod telefono_vista;
 // La vista web dei mockup: WKWebView su macOS; altrove per ora un avviso nel pannello.
 #[cfg(target_os = "macos")]
 mod vista_web;
@@ -169,6 +170,12 @@ pub struct Finestra {
     pulizia: Option<pulizia_vista::PuliziaVista>,
     /// Il pannello «Nuova sessione locale», se aperto.
     locali: Option<locali_vista::LocaliVista>,
+    /// Il telefono: ponte, QR, abbinamenti da confermare, dispositivi.
+    telefono: telefono_vista::StatoTelefono,
+    /// Il pannello del telefono, se aperto.
+    telefono_aperto: Option<telefono_vista::PannelloTelefono>,
+    /// C'è già un ridisegno chiesto per il conto alla rovescia del QR o per l'esito.
+    telefono_sveglia: bool,
     /// Proposta o installazione di SoX in corso, per la dettatura.
     sox: Option<sox_vista::Sox>,
     /// La tessera con la scelta di tema ed effetto aperta.
@@ -913,6 +920,9 @@ impl Finestra {
                 self.togli_web();
                 self.risorse = None;
                 self.da_fare_aperto = false;
+                // Inviti e richieste di abbinamento erano del collegamento di prima.
+                self.telefono.attese.clear();
+                self.telefono.qr = None;
             }
             Arrivo::Evento(e) => self.evento(e),
         }
@@ -1086,12 +1096,22 @@ impl Finestra {
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
-            // Il telefono: le mostra il pannello del telefono (Task 4 della Fase 1).
-            Evento::StatoTelefono { .. }
+            // Il telefono: lo mostrano il pannello del telefono e la conferma degli abbinamenti.
+            // Il ridisegno lo chiede chi consegna gli arrivi, dopo ogni lotto.
+            e @ (Evento::StatoTelefono { .. }
             | Evento::QrAbbinamento { .. }
             | Evento::DaConfermare { .. }
             | Evento::AbbinamentoChiuso { .. }
-            | Evento::Dispositivi { .. } => {}
+            | Evento::Dispositivi { .. }) => {
+                if let Evento::QrAbbinamento { .. } = e
+                    && let Some(p) = self.telefono_aperto.as_mut()
+                {
+                    p.chiesto = false;
+                }
+                if self.telefono.applica(&e) {
+                    self.coll.manda(Richiesta::Dispositivi);
+                }
+            }
         }
     }
 
@@ -1216,7 +1236,7 @@ impl Finestra {
         Some(Punto { riga: riga as u16, car: car as u16 })
     }
 
-    fn tasto(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+    fn tasto(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
         if self.sopra.is_some() {
@@ -1261,6 +1281,13 @@ impl Finestra {
         if self.mockup.in_vista.is_some() {
             self.tasto_mockup(&k.key, m.platform, cx);
             cx.stop_propagation();
+            return;
+        }
+        if !self.telefono.attese.is_empty() || self.telefono_aperto.is_some() {
+            // Il campo del relay ha i suoi tasti; tutti gli altri non vanno alle sessioni sotto.
+            if !self.telefono_aperto.as_ref().is_some_and(|p| p.scrive(window, cx)) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.pulizia.is_some() || self.locali.is_some() {
@@ -1321,7 +1348,7 @@ impl EntityInputHandler for Finestra {
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
         // Il pannello Docker non ha campi: neanche il testo composto va alle sessioni sotto.
-        if self.pulizia.is_some() || self.locali.is_some() {
+        if self.pulizia.is_some() || self.locali.is_some() || self.telefono_aperto.is_some() || !self.telefono.attese.is_empty() {
             return;
         }
         if self.sopra.is_some() {
@@ -2004,7 +2031,7 @@ impl Render for Finestra {
             if !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 self.apri_impostazioni(cx);
                 if let Some(p) = self.pannello.as_mut() {
-                    p.riga = pannello::voci(&self.imp).len() - 1;
+                    p.riga = pannello::voci(&self.imp).iter().position(|v| *v == Voce::Sicurezza).unwrap_or(0);
                 }
             }
         }
@@ -2054,6 +2081,44 @@ impl Render for Finestra {
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
         let pulizia = self.vista_pulizia(vw, vh, cx);
         let locali = self.vista_locali(vw, vh, cx);
+        // Solo per le foto: il pannello del telefono con un QR e due telefoni finti, senza ponte
+        // («conferma» mostra anche la richiesta di un telefono).
+        #[cfg(feature = "foto")]
+        if let Ok(modo) = std::env::var("REGIA_PROVA_TELEFONO") {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let ora = telefono_vista::adesso();
+                let dispositivo = |nome: &str, abbinato: u64, ultimo: Option<u64>, diretto: Option<bool>, collegato: bool| protocollo::InfoDispositivo {
+                    chiave: format!("chiave-{nome}"),
+                    nome: nome.into(),
+                    abbinato,
+                    ultimo,
+                    diretto,
+                    collegato,
+                };
+                let mut eventi = vec![
+                    Evento::StatoTelefono { attivo: true, relay: String::new(), acceso: true, errore: None },
+                    Evento::QrAbbinamento {
+                        url: "jarvisccode://abbina?v=1&nodo=8f3c2a91d0e4b7c65a1f9e2d3c4b5a6978877665544332211ffeeddccbbaa99&n0=1&invito=4d2f9a7c1e8b3d6f0a5c2e9b7d4f1a8c&nome=MacBook%20Pro".into(),
+                        scade_s: 287,
+                    },
+                    Evento::Dispositivi {
+                        dispositivi: vec![
+                            dispositivo("iPhone", ora - 3 * 86_400, Some(ora - 120), Some(true), true),
+                            dispositivo("Pixel 8", ora - 86_400 - 3600, None, None, false),
+                        ],
+                    },
+                ];
+                if modo.contains("conferma") {
+                    eventi.push(Evento::DaConfermare { abbinamento: 3, nome: "iPad".into(), codice: "482913".into() });
+                }
+                for e in &eventi {
+                    self.telefono.applica(e);
+                }
+                self.telefono_aperto = Some(telefono_vista::PannelloTelefono { aperture: 1, ..Default::default() });
+            }
+        }
+        let telefono = self.viste_telefono(window, cx);
         let offerta_sox = self.vista_sox(vw, cx);
         let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
@@ -2095,6 +2160,8 @@ impl Render for Finestra {
                     || this.ricerca.is_some()
                     || this.pulizia.is_some()
                     || this.locali.is_some()
+                    || this.telefono_aperto.is_some()
+                    || !this.telefono.attese.is_empty()
                     || this.mockup.in_vista.is_some()
                     || this.mockup.sospeso.is_some();
                 match this.attivo.filter(|_| this.attivo_visibile && !coperta) {
@@ -2125,6 +2192,14 @@ impl Render for Finestra {
                 }
             }))
             .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
+                // La conferma di un abbinamento sta sopra tutto: Esc vale «No».
+                if this.rifiuta_abbinamento(cx) {
+                    return;
+                }
+                if this.telefono_aperto.is_some() {
+                    this.esc_telefono(window, cx);
+                    return;
+                }
                 if this.aspetto_aperto.take().is_some() {
                     cx.notify();
                     return;
@@ -2235,6 +2310,7 @@ impl Render for Finestra {
             .children(locali)
             .children(offerta_sox)
             .children(sopra)
+            .children(telefono)
     }
 }
 
@@ -2406,6 +2482,9 @@ fn main() {
                         filtro_tag: None,
                         pulizia: None,
                         locali: None,
+                        telefono: Default::default(),
+                        telefono_aperto: None,
+                        telefono_sveglia: false,
                         sox: None,
                         aspetto_aperto: None,
                         revisioni: Default::default(),
