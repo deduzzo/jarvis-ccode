@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.2] - 2026-12-20 16:04
+
 ### Novità
 
 - Il coordinatore c'è sempre: se si chiude per qualsiasi motivo (un errore, il programma che esce) si riapre da solo; se cade tre volte in due minuti si ferma e lo dice, e «Riapri» lo riaccende.
