@@ -2,7 +2,6 @@
 // è una pagina `data:` e deve aprirsi anche in WKWebView (iOS). Il Mac finto non usa la rete.
 // Le righe «PROVA:foto:…» servono a chi guida la prova per fare le foto al momento giusto.
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:jarvis_ccode/main.dart';
