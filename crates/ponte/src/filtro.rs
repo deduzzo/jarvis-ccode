@@ -1,6 +1,6 @@
 //! Che cosa il telefono può chiedere al custode, per livello del dispositivo.
 
-use protocollo::Richiesta;
+use protocollo::{Evento, Richiesta};
 use serde::{Deserialize, Serialize};
 
 /// Quanto può fare un dispositivo abbinato. Ogni livello comprende i precedenti.
@@ -63,9 +63,61 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Dettatura { .. }
         | R::Attiva { .. }
         | R::RispondiMockup { .. }
-        | R::ResiduiDocker => return false,
+        | R::ResiduiDocker
+        // La gestione del telefono sta solo nella finestra: nessun telefono abbina o revoca.
+        | R::Telefono { .. }
+        | R::Abbina
+        | R::AnnullaAbbinamento
+        | R::ConfermaAbbinamento { .. }
+        | R::Dispositivi
+        | R::RevocaDispositivo { .. } => return false,
     };
     l >= serve
+}
+
+/// `e` può uscire verso un telefono? Ciò che riguarda l'abbinamento e i dispositivi (il QR con
+/// l'invito, i codici, l'elenco) resta sul Mac. Stesso `match` esaustivo senza `_`.
+pub fn evento_al_telefono(e: &Evento) -> bool {
+    use Evento as E;
+    match e {
+        E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } => false,
+        E::ModelliLocali { .. }
+        | E::ResiduiDocker { .. }
+        | E::DockerRimossi { .. }
+        | E::Revisione { .. }
+        | E::MancaSox { .. }
+        | E::SoxInstallato { .. }
+        | E::Discussione { .. }
+        | E::DiscussioneChiusa { .. }
+        | E::EsitoStrumento { .. }
+        | E::Proposta { .. }
+        | E::PropostaChiusa { .. }
+        | E::StatoCoordinatore { .. }
+        | E::Scheda { .. }
+        | E::Sessioni { .. }
+        | E::Aperta { .. }
+        | E::Stato { .. }
+        | E::Righe { .. }
+        | E::Uscita { .. }
+        | E::Misure { .. }
+        | E::Appesi { .. }
+        | E::Trovati { .. }
+        | E::Apertura { .. }
+        | E::Domanda { .. }
+        | E::DomandaChiusa { .. }
+        | E::RispostaMockup { .. }
+        | E::MockupAperto { .. }
+        | E::MockupChiuso { .. }
+        | E::RichiestaAperta { .. }
+        | E::RichiestaChiusa { .. }
+        | E::Decisione { .. }
+        | E::Risorse { .. }
+        | E::Standby { .. }
+        | E::FuoriStandby { .. }
+        | E::Pila { .. }
+        | E::Errore { .. }
+        | E::Fatto => true,
+    }
 }
 
 #[cfg(test)]
@@ -127,7 +179,38 @@ mod tests {
             R::Attiva { id: Some(1) },
             R::RispondiMockup { mockup: 1, esito: EsitoMockup::Rimandato },
             R::ResiduiDocker,
+            // La gestione del telefono sta solo nella finestra.
+            R::Telefono { attivo: true, relay: String::new() },
+            R::Abbina,
+            R::AnnullaAbbinamento,
+            R::ConfermaAbbinamento { abbinamento: 1, si: true },
+            R::Dispositivi,
+            R::RevocaDispositivo { chiave: s() },
         ]
+    }
+
+    #[test]
+    fn eventi_mai_al_telefono() {
+        use protocollo::{Evento as E, InfoRichiesta, TipoRichiesta};
+        let no = [
+            E::QrAbbinamento { url: "u".into(), scade_s: 300 },
+            E::DaConfermare { abbinamento: 1, nome: "n".into(), codice: "1".into() },
+            E::AbbinamentoChiuso { abbinamento: 1, esito: "e".into() },
+            E::Dispositivi { dispositivi: vec![] },
+            E::StatoTelefono { attivo: true, relay: String::new(), acceso: true, errore: None },
+        ];
+        for e in no {
+            assert!(!evento_al_telefono(&e), "{e:?}");
+        }
+        let info = InfoRichiesta { richiesta: 1, id: 1, aperta_da_s: 0, tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true } };
+        let si = [
+            E::Sessioni { sessioni: vec![] },
+            E::Righe { id: 1, cols: 80, righe: 24, cursore: None, completo: true, linee: vec![], app_cursore: false, scorrimento: 0 },
+            E::RichiestaAperta { info },
+        ];
+        for e in si {
+            assert!(evento_al_telefono(&e), "{e:?}");
+        }
     }
 
     #[test]

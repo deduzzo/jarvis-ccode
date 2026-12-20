@@ -1086,6 +1086,12 @@ impl Finestra {
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
+            // Il telefono: le mostra il pannello del telefono (Task 4 della Fase 1).
+            Evento::StatoTelefono { .. }
+            | Evento::QrAbbinamento { .. }
+            | Evento::DaConfermare { .. }
+            | Evento::AbbinamentoChiuso { .. }
+            | Evento::Dispositivi { .. } => {}
         }
     }
 

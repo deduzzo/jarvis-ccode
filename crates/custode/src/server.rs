@@ -1827,6 +1827,13 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             st.attesa_pila_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
             None
         }
+        // Il telefono: il Task 3 della Fase 1 le collega al ponte.
+        Richiesta::Telefono { .. }
+        | Richiesta::Abbina
+        | Richiesta::AnnullaAbbinamento
+        | Richiesta::ConfermaAbbinamento { .. }
+        | Richiesta::Dispositivi
+        | Richiesta::RevocaDispositivo { .. } => Some(errore("telefono non disponibile")),
         Richiesta::Rispondi { domanda, si } => {
             let Some(d) = st.domande.lock().unwrap().remove(&domanda) else {
                 return Some(errore("domanda già chiusa"));

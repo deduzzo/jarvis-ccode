@@ -2,7 +2,7 @@
 
 pub mod filtro;
 
-pub use filtro::{Livello, ammessa};
+pub use filtro::{Livello, ammessa, evento_al_telefono};
 pub mod archivio;
 pub mod dosatore;
 pub mod ponte;

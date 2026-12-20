@@ -28,6 +28,8 @@ pub struct InvitoQr {
     pub invito: String,
     /// Il nome del Mac, da mostrare.
     pub nome: String,
+    /// Il relay è quello pubblico di n0: solo allora si usa la scoperta di n0 (`n0=1`).
+    pub n0: bool,
 }
 
 impl InvitoQr {
@@ -40,12 +42,16 @@ impl InvitoQr {
             u.push_str(&format!("&ind={}", codifica(i)));
         }
         u.push_str(&format!("&invito={}&nome={}", codifica(&self.invito), codifica(&self.nome)));
+        if self.n0 {
+            u.push_str("&n0=1");
+        }
         u
     }
 
     pub fn da_url(s: &str) -> Result<InvitoQr, String> {
         let resto = s.trim().strip_prefix(INIZIO).ok_or("non è un invito di Jarvis CCode")?;
         let (mut v, mut nodo, mut relay, mut ind, mut invito, mut nome) = (None, None, None, Vec::new(), None, None);
+        let mut n0 = false;
         for parte in resto.split('&').filter(|p| !p.is_empty()) {
             let (k, val) = parte.split_once('=').ok_or("invito malformato")?;
             let val = decodifica(val).ok_or("invito malformato")?;
@@ -56,6 +62,7 @@ impl InvitoQr {
                 "ind" => ind.push(val),
                 "invito" => invito = Some(val),
                 "nome" => nome = Some(val),
+                "n0" => n0 = val == "1",
                 // Campi nuovi di versioni future: si ignorano.
                 _ => {}
             }
@@ -67,7 +74,7 @@ impl InvitoQr {
         }
         let nodo = nodo.filter(|n| !n.is_empty()).ok_or("invito senza chiave del Mac")?;
         let invito = invito.filter(|i| !i.is_empty()).ok_or("invito senza segreto")?;
-        Ok(InvitoQr { v: VERSIONE, nodo, relay, ind, invito, nome: nome.unwrap_or_default() })
+        Ok(InvitoQr { v: VERSIONE, nodo, relay, ind, invito, nome: nome.unwrap_or_default(), n0 })
     }
 }
 
@@ -124,6 +131,67 @@ pub fn codice_conferma(nodo_mac: &str, nodo_telefono: &str, invito: &str) -> Str
     format!("{n:06}")
 }
 
+/// Caratteri che non si vedono o che cambiano la direzione del testo (categoria Cf di Unicode e
+/// separatori di riga e paragrafo): in un nome mostrato all'utente servono solo a ingannare.
+const INVISIBILI: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{0600}', '\u{0605}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{06DD}', '\u{06DD}'),
+    ('\u{070F}', '\u{070F}'),
+    ('\u{0890}', '\u{0891}'),
+    ('\u{08E2}', '\u{08E2}'),
+    ('\u{180E}', '\u{180E}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{2028}', '\u{202E}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{110BD}', '\u{110BD}'),
+    ('\u{110CD}', '\u{110CD}'),
+    ('\u{13430}', '\u{1343F}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0001}', '\u{E0001}'),
+    ('\u{E0020}', '\u{E007F}'),
+];
+
+/// Il nome di un telefono come lo mostra il Mac (nella conferma dell'abbinamento e
+/// nell'elenco): senza caratteri di controllo né invisibili, al più 64 caratteri; vuoto: «telefono».
+pub fn nome_pulito(n: &str) -> String {
+    let n: String = n
+        .chars()
+        .filter(|c| !c.is_control() && !INVISIBILI.iter().any(|(a, b)| (*a..=*b).contains(c)))
+        .take(64)
+        .collect();
+    if n.trim().is_empty() { "telefono".into() } else { n }
+}
+
+/// Dal custode al ponte, sul tubo di ingresso del ponte: una riga JSON per comando.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ComandoPonte {
+    Invito,
+    AnnullaInvito,
+    Conferma { abbinamento: u64, si: bool },
+    Dispositivi,
+    Revoca { chiave: String },
+}
+
+/// Dal ponte al custode, sul tubo di uscita del ponte: una riga JSON per notizia.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "ev", rename_all = "snake_case")]
+pub enum NotiziaPonte {
+    /// Il ponte è in ascolto.
+    Pronto,
+    Invito { url: String, scade_s: u32 },
+    DaConfermare { abbinamento: u64, nome: String, codice: String },
+    AbbinamentoChiuso { abbinamento: u64, esito: String },
+    Dispositivi { dispositivi: Vec<crate::InfoDispositivo> },
+    Errore { messaggio: String },
+}
+
 /// La prima riga del telefono sul canale.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -156,6 +224,46 @@ mod tests {
             ind: vec!["192.168.1.5:4433".into(), "[fe80::1]:4433".into()],
             invito: nuovo_invito(),
             nome: "Mac di Roberto è qui & lì".into(),
+            n0: true,
+        }
+    }
+
+    #[test]
+    fn nome_ripulito() {
+        assert_eq!(nome_pulito("a\u{202E}b\u{200B}c\u{2066}d\u{FEFF}e\u{2028}f\n"), "abcdef");
+        assert_eq!(nome_pulito("\u{200F}  "), "telefono");
+        assert_eq!(nome_pulito(&"x".repeat(100)).chars().count(), 64);
+        assert_eq!(nome_pulito("iPhone di Anna"), "iPhone di Anna");
+        assert_eq!(nome_pulito("x\u{00AD}\u{061C}\u{180E}\u{2061}\u{206F}\u{FFF9}y\u{2029}"), "xy");
+    }
+
+    #[test]
+    fn n0_assente_vuol_dire_falso() {
+        let senza = esempio().in_url().replace("&n0=1", "");
+        assert!(!InvitoQr::da_url(&senza).unwrap().n0);
+        assert!(InvitoQr::da_url(&esempio().in_url()).unwrap().n0);
+    }
+
+    #[test]
+    fn tubi_in_json() {
+        let c = ComandoPonte::Conferma { abbinamento: 3, si: true };
+        assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"op":"conferma","abbinamento":3,"si":true}"#);
+        assert_eq!(serde_json::to_string(&NotiziaPonte::Pronto).unwrap(), r#"{"ev":"pronto"}"#);
+        let d = crate::InfoDispositivo { chiave: "k".into(), nome: "n".into(), abbinato: 1, ultimo: Some(2), diretto: Some(false), collegato: true };
+        for c in [ComandoPonte::Invito, ComandoPonte::AnnullaInvito, c, ComandoPonte::Dispositivi, ComandoPonte::Revoca { chiave: "k".into() }] {
+            let j = serde_json::to_string(&c).unwrap();
+            assert_eq!(serde_json::from_str::<ComandoPonte>(&j).unwrap(), c);
+        }
+        for n in [
+            NotiziaPonte::Pronto,
+            NotiziaPonte::Invito { url: "u".into(), scade_s: 300 },
+            NotiziaPonte::DaConfermare { abbinamento: 1, nome: "n".into(), codice: "123456".into() },
+            NotiziaPonte::AbbinamentoChiuso { abbinamento: 1, esito: "abbinato".into() },
+            NotiziaPonte::Dispositivi { dispositivi: vec![d] },
+            NotiziaPonte::Errore { messaggio: "m".into() },
+        ] {
+            let j = serde_json::to_string(&n).unwrap();
+            assert_eq!(serde_json::from_str::<NotiziaPonte>(&j).unwrap(), n);
         }
     }
 

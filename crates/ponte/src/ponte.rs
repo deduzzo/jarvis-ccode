@@ -7,7 +7,7 @@ use crate::filtro::{Livello, ammessa};
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
 use protocollo::asincrono::{ErroreRiga, LettoreRighe};
-use protocollo::telefono::{ALPN, Accoglienza, InvitoQr, Saluto, codice_conferma, nuovo_invito};
+use protocollo::telefono::{ALPN, Accoglienza, InvitoQr, Saluto, codice_conferma, nome_pulito, nuovo_invito};
 use protocollo::{Evento, RIGA_MAX, Richiesta};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -93,12 +93,6 @@ fn uguali(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Il nome del telefono come lo mostra il Mac: senza caratteri di controllo, al più 64 caratteri.
-fn nome_pulito(n: &str) -> String {
-    let n: String = n.chars().filter(|c| !c.is_control()).take(64).collect();
-    if n.trim().is_empty() { "telefono".into() } else { n }
-}
-
 fn riga<T: serde::Serialize>(m: &T) -> String {
     let mut j = serde_json::to_string(m).unwrap_or_default();
     j.push('\n');
@@ -170,6 +164,7 @@ impl Ponte {
             ind,
             invito,
             nome: self.c.nome_mac.clone(),
+            n0: self.relay == Relay::Pubblico,
         })
     }
 

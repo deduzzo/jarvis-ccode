@@ -25,6 +25,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Sicurezza: il nome del telefono nella conferma dell'abbinamento non può più contenere caratteri invisibili o che girano il testo, che potrebbero far sembrare un telefono un altro.
 - Nel pannello «Nuova sessione con…» Codex e Goose hanno la loro descrizione invece di ripetere il nome.
 - Sicurezza: una sessione aperta con un profilo resta legata a quello che hai approvato. Se poi il profilo cambia server, modello o chiave, la sessione non riparte con quello nuovo.
 
