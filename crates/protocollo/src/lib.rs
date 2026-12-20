@@ -22,7 +22,12 @@ pub const RIGA_MAX: usize = 4 * 1024 * 1024;
 pub enum Richiesta {
     Iscriviti,
     Elenco,
+    /// Apre una sessione in scrittura in `cartella`. Se la cartella ne ha già una in scrittura,
+    /// il custode non ne apre una seconda: risponde `Apertura { esito: GiaAperta }` (e la riprende
+    /// dalla pila), o la riprende se è in standby.
     Apri { cartella: PathBuf },
+    /// Apre una sessione in sola lettura in `cartella`, anche se ce n'è già una in scrittura.
+    ApriSolaLettura { cartella: PathBuf },
     /// I modelli locali del fornitore (Unsloth Studio).
     ModelliLocali,
     /// Apre una sessione con un modello locale; `compito` parte appena è pronta.
@@ -638,6 +643,9 @@ pub enum Evento {
     Misure { id: u64, agenti: u32, cpu: f32, memoria_mb: u32, docker: bool },
     /// Processi e sottoagenti appesi; `chiesto`: Claude è stato avvisato e sono ancora lì.
     Appesi { id: u64, processi: u32, agenti: u32, chiesto: bool },
+    /// Allarmi fissi della sessione: contesto oltre l'85% (`contesto_pct`), nessun progresso da
+    /// `bloccata_min` minuti mentre lavora. `None`: nessun allarme.
+    Attenzione { id: u64, contesto_pct: Option<u8>, bloccata_min: Option<u32> },
     Trovati { progetti: Vec<ProgettoInfo> },
     Apertura { esito: EsitoApertura },
     /// Una sessione chiede di aprire un progetto e il coordinatore ha un dubbio: decide l'utente.
@@ -710,13 +718,28 @@ pub fn prepara_incolla(testo: &str, tra_parentesi: bool) -> Vec<u8> {
     if tra_parentesi { format!("\x1b[200~{corpo}\x1b[201~").into_bytes() } else { corpo.into_bytes() }
 }
 
-/// Peso di una tessera nel mosaico.
-pub fn peso(s: Sintesi, scrive: bool) -> f32 {
-    match s {
-        Sintesi::AspettaTe | Sintesi::AspettaPrompt => 8.,
-        _ if scrive => 7.,
-        Sintesi::InProduzione | Sintesi::Sconosciuto => 2.,
-    }
+/// Peso di una sessione che aspetta l'utente (permesso, domanda, mockup): la più grande.
+pub const PESO_RICHIESTA: f32 = 8.;
+/// Peso della tessera in cui si scrive.
+pub const PESO_SCRIVE: f32 = 7.;
+/// Peso di una sessione che ha finito e aspetta un prompt: poco meno di una richiesta.
+pub const PESO_PROMPT: f32 = 7.;
+/// Peso di ogni membro di una discussione confermata: la discussione occupa 4 per membro.
+pub const PESO_DISCUSSIONE: f32 = 4.;
+/// Peso di una sessione che lavora da sola (o in stato sconosciuto).
+pub const PESO_PRODUZIONE: f32 = 2.;
+
+/// Peso di una tessera nel mosaico: conta lo stato più urgente fra richiesta, scrittura, prompt,
+/// discussione e produzione.
+pub fn peso(s: Sintesi, scrive: bool, in_discussione: bool) -> f32 {
+    let stato = match s {
+        Sintesi::AspettaTe => PESO_RICHIESTA,
+        Sintesi::AspettaPrompt => PESO_PROMPT,
+        Sintesi::InProduzione | Sintesi::Sconosciuto => PESO_PRODUZIONE,
+    };
+    let scrive = if scrive { PESO_SCRIVE } else { 0. };
+    let discussione = if in_discussione { PESO_DISCUSSIONE } else { 0. };
+    stato.max(scrive).max(discussione)
 }
 
 /// Peso di una sessione in standby (tappa 2).
@@ -794,12 +817,25 @@ mod tests {
 
     #[test]
     fn pesi() {
-        assert_eq!(peso(Sintesi::AspettaTe, false), 8.);
-        assert_eq!(peso(Sintesi::AspettaPrompt, false), 8.);
-        assert_eq!(peso(Sintesi::InProduzione, true), 7.);
-        assert_eq!(peso(Sintesi::AspettaTe, true), 8.);
-        assert_eq!(peso(Sintesi::InProduzione, false), 2.);
-        assert_eq!(peso(Sintesi::Sconosciuto, false), 2.);
+        assert_eq!(peso(Sintesi::AspettaTe, false, false), 8.);
+        assert_eq!(peso(Sintesi::AspettaPrompt, false, false), 7.);
+        assert_eq!(peso(Sintesi::InProduzione, true, false), 7.);
+        assert_eq!(peso(Sintesi::AspettaTe, true, false), 8.);
+        assert_eq!(peso(Sintesi::InProduzione, false, false), 2.);
+        assert_eq!(peso(Sintesi::Sconosciuto, false, false), 2.);
+        assert_eq!(peso(Sintesi::InProduzione, false, true), 4.);
+        assert_eq!(peso(Sintesi::AspettaTe, false, true), 8.);
+        assert_eq!(peso(Sintesi::AspettaPrompt, false, true), 7.);
+    }
+
+    /// Ordine di urgenza: richiesta > prompt > discussione > produzione.
+    #[test]
+    fn pesi_in_ordine() {
+        let p = |s, d| peso(s, false, d);
+        assert!(p(Sintesi::AspettaTe, false) > p(Sintesi::AspettaPrompt, false));
+        assert!(p(Sintesi::AspettaPrompt, false) > p(Sintesi::InProduzione, true));
+        assert!(p(Sintesi::InProduzione, true) > p(Sintesi::InProduzione, false));
+        assert!(PESO_STANDBY < p(Sintesi::InProduzione, false));
     }
 
     #[test]

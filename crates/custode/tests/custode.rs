@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use custode::{Comando, Config, Custode};
-use protocollo::{Evento, Richiesta, Sintesi, leggi_riga};
+use protocollo::{EsitoApertura, Evento, Richiesta, Sintesi, leggi_riga};
 use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -72,6 +72,14 @@ fn apri(c: &mut Cliente, cartella: &Path) -> u64 {
         Some(Evento::Aperta { info }) => info.id,
         altro => panic!("apertura: {altro:?}"),
     }
+}
+
+/// Apre una sessione in una sottocartella nuova di `dati`: una cartella ha una sola sessione in
+/// scrittura.
+fn apri_sotto(c: &mut Cliente, dati: &Path, nome: &str) -> u64 {
+    let cartella = dati.join(nome);
+    std::fs::create_dir_all(&cartella).unwrap();
+    apri(c, &cartella)
 }
 
 fn testo(e: &Evento) -> String {
@@ -868,6 +876,74 @@ fn pila_dal_vero() {
     // La sessione attiva nella finestra non va nella pila.
     c.manda(&Richiesta::Attiva { id: Some(id) });
     assert!(c.aspetta(Duration::from_secs(2), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
+    cu.ferma();
+}
+
+/// Una cartella ha una sola sessione in scrittura anche quando apre l'utente: una seconda
+/// apertura porta in vista quella che c'è (riprendendola dalla pila); la sola lettura si chiede
+/// a parte e si aggiunge.
+#[test]
+fn una_sola_sessione_in_scrittura_per_cartella() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
+        radici: vec![],
+        libera: Default::default(),
+        ponte: Default::default(),
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let gia_aperta = |c: &mut Cliente| {
+        c.manda(&Richiesta::Apri { cartella: d.path().to_path_buf() });
+        let e = c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Errore { .. }));
+        assert!(matches!(e, Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id), "{e:?}");
+    };
+    gia_aperta(&mut c);
+    // Nella pila: la seconda apertura la riporta nel mosaico.
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Pila { id: x, in_pila: true } if *x == id)).is_some());
+    // La risposta e l'uscita dalla pila arrivano in un ordine qualsiasi.
+    c.manda(&Richiesta::Apri { cartella: d.path().to_path_buf() });
+    let (mut risposta, mut fuori) = (false, false);
+    while !(risposta && fuori) {
+        match c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Pila { .. })) {
+            Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id => risposta = true,
+            Some(Evento::Pila { id: x, in_pila: false }) if x == id => fuori = true,
+            altro => panic!("{altro:?}"),
+        }
+    }
+    // Anche con un profilo esplicito: nessuna seconda scrittrice.
+    c.manda(&Richiesta::ApriProfilo { cartella: d.path().to_path_buf(), profilo: "Codex".into() });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Errore { .. } | Evento::EsitoStrumento { .. }));
+    assert!(matches!(e, Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id), "{e:?}");
+    // In sola lettura, chiesta esplicitamente, si apre accanto.
+    c.manda(&Richiesta::ApriSolaLettura { cartella: d.path().to_path_buf() });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. }));
+    assert!(matches!(&e, Some(Evento::Aperta { info }) if info.sola_lettura && info.id != id), "{e:?}");
+    gia_aperta(&mut c);
+    // Una cartella con la sola lettura ma senza scrittrice si apre in scrittura.
+    let altra = d.path().join("altra");
+    std::fs::create_dir_all(&altra).unwrap();
+    c.manda(&Richiesta::ApriSolaLettura { cartella: altra.clone() });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.sola_lettura)).is_some());
+    let n = apri(&mut c, &altra);
+    assert_ne!(n, id);
     cu.ferma();
 }
 
@@ -2251,6 +2327,56 @@ fn avviso_arriva_al_coordinatore() {
     cu.ferma();
 }
 
+/// Contesto oltre l'85% e sessione che lavora senza progressi: allarme nella tessera e avviso al
+/// coordinatore; un evento degli hook toglie l'allarme di blocco.
+#[test]
+fn contesto_alto_e_sessione_bloccata() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: custode::Tempi { giro: Duration::from_millis(200), avvisi: Duration::from_secs(1), bloccata: Duration::from_secs(2), ..Default::default() },
+        radici: vec![],
+        libera: Default::default(),
+        ponte: Default::default(),
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k.clone(), evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    let trascrizione = d.path().join("trascrizione.jsonl");
+    let uso = serde_json::json!({"type": "assistant", "message": {"model": "claude-opus", "usage": {"input_tokens": 12, "cache_read_input_tokens": 175_988}}});
+    std::fs::write(&trascrizione, format!("{{\"type\":\"user\"}}\n{uso}\n")).unwrap();
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "rifai il menu", "transcript_path": trascrizione}) });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Attenzione { id, contesto_pct: Some(_), .. } if *id == s));
+    assert!(matches!(e, Some(Evento::Attenzione { contesto_pct: Some(88), bloccata_min: None, .. })), "{e:?}");
+    let t: String = aspetta_testo(&mut c, k, "contesto").split_whitespace().collect();
+    assert!(t.contains("contestoal88%"), "{t}");
+    // Il coordinatore ha letto ed è di nuovo libero.
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k, evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    // Lavora e per 2 s nessun evento: bloccata.
+    let e = c.aspetta(S, |e| matches!(e, Evento::Attenzione { id, bloccata_min: Some(_), .. } if *id == s));
+    assert!(matches!(e, Some(Evento::Attenzione { contesto_pct: Some(88), .. })), "{e:?}");
+    // Un evento degli hook: di nuovo in movimento.
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}) });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Attenzione { id, bloccata_min: None, .. } if *id == s)).is_some());
+    let t: String = aspetta_testo(&mut c, k, "bloccata").split_whitespace().collect();
+    assert!(t.contains("nonfaprogressi"), "{t}");
+    cu.ferma();
+}
+
 #[test]
 fn fine_turno_ordinaria_aspetta_il_riposo() {
     let d = tempfile::tempdir().unwrap();
@@ -2306,9 +2432,9 @@ fn discussione_a_tre() {
     let cu = avvia_svelto(d.path());
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    let a = apri(&mut c, d.path());
-    let b = apri(&mut c, d.path());
-    let k = apri(&mut c, d.path());
+    let a = apri_sotto(&mut c, d.path(), "a");
+    let b = apri_sotto(&mut c, d.path(), "b");
+    let k = apri_sotto(&mut c, d.path(), "k");
     let (sa, sb, sk) = (segreto_di(&mut c, a), segreto_di(&mut c, b), segreto_di(&mut c, k));
     ferma_su_prompt(d.path(), &mut c, b, &sb);
     ferma_su_prompt(d.path(), &mut c, k, &sk);

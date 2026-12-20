@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Mosaico: quando una sessione supera l'85% del contesto compare «◔ 87%» nel suo titolo, e quando lavora da 10 minuti senza fare progressi (nessuno strumento, nessun cambio di stato) compare «⏸ 10 min». Il coordinatore riceve l'avviso e può consigliarti di compattare o di guardare la sessione.
 - Telefono: nel terminale si può tornare indietro nello storico trascinando lo schermo verso il basso oltre il bordo; «In fondo» riporta allo schermo dal vivo, e scrivere o premere un tasto ci torna da solo. Funziona anche in «Prova senza Mac».
 - Telefono: sotto lo stato del collegamento si legge quando è arrivato l'ultimo aggiornamento dal Mac («aggiornato 12 s fa»), anche da scollegati: così si capisce se quello che vedi è recente.
 - Il coordinatore può mostrarti una sessione che ha bisogno di te: la sua tessera si ingrandisce e si colora per qualche secondo. Non diventa attiva da sola: quello che scrivi resta dove stai scrivendo, finché non la clicchi.
@@ -20,6 +21,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
+- Una cartella non ha mai due sessioni in scrittura: se apri (⌘N, ricerca, primo avvio, telefono) un progetto che ne ha già una, Jarvis CCode porta in vista quella (la riprende dalla pila o dallo standby) e te lo dice, invece di aprirne una seconda. Per affiancarle una sessione in sola lettura scegli il progetto nella ricerca (⌘K) con ⌘↩.
+- Mosaico: una sessione che ha finito e aspetta un prompt occupa poco meno spazio di una che aspetta una tua risposta, così le richieste vere restano le più grandi. Le sessioni in una discussione confermata hanno più spazio di quelle che lavorano da sole.
 - Telefono: un telefono abbinato che manda troppe richieste in poco tempo viene frenato dal Mac. Le richieste in più non vengono eseguite e il telefono riceve l'avviso di rallentare, ma resta collegato.
 - Un riavvio di Jarvis CCode non fa più perdere le domande di Claude e i mockup in attesa: tornano dopo la ripartenza e la tua risposta arriva alla sessione ripresa come messaggio. I permessi aperti invece non tornano, perché nessuno potrebbe più eseguirli: se serve, Claude li richiede.
 - Editor: se il file è cambiato sul disco mentre lo modificavi, il salvataggio non viene più solo rifiutato: puoi scegliere «Sovrascrivi» (vince il testo dell'editor) o «Ricarica dal disco» (lasci le tue modifiche e vedi il file com'è ora).

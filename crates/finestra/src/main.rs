@@ -93,6 +93,8 @@ pub struct Tessera {
     misure: Option<(u32, f32, u32, bool)>,
     /// Appesi: processi, sottoagenti, già chiesto alla sessione.
     appesi: (u32, u32, bool),
+    /// Allarmi fissi: contesto alto (%) e minuti senza progressi.
+    attenzione: (Option<u8>, Option<u32>),
     /// Il tema con cui sono fatte le righe in cache.
     cache_tema: String,
     /// Persistenza dell'effetto retrò: il testo di prima e quando è cambiato.
@@ -103,7 +105,7 @@ type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
 
 impl Tessera {
     fn nuova(info: Info) -> Self {
-        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None, appesi: (0, 0, false), cache_tema: String::new(), scia: None }
+        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None, appesi: (0, 0, false), attenzione: (None, None), cache_tema: String::new(), scia: None }
     }
 }
 
@@ -320,6 +322,13 @@ impl Finestra {
     /// stretta o ridotta al titolo solo ciò che chiede attenzione.
     fn strumenti(t: &Tessera, larga: bool) -> gpui::Div {
         let mut d = div().flex_none().flex().gap_2();
+        // Contesto alto e sessione bloccata: sempre, anche nella tessera più stretta.
+        if let Some(pct) = t.attenzione.0 {
+            d = d.child(div().text_color(rgb(mosaico_vista::CALDO)).child(format!("◔ {pct}%")));
+        }
+        if let Some(min) = t.attenzione.1 {
+            d = d.child(div().text_color(rgb(mosaico_vista::CALDO)).child(format!("⏸\u{FE0E} {min} min")));
+        }
         let (processi, agenti_appesi, chiesto) = t.appesi;
         if chiesto {
             let n = processi + agenti_appesi;
@@ -401,6 +410,19 @@ impl Finestra {
                     campo.inserisci(&t.replace(['\n', '\r'], " "));
                     *scelta = 0;
                     self.cerca(cx);
+                }
+            }
+            // ⌘↩: una sessione in sola lettura nella cartella scelta, anche se ne ha già una in scrittura.
+            ("enter", true) => {
+                let i = *scelta;
+                let cartella = match self.voci_ricerca().into_iter().nth(i) {
+                    Some(ricerca::Voce::Progetto { cartella, .. }) => Some(cartella),
+                    Some(ricerca::Voce::Sessione { id, .. } | ricerca::Voce::Pila { id, .. }) => self.tessera(id).map(|t| t.info.cartella.clone()),
+                    _ => None,
+                };
+                if let Some(cartella) = cartella {
+                    self.coll.manda(Richiesta::ApriSolaLettura { cartella });
+                    self.ricerca = None;
                 }
             }
             (_, true) => return false,
@@ -1158,6 +1180,11 @@ impl Finestra {
                     t.misure = Some((agenti, cpu, memoria_mb, docker));
                 }
             }
+            Evento::Attenzione { id, contesto_pct, bloccata_min } => {
+                if let Some(t) = self.tessera_mut(id) {
+                    t.attenzione = (contesto_pct, bloccata_min);
+                }
+            }
             Evento::Appesi { id, processi, agenti, chiesto } => {
                 if let Some(t) = self.tessera_mut(id) {
                     t.appesi = (processi, agenti, chiesto);
@@ -1186,6 +1213,16 @@ impl Finestra {
             e @ (Evento::MockupAperto { .. } | Evento::MockupChiuso { .. }) => {
                 if self.mockup.evento(&e) {
                     self.togli_web();
+                }
+            }
+            // ⌘N, benvenuto o ricerca su una cartella che ha già una sessione in scrittura: il
+            // custode non ne apre una seconda, si porta in vista quella.
+            Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } } => {
+                if let Some(t) = self.tessera(id) {
+                    let nome = t.info.nome.clone();
+                    self.pila.evento(id, false);
+                    self.attiva(id);
+                    self.avviso = Some((format!("«{nome}» ha già una sessione in scrittura: eccola. Per un'altra, in sola lettura, ⌘↩ nella ricerca (⌘K)."), Instant::now()));
                 }
             }
             Evento::Apertura { .. } => {}
@@ -1591,7 +1628,7 @@ impl Render for Finestra {
         let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
         let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { fascia::SPENTA_H };
         let evidenziata = self.evidenza.di(Instant::now()).filter(|e| self.attivo != Some(*e));
-        let pesi = mosaico_vista::pesi_con(&stati, self.attivo, evidenziata);
+        let pesi = mosaico_vista::pesi(&stati, self.attivo, evidenziata, &discussioni);
         let sopra = MARGINE + BARRA_H + 6.;
         let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE - fascia_h).max(0.) };
         // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.

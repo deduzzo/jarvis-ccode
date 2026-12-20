@@ -89,6 +89,7 @@ pub enum Ordine {
     /// Risorse del Mac: a tutti, e a chi si iscrive dopo.
     Risorse(Evento),
     Appesi(u64, Evento),
+    Attenzione(u64, Evento),
     Via(Arc<Cliente>),
 }
 
@@ -288,6 +289,8 @@ pub struct Condiviso {
     pub proposte: Mutex<crate::strumenti::Proposte>,
     /// Fatti importanti da dire al coordinatore.
     pub avvisi: Mutex<crate::avvisi::Avvisi>,
+    /// Contesto alto e sessioni bloccate.
+    pub allarmi: Mutex<crate::allarmi::Allarmi>,
     /// Revisioni chieste dal coordinatore, e i consensi dell'utente a mandare il codice fuori.
     pub revisioni: Mutex<crate::revisioni::Revisioni>,
     pub consensi: Mutex<crate::revisioni::Consensi>,
@@ -1569,6 +1572,48 @@ pub fn riprendi_standby(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>) -> O
     })
 }
 
+/// La sessione che scrive già in `cartella`: né in sola lettura, né terminale libero, né
+/// coordinatore, né uscita. Contano anche le sessioni non ancora pubblicate.
+pub fn scrittrice(st: &Condiviso, cartella: &Path) -> Option<u64> {
+    st.tutte()
+        .iter()
+        .find(|s| !s.sola_lettura && !s.libera && !s.coordinatore && !s.uscita() && stessa_cartella(&s.cartella, cartella))
+        .map(|s| s.id)
+}
+
+/// Apertura chiesta dall'utente (⌘N, benvenuto, telefono, CLI): una cartella ha al più una
+/// sessione in scrittura. Se c'è già, la porta in vista (riprendendola dalla pila) e risponde
+/// `GiaAperta`; se è in standby, la riprende. `None`: nessuna scrittrice, si apre.
+fn gia_in_scrittura(st: &Condiviso, cartella: &Path, chi: &Arc<Cliente>) -> Option<Option<Evento>> {
+    if let Some(id) = scrittrice(st, cartella) {
+        if let Some(c) = st.pila.lock().unwrap().riprendi(id, Instant::now()) {
+            st.ordina(Ordine::Pila(id, c));
+        }
+        return Some(Some(Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } }));
+    }
+    let ferma = st.standby.lock().unwrap().values().find(|v| !v.sessione.sola_lettura && stessa_cartella(&v.sessione.cartella, cartella)).map(|v| v.sessione.id);
+    let r = riprendi_standby(st, ferma?, Some(chi.clone()))?;
+    Some(r.err().map(errore))
+}
+
+/// Apre una sessione in sola lettura in `cartella`, su richiesta esplicita dell'utente.
+fn apri_sola_lettura(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result<u64, String> {
+    let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+    let uuid = uuid::Uuid::new_v4().to_string();
+    match st.apri_con(id, cartella, &uuid, false, Ruolo::SolaLettura) {
+        Ok(s) if st.fine.load(Ordering::Acquire) => {
+            s.chiudi();
+            Err("il custode si sta fermando".into())
+        }
+        Ok(s) => {
+            st.nascenti.lock().unwrap().push(s.clone());
+            st.ordina(Ordine::Aperta(s, chi));
+            Ok(id)
+        }
+        Err(e) => Err(format!("apertura di {}: {e}", cartella.display())),
+    }
+}
+
 /// Apre una sessione in `cartella` e la pubblica. `chi` riceve `Aperta` anche se non è iscritto.
 /// Se la cartella ha una sessione in standby, riprende quella.
 fn apri_in(st: &Condiviso, cartella: &Path, chi: Option<Arc<Cliente>>) -> Result<u64, String> {
@@ -1789,7 +1834,15 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
         // Le sessioni nuove partono con il profilo predefinito (Claude se non ce n'è uno).
         Richiesta::Apri { cartella } => match crate::profili::Profili::carica(&st.cfg.dati).predefinito() {
-            p if p.tipo == crate::profili::Tipo::Claude => apri_in(st, &cartella, Some(cliente.clone())).err().map(errore),
+            p if p.tipo == crate::profili::Tipo::Claude => {
+                // Controllo e apertura sotto lo stesso lucchetto: due ⌘N insieme non aprono due scrittrici.
+                let _aperture = st.aperture.lock().unwrap();
+                if let Some(r) = gia_in_scrittura(st, &cartella, cliente) {
+                    return r;
+                }
+                apri_in(st, &cartella, Some(cliente.clone())).err().map(errore)
+            }
+            _ if let Some(r) = gia_in_scrittura(st, &cartella, cliente) => r,
             p => {
                 let (st2, c) = (st.clone(), cliente.clone());
                 std::thread::spawn(move || {
@@ -1833,6 +1886,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             });
             None
         }
+        Richiesta::ApriSolaLettura { cartella } => apri_sola_lettura(st, &cartella, Some(cliente.clone())).err().map(errore),
+        Richiesta::ApriLocale { cartella, .. } | Richiesta::ApriProfilo { cartella, .. } if let Some(r) = gia_in_scrittura(st, &cartella, cliente) => r,
         Richiesta::ApriLocale { cartella, modello, compito } => {
             let (st2, c) = (st.clone(), cliente.clone());
             // Il caricamento del modello può durare: in un filo suo.
@@ -2198,6 +2253,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             }
             let prima = stato.sintesi();
             stato.applica(&evento);
+            st.allarmi.lock().unwrap().hook(id, &evento, Instant::now());
             let superate = st.richieste.lock().unwrap().chiudi_per_evento(id, &evento);
             chiudi_richieste(st, &superate);
             // L'utente ha ripreso a scrivere: i mockup rimasti dal riavvio non valgono più.
@@ -2636,6 +2692,12 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
                     a_tutti(&iscritti, &e);
                     ultime.insert((id, 1), e);
+                }
+            }
+            Ok(Ordine::Attenzione(id, e)) => {
+                if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
+                    a_tutti(&iscritti, &e);
+                    ultime.insert((id, 3), e);
                 }
             }
             Ok(Ordine::Via(c)) => {
