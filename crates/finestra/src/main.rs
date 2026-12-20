@@ -1005,7 +1005,7 @@ impl Finestra {
                 self.discussioni.remove(&discussione);
             }
             Evento::ResiduiDocker { voci, cache, errore } => self.residui_arrivati(voci, cache, errore),
-            Evento::ModelliLocali { modelli, errore } => self.modelli_arrivati(modelli, errore),
+            Evento::ModelliLocali { modelli, errore, profili, predefinito } => self.modelli_arrivati(modelli, errore, profili, predefinito),
             Evento::DockerRimossi { esiti } => {
                 if let Some(p) = self.pulizia.as_mut() {
                     p.esiti = esiti;
@@ -1630,6 +1630,7 @@ impl Render for Finestra {
             let nome = if t.info.sola_lettura { format!("{nome} (sola lettura)") } else { nome };
             let nome = match &t.info.locale {
                 Some(m) => format!("{nome} · locale {}", m.rsplit('/').next().unwrap_or(m).trim_end_matches("-GGUF")),
+                None if t.info.codex => format!("{nome} · Codex"),
                 None => nome,
             };
             let titolo = if intera && t.griglia.scorrimento > 0 {
@@ -2270,7 +2271,7 @@ fn main() {
                 MenuItem::separator(),
                 MenuItem::action("Cerca progetti e sessioni…", Cerca),
                 MenuItem::action("Nuova sessione…", Nuova),
-                MenuItem::action("Nuova sessione locale…", NuovaLocale),
+                MenuItem::action("Nuova sessione con…", NuovaLocale),
                 MenuItem::action("Chiudi sessione", ChiudiSessione),
                 MenuItem::separator(),
                 MenuItem::action("Esci da Jarvis CCode", Esci),

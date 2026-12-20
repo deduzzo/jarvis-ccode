@@ -53,6 +53,17 @@ impl Profilo {
         matches!(&self.tipo, Tipo::Unsloth { .. } | Tipo::Endpoint { verifica: true, .. })
     }
 
+    /// Il profilo per la finestra.
+    pub fn info(&self) -> protocollo::ProfiloInfo {
+        let tipo = match &self.tipo {
+            Tipo::Claude => "claude",
+            Tipo::Codex => "codex",
+            Tipo::Unsloth { .. } => "unsloth",
+            Tipo::Endpoint { .. } => "endpoint",
+        };
+        protocollo::ProfiloInfo { nome: self.nome.clone(), tipo: tipo.into(), descrizione: crate::server::descrivi_profilo(self) }
+    }
+
     /// Il profilo per il coordinatore e per la finestra: senza la chiave.
     pub fn pubblico(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();

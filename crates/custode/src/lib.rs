@@ -506,6 +506,7 @@ impl Custode {
             clienti: Mutex::new(Vec::new()),
             prossimo: AtomicU64::new(1),
             locali: Default::default(),
+            codex: Default::default(),
             ottimizzati: Default::default(),
             carico_locale: Default::default(),
             compiti_iniziali: Default::default(),
@@ -562,13 +563,16 @@ impl Custode {
             if let Some(l) = &s.locale {
                 st.locali.lock().unwrap().insert(s.id, l.clone());
             }
+            if s.codex {
+                st.codex.lock().unwrap().insert(s.id);
+            }
         }
         for (id, k) in &salvato.schede {
             st.schede.lock().unwrap().metti(*id, k.clone());
         }
         for s in &salvato.sessioni {
             let ruolo = if s.sola_lettura { sessione::Ruolo::SolaLettura } else { sessione::Ruolo::Normale };
-            match st.apri_con(s.id, &s.cartella, &s.uuid, conversazione_salvata(&st.cfg.conversazioni, &s.uuid), ruolo) {
+            match st.apri_con(s.id, &s.cartella, &s.uuid, if s.codex { !s.uuid.is_empty() } else { conversazione_salvata(&st.cfg.conversazioni, &s.uuid) }, ruolo) {
                 Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
                 Err(e) => protocollo::guaio!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
             }

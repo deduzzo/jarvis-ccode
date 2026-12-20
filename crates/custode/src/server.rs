@@ -216,6 +216,8 @@ pub struct Condiviso {
     /// Le sessioni con un modello locale, per id (anche in standby): `apri_con` le avvia con
     /// l'ambiente del fornitore.
     pub locali: Mutex<std::collections::HashMap<u64, crate::locale::Locale>>,
+    /// Le sessioni Codex (non il coordinatore), anche in standby.
+    pub codex: Mutex<HashSet<u64>>,
     /// I modelli già caricati da Jarvis CCode con i parametri ottimizzati.
     pub ottimizzati: Mutex<std::collections::HashSet<String>>,
     /// Un caricamento di modello locale alla volta.
@@ -355,7 +357,7 @@ impl Condiviso {
                 self.sessioni()
                     .iter()
                     .filter(|s| !standby.contains_key(&s.id) && !s.libera && !s.coordinatore)
-                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura, locale: s.locale.clone() })
+                    .map(|s| crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex })
                     .collect()
             },
             standby: self.standby.lock().unwrap().values().cloned().collect(),
@@ -424,6 +426,7 @@ impl Condiviso {
             ruolo,
             regia: &self.cfg.regia,
             locale: ambiente.as_deref().zip(locale.as_ref()),
+            codex: !coordinatore && self.codex.lock().unwrap().contains(&id),
         })?);
         self.figli.lock().unwrap().insert(s.pid);
         Ok(s)
@@ -614,7 +617,8 @@ pub fn chiedi_apertura_locale(st: &Condiviso, chi: u64, cartella: std::path::Pat
     let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
     let nome = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let compito = r.compito.as_deref().map(|c| format!(" Primo compito: «{c}»")).unwrap_or_default();
-    let motivo: String = format!("Sessione locale con {con}, guidata dal coordinatore.{compito}").chars().filter(|c| !c.is_control()).collect();
+    let tipo = if con.starts_with("Claude") || con == "Codex" { "Sessione" } else { "Sessione locale" };
+    let motivo: String = format!("{tipo} con {con}, guidata dal coordinatore.{compito}").chars().filter(|c| !c.is_control()).collect();
     let d = Domanda { chi, quando: Instant::now(), nome, cartella, motivo, locale: Some(RichiestaLocale { mostrato: Some(con), ..r }) };
     st.ordina(Ordine::Tutti(d.evento(n)));
     domande.insert(n, d);
@@ -872,9 +876,32 @@ pub fn apri_profilo(st: &Condiviso, cartella: &Path, nome: &str, compito: Option
             }
             id
         }),
-        crate::profili::Tipo::Codex => return Err("le sessioni Codex arrivano con l'adattatore Codex".into()),
+        crate::profili::Tipo::Codex => return apri_codex(st, cartella, compito),
     };
     apri_con_locale(st, cartella, l, compito)
+}
+
+/// Apre una sessione Codex: stessi hook e stessa messaggistica delle sessioni Claude Code.
+pub fn apri_codex(st: &Condiviso, cartella: &Path, compito: Option<String>) -> Result<u64, String> {
+    let _aperture = st.aperture.lock().unwrap();
+    let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+    let uuid = uuid::Uuid::new_v4().to_string();
+    st.codex.lock().unwrap().insert(id);
+    match st.apri_con(id, cartella, &uuid, false, Ruolo::Normale) {
+        Ok(s) => {
+            if let Some(c) = compito.filter(|c| !c.trim().is_empty()) {
+                st.compiti_iniziali.lock().unwrap().insert(id, c);
+            }
+            st.nascenti.lock().unwrap().push(s.clone());
+            st.ordina(Ordine::Aperta(s, None));
+            st.salva();
+            Ok(id)
+        }
+        Err(e) => {
+            st.codex.lock().unwrap().remove(&id);
+            Err(format!("sessione Codex: {e}"))
+        }
+    }
 }
 
 fn apri_con_locale(st: &Condiviso, cartella: &Path, l: crate::locale::Locale, compito: Option<String>) -> Result<u64, String> {
@@ -1273,7 +1300,7 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
 /// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
 pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
     let voce = crate::stato_file::InStandby {
-        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid.clone(), sola_lettura: s.sola_lettura, locale: s.locale.clone() },
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };
@@ -1299,7 +1326,7 @@ pub fn riprendi_standby(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>) -> O
     }
     let voce = mappa.remove(&id).expect("appena letta");
     let ss = &voce.sessione;
-    let riprendi = crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid);
+    let riprendi = if ss.codex { !ss.uuid.is_empty() } else { crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid) };
     // Il ruolo resta quello di prima: una sessione in sola lettura non torna in scrittura.
     let ruolo = if ss.sola_lettura { Ruolo::SolaLettura } else { Ruolo::Normale };
     Some(match st.apri_con(id, &ss.cartella, &ss.uuid, riprendi, ruolo) {
@@ -1403,6 +1430,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             ruolo: Ruolo::Normale,
             regia: &st.cfg.regia,
             locale: None,
+            codex: false,
         })
         .map_err(|e| format!("terminale libero: {e}"))?,
     );
@@ -1556,7 +1584,19 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             None
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
-        Richiesta::Apri { cartella } => apri_in(st, &cartella, Some(cliente.clone())).err().map(errore),
+        // Le sessioni nuove partono con il profilo predefinito (Claude se non ce n'è uno).
+        Richiesta::Apri { cartella } => match crate::profili::Profili::carica(&st.cfg.dati).predefinito() {
+            p if p.tipo == crate::profili::Tipo::Claude => apri_in(st, &cartella, Some(cliente.clone())).err().map(errore),
+            p => {
+                let (st2, c) = (st.clone(), cliente.clone());
+                std::thread::spawn(move || {
+                    if let Err(e) = apri_profilo(&st2, &cartella, &p.nome, None) {
+                        c.manda(&errore(e));
+                    }
+                });
+                None
+            }
+        },
         Richiesta::ScegliCoordinatore { modo, voce } => scegli_coordinatore(st, modo, voce),
         Richiesta::Strumento { id, segreto, nome, argomenti } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
@@ -1577,11 +1617,14 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             None
         }
         Richiesta::ModelliLocali => {
-            let c = cliente.clone();
+            let (st2, c) = (st.clone(), cliente.clone());
             std::thread::spawn(move || {
+                let pr = crate::profili::Profili::carica(&st2.cfg.dati);
+                let profili = pr.tutti().iter().map(crate::profili::Profilo::info).collect();
+                let predefinito = pr.predefinito().nome;
                 let e = match crate::locale::modelli() {
-                    Ok(modelli) => Evento::ModelliLocali { modelli, errore: None },
-                    Err(e) => Evento::ModelliLocali { modelli: vec![], errore: Some(e) },
+                    Ok(modelli) => Evento::ModelliLocali { modelli, errore: None, profili, predefinito },
+                    Err(e) => Evento::ModelliLocali { modelli: vec![], errore: Some(e), profili, predefinito },
                 };
                 c.manda(&e);
             });
@@ -1596,6 +1639,23 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 }
             });
             None
+        }
+        Richiesta::ApriProfilo { cartella, profilo } => {
+            let (st2, c) = (st.clone(), cliente.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = apri_profilo(&st2, &cartella, &profilo, None) {
+                    c.manda(&errore(e));
+                }
+            });
+            None
+        }
+        Richiesta::ProfiloPredefinito { nome } => {
+            let mut p = crate::profili::Profili::carica(&st.cfg.dati);
+            if !nome.is_empty() && p.trova(&nome).is_none() {
+                return Some(errore(format!("nessun profilo «{nome}»")));
+            }
+            p.predefinito = nome;
+            p.salva(&st.cfg.dati).err().map(|e| errore(format!("profili: {e}")))
         }
         Richiesta::ResiduiDocker => {
             let (st2, cliente2) = (st.clone(), cliente.clone());
@@ -1874,6 +1934,16 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             chiudi_richieste(st, &superate);
             if let Some(c) = st.pila.lock().unwrap().attivita(id, Instant::now()) {
                 st.ordina(Ordine::Pila(id, c));
+            }
+            // Codex sceglie l'id della conversazione: serve per riprenderla dopo lo standby.
+            if s.codex
+                && let Some(sid) = evento.get("session_id").and_then(|v| v.as_str()).filter(|x| x.len() <= 64 && x.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+            {
+                let prima = s.uuid_codex.lock().unwrap().replace(sid.to_string());
+                if prima.as_deref() != Some(sid) {
+                    // Al prossimo giro si salva tutto, con l'id nuovo.
+                    st.schede_da_salvare.store(true, Ordering::Release);
+                }
             }
             // Il prompt è partito: la riga è vuota.
             if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
@@ -2292,6 +2362,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 // Una sessione locale uscita (non in standby) non occupa più uno slot del modello.
                 if !in_standby(&st, *id) {
                     st.locali.lock().unwrap().remove(id);
+                    st.codex.lock().unwrap().remove(id);
                 }
                 let (ds, aperte) = st.discussioni.lock().unwrap().chiudi_sessione(*id);
                 sblocca(&st, aperte, &format!("la sessione {id} è uscita: discussione chiusa"));

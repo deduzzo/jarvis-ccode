@@ -23,6 +23,10 @@ pub enum Richiesta {
     ModelliLocali,
     /// Apre una sessione con un modello locale; `compito` parte appena è pronta.
     ApriLocale { cartella: PathBuf, modello: String, compito: Option<String> },
+    /// Apre una sessione con un profilo (Claude, Codex o un profilo salvato).
+    ApriProfilo { cartella: PathBuf, profilo: String },
+    /// Il profilo delle sessioni nuove (⌘N); vuoto: Claude.
+    ProfiloPredefinito { nome: String },
     /// Avvia, cambia o spegne il coordinatore (dalla finestra).
     ScegliCoordinatore { modo: ModoCoordinatore, voce: bool },
     /// Uno strumento MCP di Jarvis CCode, dalla porta dei segnali con il segreto di chi lo chiama.
@@ -400,6 +404,18 @@ pub struct Info {
     /// Sessione con un modello locale: il nome del modello.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
+    /// Sessione Codex al posto di Claude Code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex: bool,
+}
+
+/// Un profilo di sessione, per la finestra (senza chiavi).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfiloInfo {
+    pub nome: String,
+    /// `claude`, `codex`, `unsloth` o `endpoint`.
+    pub tipo: String,
+    pub descrizione: String,
 }
 
 /// Un modello locale offerto dal fornitore.
@@ -440,7 +456,15 @@ pub struct Linea {
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Evento {
     /// I modelli locali disponibili, i caricati per primi; `errore` se il fornitore non risponde.
-    ModelliLocali { modelli: Vec<ModelloLocale>, errore: Option<String> },
+    ModelliLocali {
+        modelli: Vec<ModelloLocale>,
+        errore: Option<String>,
+        /// I profili con cui aprire una sessione: Claude, Codex e quelli salvati.
+        #[serde(default)]
+        profili: Vec<ProfiloInfo>,
+        #[serde(default)]
+        predefinito: String,
+    },
     /// Residui Docker; `errore` se Docker non risponde; `cache` è la cache di build, solo da leggere.
     ResiduiDocker { voci: Vec<Residuo>, cache: Option<String>, errore: Option<String> },
     /// Esito di una rimozione: per ogni voce, `None` se rimossa o il motivo.
@@ -620,7 +644,7 @@ mod tests {
 
     #[test]
     fn andata_e_ritorno() {
-        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false, locale: None };
+        let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false, locale: None, codex: false };
         let richieste = vec![
             Richiesta::Iscriviti,
             Richiesta::Elenco,

@@ -149,6 +149,9 @@ pub struct Sessione {
     pub cartella: PathBuf,
     pub nome: String,
     pub uuid: String,
+    /// Sessione Codex: l'id della conversazione lo sceglie Codex e arriva con `SessionStart`.
+    pub codex: bool,
+    pub uuid_codex: Mutex<Option<String>>,
     pub segreto: String,
     /// Processo figlio della PTY: chi ne discende non può comandare il custode.
     pub pid: u32,
@@ -199,6 +202,8 @@ pub struct Avvio<'a> {
     pub ruolo: Ruolo,
     /// Sessione con un modello locale: ambiente del fornitore e modello (vedi `locale`).
     pub locale: Option<(&'a [(String, String)], &'a crate::locale::Locale)>,
+    /// Sessione Codex al posto di Claude Code: stessi hook, stesso server MCP.
+    pub codex: bool,
 }
 
 /// Che cosa fa la sessione in Jarvis CCode.
@@ -214,17 +219,44 @@ pub enum Ruolo {
 /// istruzioni. I valori sono stringhe TOML (JSON è TOML valido per stringhe e array di stringhe).
 pub fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
+    let mut v = argomenti_codex_mcp(regia, istruzioni, "[\"mcp\",\"--coordinatore\"]");
+    v.push("-c".into());
+    v.push(format!("notify=[{},\"notifica-codex\"]", s(&regia.display().to_string())));
+    v
+}
+
+fn argomenti_codex_mcp(regia: &Path, istruzioni: &str, mcp: &str) -> Vec<String> {
+    let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
     let r = regia.display().to_string();
     let mut v = Vec::new();
     for c in [
         format!("mcp_servers.regia.command={}", s(&r)),
-        "mcp_servers.regia.args=[\"mcp\",\"--coordinatore\"]".to_string(),
+        format!("mcp_servers.regia.args={mcp}"),
         "mcp_servers.regia.env_vars=[\"REGIA_SESSIONE\",\"REGIA_SEGRETO\",\"REGIA_SEGNALI\"]".to_string(),
-        format!("notify=[{},\"notifica-codex\"]", s(&r)),
         format!("developer_instructions={}", s(istruzioni)),
     ] {
         v.push("-c".into());
         v.push(c);
+    }
+    v
+}
+
+/// Argomenti di `codex` per una sessione del mosaico: gli hook di Jarvis CCode (come per Claude
+/// Code), il server MCP delle sessioni e le istruzioni. `riprendi`: l'id della conversazione Codex.
+pub fn argomenti_sessione_codex(regia: &Path, istruzioni: &str, cartella: &Path, sola_lettura: bool, riprendi: Option<&str>) -> Vec<String> {
+    let mut v = Vec::new();
+    // Gli hook li scrive Jarvis CCode per questa sola sessione; quelli di un progetto restano
+    // soggetti alla fiducia dell'utente in Codex.
+    if !crate::hook::progetto_con_hook_codex(cartella) {
+        v.push("--dangerously-bypass-hook-trust".to_string());
+    }
+    v.extend(crate::hook::argomenti_codex(regia));
+    v.extend(argomenti_codex_mcp(regia, istruzioni, "[\"mcp\"]"));
+    if sola_lettura {
+        v.extend(["-s".to_string(), "read-only".to_string()]);
+    }
+    if let Some(id) = riprendi.filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
+        v.extend(["resume".to_string(), id.to_string()]);
     }
     v
 }
@@ -309,6 +341,19 @@ impl Sessione {
         let codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) && !matches!(a.comando, Comando::Shell(_));
         let shell = if let Some(l) = &a.libero {
             tty::Shell::new(l.shell.display().to_string(), vec!["-il".into()])
+        } else if a.codex {
+            let argomenti = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, a.ruolo == Ruolo::SolaLettura, a.riprendi.then_some(a.uuid));
+            match a.comando {
+                // Il comando di prova vede gli argomenti di Codex in "$@".
+                Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "codex".to_string()], argomenti].concat()),
+                // Il programma di prova riceve gli argomenti di Codex.
+                Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
+                _ => {
+                    let mut v = vec!["-ilc".to_string(), "exec codex \"$@\"".to_string(), "zsh".to_string()];
+                    v.extend(argomenti);
+                    tty::Shell::new("/bin/zsh".into(), v)
+                }
+            }
         } else if codex {
             let mut v = vec!["-ilc".to_string(), "exec codex \"$@\"".to_string(), "zsh".to_string()];
             v.extend(argomenti_codex(a.regia, a.istruzioni));
@@ -359,7 +404,15 @@ impl Sessione {
             coordinatore: matches!(a.ruolo, Ruolo::Coordinatore(_)),
             sola_lettura: a.ruolo == Ruolo::SolaLettura,
             locale: a.locale.map(|(_, l)| l.clone()),
+            codex: a.codex,
+            // In ripresa l'id è già quello della conversazione Codex.
+            uuid_codex: Mutex::new((a.codex && a.riprendi && !a.uuid.is_empty()).then(|| a.uuid.to_string())),
         })
+    }
+
+    /// L'id con cui riprendere la conversazione: per Codex quello di Codex (vuoto se non ancora noto).
+    pub fn uuid_ripresa(&self) -> String {
+        if self.codex { self.uuid_codex.lock().unwrap().clone().unwrap_or_default() } else { self.uuid.clone() }
     }
 
     pub fn info(&self) -> Info {
@@ -373,6 +426,7 @@ impl Sessione {
             coordinatore: self.coordinatore,
             sola_lettura: self.sola_lettura,
             locale: self.locale.as_ref().map(|l| l.etichetta()),
+            codex: self.codex,
         }
     }
 

@@ -160,7 +160,11 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
         }
         "apri_sessione_locale" => {
             let nome = testo(a, "progetto").ok_or("manca «progetto» (nome)")?;
-            let modello = testo(a, "modello").ok_or("manca «modello» (id da modelli_locali)")?;
+            let profilo = testo(a, "profilo").map(str::to_string);
+            let modello = testo(a, "modello").map(str::to_string);
+            if profilo.is_none() && modello.is_none() {
+                return Err("manca «modello» (id da modelli_locali) o «profilo» (nome da profili)".into());
+            }
             let progetti: Vec<std::path::PathBuf> = st.indice.lock().unwrap().per_nome(nome).into_iter().map(|p| p.cartella.clone()).collect();
             let cartella = match progetti.as_slice() {
                 [p] => p.clone(),
@@ -168,8 +172,52 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
                 _ => return Err(format!("più progetti «{nome}»: usa un nome più preciso")),
             };
             let compito = testo(a, "compito").map(|t| t.chars().filter(|c| *c == '\n' || !c.is_control()).take(PROPOSTA_MAX).collect::<String>());
-            let r = crate::server::RichiestaLocale { modello: Some(modello.to_string()), profilo: testo(a, "profilo").map(str::to_string), compito, mostrato: None };
+            let r = crate::server::RichiestaLocale { modello, profilo, compito, mostrato: None };
             crate::server::chiedi_apertura_locale(st, chi.id, cartella, r)
+        }
+        "profili" => {
+            let p = crate::profili::Profili::carica(&st.cfg.dati);
+            Ok(json!({
+                "profili": p.tutti().iter().map(crate::profili::Profilo::pubblico).collect::<Vec<_>>(),
+                "predefinito": p.predefinito().nome,
+                "file": p.salvati.iter().filter(|x| matches!(x.tipo, crate::profili::Tipo::Endpoint { .. })).map(|x| crate::profili::file_esterno(&st.cfg.dati, &x.nome)).collect::<Vec<_>>(),
+            }))
+        }
+        "salva_profilo" => {
+            let nome = testo(a, "nome").ok_or("manca «nome»")?.trim().to_string();
+            let modello = testo(a, "modello").ok_or("manca «modello»")?.trim().to_string();
+            let tipo = match testo(a, "tipo").unwrap_or("endpoint") {
+                "unsloth" => crate::profili::Tipo::Unsloth { modello },
+                "endpoint" => crate::profili::Tipo::Endpoint {
+                    url: testo(a, "url").ok_or("manca «url» (indirizzo del server compatibile con l'API di Anthropic)")?.trim().to_string(),
+                    modello,
+                    chiave: testo(a, "chiave").map(str::to_string).filter(|c| !c.is_empty()),
+                    contesto: a.get("contesto").and_then(serde_json::Value::as_u64),
+                    verifica: a.get("verifica").and_then(serde_json::Value::as_bool).unwrap_or(true),
+                },
+                t => return Err(format!("tipo «{t}» sconosciuto: endpoint o unsloth")),
+            };
+            let descrizione = testo(a, "descrizione").unwrap_or_default().chars().filter(|c| !c.is_control()).take(120).collect();
+            let mut p = crate::profili::Profili::carica(&st.cfg.dati);
+            let profilo = crate::profili::Profilo { nome: nome.clone(), tipo, descrizione };
+            p.metti(profilo.clone())?;
+            p.salva(&st.cfg.dati).map_err(|e| format!("profili: {e}"))?;
+            let file = matches!(profilo.tipo, crate::profili::Tipo::Endpoint { .. }).then(|| crate::profili::file_esterno(&st.cfg.dati, &nome));
+            Ok(json!({
+                "salvato": profilo.pubblico(),
+                "file": file,
+                "nota": "Salvato. Compare in Sessione → Nuova sessione con…; per farlo diventare il profilo delle sessioni nuove (⌘N) l'utente clicca la ★ accanto: il predefinito lo sceglie solo lui. Il file è usabile anche fuori: claude --settings <file>.",
+            }))
+        }
+        "togli_profilo" => {
+            let nome = testo(a, "nome").ok_or("manca «nome»")?;
+            let mut p = crate::profili::Profili::carica(&st.cfg.dati);
+            if !p.togli(nome) {
+                return Err(format!("nessun profilo salvato «{nome}»"));
+            }
+            p.salva(&st.cfg.dati).map_err(|e| format!("profili: {e}"))?;
+            let _ = std::fs::remove_file(crate::profili::file_esterno(&st.cfg.dati, nome));
+            Ok(json!({ "tolto": nome }))
         }
         "dai_direttiva" => {
             let id = numero(a, "id")?;
@@ -200,6 +248,7 @@ fn elenca(st: &Condiviso) -> Value {
             "stato": stato,
             "sola_lettura": s.sola_lettura,
             "locale": s.locale.as_ref().map(|l| l.modello.clone()),
+            "programma": if s.codex { "codex" } else { "claude" },
             "richieste_aperte": richieste,
             "mockup_da_vedere": mockup,
             "scheda": scheda,

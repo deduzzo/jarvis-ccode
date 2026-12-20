@@ -2752,3 +2752,63 @@ fn sessione_locale_solo_con_il_si_dell_utente() {
     assert!(!schermo_ora(&mut c, s).contains("DIRETTIVA-NO"));
     cu.ferma();
 }
+
+/// Una sessione Codex parte con gli hook di Jarvis CCode passati a Codex, ricorda l'id che Codex
+/// sceglie per la conversazione e, dopo un riavvio del custode, la riprende con `resume`.
+#[test]
+fn sessione_codex_con_hook_e_ripresa() {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir_all(&progetto).unwrap();
+    let cmd = "echo SEGRETO=$REGIA_SEGRETO; for a in \"$@\"; do case \"$a\" in --dangerously*|hooks.Perm*|resume|0aa1*) echo \"ARG:$a\";; esac; done; exec cat";
+    let cu = avvia(d.path(), cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto.clone(), profilo: "codex".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    assert!(info.codex);
+    let s = info.id;
+    let schermo = aspetta_testo(&mut c, s, "ARG:hooks.PermissionRequest");
+    assert!(schermo.contains("ARG:--dangerously-bypass-hook-trust"), "{schermo}");
+    assert!(!schermo.contains("ARG:resume"), "{schermo}");
+    // SessionStart di Codex: il suo id della conversazione si salva.
+    let seg = segreto_di(&mut c, s);
+    let mut h = segnali(d.path());
+    let sid = "0aa1b2c3-0000-4000-8000-000000000001";
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg, evento: serde_json::json!({"hook_event_name": "SessionStart", "session_id": sid, "source": "startup"}) });
+    let stato = d.path().join("stato.json");
+    let mut salvato = false;
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(100));
+        if std::fs::read_to_string(&stato).is_ok_and(|t| t.contains(sid) && t.contains("\"codex\": true")) {
+            salvato = true;
+            break;
+        }
+    }
+    assert!(salvato, "{}", std::fs::read_to_string(&stato).unwrap_or_default());
+    cu.ferma();
+    // Riavvio: la sessione riprende la conversazione Codex.
+    let cu = avvia(d.path(), cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let schermo = aspetta_testo(&mut c, s, &format!("ARG:{sid}"));
+    assert!(schermo.contains("ARG:resume"), "{schermo}");
+    cu.ferma();
+}
+
+/// Un progetto con hook di Codex suoi: Jarvis CCode non salta la fiducia di Codex.
+#[test]
+fn codex_non_salta_la_fiducia_di_hook_del_progetto() {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir_all(progetto.join(".codex")).unwrap();
+    std::fs::write(progetto.join(".codex/hooks.json"), "{}").unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; for a in \"$@\"; do case \"$a\" in --dangerously*|hooks.Stop*) echo \"ARG:$a\";; esac; done; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Codex".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!() };
+    let schermo = aspetta_testo(&mut c, info.id, "ARG:hooks.Stop");
+    assert!(!schermo.contains("--dangerously"), "{schermo}");
+    cu.ferma();
+}

@@ -57,6 +57,35 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str]) ->
     Ok(f)
 }
 
+/// Gli eventi che anche Codex manda, con lo stesso JSON di Claude Code.
+pub const EVENTI_CODEX: [&str; 9] =
+    ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd", "SubagentStart", "SubagentStop"];
+
+/// Gli hook di Jarvis CCode per Codex, come argomenti `-c hooks.<Evento>=[…]` (TOML in linea):
+/// valgono solo per quella sessione, la configurazione di Codex non cambia.
+pub fn argomenti_codex(regia: &Path) -> Vec<String> {
+    let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
+    let segnale = s(&format!("{} segnale", tra_apici(regia)));
+    let attendi = s(&format!("{} attendi", tra_apici(regia)));
+    let mut v = Vec::new();
+    for ev in EVENTI_CODEX {
+        let mut voci = vec![format!("{{hooks=[{{type=\"command\",command={segnale},timeout=5}}]}}")];
+        if ev == "PermissionRequest" {
+            voci.push(format!("{{hooks=[{{type=\"command\",command={attendi},timeout={ATTESA_HOOK_S}}}]}}"));
+        }
+        v.push("-c".into());
+        v.push(format!("hooks.{ev}=[{}]", voci.join(",")));
+    }
+    v
+}
+
+/// Il progetto ha hook di Codex suoi: con `--dangerously-bypass-hook-trust` partirebbero senza la
+/// fiducia dell'utente. In quel caso Jarvis CCode non salta la fiducia.
+pub fn progetto_con_hook_codex(cartella: &Path) -> bool {
+    let d = cartella.join(".codex");
+    d.join("hooks.json").exists() || d.join("hooks").exists() || std::fs::read_to_string(d.join("config.toml")).is_ok_and(|t| t.contains("hooks"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +127,20 @@ mod tests {
     #[test]
     fn apici_nel_percorso() {
         assert_eq!(tra_apici(Path::new("/a b/it's/regia")), "'/a b/it'\\''s/regia'");
+    }
+
+    #[test]
+    fn hook_codex_in_toml_per_la_sessione() {
+        let v = argomenti_codex(Path::new("/x y/regia"));
+        assert_eq!(v.len(), 2 * EVENTI_CODEX.len());
+        let perm = v.iter().find(|a| a.starts_with("hooks.PermissionRequest=")).unwrap();
+        assert!(perm.contains("segnale") && perm.contains("attendi") && perm.contains("timeout=70"), "{perm}");
+        // Il percorso con lo spazio resta tra apici dentro la stringa TOML.
+        assert!(perm.contains(r#"command="'/x y/regia' segnale""#), "{perm}");
+        let d = tempfile::tempdir().unwrap();
+        assert!(!progetto_con_hook_codex(d.path()));
+        std::fs::create_dir_all(d.path().join(".codex")).unwrap();
+        std::fs::write(d.path().join(".codex/hooks.json"), "{}").unwrap();
+        assert!(progetto_con_hook_codex(d.path()));
     }
 }

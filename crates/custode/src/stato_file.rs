@@ -14,6 +14,9 @@ pub struct SessioneSalvata {
     /// Sessione con un modello locale: riparte con lo stesso.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<crate::locale::Locale>,
+    /// Sessione Codex: `uuid` è l'id della conversazione Codex (vuoto se non era ancora noto).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex: bool,
 }
 
 /// Il coordinatore da riavviare con il custode.
@@ -96,7 +99,7 @@ mod tests_concorrenza {
                 std::thread::spawn(move || {
                     let s = StatoFile {
                         prossimo_id: i,
-                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false, locale: None }).collect(),
+                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false, locale: None, codex: false }).collect(),
                         ..Default::default()
                     };
                     for _ in 0..30 {
