@@ -1,6 +1,7 @@
 //! Le temporanee delle PTY in sola lettura stanno fuori dai progetti. Il custode
 //! registra solo i loro nomi nei propri dati, mai percorsi da cancellare alla cieca.
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,10 @@ impl Temporanea {
     pub fn nuova(dati: &Path, base: &Path) -> io::Result<Self> {
         // Prima la voce, poi la cartella: anche un arresto durante la preparazione
         // lascia al prossimo avvio il nome da cercare.
-        let nome = format!("regia-{}", uuid::Uuid::new_v4());
+        // Anche sotto /private/var/folders/…/T deve starci cc-socks/<pid>.sock
+        // nei 104 byte di sun_path. Dodici byte danno sedici caratteri senza '/'.
+        let id = uuid::Uuid::new_v4();
+        let nome = format!("regia-{}", URL_SAFE_NO_PAD.encode(&id.as_bytes()[..12]));
         let voce = registro(dati)?.join(&nome);
         let riserva = File::create_new(&voce)?;
         riserva.try_lock()?;
@@ -63,7 +67,9 @@ impl Drop for Temporanea {
 
 fn recupera(base: &Path, voce: &Path) -> io::Result<()> {
     let Some(nome) = voce.file_name().and_then(|n| n.to_str()) else { return Ok(()) };
-    if !nome.strip_prefix("regia-").is_some_and(|id| uuid::Uuid::try_parse(id).is_ok()) {
+    let Some(id) = nome.strip_prefix("regia-") else { return Ok(()) };
+    // Recupera anche le temporanee delle versioni che usavano l'UUID per esteso.
+    if !(id.len() == 16 && URL_SAFE_NO_PAD.decode(id).is_ok()) && uuid::Uuid::try_parse(id).is_err() {
         return Ok(());
     }
     let riserva = sistema::file::apri_senza_collegamenti(voce)?;
@@ -96,6 +102,18 @@ pub(crate) fn pulisci(dati: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn la_temporanea_lascia_spazio_al_socket_di_claude() {
+        let d = tempfile::tempdir().unwrap();
+        let dati = d.path().canonicalize().unwrap();
+        // Lunghezza della cartella fisica /private/var/folders/xx/…/T su macOS.
+        let base = Path::new("/private/var/folders/xx/012345678901234567890123456789/T");
+        let tmp = Temporanea::nuova(&dati, &dati).unwrap();
+        let socket = base.join(tmp.path().file_name().unwrap()).join("cc-socks/99999.sock");
+        assert!(socket.as_os_str().len() < 104, "{}", socket.display());
+    }
 
     #[cfg(unix)]
     #[test]

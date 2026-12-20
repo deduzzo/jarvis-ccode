@@ -1019,10 +1019,14 @@ m""#);
             let claude = p.casa_finta.join(".claude");
             let trascrizioni = claude.join(r"projects\esempio");
             let memoria = trascrizioni.join("memory");
-            std::fs::create_dir_all(&memoria).unwrap();
+            let ambiente_hook = claude.join(r"session-env\00000000-0000-4000-8000-000000000001");
+            let altra = claude.join(r"session-env\00000000-0000-4000-8000-000000000002");
+            for cartella in [&memoria, &ambiente_hook, &altra] {
+                std::fs::create_dir_all(cartella).unwrap();
+            }
             std::fs::write(trascrizioni.join("ripresa.jsonl"), "prima").unwrap();
             std::fs::write(memoria.join("MEMORY.md"), "originale").unwrap();
-            let scritture = Scritture { consentite: vec![trascrizioni.clone()], escluse: vec![memoria.clone()] };
+            let scritture = Scritture { consentite: vec![trascrizioni.clone(), ambiente_hook.clone()], escluse: vec![memoria.clone()] };
             let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &scritture, &[&claude], &segnali).unwrap();
             assert_eq!(v[0], AVVIO_SESSIONE);
             let mut env = ambiente(&p.lavoro, "");
@@ -1039,8 +1043,13 @@ m""#);
             assert_eq!(copia("prova.txt", r"..\casa\.claude\projects\esempio\sessione.jsonl"), 0, "trascrizione scrivibile");
             assert_eq!(copia("prova.txt", r"..\casa\.claude\projects\esempio\ripresa.jsonl"), 0, "trascrizione aggiornabile");
             assert_eq!(copia(r"..\casa\.claude\projects\esempio\memory\MEMORY.md", r"..\lavoro\memoria.txt"), 0, "memoria leggibile");
+            let hook = ambiente_hook.join("sessionstart-hook-2.sh");
+            let vietato = altra.join("hook.sh");
+            assert_eq!(copia("prova.txt", hook.to_str().unwrap()), 0, "hook della sessione");
+            assert_ne!(copia("prova.txt", vietato.to_str().unwrap()), 0, "hook di un'altra sessione");
             for vietato in [
                 "nuovo.txt", "codice.txt", r"..\fuori\nuovo.txt",
+                r"..\casa\.claude\session-env\hook.sh",
                 r"..\casa\.claude\projects\esempio\memory\MEMORY.md",
                 r"..\casa\.claude\projects\esempio\memory\nuovo.md",
             ] {
@@ -1054,6 +1063,11 @@ m""#);
             assert_eq!(voci_per(&trascrizioni.join("ripresa.jsonl"), &sid).unwrap(), 0);
             assert_eq!(voci_per(&memoria, &sid).unwrap(), 0);
             assert_eq!(voci_per(&memoria.join("MEMORY.md"), &sid).unwrap(), 0);
+            assert_eq!(voci_per(&ambiente_hook, &sid).unwrap(), 0);
+            assert_eq!(voci_per(&hook, &sid).unwrap(), 0);
+            assert_eq!(std::fs::read_to_string(hook).unwrap(), "nuovo contenuto");
+            assert!(assente(&vietato));
+            assert!(assente(&claude.join(r"session-env\hook.sh")));
             assert_eq!(std::fs::read_to_string(trascrizioni.join("sessione.jsonl")).unwrap(), "nuovo contenuto");
             assert_eq!(std::fs::read_to_string(trascrizioni.join("ripresa.jsonl")).unwrap(), "nuovo contenuto");
             assert_eq!(std::fs::read_to_string(p.lavoro.join("memoria.txt")).unwrap(), "originale");

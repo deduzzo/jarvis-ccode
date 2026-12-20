@@ -85,6 +85,8 @@ jobs:
       # Le prove dei crate già portati: sistema (canale, processi, link, cartelle) e protocollo.
       - name: Prove
         run: cargo test -p sistema -p protocollo -p mosaico
+      - name: Cartelle delle sessioni in sola lettura
+        run: cargo test -p custode --lib isolamento::
       - name: Prove della gabbia dei revisori
         run: cargo test -p custode revisioni -- --nocapture
 

@@ -68,8 +68,14 @@ fn servizio(radice: &Path, relativa: &Path, progetti: &[PathBuf]) -> io::Result<
     Ok(vera)
 }
 
-fn servizi_claude(claude: &Path, cartella: &Path, progetto: &Path, progetti: &[PathBuf]) -> io::Result<Scritture> {
+fn servizi_claude(claude: &Path, cartella: &Path, progetto: &Path, progetti: &[PathBuf], uuid: &str) -> io::Result<Scritture> {
+    // Anche alla ripresa dallo stato salvato il nome dev'essere un singolo UUID.
+    // Una stringa vuota concederebbe l'intera cartella degli hook.
+    if !uuid::Uuid::try_parse(uuid).is_ok_and(|id| id.to_string() == uuid) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "UUID di sessione non valido"));
+    }
     let mut scritture = Scritture::default();
+    scritture.consentite.push(servizio(claude, &Path::new("session-env").join(uuid), progetti)?);
     // Il terminale può restituire la cartella fisica anche se è stata aperta
     // tramite un collegamento. Non concedere tutta la radice delle conversazioni.
     for percorso in [cartella, progetto] {
@@ -83,6 +89,26 @@ fn servizi_claude(claude: &Path, cartella: &Path, progetto: &Path, progetti: &[P
     }
     scritture.consentite.push(servizio(claude, Path::new("sessions"), progetti)?);
     Ok(scritture)
+}
+
+/// /bin/sh usa Bash 3.2, che per gli here-document ignora TMPDIR e tenta /var/tmp
+/// o /tmp. ksh interpreta anche gli hook senza shebang senza ricadere su /bin/sh.
+/// Claude usa il prefisso anche per MCP, dove serve un eseguibile senza argomenti.
+#[cfg(target_os = "macos")]
+fn prefisso_claude(tmp: &Path, scritture: &mut Scritture) -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp.join("avvio");
+    std::fs::create_dir(&dir)?;
+    let p = dir.join("shell");
+    std::fs::write(&p, r#"#!/bin/sh
+if [ -n "$CLAUDE_ENV_FILE" ]; then
+    exec /bin/ksh -c "$1"
+fi
+exec /bin/sh -c "$1"
+"#)?;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o500))?;
+    scritture.escluse.push(dir);
+    Ok(p)
 }
 
 impl Isolamento {
@@ -100,6 +126,8 @@ impl Isolamento {
         for nome in ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR"] {
             env.insert(nome.into(), tmp.into());
         }
+        #[cfg(target_os = "macos")]
+        env.insert("TMPPREFIX".into(), format!("{tmp}/zsh"));
         let mut scritture = Scritture::default();
         #[cfg(windows)]
         let mut leggibili = Vec::new();
@@ -118,8 +146,13 @@ impl Isolamento {
                 leggibili.extend([casa.join(".config/goose"), casa.join(".agents/plugins/jarvis-ccode")]);
             } else {
                 let claude = radice(&casa, "CLAUDE_CONFIG_DIR", ".claude")?;
-                scritture = servizi_claude(&claude, a.cartella, &progetto, &progetti)?;
+                scritture = servizi_claude(&claude, a.cartella, &progetto, &progetti, a.uuid)?;
                 env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
+                #[cfg(target_os = "macos")]
+                if std::env::var_os("CLAUDE_CODE_SHELL_PREFIX").is_none() && !env.contains_key("CLAUDE_CODE_SHELL_PREFIX") {
+                    let prefisso = prefisso_claude(temporanea.path(), &mut scritture)?;
+                    env.insert("CLAUDE_CODE_SHELL_PREFIX".into(), prefisso.display().to_string());
+                }
                 #[cfg(windows)]
                 leggibili.extend([claude, casa.join(".claude.json")]);
             }
@@ -146,11 +179,85 @@ fn radice(casa: &Path, variabile: &str, predefinita: &str) -> io::Result<PathBuf
 mod tests {
     use super::*;
 
+    const UUID: &str = "7ad001ab-f5cc-4efa-b315-027d7a80c1e3";
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hook_senza_shebang_con_here_document_nella_gabbia() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let casa = d.path().canonicalize().unwrap();
+        let progetto = casa.join("progetto");
+        let tmp = d.path().join("tmp privata");
+        std::fs::create_dir(&progetto).unwrap();
+        std::fs::create_dir(&tmp).unwrap();
+        // Come run-hook.cmd, eseguibile senza #! con un blocco per Windows.
+        let hook = casa.join("run-hook.cmd");
+        std::fs::write(&hook, ": <<'X' || exit 1\nblocco\nX\necho ok > \"$CLAUDE_ENV_FILE\"\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let claude = casa.join(".claude");
+        let mut scritture = servizi_claude(&claude, &progetto, &progetto, &[], UUID).unwrap();
+        let file = claude.join("session-env").join(UUID).join("sessionstart-hook-2.sh");
+        let prefisso = prefisso_claude(&tmp.canonicalize().unwrap(), &mut scritture).unwrap();
+        let esegui = |script: &str| {
+            let (p, args) = sistema::sola_lettura::comando(&progetto, &tmp, &scritture, &prefisso, vec![script.into()]).unwrap();
+            let mut c = std::process::Command::new(p);
+            c.args(args).current_dir(&progetto).env("TMPDIR", &tmp).env_remove("CLAUDE_ENV_FILE");
+            c
+        };
+        let o = esegui("../run-hook.cmd session-start").env("CLAUDE_ENV_FILE", &file).output().unwrap();
+        assert!(o.status.success() && o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "ok\n");
+        let o = esegui(r#"printf '%s' 'server mcp'"#).output().unwrap();
+        assert!(o.status.success() && o.stdout == b"server mcp");
+        assert!(!esegui(r#"rm "$TMPDIR/avvio/shell""#).output().unwrap().status.success());
+        assert!(prefisso.is_file());
+    }
+
+    #[test]
+    fn ambiente_degli_hook_solo_per_la_sessione_corrente() {
+        let d = tempfile::tempdir().unwrap();
+        let claude = d.path().canonicalize().unwrap().join(".claude");
+        let ambienti = claude.join("session-env");
+        let altro = ambienti.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&altro).unwrap();
+        let progetto = Path::new("/progetto");
+        let prepara = |uuid| servizi_claude(&claude, progetto, progetto, &[], uuid);
+        for invalido in ["", ".", "../altro", "sotto/cartella"] {
+            assert!(prepara(invalido).is_err());
+        }
+        let cartella = ambienti.join(UUID);
+        for _ in 0..2 {
+            let scritture = prepara(UUID).unwrap();
+            assert!(cartella.is_dir() && scritture.consentite.contains(&cartella));
+            assert!(!scritture.consentite.iter().any(|p| altro.starts_with(p)));
+        }
+    }
+
+    #[test]
+    fn ambiente_degli_hook_rifiuta_collegamenti_anche_nel_genitore() {
+        for relativa in [PathBuf::from("session-env"), Path::new("session-env").join(UUID)] {
+            let d = tempfile::tempdir().unwrap();
+            let link = d.path().join(".claude").join(relativa);
+            let altra = d.path().join("altra");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::fs::create_dir(&altra).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&altra, &link).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&altra).status().unwrap().success());
+            let claude = d.path().canonicalize().unwrap().join(".claude");
+            let progetto = Path::new("/progetto");
+            assert!(servizi_claude(&claude, progetto, progetto, &[], UUID).is_err());
+            assert!(!altra.join(UUID).exists());
+        }
+    }
+
     #[test]
     fn memoria_esclusa_anche_per_un_progetto_nuovo_e_il_suo_alias() {
         let d = tempfile::tempdir().unwrap();
         let claude = d.path().canonicalize().unwrap().join(".claude");
-        let cartelle = || servizi_claude(&claude, Path::new("/alias"), Path::new("/progetto"), &[]);
+        let cartelle = || servizi_claude(&claude, Path::new("/alias"), Path::new("/progetto"), &[], UUID);
         let scritture = cartelle().unwrap();
         for nome in ["-alias", "-progetto"] {
             let dir = claude.join("projects").join(nome);

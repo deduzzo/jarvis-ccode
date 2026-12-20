@@ -42,7 +42,9 @@ Per chiedere assistenza su un repository, cerca il progetto con **⌘K** e april
 
 Anche i comandi della shell approvati nella tessera restano in sola lettura sui progetti. Per gli appunti usa la cartella privata indicata da `TMPDIR`, eliminata alla chiusura del processo. L'agente può conservare la conversazione nelle proprie cartelle di servizio. L'editor della tessera permette di leggere e copiare il testo. Da qui non puoi aprire un terminale libero. Il blocco riguarda questa sessione. Le altre applicazioni, i servizi esterni e i terminali aperti separatamente mantengono i propri permessi.
 
-Claude può leggere le memorie del progetto in `memory/`. Solo una sessione sbloccata può aggiornarle. Se la pulizia dei file temporanei si interrompe, il custode la ritenta al riavvio.
+Con il lucchetto chiuso Claude Code parte di proposito in **modalità piano** (`plan mode`). Può leggere il progetto e proporre modifiche. Cambiare modalità nel terminale lascia attivo il lucchetto. Claude può leggere le memorie del progetto in `memory/`. Solo una sessione sbloccata può aggiornarle.
+
+Gli hook di avvio di Claude possono salvare il loro ambiente in `session-env/<uuid>` per la sola conversazione aperta. Su Mac il socket dei messaggi tra sessioni sta nella temporanea privata. Se hai impostato un percorso temporaneo troppo lungo per il socket, i messaggi possono restare disattivati. Se la pulizia dei file temporanei si interrompe, il custode la ritenta al riavvio.
 
 Su Linux occorre **bubblewrap** funzionante (su Ubuntu, `sudo apt install bubblewrap`). Su Windows il processo isolato non raggiunge i server locali. Su macOS alcuni comandi di Codex che richiedono un secondo ambiente isolato possono fallire.
 

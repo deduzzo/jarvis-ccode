@@ -186,9 +186,50 @@ mod tests {
             }
             Err(e) => panic!("{e}"),
         };
-        let o = Command::new(p).args(args).current_dir(progetto).env("TMPDIR", tmp).output().unwrap();
+        let o = Command::new(p).args(args).current_dir(progetto).env_remove("BASH_ENV").env("TMPDIR", tmp).output().unwrap();
         assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
         true
+    }
+
+    #[test]
+    fn hook_con_here_document_scrive_solo_nella_propria_sessione() {
+        let d = tempfile::tempdir().unwrap();
+        let progetto = d.path().join("progetto");
+        let tmp = d.path().join("temporanea privata");
+        let ambienti = d.path().join(".claude/session-env");
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let altro = "00000000-0000-4000-8000-000000000002";
+        let sessione = ambienti.join(uuid);
+        let altra = ambienti.join(altro);
+        for p in [&progetto, &tmp, &sessione, &altra] {
+            fs::create_dir_all(p).unwrap();
+        }
+        // Il testo lungo obbliga anche Bash moderno a usare un file. Con il solo
+        // Bash 3.2 di Apple proviamo la shell usata per gli hook di Claude.
+        let testo = "x".repeat(80 * 1024);
+        let script = format!(r#"
+            shell=bash
+            if [ "$(uname -s)" = Darwin ] && bash -c '(( BASH_VERSINFO[0] == 3 ))'; then
+                shell=/bin/ksh
+            fi
+            "$shell" -c 'cat <<X
+{testo}
+X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
+            (echo vietato > ../.claude/session-env/{altro}/hook.sh) && exit 2
+            (echo vietato > ../.claude/session-env/hook.sh) && exit 3
+            (echo vietato > hook.sh) && exit 4
+            (echo vietato > "$TMPDIR/../fuori") && exit 5
+            exit 0
+        "#);
+        let scritture = Scritture { consentite: vec![sessione.clone()], ..Default::default() };
+        if !prova_shell(&progetto, &tmp, &scritture, &script) {
+            return;
+        }
+        assert_eq!(fs::read_to_string(sessione.join("sessionstart-hook-2.sh")).unwrap(), testo + "\n");
+        assert!(!altra.join("hook.sh").exists());
+        assert!(!ambienti.join("hook.sh").exists());
+        assert!(!progetto.join("hook.sh").exists());
+        assert!(!d.path().join("fuori").exists());
     }
 
     #[test]
