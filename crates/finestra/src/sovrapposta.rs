@@ -30,6 +30,10 @@ pub(crate) enum Sopra {
         nota: Option<(String, bool)>,
         /// Chiusura chiesta con modifiche non salvate: si aspetta la scelta.
         chiudendo: bool,
+        /// Il file è cambiato sul disco: si aspetta «Sovrascrivi» o «Ricarica dal disco».
+        /// Il valore dice se dopo la sovrascrittura si chiude (il salvataggio veniva da
+        /// «Salva e chiudi» o «Salva ed esci»).
+        conflitto: Option<bool>,
     },
     Immagine { percorso: PathBuf, nome: String },
     /// Il terminale libero (`Finestra::libero`).
@@ -55,7 +59,7 @@ impl Finestra {
                     let linea = riga.map_or(0, |r| r.saturating_sub(1));
                     s.set_cursor_position(Position { line: linea, character: 0 }, window, cx);
                 });
-                self.sopra = Some(Sopra::Editor { sessione: id, percorso, nome, originale: testo, stato, nota: None, chiudendo: false });
+                self.sopra = Some(Sopra::Editor { sessione: id, percorso, nome, originale: testo, stato, nota: None, chiudendo: false, conflitto: None });
                 true
             }
             Err(m) => {
@@ -135,8 +139,9 @@ impl Finestra {
     /// Il terminale libero si nasconde soltanto: resta vivo finché non lo si chiude con ⌘W.
     pub(crate) fn chiudi_sopra(&mut self, forza: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !forza && self.da_salvare(cx) {
-            if let Some(Sopra::Editor { chiudendo, .. }) = self.sopra.as_mut() {
+            if let Some(Sopra::Editor { chiudendo, conflitto, .. }) = self.sopra.as_mut() {
                 *chiudendo = true;
+                *conflitto = None;
             }
             cx.notify();
             return;
@@ -156,24 +161,61 @@ impl Finestra {
         }
     }
 
-    /// ⌘S nell'editor.
+    /// ⌘S nell'editor. Se il file è cambiato sul disco chiede «Sovrascrivi» o «Ricarica dal disco».
     pub(crate) fn salva_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(Sopra::Editor { sessione, percorso, originale, stato, nota, chiudendo, .. }) = self.sopra.as_mut() else { return };
+        self.salva_editor_con(false, cx);
+    }
+
+    /// «Sovrascrivi»: salva il testo dell'editor anche se il file è cambiato sul disco; se il
+    /// salvataggio veniva da «Salva e chiudi» o «Salva ed esci», poi chiude o esce.
+    pub(crate) fn sovrascrivi_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chiudi = matches!(&self.sopra, Some(Sopra::Editor { conflitto: Some(true), .. }));
+        self.salva_editor_con(true, cx);
+        if chiudi && !self.da_salvare(cx) {
+            if self.uscendo {
+                cx.quit();
+            }
+            self.chiudi_sopra(true, window, cx);
+        }
+    }
+
+    /// «Ricarica dal disco»: le modifiche dell'editor si lasciano, si legge il file com'è ora.
+    pub(crate) fn ricarica_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Sopra::Editor { percorso, originale, stato, nota, conflitto, .. }) = self.sopra.as_mut() else { return };
+        *conflitto = None;
+        self.uscendo = false;
+        match editor::leggi(percorso) {
+            Ok(testo) => {
+                *originale = testo.clone();
+                stato.update(cx, |s, cx| s.set_value(testo, window, cx));
+                *nota = Some(("Ricaricato dal disco.".into(), false));
+            }
+            Err(m) => *nota = Some((format!("Non ricaricato: {m}"), true)),
+        }
+        cx.notify();
+    }
+
+    fn salva_editor_con(&mut self, forza: bool, cx: &mut Context<Self>) {
+        let Some(Sopra::Editor { sessione, percorso, originale, stato, nota, chiudendo, conflitto, .. }) = self.sopra.as_mut() else { return };
         let nuovo = stato.read(cx).value().to_string();
         let mut salvato = None;
-        *nota = Some(match editor::salva(percorso, originale, &nuovo) {
+        let esito = if forza { editor::sovrascrivi(percorso, &nuovo).map_err(editor::NonSalvato::Errore) } else { editor::salva(percorso, originale, &nuovo) };
+        let chiudeva = std::mem::take(chiudendo);
+        *conflitto = None;
+        *nota = match esito {
             Ok(()) => {
                 *originale = nuovo;
-                *chiudendo = false;
                 salvato = Some((*sessione, percorso.clone()));
-                ("Salvato. La sessione non lo sa ancora: diglielo tu se serve (il coordinatore è avvisato).".into(), false)
+                Some(("Salvato. La sessione non lo sa ancora: diglielo tu se serve (il coordinatore è avvisato).".into(), false))
             }
-            Err(m) => {
-                // L'errore si deve vedere: la domanda di chiusura lascia il posto al messaggio.
-                *chiudendo = false;
-                (m, true)
+            // Si chiede che cosa fare, al posto della domanda di chiusura.
+            Err(editor::NonSalvato::Cambiato) => {
+                *conflitto = Some(chiudeva);
+                None
             }
-        });
+            // L'errore si deve vedere: la domanda di chiusura lascia il posto al messaggio.
+            Err(m) => Some((m.messaggio(), true)),
+        };
         // Il coordinatore lo saprà con il prossimo avviso.
         if let Some((id, percorso)) = salvato {
             self.coll.manda(Richiesta::FileSalvato { id, percorso });
@@ -253,9 +295,37 @@ impl Finestra {
                 this.chiudi_sopra(false, window, cx);
             }));
         let (titolo, nota, corpo): (String, String, AnyElement) = match sopra {
-            Sopra::Editor { nome, stato, nota, chiudendo, .. } => {
+            Sopra::Editor { nome, stato, nota, chiudendo, conflitto, .. } => {
                 let mut piede = div().flex().items_center().gap_2().text_size(px(12.));
-                if *chiudendo {
+                if conflitto.is_some() {
+                    piede = piede
+                        .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(format!(
+                            "{} Sovrascriverlo con il testo dell'editor o ricaricarlo dal disco (le tue modifiche si perdono)?",
+                            editor::NonSalvato::Cambiato.messaggio()
+                        )))
+                        .child(bottone("Sovrascrivi".into(), 0x1f5f57).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.sovrascrivi_editor(window, cx);
+                            }),
+                        ))
+                        .child(bottone("Ricarica dal disco".into(), 0x5a2a33).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ricarica_editor(window, cx);
+                            }),
+                        ))
+                        .child(bottone("Annulla".into(), 0x2a3346).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.uscendo = false;
+                            if let Some(Sopra::Editor { conflitto, .. }) = this.sopra.as_mut() {
+                                *conflitto = None;
+                            }
+                            cx.notify();
+                        })));
+                } else if *chiudendo {
                     let esce = self.uscendo;
                     piede = piede
                         .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(if esce {

@@ -318,7 +318,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
             ultime_risorse = ora;
-            let r = misura_risorse(&st, &sessioni, sessioni_byte);
+            let r = misura_risorse(&st, &sessioni, sessioni_byte, &docker.lock().unwrap().clone());
             if risorse::da_mandare(risorse_inviate.as_ref(), &r) {
                 st.ordina(server::Ordine::Risorse(protocollo::Evento::Risorse {
                     memoria_gb: r.memoria_gb,
@@ -327,6 +327,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                     mcp_mb: r.mcp_mb,
                     fuori: r.fuori.clone(),
                     liberati_mb: r.liberati_mb,
+                    residui_docker: r.residui_docker,
                 }));
                 risorse_inviate = Some(r);
             }
@@ -353,7 +354,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
 const RISORSE_OGNI: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Memoria del Mac, delle sessioni e dei loro server MCP, sessioni fuori da Jarvis CCode.
-fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni_byte: u64) -> risorse::Risorse {
+fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni_byte: u64, docker: &std::collections::HashSet<String>) -> risorse::Risorse {
     let processi = risorse::processi();
     let mb = |pids: &[i32]| (misure::campione(pids).1 >> 20) as u32;
     let mcp_mb = sessioni
@@ -374,6 +375,7 @@ fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni
         mcp_mb,
         fuori,
         liberati_mb: st.standby.lock().unwrap().values().filter_map(|v| v.liberati_mb).sum(),
+        residui_docker: if docker.is_empty() { 0 } else { risorse::residui_docker(docker, &server::vive_per_docker(st)) },
     }
 }
 
@@ -559,6 +561,7 @@ impl Custode {
             discussioni: Default::default(),
             attese_domande: Default::default(),
             consegne_domande: Default::default(),
+            aperte_all_arresto: Default::default(),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
         let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
@@ -597,6 +600,15 @@ impl Custode {
                 Err(e) => protocollo::guaio!("coordinatore non ripreso: {e}"),
             }
         }
+        // Domande e mockup aperti al riavvio, per le sessioni riprese (i permessi no: vedi
+        // `richieste::Registro::ripristina`). Nessuno li aspetta più: la risposta arriverà alla
+        // sessione ripresa come prompt.
+        {
+            let cartelle: std::collections::HashMap<u64, PathBuf> = st.sessioni().iter().map(|s| (s.id, s.cartella.clone())).collect();
+            let vive = cartelle.keys().copied().collect();
+            st.richieste.lock().unwrap().ripristina(&salvato.richieste, &vive, std::time::Instant::now());
+            st.mockup.lock().unwrap().ripristina(&salvato.mockup, &cartelle);
+        }
         st.salva();
         let s = st.clone();
         let mut fili = vec![thread::spawn(move || server::regista(s, rx))];
@@ -633,6 +645,9 @@ impl Custode {
             // Un gruppo di processi creato da `revisioni::esegui`.
             sistema::processi::segnala_gruppo(g, sistema::processi::Segnale::Uccidi);
         }
+        // Richieste e mockup aperti restano nel file così come sono adesso: chiudere i clienti e
+        // le sessioni li chiude, ma per il prossimo avvio sono ancora aperti.
+        self.st.congela_aperte();
         // Le schede cambiate dall'ultimo giro: prima che le sessioni si chiudano.
         if self.st.schede_da_salvare.swap(false, Ordering::AcqRel) {
             self.st.salva();

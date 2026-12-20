@@ -1404,6 +1404,70 @@ fn standby_sopravvive_al_riavvio() {
     cu.ferma();
 }
 
+/// Un riavvio del custode: la domanda e il mockup aperti tornano e la risposta arriva alla
+/// sessione ripresa come prompt; il permesso, che nessuno potrebbe più eseguire, no.
+#[test]
+fn domande_e_mockup_sopravvivono_al_riavvio() {
+    let d = tempfile::tempdir().unwrap();
+    let domanda = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+        {"question": "Colore?", "header": "Colore", "multiSelect": false, "options": [{"label": "Blu"}, {"label": "Rosso"}]}
+    ]}});
+    let id = {
+        let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+        let permesso = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+        assert!(matches!(richiesta_aperta(&mut c).tipo, protocollo::TipoRichiesta::Permesso { .. }));
+        let chiesta = attendi(d.path(), id, &segreto, domanda);
+        assert!(matches!(richiesta_aperta(&mut c).tipo, protocollo::TipoRichiesta::Domanda { .. }));
+        let mockup = mostra(d.path(), id, &segreto, vec![variante("A"), variante("B")]);
+        mockup_aperto(&mut c);
+        cu.ferma();
+        // Gli hook e la chiamata del mockup finiscono senza decisione.
+        assert_eq!(permesso.join().unwrap().trim(), "");
+        assert_eq!(chiesta.join().unwrap().trim(), "");
+        let _ = mockup.join();
+        id
+    };
+    let stato: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("stato.json")).unwrap()).unwrap();
+    assert_eq!(stato["richieste"].as_array().map(|v| v.len()), Some(2), "nel file: {stato}");
+    assert_eq!(stato["mockup"].as_array().map(|v| v.len()), Some(1), "nel file: {stato}");
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    // All'iscrizione arrivano prima i mockup, poi le richieste.
+    let m = mockup_aperto(&mut c);
+    assert_eq!((m.id, m.varianti.len()), (id, 2));
+    let info = richiesta_aperta(&mut c);
+    assert_eq!(info.id, id);
+    assert!(matches!(&info.tipo, protocollo::TipoRichiesta::Domanda { domande } if domande[0].testo == "Colore?"));
+    assert!(c.aspetta(Duration::from_millis(500), |e| matches!(e, Evento::RichiestaAperta { .. })).is_none(), "il permesso è scartato");
+    let segreto = segreto_di(&mut c, id);
+    // La ripresa (SessionStart) non le chiude.
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": "SessionStart"}) });
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    c.manda(&Richiesta::RispondiDomanda { richiesta: info.richiesta, risposte: vec!["Blu".into()] });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { richiesta } if *richiesta == info.richiesta)).is_some());
+    let fine = std::time::Instant::now() + Duration::from_secs(8);
+    while !schermo_ora(&mut c, id).contains("«Colore?» → «Blu»") {
+        assert!(std::time::Instant::now() < fine, "risposta non consegnata: {}", schermo_ora(&mut c, id));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // La consegna è un prompt: la sessione torna al lavoro (il mockup resta) e poi di nuovo ferma.
+    let prompt = "[Jarvis CCode] Prima del riavvio di Jarvis CCode mi avevi fatto una domanda; le mie risposte: «Colore?» → «Blu».";
+    h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}) });
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    c.manda(&Richiesta::RispondiMockup { mockup: m.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { mockup, risposto: true } if *mockup == m.mockup)).is_some());
+    let fine = std::time::Instant::now() + Duration::from_secs(8);
+    while !schermo_ora(&mut c, id).contains("approvo la variante «B»") {
+        assert!(std::time::Instant::now() < fine, "esito non consegnato: {}", schermo_ora(&mut c, id));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    cu.ferma();
+    let stato: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("stato.json")).unwrap()).unwrap();
+    assert!(stato.get("richieste").is_none() && stato.get("mockup").is_none(), "risposte: non più nel file");
+}
+
 /// Aprire la cartella di una sessione in standby la riprende, con lo stesso id.
 #[test]
 fn apertura_di_un_progetto_in_standby_lo_riprende() {

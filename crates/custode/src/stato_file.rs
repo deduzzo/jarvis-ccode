@@ -57,11 +57,26 @@ pub struct StatoFile {
     pub schede: std::collections::BTreeMap<u64, protocollo::Scheda>,
     #[serde(default)]
     pub coordinatore: Option<CoordSalvato>,
+    /// Permessi e domande aperti; al riavvio tornano solo le domande (vedi `richieste::Registro::ripristina`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub richieste: Vec<crate::richieste::Salvata>,
+    /// Mockup aperti, in attesa dell'utente.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockup: Vec<protocollo::InfoMockup>,
 }
 
 impl Default for StatoFile {
     fn default() -> Self {
-        StatoFile { versione: 1, prossimo_id: 1, sessioni: Vec::new(), standby: Vec::new(), schede: Default::default(), coordinatore: None }
+        StatoFile {
+            versione: 1,
+            prossimo_id: 1,
+            sessioni: Vec::new(),
+            standby: Vec::new(),
+            schede: Default::default(),
+            coordinatore: None,
+            richieste: Vec::new(),
+            mockup: Vec::new(),
+        }
     }
 }
 
@@ -92,6 +107,26 @@ impl StatoFile {
 #[cfg(test)]
 mod tests_concorrenza {
     use super::*;
+
+    /// Richieste e mockup aperti passano dal file; un file vecchio, senza, si legge ancora.
+    #[test]
+    fn richieste_e_mockup_nel_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("stato.json");
+        let domanda = protocollo::TipoRichiesta::Domanda {
+            domande: vec![protocollo::DomandaClaude { testo: "Quale?".into(), intestazione: "Q".into(), opzioni: vec!["A".into()], multipla: false }],
+        };
+        let s = StatoFile {
+            richieste: vec![crate::richieste::Salvata { richiesta: 4, sessione: 2, tipo: domanda }],
+            mockup: vec![protocollo::InfoMockup { mockup: 3, id: 2, domanda: "Layout?".into(), varianti: vec![protocollo::Variante { nome: "A".into(), url: "http://localhost/".into() }] }],
+            ..Default::default()
+        };
+        s.salva(&p).unwrap();
+        assert_eq!(StatoFile::carica(&p), s);
+        std::fs::write(&p, r#"{"versione":1,"prossimo_id":5,"sessioni":[]}"#).unwrap();
+        let vecchio = StatoFile::carica(&p);
+        assert!(vecchio.richieste.is_empty() && vecchio.mockup.is_empty() && vecchio.prossimo_id == 5);
+    }
 
     /// Più fili salvano insieme: il file resta sempre leggibile.
     #[test]
