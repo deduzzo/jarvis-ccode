@@ -915,8 +915,16 @@ fn una_sola_sessione_in_scrittura_per_cartella() {
         assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     }
     assert!(c.aspetta(S, |e| matches!(e, Evento::Pila { id: x, in_pila: true } if *x == id)).is_some());
-    gia_aperta(&mut c);
-    assert!(c.aspetta(S, |e| matches!(e, Evento::Pila { id: x, in_pila: false } if *x == id)).is_some());
+    // La risposta e l'uscita dalla pila arrivano in un ordine qualsiasi.
+    c.manda(&Richiesta::Apri { cartella: d.path().to_path_buf() });
+    let (mut risposta, mut fuori) = (false, false);
+    while !(risposta && fuori) {
+        match c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Pila { .. })) {
+            Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id => risposta = true,
+            Some(Evento::Pila { id: x, in_pila: false }) if x == id => fuori = true,
+            altro => panic!("{altro:?}"),
+        }
+    }
     // Anche con un profilo esplicito: nessuna seconda scrittrice.
     c.manda(&Richiesta::ApriProfilo { cartella: d.path().to_path_buf(), profilo: "Codex".into() });
     let e = c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Errore { .. } | Evento::EsitoStrumento { .. }));
