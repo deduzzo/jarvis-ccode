@@ -45,6 +45,9 @@ jobs:
             pkg-config cmake clang bubblewrap zsh sox
           # Ubuntu 24.04 limita gli spazi dei nomi utente con AppArmor: bubblewrap ne ha bisogno.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Le cartelle di zsh che il runner lascia scrivibili dal gruppo fanno chiedere a compinit
+          # «insecure directories» nei terminali liberi delle prove: si chiudono.
+          zsh -c 'autoload -U compaudit; compaudit' | xargs -r sudo chmod go-w || true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Compila
