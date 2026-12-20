@@ -2,6 +2,8 @@
 name = "telefono"
 edition.workspace = true
 version.workspace = true
+# Non si pubblica su crates.io (e per cargo-deny è un crate privato: la licenza non è ancora scelta).
+publish = false
 
 [lib]
 # `staticlib` per iOS, `cdylib` per Android, `lib` per il ponte e le prove.
