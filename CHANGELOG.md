@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Aprendo le Novità (clic sulla versione in alto) Jarvis CCode controlla subito se c'è una versione nuova: se c'è compare «Aggiorna», altrimenti «Hai l'ultima versione».
 - Telefono: le notifiche si decifrano sul telefono (su iPhone con un'estensione, su Android con il servizio di Firebase) e hanno i pulsanti «Consenti…» e «Nega»: aprono l'app, mostrano il comando per intero e chiedono Face ID, impronta o codice prima di rispondere.
 - Impostazioni → Telefono → Notifiche push: inserisci Team ID, Key ID e chiave .p8 di Apple (con «Sandbox» per l'app installata da Xcode) e l'account di servizio di Firebase; il Mac le tiene nel portachiavi e non le mostra più. «Notifica di prova» ne manda una a ogni telefono abbinato.
 - Telefono: nuova sessione con la scelta del profilo (★ il predefinito) e la ricerca dei progetti come con ⌘K; il coordinatore come una chat, con il suo schermo e il modo (spento, Claude, Codex); dettatura con il microfono che riempie il campo senza inviare; le sessioni in pila o in standby si riprendono con un tocco.
@@ -67,6 +68,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Il ponte del telefono parte anche nell'app installata: ha un pacchetto suo con il profilo che gli dà il portachiavi protetto del Mac.
 - Sicurezza: per le sessioni Codex la fiducia degli hook si salta solo per quelli di Jarvis CCode; se il progetto o una cartella sopra ha una configurazione `.codex` sua, decide Codex come sempre.
 - Sicurezza: un profilo predefinito sostituito dal coordinatore smette di essere il predefinito; lo rimetti tu con la ★.
 

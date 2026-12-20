@@ -117,6 +117,8 @@ impl Finestra {
             return;
         }
         self.sopra = Some(Sopra::Novita);
+        // Aprendo le Novità si guarda subito se c'è una versione nuova.
+        self.verifica_ora(cx);
         self.fuoco.focus(window, cx);
         cx.notify();
     }
@@ -330,6 +332,10 @@ impl Finestra {
                     .flex_1()
                     .min_h_0()
                     .px_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().flex().child(self.riga_aggiornamento(cx)))
                     .child(
                         gpui_component::text::TextView::markdown("novita", crate::novita::da_mostrare(crate::novita::CHANGELOG))
                             .selectable(true)

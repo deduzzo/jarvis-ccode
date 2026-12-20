@@ -29,14 +29,22 @@ pub struct AvvioPonte {
 }
 
 impl Default for AvvioPonte {
-    /// `jarvis-ponte` accanto all'eseguibile del custode (nel pacchetto dell'app, `Contents/MacOS`).
+    /// Il ponte vicino all'eseguibile del custode (vedi `ponte_vicino`).
     fn default() -> Self {
         let programma = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|d| d.join("jarvis-ponte")))
+            .and_then(|p| p.parent().map(ponte_vicino))
             .unwrap_or_else(|| PathBuf::from("jarvis-ponte"));
         AvvioPonte { programma, argomenti: Vec::new(), ambiente: Vec::new() }
     }
+}
+
+/// Dove sta il ponte rispetto alla cartella del custode. Nell'app il ponte ha un pacchetto suo,
+/// `Contents/Helpers/Jarvis Ponte.app`, con il profilo di provisioning: macOS concede il diritto
+/// del portachiavi solo a un programma con il suo pacchetto. Altrimenti (sviluppo) è accanto.
+pub fn ponte_vicino(cartella: &std::path::Path) -> PathBuf {
+    let nel_pacchetto = cartella.join("../Helpers/Jarvis Ponte.app/Contents/MacOS/jarvis-ponte");
+    if nel_pacchetto.is_file() { nel_pacchetto } else { cartella.join("jarvis-ponte") }
 }
 
 /// Il codice d'uscita del ponte quando il portachiavi non si apre.
@@ -351,5 +359,22 @@ impl Telefono {
             }
         };
         self.pubblica(e);
+    }
+}
+
+#[cfg(test)]
+mod prove_percorso {
+    use super::ponte_vicino;
+
+    #[test]
+    fn il_ponte_nel_suo_pacchetto_vince_su_quello_accanto() {
+        let d = tempfile::tempdir().unwrap();
+        let macos = d.path().join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        assert_eq!(ponte_vicino(&macos), macos.join("jarvis-ponte"), "sviluppo: accanto");
+        let h = d.path().join("Contents/Helpers/Jarvis Ponte.app/Contents/MacOS");
+        std::fs::create_dir_all(&h).unwrap();
+        std::fs::write(h.join("jarvis-ponte"), "").unwrap();
+        assert!(ponte_vicino(&macos).ends_with("Helpers/Jarvis Ponte.app/Contents/MacOS/jarvis-ponte"));
     }
 }

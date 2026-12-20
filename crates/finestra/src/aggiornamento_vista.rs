@@ -8,7 +8,78 @@ use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, rgb};
 use crate::Finestra;
 use crate::aggiornamenti::{self, Stato};
 
+/// Il controllo chiesto aprendo le Novità.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Verifica {
+    InCorso,
+    Ultima,
+    Errore(String),
+}
+
 impl Finestra {
+    /// Controlla adesso se c'è una versione nuova (aprendo le Novità). Se c'è, compare «Aggiorna».
+    pub(crate) fn verifica_ora(&mut self, cx: &mut Context<Self>) {
+        // Un aggiornamento già trovato, in corso o pronto: non serve guardare di nuovo.
+        if self.aggiornamento.is_some() && !matches!(self.aggiornamento, Some(Stato::Errore(_))) || self.verifica == Some(Verifica::InCorso) {
+            return;
+        }
+        self.verifica = Some(Verifica::InCorso);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let esito = cx
+                .background_executor()
+                .spawn(async move { aggiornamenti::controlla(&aggiornamenti::url(), env!("CARGO_PKG_VERSION")) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.verifica = match esito {
+                    Ok(Some(r)) => {
+                        protocollo::nota!("aggiornamento disponibile: {}", r.versione);
+                        if !matches!(this.aggiornamento, Some(Stato::Scarico(_) | Stato::Pronta(..) | Stato::DaConfermare(..) | Stato::Installazione(_))) {
+                            this.aggiornamento = Some(Stato::Disponibile(r));
+                        }
+                        None
+                    }
+                    Ok(None) => Some(Verifica::Ultima),
+                    Err(e) => {
+                        protocollo::guaio!("controllo aggiornamenti: {e}");
+                        Some(Verifica::Errore(e))
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// In cima alle Novità: l'aggiornamento (con «Aggiorna»), o l'esito del controllo.
+    pub(crate) fn riga_aggiornamento(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(el) = self.segno_aggiornamento(cx) {
+            return el;
+        }
+        let base = div().flex_none().px_2().rounded_sm().id("verifica");
+        match self.verifica.clone() {
+            Some(Verifica::Errore(e)) => base
+                .bg(rgb(0x3a2a3a))
+                .text_color(rgb(0xff8f8f))
+                .cursor_pointer()
+                .child(format!("Non riesco a controllare gli aggiornamenti ({e}) · Riprova"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.verifica = None;
+                        this.verifica_ora(cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .into_any_element(),
+            Some(Verifica::Ultima) => base
+                .text_color(rgb(0x7fd1a8))
+                .child(format!("Hai l'ultima versione ({})", env!("CARGO_PKG_VERSION")))
+                .into_any_element(),
+            _ => base.text_color(rgb(0x9fb0c8)).child("Controllo se c'è una versione nuova…").into_any_element(),
+        }
+    }
+
     /// Il primo controllo poco dopo l'avvio, poi ogni `OGNI`.
     pub(crate) fn controlla_aggiornamenti(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {

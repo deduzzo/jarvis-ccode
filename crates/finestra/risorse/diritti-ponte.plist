@@ -5,5 +5,8 @@
      chiave e l'elenco dei telefoni. Diritto ristretto: vale solo con il profilo di provisioning
      (REGIA_PROFILO), altrimenti macOS rifiuta il binario all'avvio. -->
 <key>com.apple.security.device.audio-input</key><true/>
+<!-- Identità dell'app e del team come nel profilo: macOS confronta questi diritti con il profilo. -->
+<key>com.apple.application-identifier</key><string>J9B2J29CRS.it.deduzzo.jarvis-ccode</string>
+<key>com.apple.developer.team-identifier</key><string>J9B2J29CRS</string>
 <key>keychain-access-groups</key><array><string>J9B2J29CRS.it.deduzzo.jarvis-ccode</string></array>
 </dict></plist>

@@ -184,6 +184,8 @@ pub struct Finestra {
     revisioni: revisioni_vista::Revisioni,
     /// Una versione nuova di Jarvis CCode, da GitHub.
     aggiornamento: Option<aggiornamenti::Stato>,
+    /// Il controllo fatto aprendo le Novità, quando non c'è un aggiornamento da mostrare.
+    verifica: Option<aggiornamento_vista::Verifica>,
     /// L'effetto retrò era in uso al fotogramma prima (per far ripartire la misura).
     retro_era_in_uso: bool,
     /// La ricerca aperta da «Pila (N)»: mostra solo le sessioni nella pila.
@@ -2490,6 +2492,7 @@ fn main() {
                         aspetto_aperto: None,
                         revisioni: Default::default(),
                         aggiornamento: None,
+                        verifica: None,
                         retro_era_in_uso: false,
                         uscendo: false,
                         tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
