@@ -4652,8 +4652,11 @@ dependencies = [
 name = "protocollo"
 version = "0.4.0"
 dependencies = [
+ "getrandom 0.3.4",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "sistema",
  "tempfile",
 ]

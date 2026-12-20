@@ -3,6 +3,7 @@
 pub mod diario;
 pub mod nome;
 pub mod stato;
+pub mod telefono;
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read};
