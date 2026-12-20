@@ -187,4 +187,37 @@ void main() {
     await t.pumpAndSettle();
     expect(nuc.chiamate, contains('invia(3)'));
   });
+
+  testWidgets('riprendi dalla pila e dallo standby', (t) async {
+    final (nuc, c, _) = await mostra(t);
+    final pila = SessioneApp(
+      id: BigInt.from(5),
+      nome: 'gamma',
+      cartella: '/p/gamma',
+      sintesi: 'aspetta_prompt',
+      tipo: 'claude',
+      compito: '',
+      attivita: '',
+      consiglio: '',
+      tag: const [],
+      agenti: 0,
+      cpu: 0,
+      memoriaMb: 0,
+      inPila: true,
+      inStandby: false,
+    );
+    c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa'), pila, sessioneProva(6, 'delta', sintesi: 'standby', standby: true)]));
+    await t.pumpAndSettle();
+    expect(find.text('In standby'), findsOneWidget);
+    expect(find.text('Standby'), findsOneWidget);
+    expect(find.text('Riprendi'), findsNWidgets(2));
+    await t.tap(find.text('Riprendi').first);
+    await t.pump();
+    expect(nuc.chiamate, contains('riprendi(5)'));
+    // Toccare una sessione in standby la riprende, senza aprire un terminale vuoto.
+    await t.tap(find.text('delta'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('riprendi(6)'));
+    expect(nuc.chiamate.where((c) => c.startsWith('guarda')), isEmpty);
+  });
 }

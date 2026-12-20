@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import 'collegamento.dart';
 import 'custodia.dart';
+import 'dettatura.dart';
 import 'nucleo.dart';
 import 'sblocco.dart';
 import 'schermate/abbina.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
     nucleo: NucleoRust(),
     custodia: CustodiaPortachiavi(),
     biometria: BiometriaVera(),
+    dettatura: DettaturaVera(),
     link: linkDiProva ? AppLinks().uriLinkStream.map((u) => u.toString()) : const Stream.empty(),
   ));
 }
@@ -40,6 +42,7 @@ class JarvisApp extends StatefulWidget {
     this.fotocamera = true,
     this.accettaLink = linkDiProva,
     this.adesso = DateTime.now,
+    this.dettatura,
   });
 
   final Nucleo nucleo;
@@ -57,6 +60,9 @@ class JarvisApp extends StatefulWidget {
 
   /// L'orologio per i minuti in sfondo (le prove lo spostano).
   final DateTime Function() adesso;
+
+  /// La dettatura per i campi: `null` la nasconde (prove).
+  final Dettatura? dettatura;
 
   @override
   State<JarvisApp> createState() => _JarvisAppState();
@@ -232,6 +238,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       sblocco: sblocco,
       onDimentica: _dimentica,
       onAbbinaAltro: () => setState(() => _abbinaAltro = true),
+      dettatura: widget.dettatura,
     );
   }
 

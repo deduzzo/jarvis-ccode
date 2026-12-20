@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../collegamento.dart';
+import '../dettatura.dart';
 import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
 import 'attese.dart';
+import 'coordinatore.dart';
+import 'nuova.dart';
 import 'terminale.dart';
 
 /// Le sessioni del Mac, con in cima ciò che aspetta te.
@@ -19,9 +22,11 @@ class SchermataSessioni extends StatefulWidget {
     required this.sblocco,
     required this.onDimentica,
     required this.onAbbinaAltro,
+    this.dettatura,
   });
 
   final Nucleo nucleo;
+  final Dettatura? dettatura;
   final Collegamento collegamento;
   final Sblocco sblocco;
 
@@ -68,32 +73,35 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
   }
 
   void _apriTerminale(SessioneApp s) {
+    if (s.inStandby) {
+      widget.nucleo.riprendi(s.id);
+      return;
+    }
+    if (s.tipo == 'coordinatore') {
+      _apriCoordinatore();
+      return;
+    }
+    _vaiAlTerminale(s.id);
+  }
+
+  void _vaiAlTerminale(BigInt id) {
     Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => SchermataTerminale(id: s.id, nucleo: widget.nucleo, collegamento: widget.collegamento),
+      builder: (_) => SchermataTerminale(id: id, nucleo: widget.nucleo, collegamento: widget.collegamento, dettatura: widget.dettatura),
+    ));
+  }
+
+  void _apriCoordinatore() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SchermataCoordinatore(nucleo: widget.nucleo, collegamento: widget.collegamento, dettatura: widget.dettatura),
     ));
   }
 
   Future<void> _nuovaSessione() async {
-    final campo = TextEditingController();
-    final cartella = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF141926),
-        title: const Text('Nuova sessione'),
-        content: TextField(
-          controller: campo,
-          autofocus: true,
-          autocorrect: false,
-          decoration: const InputDecoration(labelText: 'Cartella sul Mac', hintText: '/Users/…/progetto'),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annulla')),
-          TextButton(onPressed: () => Navigator.pop(ctx, campo.text), child: const Text('Apri')),
-        ],
-      ),
-    );
-    if (cartella != null && cartella.trim().isNotEmpty) widget.nucleo.apri(cartella.trim());
+    final aperta = await Navigator.of(context).push<BigInt>(MaterialPageRoute<BigInt>(
+      builder: (_) => SchermataNuova(nucleo: widget.nucleo, collegamento: widget.collegamento),
+    ));
+    // Un progetto già aperto: dritti alla sua sessione.
+    if (aperta != null && mounted) _vaiAlTerminale(aperta);
   }
 
   Future<void> _dimentica() async {
@@ -128,6 +136,7 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                 children: [
                   Row(children: [
                     const Expanded(child: TestoNeon('Jarvis CCode', stile: TextStyle(fontSize: 28, fontWeight: FontWeight.w800))),
+                    IconButton(tooltip: 'Coordinatore', onPressed: _apriCoordinatore, icon: const Icon(Icons.hub_rounded)),
                     PopupMenuButton<String>(
                       icon: const Icon(Icons.more_vert_rounded),
                       color: const Color(0xFF141926),
@@ -168,12 +177,22 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                         style: const TextStyle(color: Colori.tenue),
                       ),
                     ),
-                  for (final s in c.sessioni)
+                  for (final s in c.sessioni.where((s) => !s.inStandby))
                     Padding(
                       key: ValueKey('s${s.id}'),
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: SchedaSessione(sessione: s, onTap: () => _apriTerminale(s)),
+                      child: SchedaSessione(sessione: s, onTap: () => _apriTerminale(s), onRiprendi: s.inPila ? () => widget.nucleo.riprendi(s.id) : null),
                     ),
+                  if (c.sessioni.any((s) => s.inStandby)) ...[
+                    const SizedBox(height: 12),
+                    const _Titolo('In standby'),
+                    for (final s in c.sessioni.where((s) => s.inStandby))
+                      Padding(
+                        key: ValueKey('s${s.id}'),
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: SchedaSessione(sessione: s, onTap: () => _apriTerminale(s), onRiprendi: () => widget.nucleo.riprendi(s.id)),
+                      ),
+                  ],
                 ],
               ),
               // Il banner di un'attesa nuova scende dall'alto.
@@ -313,15 +332,19 @@ class BarraCollegamento extends StatelessWidget {
       'aspetta_te' => (Colori.ambra, 'Aspetta te'),
       'aspetta_prompt' => (Colori.azzurro, 'Pronta'),
       'in_produzione' => (Colori.verde, 'Al lavoro'),
+      'standby' => (Colori.tenue, 'Standby'),
       _ => (Colori.tenue, 'Sconosciuto'),
     };
 
 /// La scheda di una sessione nell'elenco.
 class SchedaSessione extends StatelessWidget {
-  const SchedaSessione({super.key, required this.sessione, required this.onTap});
+  const SchedaSessione({super.key, required this.sessione, required this.onTap, this.onRiprendi});
 
   final SessioneApp sessione;
   final VoidCallback onTap;
+
+  /// Per le sessioni in pila o in standby: le riporta al lavoro.
+  final VoidCallback? onRiprendi;
 
   @override
   Widget build(BuildContext context) {
@@ -365,6 +388,10 @@ class SchedaSessione extends StatelessWidget {
               style: const TextStyle(color: Colori.tenue, fontSize: 12),
             ),
           ]),
+          if (onRiprendi != null) ...[
+            const SizedBox(height: 10),
+            Align(alignment: Alignment.centerRight, child: PulsanteVetro(testo: 'Riprendi', onPressed: onRiprendi)),
+          ],
         ]),
       ),
     );

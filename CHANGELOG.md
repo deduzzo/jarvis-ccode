@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Telefono: nuova sessione con la scelta del profilo (★ il predefinito) e la ricerca dei progetti come con ⌘K; il coordinatore come una chat, con il suo schermo e il modo (spento, Claude, Codex); dettatura con il microfono che riempie il campo senza inviare; le sessioni in pila o in standby si riprendono con un tocco.
 - Notifiche sul telefono anche ad app chiusa: quando una sessione chiede un permesso o una risposta e nessuno risponde dal Mac per 20 secondi, il Mac manda una notifica cifrata da capo a capo con una chiave nota solo al Mac e al telefono. Il Mac le manda direttamente ad Apple (APNs) e a Google (FCM) con le tue credenziali, senza server di mezzo: Apple e Google vedono solo dati cifrati.
 - Il titolo della finestra mostra il nome per esteso: Jarvis CCode (Jarvis Coordinated Code).
 - L'app Jarvis CCode per iPhone e Android: si apre solo con Face ID, impronta o codice (e lo richiede dopo 5 minuti in background), si abbina al Mac con il QR, mostra le sessioni con la loro scheda, apre il terminale di una sessione per leggere e scrivere (con Esc, Tab, frecce e ⌃C), risponde a permessi, domande e proposte (Consenti chiede sempre la biometria) e si ricollega da sola. Sul telefono vero si abbina solo dallo scanner dell'app, e cambiare Mac chiede conferma e biometria.

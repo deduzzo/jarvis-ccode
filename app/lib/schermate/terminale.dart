@@ -1,18 +1,19 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../collegamento.dart';
+import '../dettatura.dart';
 import '../nucleo.dart';
+import '../schermo.dart';
 import '../tema.dart';
-import '../terminale_pittore.dart';
 
 /// Lo schermo di una sessione, con il campo per scrivere e i tasti che la tastiera non ha.
 class SchermataTerminale extends StatefulWidget {
-  const SchermataTerminale({super.key, required this.id, required this.nucleo, required this.collegamento});
+  const SchermataTerminale({super.key, required this.id, required this.nucleo, required this.collegamento, this.dettatura});
 
   final BigInt id;
   final Nucleo nucleo;
   final Collegamento collegamento;
+  final Dettatura? dettatura;
 
   @override
   State<SchermataTerminale> createState() => _SchermataTerminaleState();
@@ -99,39 +100,7 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
         top: false,
         child: Column(children: [
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: DecoratedBox(
-                  // Il bordo sopra lo schermo disegnato, altrimenti il fondo del terminale lo copre.
-                  position: DecorationPosition.foreground,
-                  decoration: BoxDecoration(border: Border.all(color: Colori.bordo), borderRadius: BorderRadius.circular(16)),
-                  child: AnimatedSwitcher(
-                    duration: durata,
-                    child: mio == null
-                        ? const Center(key: ValueKey('vuoto'), child: Text('In attesa dello schermo…', style: TextStyle(color: Colori.tenue)))
-                        : LayoutBuilder(
-                            key: const ValueKey('schermo'),
-                            builder: (context, box) {
-                              final cella = (box.maxWidth / (mio.cols * PittoreTerminale.larghezza)).clamp(5.0, 16.0);
-                              return InteractiveViewer(
-                                constrained: false,
-                                minScale: 0.5,
-                                maxScale: 4,
-                                boundaryMargin: const EdgeInsets.all(40),
-                                child: CustomPaint(
-                                  size: PittoreTerminale.misura(mio.cols, mio.righe, cella),
-                                  painter: PittoreTerminale(mio,
-                                      cella: cella, famiglia: defaultTargetPlatform == TargetPlatform.iOS ? 'Menlo' : 'monospace'),
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ),
-              ),
-            ),
+            child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: VistaSchermo(schermo: mio)),
           ),
           SizedBox(
             height: 52,
@@ -145,21 +114,13 @@ class _SchermataTerminaleState extends State<SchermataTerminale> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-            child: Row(children: [
-              Expanded(
-                child: TextField(
-                  controller: _testo,
-                  focusNode: _fuoco,
-                  onSubmitted: (_) => _invia(),
-                  textInputAction: TextInputAction.send,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(hintText: 'Scrivi a ${s?.nome ?? 'Claude'}…', isDense: true),
-                ),
-              ),
-              const SizedBox(width: 8),
-              PulsanteNeon(testo: 'Invia', onPressed: _invia),
-            ]),
+            child: CampoConVoce(
+              controller: _testo,
+              focusNode: _fuoco,
+              onInvia: _invia,
+              dettatura: widget.dettatura,
+              suggerimento: 'Scrivi a ${s?.nome ?? 'Claude'}…',
+            ),
           ),
         ]),
       ),

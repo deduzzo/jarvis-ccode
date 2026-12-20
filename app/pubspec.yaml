@@ -42,6 +42,7 @@ dependencies:
   flutter_secure_storage: ^10.3.4
   mobile_scanner: ^7.5.1
   app_links: ^6.4.1
+  speech_to_text: ^7.4.0
 
 dev_dependencies:
   flutter_test:

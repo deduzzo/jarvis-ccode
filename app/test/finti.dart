@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:jarvis_ccode/custodia.dart';
+import 'package:jarvis_ccode/dettatura.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 
@@ -168,3 +169,22 @@ SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'
       inPila: false,
       inStandby: standby,
     );
+
+/// Una dettatura comandata dalla prova: `parla` manda il testo riconosciuto.
+class DettaturaFinta implements Dettatura {
+  bool pronta = true;
+  void Function(String, bool)? _suTesto;
+  bool get inAscolto => _suTesto != null;
+
+  @override
+  Future<bool> disponibile() async => pronta;
+  @override
+  Future<void> ascolta(void Function(String testo, bool finale) suTesto) async => _suTesto = suTesto;
+  @override
+  Future<void> ferma() async => _suTesto = null;
+
+  void parla(String testo, {bool finale = false}) {
+    _suTesto?.call(testo, finale);
+    if (finale) _suTesto = null;
+  }
+}
