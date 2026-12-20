@@ -7,16 +7,58 @@ import 'tema.dart';
 import 'terminale_pittore.dart';
 
 /// Lo schermo di una sessione dentro un riquadro arrotondato, ingrandibile con due dita.
-class VistaSchermo extends StatelessWidget {
-  const VistaSchermo({super.key, required this.schermo, this.vuoto = 'In attesa dello schermo…'});
+///
+/// Con `onStorico`, un dito che trascina oltre il bordo dello schermo scorre lo storico: in giù
+/// le righe di prima (numero positivo), in su quelle dopo.
+class VistaSchermo extends StatefulWidget {
+  const VistaSchermo({super.key, required this.schermo, this.vuoto = 'In attesa dello schermo…', this.onStorico});
 
   /// `null` finché il Mac non lo manda.
   final SchermoApp? schermo;
   final String vuoto;
+  final void Function(int righe)? onStorico;
+
+  @override
+  State<VistaSchermo> createState() => _VistaSchermoState();
+}
+
+class _VistaSchermoState extends State<VistaSchermo> {
+  final _vista = TransformationController();
+
+  /// Lo spostamento verticale dell'ultimo passo e i pixel trascinati oltre il bordo non ancora
+  /// diventati righe.
+  double _y = 0;
+  double _oltre = 0;
+  double _riga = 12;
+
+  @override
+  void dispose() {
+    _vista.dispose();
+    super.dispose();
+  }
+
+  void _inizio(ScaleStartDetails _) {
+    _y = _vista.value.getTranslation().y;
+    _oltre = 0;
+  }
+
+  void _passo(ScaleUpdateDetails d) {
+    final y = _vista.value.getTranslation().y;
+    final mosso = y - _y;
+    _y = y;
+    final storico = widget.onStorico;
+    if (storico == null || d.pointerCount != 1) return;
+    // Ciò che il dito ha fatto e lo schermo no: è arrivato al bordo.
+    _oltre += d.focalPointDelta.dy - mosso;
+    final righe = (_oltre / _riga).truncate();
+    if (righe == 0) return;
+    _oltre -= righe * _riga;
+    storico(righe);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final mio = schermo;
+    final mio = widget.schermo;
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: DecoratedBox(
@@ -26,16 +68,20 @@ class VistaSchermo extends StatelessWidget {
         child: AnimatedSwitcher(
           duration: durata,
           child: mio == null
-              ? Center(key: const ValueKey('vuoto'), child: Text(vuoto, textAlign: TextAlign.center, style: const TextStyle(color: Colori.tenue)))
+              ? Center(key: const ValueKey('vuoto'), child: Text(widget.vuoto, textAlign: TextAlign.center, style: const TextStyle(color: Colori.tenue)))
               : LayoutBuilder(
                   key: const ValueKey('schermo'),
                   builder: (context, box) {
                     final cella = (box.maxWidth / (mio.cols * PittoreTerminale.larghezza)).clamp(5.0, 16.0);
+                    _riga = cella * PittoreTerminale.altezza;
                     return InteractiveViewer(
+                      transformationController: _vista,
                       constrained: false,
                       minScale: 0.5,
                       maxScale: 4,
                       boundaryMargin: const EdgeInsets.all(40),
+                      onInteractionStart: _inizio,
+                      onInteractionUpdate: _passo,
                       child: CustomPaint(
                         size: PittoreTerminale.misura(mio.cols, mio.righe, cella),
                         painter: PittoreTerminale(mio, cella: cella, famiglia: defaultTargetPlatform == TargetPlatform.iOS ? 'Menlo' : 'monospace'),

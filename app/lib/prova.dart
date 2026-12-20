@@ -171,8 +171,11 @@ class NucleoProva implements Nucleo {
         colonna = simbolo.length + s.bozza.length;
       }
     }
-    final vis = corpo.length > _righe ? corpo.sublist(corpo.length - _righe) : corpo;
-    if (s.richiesta.isEmpty && s.sintesi != 'in_produzione') cursore = vis.length - 1;
+    // Nello storico: lo schermo sale di `indietro` righe, senza cursore (come sul Mac).
+    final indietro = min(s.indietro, max(0, corpo.length - _righe));
+    final fine = corpo.length - indietro;
+    final vis = corpo.sublist(max(0, fine - _righe), fine);
+    if (indietro == 0 && s.richiesta.isEmpty && s.sintesi != 'in_produzione') cursore = vis.length - 1;
     return SchermoApp(id: s.id, cols: _cols, righe: _righe, cursoreRiga: cursore, cursoreColonna: colonna, linee: vis, appCursore: false);
   }
 
@@ -260,8 +263,16 @@ class NucleoProva implements Nucleo {
   @override
   void tieniFerma(BigInt id, bool ferma) {}
 
+  /// Positivo: indietro nello storico; non oltre la prima riga né oltre lo schermo dal vivo.
   @override
-  void scorri(BigInt id, int righe) {}
+  void scorri(BigInt id, int righe) {
+    final s = _sessione(id);
+    if (s == null) return;
+    // Le righe di `_schermo`: storico, richiesta, una vuota e il prompt (o «al lavoro»).
+    final tutte = s.linee.length + s.richiesta.length + 1 + (s.richiesta.isEmpty ? 1 : 0);
+    s.indietro = (s.indietro + righe).clamp(0, max(0, tutte - _righe)).toInt();
+    if (_guardata == id) _mandaSchermo();
+  }
 
   @override
   void riprendi(BigInt id) {
@@ -930,6 +941,9 @@ class _Sessione {
 
   /// La richiesta aperta nel terminale (la cornice del permesso), sotto le righe.
   List<LineaApp> richiesta = const [];
+
+  /// Quante righe indietro nello storico si guarda (0: in fondo).
+  int indietro = 0;
 
   /// Ciò che si è scritto e non ancora mandato con Invio.
   String bozza = '';

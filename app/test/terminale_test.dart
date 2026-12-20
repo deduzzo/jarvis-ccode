@@ -88,4 +88,56 @@ void main() {
     expect(find.byType(SchermataTerminale), findsNothing);
     expect(find.text('apri'), findsOneWidget);
   });
+
+  /// Le chiamate `scorri` mandate, in ordine.
+  List<int> scorse(NucleoFinto nuc) => [
+        for (final c in nuc.chiamate)
+          if (c.startsWith('scorri(1,')) int.parse(c.substring(9, c.length - 1)),
+      ];
+
+  testWidgets('trascinare in giù oltre il bordo scorre indietro nello storico', (t) async {
+    final (nuc, c) = await apri(t);
+    c.applica(NotiziaApp.schermo(schermo: schermo(1, ['\$ ls', 'file.txt'])));
+    await t.pump();
+    expect(find.text('In fondo'), findsNothing);
+    await t.drag(find.byKey(const ValueKey('schermo')), const Offset(0, 400));
+    await t.pump(const Duration(milliseconds: 300));
+    final indietro = scorse(nuc);
+    expect(indietro, isNotEmpty, reason: 'il trascinamento chiede le righe di prima');
+    expect(indietro.every((n) => n > 0), isTrue, reason: '$indietro');
+    final totale = indietro.fold<int>(0, (a, n) => a + n);
+    // Poche richieste anche per un trascinamento lungo: le righe si sommano.
+    expect(indietro.length, lessThanOrEqualTo(3));
+    await t.pumpAndSettle();
+    expect(find.text('In fondo'), findsOneWidget);
+    nuc.chiamate.clear();
+    await t.tap(find.text('In fondo'));
+    await t.pumpAndSettle();
+    expect(scorse(nuc), [-totale]);
+    expect(find.text('In fondo'), findsNothing);
+  });
+
+  testWidgets('in fondo, trascinare in su non manda niente', (t) async {
+    final (nuc, c) = await apri(t);
+    c.applica(NotiziaApp.schermo(schermo: schermo(1, ['x'])));
+    await t.pump();
+    await t.drag(find.byKey(const ValueKey('schermo')), const Offset(0, -400));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(scorse(nuc), isEmpty, reason: 'niente frecce mandate a chi è già in fondo');
+  });
+
+  testWidgets('scrivere mentre guardi lo storico torna in fondo', (t) async {
+    final (nuc, c) = await apri(t);
+    c.applica(NotiziaApp.schermo(schermo: schermo(1, ['x'])));
+    await t.pump();
+    await t.drag(find.byKey(const ValueKey('schermo')), const Offset(0, 400));
+    await t.pump(const Duration(milliseconds: 300));
+    final totale = scorse(nuc).fold<int>(0, (a, n) => a + n);
+    expect(totale, greaterThan(0));
+    nuc.chiamate.clear();
+    await t.enterText(find.byType(TextField), 'ls');
+    await t.tap(find.text('Invia'));
+    await t.pump();
+    expect(nuc.chiamate.where((x) => !x.startsWith('ferma')), ['scorri(1,${-totale})', 'scrivi(1,ls)', 'tasto(1,invio)']);
+  });
 }

@@ -103,6 +103,8 @@ class _HttpVietato extends HttpOverrides {
 }
 
 void main() {
+  storicoProva();
+
   testWidgets('dalla schermata di abbinamento la prova mostra le sessioni finte e uscendo non resta niente', (t) async {
     final (_, cus, nuc) = await avvia(t);
     expect(find.text('Abbina il Mac'), findsOneWidget);
@@ -359,5 +361,40 @@ void main() {
     expect(stessaOrigine('https://esempio.it', pagina), isFalse);
     // Con il server vero (http) un `data:` resta vietato.
     expect(stessaOrigine(pagina, 'http://127.0.0.1:4000/__jc/x'), isFalse);
+  });
+}
+
+void storicoProva() {
+  test('nella prova lo storico del terminale si scorre e torna in fondo', () async {
+    final p = NucleoProva(battito: null, pausa: const Duration(hours: 1));
+    final notizie = <NotiziaApp>[];
+    final flusso = p.collega(const [], '').listen(notizie.add);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final elenco = notizie.whereType<NotiziaApp_Sessioni>().last.sessioni;
+    final id = elenco.firstWhere((s) => s.id != BigInt.one && s.sintesi == 'aspetta_prompt' && !s.inStandby && !s.inPila).id;
+    // Abbastanza righe da riempire più di uno schermo.
+    for (var i = 0; i < 40; i++) {
+      p.scrivi(id, 'compito $i');
+      p.tasto(id, TastoApp.invio);
+    }
+    p.guarda(id);
+    Future<SchermoApp> ultimo() async {
+      await Future<void>.delayed(Duration.zero);
+      return notizie.whereType<NotiziaApp_Schermo>().last.schermo!;
+    }
+
+    String testo(LineaApp l) => l.testo;
+    final dalVivo = await ultimo();
+    expect(dalVivo.cursoreRiga, isNull, reason: 'al lavoro: niente cursore');
+    p.scorri(id, 5);
+    final su = await ultimo();
+    expect(su.linee.length, dalVivo.linee.length);
+    expect(su.linee.skip(5).map(testo), dalVivo.linee.take(dalVivo.linee.length - 5).map(testo), reason: 'cinque righe più su');
+    // Oltre l'inizio si ferma alla prima riga; in fondo torna lo schermo dal vivo.
+    p.scorri(id, 100000);
+    expect((await ultimo()).linee.first.testo, isNot(su.linee.first.testo));
+    p.scorri(id, -100000);
+    expect((await ultimo()).linee.map(testo), dalVivo.linee.map(testo));
+    await flusso.cancel();
   });
 }
