@@ -107,7 +107,7 @@ async fn rispondi(s: &mut TcpStream, stato: u16, intestazioni: &[(&str, String)]
         405 => "Method Not Allowed",
         _ => "Risposta",
     };
-    let mut t = format!("HTTP/1.1 {stato} {motivo}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n", corpo.len());
+    let mut t = format!("HTTP/1.1 {stato} {motivo}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; form-action 'self'\r\n", corpo.len());
     for (k, v) in intestazioni {
         // Mai a capo dentro un'intestazione.
         if !v.contains(['\r', '\n']) {
@@ -199,6 +199,7 @@ mod tests {
         let srv = ServerMockup::avvia(slot, 1, 0).await.unwrap();
         let r = chiedi_http(srv.porta, "GET /pagina HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        assert!(r.contains("connect-src 'self'"), "la pagina non parla con altri server: {r}");
         let r = chiedi_http(srv.porta, "GET /pagina HTTP/1.1\r\nCookie: jc=sbagliato\r\n\r\n").await;
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
         let r = chiedi_http(srv.porta, &format!("POST /pagina HTTP/1.1\r\nCookie: jc={}\r\n\r\n", srv.gettone)).await;

@@ -54,7 +54,7 @@ class _SchermataMockupState extends State<SchermataMockup> {
         ..setBackgroundColor(Colori.fondo)
         ..setNavigationDelegate(NavigationDelegate(
           // Solo il server locale del telefono: nessun altro indirizzo si apre qui.
-          onNavigationRequest: (r) => r.url.startsWith(url.substring(0, url.indexOf('/__jc/'))) ? NavigationDecision.navigate : NavigationDecision.prevent,
+          onNavigationRequest: (r) => stessaOrigine(r.url, url) ? NavigationDecision.navigate : NavigationDecision.prevent,
         ))
         ..loadRequest(Uri.parse(url));
       setState(() => _web = w);
@@ -148,4 +148,11 @@ class _SchermataMockupState extends State<SchermataMockup> {
       ),
     );
   }
+}
+
+/// Stesso schema, host e porta del server locale del mockup (niente utente, niente altre porte).
+bool stessaOrigine(String url, String server) {
+  final a = Uri.tryParse(url), b = Uri.tryParse(server);
+  if (a == null || b == null) return false;
+  return a.scheme == 'http' && a.scheme == b.scheme && a.host == b.host && a.port == b.port && a.userInfo.isEmpty;
 }

@@ -362,10 +362,15 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
 
   void _sbloccoCambiato() {
     // Finita la richiesta di biometria con l'app davvero in sfondo: ora sì, si scollega.
+    // Su Android il risultato del codice arriva prima del ritorno in primo piano: si decide
+    // un attimo dopo, quando il Consenti è partito e lo stato dell'app è quello vero.
     if (!sblocco.chiedendo && _vita == AppLifecycleState.paused && collegamento.attivo) {
-      sblocco.inBackground(widget.adesso());
-      _daSfondo = true;
-      collegamento.ferma();
+      Timer(const Duration(milliseconds: 800), () {
+        if (!mounted || sblocco.chiedendo || _vita != AppLifecycleState.paused || !collegamento.attivo) return;
+        sblocco.inBackground(widget.adesso());
+        _daSfondo = true;
+        collegamento.ferma();
+      });
     }
     if (!sblocco.aperto) {
       // Chiuso: via il terminale e le finestre aperte; sbloccata, si riparte dall'elenco.
@@ -498,12 +503,12 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     await widget.custodia.dimentica();
     // La sua chiave delle notifiche sparisce: quelle che manda ancora restano illeggibili.
     _macs = [for (final m in _macs) if (m.nodo != via) m];
+    var tolta = false;
     try {
       await widget.custodia.salvaMacs(_macs);
-      await _chiaviAlNativo();
-    } catch (_) {
-      // Portachiavi non disponibile: le notifiche erano già spente.
-    }
+      tolta = await _chiaviAlNativo();
+    } catch (_) {}
+    if (!tolta) _avvisa('Non sono riuscito a togliere la chiave delle notifiche di quel Mac: riapri l\'app e riprova');
     // Le attese del Mac dimenticato non contano più.
     _contate = 0;
     widget.riquadro.attese(0);

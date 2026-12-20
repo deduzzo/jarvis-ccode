@@ -1763,8 +1763,19 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
         Richiesta::UltimeRisposte { id } => {
             // Lettura di file: in un filo suo, la connessione resta libera.
+            // Al più due letture insieme: un telefono che insiste non riempie il Mac di fili.
+            static IN_CORSO: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            use std::sync::atomic::Ordering;
+            if IN_CORSO.fetch_add(1, Ordering::SeqCst) >= 2 {
+                IN_CORSO.fetch_sub(1, Ordering::SeqCst);
+                return Some(Evento::Risposte { id, voci: vec![], errore: Some("lettura già in corso: riprova fra poco".into()) });
+            }
             let (st2, c) = (st.clone(), cliente.clone());
-            std::thread::spawn(move || c.manda(&ultime_risposte(&st2, id)));
+            std::thread::spawn(move || {
+                let e = ultime_risposte(&st2, id);
+                IN_CORSO.fetch_sub(1, Ordering::SeqCst);
+                c.manda(&e)
+            });
             None
         }
         Richiesta::Rapporto { revisione } => Some(match testo_rapporto(st, revisione) {

@@ -120,12 +120,20 @@ pub fn bersaglio(v: &Variante, cartella: &Path, percorso: &str) -> Result<Bersag
     let dir = base.parent().ok_or("file della variante non valido")?;
     let mut f = dir.to_path_buf();
     for s in segmenti(percorso)? {
+        // Niente file nascosti (.env, .git…) da una variante file.
+        if s.starts_with('.') {
+            return Err("file nascosto".into());
+        }
         f.push(s);
     }
     let vero = f.canonicalize().map_err(|_| "file non trovato")?;
     let radice = cartella.canonicalize().map_err(|_| "cartella della sessione non trovata")?;
     if !vero.starts_with(dir) || !vero.starts_with(&radice) || !vero.is_file() {
         return Err("file fuori dalla variante".into());
+    }
+    // Solo i tipi di una pagina web: niente file qualsiasi accanto alla variante.
+    if tipo_file(&vero) == "application/octet-stream" {
+        return Err("tipo di file non servito".into());
     }
     Ok(Bersaglio::File(vero))
 }
@@ -297,6 +305,10 @@ mod tests {
         assert!(bersaglio(&v, &s, "/../segreto.txt").is_err());
         assert!(bersaglio(&v, &s, "/%2e%2e/segreto.txt").is_err());
         assert!(bersaglio(&v, &s, "/css").is_err(), "una cartella non è una pagina");
+        std::fs::write(s.join("mock/.env"), "SEGRETO=1").unwrap();
+        std::fs::write(s.join("mock/chiave.pem"), "no").unwrap();
+        assert!(bersaglio(&v, &s, "/.env").is_err(), "niente file nascosti");
+        assert!(bersaglio(&v, &s, "/chiave.pem").is_err(), "solo tipi web");
         // Un collegamento che porta fuori dalla variante.
         #[cfg(unix)]
         {

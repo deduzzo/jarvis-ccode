@@ -30,7 +30,8 @@ void main() {
     expect(cus.elenco[1].chiave, casa);
     expect(notif.k, [...ufficio, ...casa]);
     expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac di casa'));
-    // Dal menu si passa all'altro.
+    // Dal menu si passa all'altro: da qui il telefono registra solo la chiave dell'ufficio.
+    nuc.chiaviRegistrate.clear();
     await t.tap(find.byType(PopupMenuButton<String>));
     await t.pumpAndSettle();
     expect(find.text('Passa a Mac ufficio'), findsOneWidget);
@@ -40,6 +41,8 @@ void main() {
     await t.pumpAndSettle();
     expect(nuc.chiamate.where((c) => c.startsWith('collega(')).last, contains('Mac ufficio'));
     expect(cus.macSalvato, macUfficio);
+    expect(nuc.chiaviRegistrate, isNotEmpty);
+    expect(nuc.chiaviRegistrate, everyElement(2), reason: 'la chiave di casa non va mai all\'ufficio');
     // Torna a casa; una notifica dell'ufficio si apre con la sua chiave e riporta all'ufficio.
     await t.tap(find.byType(PopupMenuButton<String>));
     await t.pumpAndSettle();

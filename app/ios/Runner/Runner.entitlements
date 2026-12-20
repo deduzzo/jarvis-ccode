@@ -8,6 +8,7 @@
 	<array>
 		<string>$(AppIdentifierPrefix)it.deduzzo.jarvisccode</string>
 		<string>$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa</string>
+		<string>$(AppIdentifierPrefix)it.deduzzo.jarvisccode.riquadro</string>
 	</array>
 </dict>
 </plist>

@@ -692,7 +692,9 @@ con l'app chiusa del tutto su un telefono vero.
   risposte arrivate dopo l'apertura, senza codice né segni di formattazione. «Mani libere»: dopo
   la lettura il telefono ascolta (`speech_to_text`), mette il testo nel campo e lo manda dopo un
   conto alla rovescia di 3 secondi con «Annulla». Solo testo al coordinatore con `Scrivi` e
-  `Tasto(invio)`: nessuna via vocale arriva a `Consenti` o `ConsentiLetto`.
+  `Tasto(invio)`: nessuna via vocale arriva a `Consenti` o `ConsentiLetto`, e l'invio a voce non
+  parte se il testo è vuoto o se il coordinatore aspetta te (un suo permesso o una sua domanda
+  aperti, o stato «aspetta te»): con Codex un Invio nel terminale potrebbe rispondere «sì».
 - **Revisioni e rapporti.** L'elenco delle revisioni (`Evento::Revisione`), le più recenti prima;
   quelle pronte aprono il rapporto con la richiesta nuova `Rapporto { revisione }` (Osserva), che
   il custode legge dal file del rapporto solo per revisioni pronte.
@@ -727,8 +729,8 @@ con l'app chiusa del tutto su un telefono vero.
   e passa a un altro, se c'è. La chiave della Fase 2 passa al Mac salvato senza abbinare di nuovo.
 - **Riquadro e Live Activity.** Widget «Ti aspettano» (iOS: estensione `Riquadro`, WidgetKit;
   Android: `WidgetAttese`) e, su iPhone, la Live Activity «3 sessioni ti aspettano». Solo il
-  numero e l'ora in cui l'app l'ha saputo (iOS: nel portachiavi condiviso, Android: preferenze
-  private). Si aggiornano ad app aperta e collegata: **niente push verso le Live Activity**,
+  numero e l'ora in cui l'app l'ha saputo (iOS: in un gruppo del portachiavi solo per il conto,
+  `…jarvisccode.riquadro`, separato dalle chiavi delle notifiche; Android: preferenze private). Si aggiornano ad app aperta e collegata: **niente push verso le Live Activity**,
   perché Apple vedrebbe il numero in chiaro.
 - **Icona.** Quella del Mac (`crates/finestra/risorse/icona.svg`): `app/strumenti/crea-icone.sh`
   la ritaglia a tutto campo per iOS (senza trasparenza) e fa l'icona adattiva di Android
@@ -744,9 +746,9 @@ con l'app chiusa del tutto su un telefono vero.
 
 ### Che cosa deve fare l'utente (Fase 3)
 
-1. **Apple**: per il widget creare l'identificativo `it.deduzzo.jarvisccode.Riquadro` (stesso
-   gruppo portachiavi condiviso dell'estensione Notifiche) e scegliere il team anche per il
-   target **Riquadro** in Xcode.
+1. **Apple**: per il widget creare l'identificativo `it.deduzzo.jarvisccode.Riquadro` e il
+   gruppo portachiavi `it.deduzzo.jarvisccode.riquadro` (solo app e widget: il widget non vede
+   le chiavi delle notifiche), poi scegliere il team anche per il target **Riquadro** in Xcode.
 2. Sul telefono: aggiungere il riquadro «Ti aspettano» dalla schermata Home; su iPhone lasciare
    attive le Live Activity per Jarvis CCode (Impostazioni → Jarvis CCode).
 3. La prima volta che si usa «Leggi le risposte» o «Mani libere» il telefono chiede microfono e

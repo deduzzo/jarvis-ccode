@@ -54,7 +54,8 @@ controlla che la risposta arrivi alla sessione. Vedi «Prova della Fase 3».
 ## Riquadro e Live Activity
 
 - iOS: estensione `ios/Riquadro` (widget e Live Activity, aggiunta con
-  `strumenti/aggiungi_riquadro.rb`); il numero delle attese sta nello stesso portachiavi condiviso.
+  `strumenti/aggiungi_riquadro.rb`); il numero delle attese sta nel gruppo del portachiavi
+  `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.riquadro`, separato dalle chiavi delle notifiche.
   Serve l'identificativo `it.deduzzo.jarvisccode.Riquadro` e il team scelto anche per quel
   target.
 - Android: `WidgetAttese` (ricevitore nel manifest, `res/xml/widget_attese.xml`).

@@ -139,11 +139,35 @@ class _SchermataCoordinatoreState extends State<SchermataCoordinatore> {
       if (m <= 0) {
         t.cancel();
         setState(() => _mancano = null);
-        _invia();
+        _inviaAMani();
       } else {
         setState(() => _mancano = m);
       }
     });
+  }
+
+  /// Il coordinatore aspetta una risposta (un permesso, una domanda nel suo terminale): un
+  /// invio automatico potrebbe rispondere al posto dell'utente. Lì la voce non manda niente.
+  bool get _aspettaTe {
+    final id = _id;
+    final c = widget.collegamento;
+    return c.attese.any((a) => switch (a) {
+          Attesa_Permesso(id: final i) || Attesa_Domanda(id: final i) => i == id,
+          _ => false,
+        }) ||
+        c.sessioni.any((s) => s.id == id && s.sintesi == 'aspetta_te');
+  }
+
+  /// L'invio a mani libere: solo testo non vuoto, solo se il coordinatore non aspetta te.
+  void _inviaAMani() {
+    if (_testo.text.trim().isEmpty) return;
+    if (_aspettaTe) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Il coordinatore aspetta una tua risposta: niente invio a voce. Rispondi tu.')),
+      );
+      return;
+    }
+    _invia();
   }
 
   void _annullaConto() {

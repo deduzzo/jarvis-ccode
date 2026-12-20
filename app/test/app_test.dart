@@ -172,6 +172,7 @@ void main() {
     await t.pump();
     bio.sospesa!.complete(false);
     await t.pump();
+    await t.pump(const Duration(seconds: 1));
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await t.pump();
     expect(nuc.chiamate, contains('scollega'));

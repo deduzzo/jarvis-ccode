@@ -175,7 +175,13 @@ class NucleoFinto implements Nucleo {
   @override
   Uint8List nuovaChiaveNotifiche() => Uint8List.fromList(List.filled(32, 7 + _chiavi++));
   @override
-  void registraNotifiche(String piattaforma, String token, List<int> chiave) => chiamate.add('registra($piattaforma,$token)');
+  void registraNotifiche(String piattaforma, String token, List<int> chiave) {
+    chiamate.add('registra($piattaforma,$token)');
+    chiaviRegistrate.add(chiave.first);
+  }
+
+  /// Il primo byte di ogni chiave registrata, in ordine.
+  final chiaviRegistrate = <int>[];
 
   /// Le notifiche «cifrate» delle prove: il blob è una chiave di questa mappa.
   final notificheFinte = <String, NotificaApp>{};

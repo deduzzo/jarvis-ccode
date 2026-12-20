@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Telefono: l'app ha l'icona di Jarvis CCode, come sul Mac.
 - Telefono: il riquadro «Ti aspettano» per la schermata Home (iPhone e Android) e, su iPhone, la Live Activity «3 sessioni ti aspettano». Mostrano solo il numero e l'ora in cui l'app l'ha saputo, mai nomi o comandi.
 - Telefono: più Mac nello stesso telefono. «Abbina un altro Mac» ora aggiunge invece di sostituire; si passa da un Mac all'altro dal menu, ognuno ha la sua chiave delle notifiche e toccare la notifica di un altro Mac porta a quel Mac.
 - Telefono: le revisioni con il loro rapporto, la memoria del Mac sopra le sessioni (con processi appesi e Docker sulle schede), i mockup da scegliere con l'anteprima delle varianti dentro l'app (Approva, Modifica…, Rimanda) e il relay del Mac nel menu.

@@ -86,6 +86,31 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('mani libere non manda niente se il coordinatore aspetta te, né testo vuoto', (t) async {
+    final (nuc, c, voce, _) = await coordinatore(t);
+    c.applica(NotiziaApp.attese(attese: [
+      Attesa.permesso(richiesta: BigInt.from(3), id: BigInt.from(9), sessione: 'coordinatore', strumento: 'Bash', dettaglio: 'rm -rf x', completo: true),
+    ]));
+    await t.tap(find.byKey(const ValueKey('mani-libere')));
+    await t.pumpAndSettle();
+    voce.parla('sì', finale: true);
+    await t.pump();
+    for (var i = 0; i < 4; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(nuc.chiamate.where((x) => x.startsWith('scrivi') || x.startsWith('tasto')), isEmpty, reason: 'mai una risposta a voce al posto tuo');
+    expect(find.textContaining('aspetta una tua risposta'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  test('vista web solo sul server locale del mockup', () {
+    const s = 'http://127.0.0.1:5000/__jc/abc';
+    expect(stessaOrigine('http://127.0.0.1:5000/pagina', s), isTrue);
+    expect(stessaOrigine('http://127.0.0.1:50000/', s), isFalse);
+    expect(stessaOrigine('http://127.0.0.1:5000@evil.example/', s), isFalse);
+    expect(stessaOrigine('https://evil.example/', s), isFalse);
+  });
+
   testWidgets('revisioni e rapporto', (t) async {
     final nuc = NucleoFinto();
     final c = Collegamento(nuc);

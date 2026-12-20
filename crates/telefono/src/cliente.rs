@@ -180,6 +180,7 @@ async fn ciclo_dentro(id: Identita, mut mac: InvitoQr, mut rx: mpsc::UnboundedRe
         // detto dal Mac già riconosciuto per la sua chiave, mai «nessun relay»).
         if let Some((Some(r), n0)) = canale.indirizzo.clone()
             && (mac.relay.as_deref() != Some(r.as_str()) || mac.n0 != n0)
+            && r.starts_with("https://")
             && r.parse::<iroh::RelayUrl>().is_ok()
         {
             mac.relay = Some(r);

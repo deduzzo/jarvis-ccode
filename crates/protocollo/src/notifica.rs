@@ -164,7 +164,10 @@ pub fn decifra(chiave: &[u8], blob: &str) -> Result<ContenutoNotifica, String> {
 /// (`interno` è il tipo e il numero dell'attesa, `mac` la chiave pubblica del ponte). Stessa attesa,
 /// stesso valore; da fuori non si legge né il tipo né il numero, e due Mac non si confondono.
 pub fn collasso(chiave: &[u8; 32], mac: &str, interno: &str) -> String {
-    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, chiave);
+    // Una sottochiave sua: la chiave delle notifiche non fa da chiave HMAC diretta.
+    let base = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, chiave);
+    let sotto = ring::hmac::sign(&base, b"jarvis-ccode/collasso/1");
+    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, sotto.as_ref());
     let firma = ring::hmac::sign(&k, format!("{mac}|{interno}").as_bytes());
     firma.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect()
 }

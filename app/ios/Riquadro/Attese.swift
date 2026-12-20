@@ -12,9 +12,10 @@ enum ContoAttese {
   static let servizio = "it.deduzzo.jarvisccode.riquadro"
   static let conto = "attese"
 
-  /// `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa`, dall'Info.plist.
+  /// `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.riquadro`, dall'Info.plist: un gruppo solo
+  /// per il conto, così il widget non vede le chiavi delle notifiche.
   static var gruppo: String? {
-    Bundle.main.object(forInfoDictionaryKey: "GruppoPortachiavi") as? String
+    Bundle.main.object(forInfoDictionaryKey: "GruppoRiquadro") as? String
   }
 
   private static func base() -> [String: Any] {

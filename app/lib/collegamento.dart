@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'custodia.dart' show nodoDi;
 import 'nucleo.dart';
 
 /// Lo stato del collegamento con il Mac, come lo vede l'interfaccia.
@@ -52,10 +53,12 @@ class Collegamento extends ChangeNotifier {
 
   /// Dove mandare le notifiche: si passa al nucleo a ogni avvio (il nucleo la ripete a ogni
   /// ricollegamento).
-  ({String piattaforma, String token, List<int> chiave})? _notifiche;
+  /// La chiave è di un Mac preciso: si ripete solo a quel Mac, mai a un altro.
+  ({String piattaforma, String token, List<int> chiave, String nodo})? _notifiche;
 
   void registraNotifiche(String piattaforma, String token, List<int> chiave) {
-    _notifiche = (piattaforma: piattaforma, token: token, chiave: chiave);
+    final nodo = nodoDi(_mac ?? '');
+    _notifiche = (piattaforma: piattaforma, token: token, chiave: chiave, nodo: nodo);
     if (_flusso != null) nucleo.registraNotifiche(piattaforma, token, chiave);
   }
 
@@ -91,7 +94,7 @@ class Collegamento extends ChangeNotifier {
         _interrotto('Collegamento chiuso');
       });
       final n = _notifiche;
-      if (n != null) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
+      if (n != null && n.nodo == nodoDi(mac)) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
     });
     notifyListeners();
   }
@@ -162,8 +165,11 @@ class Collegamento extends ChangeNotifier {
       case NotiziaApp_Coordinatore(:final coordinatore):
         this.coordinatore = coordinatore;
       case NotiziaApp_Relay(:final mac):
-        _mac = mac;
-        suRelay?.call(mac);
+        // Solo per il Mac collegato adesso: una notizia in ritardo del Mac di prima non conta.
+        if (nodoDi(mac) == nodoDi(_mac ?? '')) {
+          _mac = mac;
+          suRelay?.call(mac);
+        }
       case NotiziaApp_Risorse(:final risorse):
         this.risorse = risorse;
       case NotiziaApp_Revisioni(:final revisioni):
