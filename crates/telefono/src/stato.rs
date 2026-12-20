@@ -568,6 +568,11 @@ impl StatoApp {
             }
             Evento::DiscussioneChiusa { discussione } => c.attese = self.attese.remove(&(DISCUSSIONE, discussione)).is_some(),
             Evento::Errore { messaggio } => c.avviso = Some(messaggio),
+            // La cartella ha già una sessione in scrittura: il Mac non ne apre una seconda.
+            Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } } => {
+                let nome = self.sessioni.get(&id).and_then(|s| s.info.as_ref()).map(|i| i.nome.clone()).unwrap_or_else(|| format!("s{id}"));
+                c.avviso = Some(format!("«{nome}» ha già una sessione in scrittura: aprila dall'elenco."));
+            }
             _ => {}
         }
         c

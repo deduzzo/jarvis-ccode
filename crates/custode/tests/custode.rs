@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use custode::{Comando, Config, Custode};
-use protocollo::{Evento, Richiesta, Sintesi, leggi_riga};
+use protocollo::{EsitoApertura, Evento, Richiesta, Sintesi, leggi_riga};
 use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -72,6 +72,14 @@ fn apri(c: &mut Cliente, cartella: &Path) -> u64 {
         Some(Evento::Aperta { info }) => info.id,
         altro => panic!("apertura: {altro:?}"),
     }
+}
+
+/// Apre una sessione in una sottocartella nuova di `dati`: una cartella ha una sola sessione in
+/// scrittura.
+fn apri_sotto(c: &mut Cliente, dati: &Path, nome: &str) -> u64 {
+    let cartella = dati.join(nome);
+    std::fs::create_dir_all(&cartella).unwrap();
+    apri(c, &cartella)
 }
 
 fn testo(e: &Evento) -> String {
@@ -865,6 +873,66 @@ fn pila_dal_vero() {
     // La sessione attiva nella finestra non va nella pila.
     c.manda(&Richiesta::Attiva { id: Some(id) });
     assert!(c.aspetta(Duration::from_secs(2), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
+    cu.ferma();
+}
+
+/// Una cartella ha una sola sessione in scrittura anche quando apre l'utente: una seconda
+/// apertura porta in vista quella che c'è (riprendendola dalla pila); la sola lettura si chiede
+/// a parte e si aggiunge.
+#[test]
+fn una_sola_sessione_in_scrittura_per_cartella() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
+        radici: vec![],
+        libera: Default::default(),
+        ponte: Default::default(),
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let gia_aperta = |c: &mut Cliente| {
+        c.manda(&Richiesta::Apri { cartella: d.path().to_path_buf() });
+        let e = c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Errore { .. }));
+        assert!(matches!(e, Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id), "{e:?}");
+    };
+    gia_aperta(&mut c);
+    // Nella pila: la seconda apertura la riporta nel mosaico.
+    let segreto = segreto_di(&mut c, id);
+    let mut h = segnali(d.path());
+    for ev in ["UserPromptSubmit", "Stop"] {
+        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
+        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
+    }
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Pila { id: x, in_pila: true } if *x == id)).is_some());
+    gia_aperta(&mut c);
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Pila { id: x, in_pila: false } if *x == id)).is_some());
+    // Anche con un profilo esplicito: nessuna seconda scrittrice.
+    c.manda(&Richiesta::ApriProfilo { cartella: d.path().to_path_buf(), profilo: "Codex".into() });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Apertura { .. } | Evento::Aperta { .. } | Evento::Errore { .. } | Evento::EsitoStrumento { .. }));
+    assert!(matches!(e, Some(Evento::Apertura { esito: EsitoApertura::GiaAperta { id: x } }) if x == id), "{e:?}");
+    // In sola lettura, chiesta esplicitamente, si apre accanto.
+    c.manda(&Richiesta::ApriSolaLettura { cartella: d.path().to_path_buf() });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. }));
+    assert!(matches!(&e, Some(Evento::Aperta { info }) if info.sola_lettura && info.id != id), "{e:?}");
+    gia_aperta(&mut c);
+    // Una cartella con la sola lettura ma senza scrittrice si apre in scrittura.
+    let altra = d.path().join("altra");
+    std::fs::create_dir_all(&altra).unwrap();
+    c.manda(&Richiesta::ApriSolaLettura { cartella: altra.clone() });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.sola_lettura)).is_some());
+    let n = apri(&mut c, &altra);
+    assert_ne!(n, id);
     cu.ferma();
 }
 
@@ -2233,9 +2301,9 @@ fn discussione_a_tre() {
     let cu = avvia_svelto(d.path());
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    let a = apri(&mut c, d.path());
-    let b = apri(&mut c, d.path());
-    let k = apri(&mut c, d.path());
+    let a = apri_sotto(&mut c, d.path(), "a");
+    let b = apri_sotto(&mut c, d.path(), "b");
+    let k = apri_sotto(&mut c, d.path(), "k");
     let (sa, sb, sk) = (segreto_di(&mut c, a), segreto_di(&mut c, b), segreto_di(&mut c, k));
     ferma_su_prompt(d.path(), &mut c, b, &sb);
     ferma_su_prompt(d.path(), &mut c, k, &sk);

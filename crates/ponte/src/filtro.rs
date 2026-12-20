@@ -49,6 +49,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Incolla { .. }
         | R::Ferma { .. }
         | R::Apri { .. }
+        | R::ApriSolaLettura { .. }
         | R::ApriProfilo { .. }
         | R::ApriLocale { .. }
         | R::Chiudi { .. }
@@ -179,6 +180,7 @@ mod tests {
             R::Incolla { id: 1, testo: "a".into() },
             R::Ferma { id: 1, ferma: true },
             R::Apri { cartella: "/tmp".into() },
+            R::ApriSolaLettura { cartella: "/tmp".into() },
             R::ApriProfilo { cartella: "/tmp".into(), profilo: "p".into() },
             R::ApriLocale { cartella: "/tmp".into(), modello: "m".into(), compito: None },
             R::Chiudi { id: 1 },

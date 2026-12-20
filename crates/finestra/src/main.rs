@@ -400,6 +400,19 @@ impl Finestra {
                     self.cerca(cx);
                 }
             }
+            // ⌘↩: una sessione in sola lettura nella cartella scelta, anche se ne ha già una in scrittura.
+            ("enter", true) => {
+                let i = *scelta;
+                let cartella = match self.voci_ricerca().into_iter().nth(i) {
+                    Some(ricerca::Voce::Progetto { cartella, .. }) => Some(cartella),
+                    Some(ricerca::Voce::Sessione { id, .. } | ricerca::Voce::Pila { id, .. }) => self.tessera(id).map(|t| t.info.cartella.clone()),
+                    _ => None,
+                };
+                if let Some(cartella) = cartella {
+                    self.coll.manda(Richiesta::ApriSolaLettura { cartella });
+                    self.ricerca = None;
+                }
+            }
             (_, true) => return false,
             ("backspace", _) => {
                 campo.cancella_indietro();
@@ -1164,6 +1177,16 @@ impl Finestra {
             e @ (Evento::MockupAperto { .. } | Evento::MockupChiuso { .. }) => {
                 if self.mockup.evento(&e) {
                     self.togli_web();
+                }
+            }
+            // ⌘N, benvenuto o ricerca su una cartella che ha già una sessione in scrittura: il
+            // custode non ne apre una seconda, si porta in vista quella.
+            Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } } => {
+                if let Some(t) = self.tessera(id) {
+                    let nome = t.info.nome.clone();
+                    self.pila.evento(id, false);
+                    self.attiva(id);
+                    self.avviso = Some((format!("«{nome}» ha già una sessione in scrittura: eccola. Per un'altra, in sola lettura, ⌘↩ nella ricerca (⌘K)."), Instant::now()));
                 }
             }
             Evento::Apertura { .. } => {}

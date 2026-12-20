@@ -22,7 +22,12 @@ pub const RIGA_MAX: usize = 4 * 1024 * 1024;
 pub enum Richiesta {
     Iscriviti,
     Elenco,
+    /// Apre una sessione in scrittura in `cartella`. Se la cartella ne ha già una in scrittura,
+    /// il custode non ne apre una seconda: risponde `Apertura { esito: GiaAperta }` (e la riprende
+    /// dalla pila), o la riprende se è in standby.
     Apri { cartella: PathBuf },
+    /// Apre una sessione in sola lettura in `cartella`, anche se ce n'è già una in scrittura.
+    ApriSolaLettura { cartella: PathBuf },
     /// I modelli locali del fornitore (Unsloth Studio).
     ModelliLocali,
     /// Apre una sessione con un modello locale; `compito` parte appena è pronta.
