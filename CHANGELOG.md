@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.8] - 2026-12-20 21:11
+
 ### Novità
 
 - Impostazioni → Coordinatore: si sceglie oltre quale parte del contesto una sessione è segnalata (di serie 85%) e dopo quanti minuti senza progressi una sessione che lavora è «bloccata» (di serie 10).
