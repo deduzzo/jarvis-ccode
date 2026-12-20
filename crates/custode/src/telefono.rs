@@ -225,7 +225,7 @@ impl Telefono {
             // Revocato: le sue azioni non servono più.
             let salva = {
                 let mut s = self.blocca();
-                s.azioni.remove(chiave).map(|_| serde_json::to_vec(&s.azioni).ok()).flatten()
+                s.azioni.remove(chiave).and_then(|_| serde_json::to_vec(&s.azioni).ok())
             };
             if let Some(j) = salva {
                 let _ = std::fs::write(percorso_azioni(&self.dati), j);

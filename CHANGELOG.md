@@ -21,6 +21,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Miglioramenti
 
 - Impostazioni → Telefono: l'«ultimo collegamento» di ogni telefono resta anche dopo un riavvio del Mac o del ponte.
+- Mac: nella barra in alto c'è l'interruttore del ponte del telefono («📱 acceso», «📱 spento» o quanti telefoni sono collegati): un clic lo accende o lo spegne, senza aprire le impostazioni.
 
 ## [v0.5.6] - 2026-12-20 19:17
 

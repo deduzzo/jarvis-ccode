@@ -130,6 +130,18 @@ pub fn adesso() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// L'interruttore del ponte nella barra in alto: testo, colore e suggerimento.
+pub fn etichetta_ponte(t: &StatoTelefono) -> (String, u32, &'static str) {
+    let collegati = t.dispositivi.iter().filter(|d| d.collegato).count();
+    match (t.attivo, t.acceso, &t.errore) {
+        (false, _, _) => ("📱 spento".into(), 0x7f8ea8, "Ponte del telefono spento: clic per accenderlo"),
+        (true, true, _) if collegati > 0 => (format!("📱 {collegati}"), VERDE, "Telefoni collegati adesso. Clic per spegnere il ponte: si scollegano subito"),
+        (true, true, _) => ("📱 acceso".into(), VERDE, "Ponte del telefono acceso. Clic per spegnerlo: i telefoni si scollegano subito"),
+        (true, false, Some(_)) => ("📱 errore".into(), mosaico_vista::CALDO, "Il ponte del telefono non è partito (dettagli in Impostazioni → Telefono). Clic per spegnerlo"),
+        (true, false, None) => ("📱 avvio…".into(), 0x9fb0c8, "Il ponte del telefono si sta accendendo. Clic per spegnerlo"),
+    }
+}
+
 /// Quante azioni di un telefono si mostrano nelle impostazioni.
 pub const AZIONI_MOSTRATE: usize = 5;
 
@@ -1117,6 +1129,22 @@ mod tests {
         assert_eq!(quando_con(ora, tardi, 3600), "ieri alle 15:02");
         // Il fuso del sistema non rompe niente.
         assert!(quando(ora, ora).starts_with("oggi alle "));
+    }
+
+    #[test]
+    fn interruttore_nella_barra() {
+        let mut t = StatoTelefono::default();
+        assert_eq!(etichetta_ponte(&t).0, "📱 spento");
+        t.attivo = true;
+        assert_eq!(etichetta_ponte(&t).0, "📱 avvio…");
+        t.errore = Some("manca il diritto".into());
+        assert_eq!(etichetta_ponte(&t).0, "📱 errore");
+        (t.acceso, t.errore) = (true, None);
+        assert_eq!(etichetta_ponte(&t).0, "📱 acceso");
+        let mut d = disp("iPhone");
+        d.collegato = true;
+        t.dispositivi = vec![d, disp("Pixel")];
+        assert_eq!(etichetta_ponte(&t), ("📱 1".to_string(), VERDE, "Telefoni collegati adesso. Clic per spegnere il ponte: si scollegano subito"));
     }
 
     #[test]

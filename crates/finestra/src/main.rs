@@ -588,6 +588,30 @@ impl Finestra {
                         }),
                     )
             }))
+            // Il ponte del telefono: acceso o spento con un clic, come nelle impostazioni.
+            .child({
+                let (testo, colore, aiuto) = telefono_vista::etichetta_ponte(&self.telefono);
+                div()
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(colore))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x1d3a63)))
+                    .child(testo)
+                    .id("ponte-telefono")
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(aiuto.into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.ricerca = None;
+                            this.da_fare_aperto = false;
+                            this.interruttore_telefono(cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+            })
             .child(
                 div()
                     .flex_none()
