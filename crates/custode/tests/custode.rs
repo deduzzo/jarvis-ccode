@@ -704,7 +704,8 @@ fn aspetta_testo(c: &mut Cliente, id: u64, ago: &str) -> String {
             return testo(&e);
         }
     }
-    panic!("«{ago}» non comparso nella sessione {id}");
+    let ora = schermo_ora(c, id);
+    panic!("«{ago}» non comparso nella sessione {id}; schermo:\n{ora}");
 }
 
 fn segnali(dati: &Path) -> Cliente {
@@ -1411,20 +1412,16 @@ fn ripresa_durante_la_chiusura() {
 #[test]
 fn risorse_alla_finestra() {
     let d = tempfile::tempdir().unwrap();
-    let (cu, mut c, id, _) = con_una_sessione(d.path());
-    // Su macOS la sessione (`cat`) pesa almeno 1 MB e il suo arrivo cambia le risorse, che si
-    // rimandano. Su Linux la memoria residente di `cat` sta sotto 1 MB: niente cambia, e vale
-    // l'ultimo evento, che arriva subito a chi si iscrive.
-    let r = if cfg!(target_os = "macos") {
-        c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Risorse { .. }))
-    } else {
-        let mut altro = Cliente::nuovo(d.path());
-        altro.manda(&Richiesta::Iscriviti);
-        altro.aspetta(S, |e| matches!(e, Evento::Risorse { .. }))
-    };
-    let Some(Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, .. }) = r else { panic!("{r:?}") };
-    let pesa = sessioni_mb >= 1 || !cfg!(target_os = "macos");
-    assert!(memoria_gb >= 1 && libera_pct <= 100 && pesa, "{memoria_gb} {libera_pct} {sessioni_mb} (sessione {id})");
+    let (cu, _c, id, _) = con_una_sessione(d.path());
+    // L'ultimo evento delle risorse arriva subito a chi si iscrive. Le risorse si rimandano solo
+    // quando cambiano in modo visibile: la sessione di prova (`cat`) può pesare meno di 1 MB e non
+    // cambiarle (Linux, i Mac di GitHub), quindi qui non si aspetta un secondo evento. La memoria
+    // delle sessioni la provano `misure::tests`.
+    let mut altro = Cliente::nuovo(d.path());
+    altro.manda(&Richiesta::Iscriviti);
+    let r = altro.aspetta(S, |e| matches!(e, Evento::Risorse { .. }));
+    let Some(Evento::Risorse { memoria_gb, libera_pct, .. }) = r else { panic!("{r:?}") };
+    assert!(memoria_gb >= 1 && libera_pct <= 100, "{memoria_gb} {libera_pct} (sessione {id})");
     // Chi arriva dopo le riceve subito.
     let mut tardi = Cliente::nuovo(d.path());
     tardi.manda(&Richiesta::Iscriviti);
