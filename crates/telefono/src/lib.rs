@@ -1,6 +1,10 @@
 //! Il nucleo del telefono: identità, abbinamento e canale verso il ponte del Mac. La Fase 1 lo
 //! collegherà all'app Flutter; qui lo usa `telefono-prova` dal terminale.
 
+pub mod cliente;
+pub mod stato;
+pub mod tasti;
+
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey};
 use protocollo::asincrono::LettoreRighe;

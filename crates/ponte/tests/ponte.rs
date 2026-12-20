@@ -91,7 +91,7 @@ async fn banco_pieno(validita: Duration, coda_byte: usize) -> Banco {
     let custode = Guardia(Some(avvia_custode(&dati)));
     let archivio = Arc::new(Guastabile::default());
     let mut ponte = Ponte::avvia(
-        Opzioni { dati: dati.clone(), relay: Relay::Nessuno, nome_mac: "Mac di prova".into(), intervallo: Duration::from_millis(100), validita_invito: validita, coda_byte },
+        Opzioni { dati: dati.clone(), relay: Relay::Nessuno, nome_mac: "Mac di prova".into(), intervallo: Duration::from_millis(100), validita_invito: validita, coda_byte, porta: None },
         archivio.clone(),
     )
     .await
@@ -550,7 +550,7 @@ async fn custodito_abbina_e_revoca() {
     let dir = tempfile::tempdir().unwrap();
     let mut custode = Guardia(Some(avvia_custode(dir.path())));
     let p = Ponte::avvia(
-        Opzioni { dati: dir.path().to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE },
+        Opzioni { dati: dir.path().to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE, porta: None },
         Arc::new(Memoria::default()),
     )
     .await
@@ -720,4 +720,99 @@ async fn custode_accende_il_ponte_vero() {
     if let Some(x) = cu.0.take() {
         tokio::task::spawn_blocking(move || x.ferma()).await.unwrap();
     }
+}
+
+/// Le notizie del `Cliente`, raccolte in un canale per le prove.
+fn raccogli() -> (impl Fn(telefono::cliente::Notizia) + Send + Sync + 'static, tokio::sync::mpsc::UnboundedReceiver<telefono::cliente::Notizia>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    (move |n| drop(tx.send(n)), rx)
+}
+
+async fn notizia(rx: &mut tokio::sync::mpsc::UnboundedReceiver<telefono::cliente::Notizia>, per: Duration, f: impl Fn(&telefono::cliente::Notizia) -> bool) -> Option<telefono::cliente::Notizia> {
+    tokio::time::timeout(per, async {
+        while let Some(n) = rx.recv().await {
+            if f(&n) {
+                return Some(n);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn opzioni(dati: &Path, porta: Option<u16>) -> Opzioni {
+    Opzioni { dati: dati.to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE, porta }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cliente_si_riconnette() {
+    use telefono::cliente::{Cliente, Notizia, StatoCollegamento as SC};
+    let dir = tempfile::tempdir().unwrap();
+    let mut cu = Guardia(Some(avvia_custode(dir.path())));
+    let archivio = Arc::new(Memoria::default());
+    let porta = {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.local_addr().unwrap().port()
+    };
+    let mut p = Ponte::avvia(opzioni(dir.path(), Some(porta)), archivio.clone()).await.unwrap();
+    let mut conferme = p.conferme().unwrap();
+    let qr = p.invito().await.unwrap();
+    let id = Identita::nuova();
+    let compito = tokio::spawn({
+        let (id, qr) = (id.clone(), qr.clone());
+        async move { telefono::abbina(&id, &qr, "iPhone", |_| {}).await }
+    });
+    conferme.recv().await.unwrap().rispondi.send(true).unwrap();
+    compito.await.unwrap().unwrap().chiudi().await;
+
+    let (uscita, mut rx) = raccogli();
+    let c = Cliente::avvia(&tokio::runtime::Handle::current(), id.clone(), qr.clone(), uscita);
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some());
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Sessioni(_))).await.is_some());
+    // Una sessione aperta e guardata.
+    let cartella = dir.path().join("progetto");
+    std::fs::create_dir_all(&cartella).unwrap();
+    c.manda(Richiesta::Apri { cartella });
+    let Some(Notizia::Sessioni(v)) = notizia(&mut rx, S, |n| matches!(n, Notizia::Sessioni(v) if !v.is_empty())).await else { panic!("nessuna sessione") };
+    let sid = v[0].id;
+    c.guarda(sid);
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some());
+    // Il ponte si spegne e si riaccende (stesso archivio, stessa porta).
+    p.ferma().await;
+    assert!(notizia(&mut rx, Duration::from_secs(40), |n| matches!(n, Notizia::Collegamento { stato: SC::Riconnessione, .. })).await.is_some(), "riconnessione");
+    let p = Ponte::avvia(opzioni(dir.path(), Some(porta)), archivio.clone()).await.unwrap();
+    assert!(notizia(&mut rx, Duration::from_secs(30), |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some(), "ricollegato");
+    // Lo schermo guardato torna da solo.
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some(), "schermo riaperto");
+    // Un tasto arriva alla sessione: `cat` lo ripete sullo schermo.
+    c.manda(Richiesta::Incolla { id: sid, testo: "eco-di-prova".into() });
+    c.tasto(sid, telefono::tasti::Tasto::Invio);
+    assert!(
+        notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.linee.iter().any(|l| l.testo.contains("eco-di-prova")))).await.is_some(),
+        "scrittura nel terminale"
+    );
+    c.ferma().await;
+    p.ferma().await;
+    if let Some(x) = cu.0.take() {
+        tokio::task::spawn_blocking(move || x.ferma()).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cliente_revocato() {
+    use telefono::cliente::{Cliente, Notizia, StatoCollegamento as SC};
+    let mut b = banco().await;
+    let (id, qr, r) = b.abbina("iPhone", true).await;
+    r.unwrap().chiudi().await;
+    let (uscita, mut rx) = raccogli();
+    let c = Cliente::avvia(&tokio::runtime::Handle::current(), id.clone(), qr, uscita);
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some());
+    b.ponte.revoca(&id.chiave_pubblica()).unwrap();
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Collegamento { stato: SC::Revocato, .. })).await.is_some(), "revocato");
+    // Nessun altro tentativo.
+    assert!(notizia(&mut rx, Duration::from_secs(5), |n| matches!(n, Notizia::Collegamento { .. })).await.is_none());
+    c.ferma().await;
+    b.chiudi().await;
 }

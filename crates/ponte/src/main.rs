@@ -126,7 +126,7 @@ async fn main() {
             Err(e) => esci(&e),
         },
         ["custodito"] => {
-            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE };
+            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE, porta: None };
             let p = match Ponte::avvia(o, archivio(&dove)).await {
                 Ok(p) => p,
                 Err(e) => esci(&format!("jarvis-ponte: {e}")),
@@ -142,7 +142,7 @@ async fn main() {
             if !abbina && dove != Dove::ProtezioneDati {
                 eprintln!("Nota: con questo archivio nessun dispositivo è abbinato all'avvio.");
             }
-            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE };
+            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE, porta: None };
             let mut p = match Ponte::avvia(o, archivio(&dove)).await {
                 Ok(p) => p,
                 Err(e) => esci(&format!("jarvis-ponte: {e}")),

@@ -56,6 +56,8 @@ pub struct Opzioni {
     pub validita_invito: Duration,
     /// Byte in coda al più per verso e per telefono (`coda::CODA_BYTE` nell'uso reale).
     pub coda_byte: usize,
+    /// Porta UDP fissa (solo IPv4); `None`: una qualsiasi, come nell'uso reale.
+    pub porta: Option<u16>,
 }
 
 /// Un abbinamento che aspetta la decisione dell'utente sul Mac.
@@ -157,6 +159,10 @@ impl Ponte {
                 let u: RelayUrl = u.parse().map_err(|e| format!("relay non valido: {e}"))?;
                 Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([u]))
             }
+        };
+        let b = match o.porta {
+            Some(p) => b.clear_ip_transports().bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, p))).map_err(|e| format!("porta del ponte: {e}"))?,
+            None => b,
         };
         let endpoint = b.secret_key(segreto).alpns(vec![ALPN.to_vec()]).bind().await.map_err(|e| format!("rete del ponte: {e}"))?;
         let (tx, rx) = mpsc::channel(4);
