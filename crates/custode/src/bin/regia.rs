@@ -15,7 +15,7 @@
 
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use sistema::ipc::Flusso;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,7 +30,7 @@ fn chiedi(r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
 }
 
 fn chiedi_a(socket: &std::path::Path, r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
-    let mut s = UnixStream::connect(socket)?;
+    let mut s = Flusso::connect(socket)?;
     s.set_read_timeout(Some(tempo))?;
     s.set_write_timeout(Some(tempo))?;
     let mut j = serde_json::to_string(r)?;
@@ -171,7 +171,7 @@ fn mcp(ruolo: custode::mcp::Ruolo) {
     }
 }
 
-type InCorso = Arc<Mutex<std::collections::HashMap<String, Option<UnixStream>>>>;
+type InCorso = Arc<Mutex<std::collections::HashMap<String, Option<Flusso>>>>;
 type Fuori = Arc<Mutex<std::io::Stdout>>;
 
 fn scrivi(fuori: &Fuori, v: &serde_json::Value) {
@@ -219,7 +219,7 @@ fn chiama<T: Send + 'static>(
         }
         let r = (|| -> Result<T, String> {
             let (sid, segreto, socket) = sessione().ok_or("non si è dentro una sessione di Jarvis CCode")?;
-            let mut s = UnixStream::connect(&socket).map_err(|e| format!("Jarvis CCode non raggiungibile: {e}"))?;
+            let mut s = Flusso::connect(&socket).map_err(|e| format!("Jarvis CCode non raggiungibile: {e}"))?;
             let copia = s.try_clone().map_err(|e| e.to_string())?;
             match in_corso.lock().unwrap().get_mut(&chiave) {
                 Some(posto) => *posto = Some(copia),

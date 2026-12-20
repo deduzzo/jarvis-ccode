@@ -1,4 +1,6 @@
 //! Stato su disco e ripresa delle sessioni dopo un riavvio del custode.
+// Prove con script di shell, socket Unix e segnali: su Windows non girano.
+#![cfg(unix)]
 
 use custode::{Comando, Config, Custode};
 use protocollo::{Evento, Richiesta, leggi_riga};

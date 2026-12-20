@@ -24,7 +24,7 @@ impl Finestra {
         self.rifiutato = None;
         let web = self.web.get_or_insert_with(|| vista_web::VistaWeb::nuova(window, cx));
         // Esc resta di Jarvis CCode anche quando la tastiera è nella pagina.
-        web.vista.reserve_action::<Chiudi>();
+        web.riserva::<Chiudi>();
         self.mostra_variante();
         self.fuoco.focus(window, cx);
         cx.notify();
@@ -157,7 +157,7 @@ impl Finestra {
                 }),
             )
         });
-        let pagina = self.web.as_ref().map(|w| w.vista.clone().into_any_element()).unwrap_or_else(|| div().into_any_element());
+        let pagina = self.web.as_ref().map(|w| w.elemento()).unwrap_or_else(|| div().into_any_element());
 
         let campo_testo = if commento.testo.is_empty() && !scrivendo {
             div().text_color(rgb(0x6f7f99)).child("Che cosa cambiare? Scrivilo qui per chiedere una modifica.")

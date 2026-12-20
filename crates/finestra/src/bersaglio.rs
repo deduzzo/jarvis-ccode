@@ -118,6 +118,8 @@ mod tests {
         assert_eq!(bersaglio("salvato logo.PNG", 10, &c), Some(Bersaglio::Immagine(c.join("logo.PNG"))));
     }
 
+    // Usa un collegamento simbolico a /etc/hosts.
+    #[cfg(unix)]
     #[test]
     fn fuori_dalla_cartella() {
         let (_d, c) = cartella();

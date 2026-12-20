@@ -2,7 +2,6 @@
 //! dell'interfaccia. Se il custode non c'è lo avvia; se cade, si ricollega ogni secondo.
 
 use std::io::{BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
@@ -37,14 +36,14 @@ impl Collegamento {
     }
 }
 
-/// Avvia `regia-custode`, che sta accanto a questo eseguibile, in un gruppo di processi suo:
-/// sopravvive alla finestra.
+/// Avvia `regia-custode`, che sta accanto a questo eseguibile, staccato dalla finestra:
+/// sopravvive alla sua chiusura.
 fn avvia_custode(dati: &std::path::Path) {
-    use std::os::unix::process::CommandExt;
     let Some(cartella) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
     let log = std::fs::OpenOptions::new().create(true).append(true).open(dati.join("custode.log"));
-    let mut c = std::process::Command::new(cartella.join("regia-custode"));
-    c.arg("--dati").arg(dati).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).process_group(0);
+    let mut c = std::process::Command::new(cartella.join(format!("regia-custode{}", std::env::consts::EXE_SUFFIX)));
+    c.arg("--dati").arg(dati).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    sistema::processi::staccato(&mut c);
     if let Ok(f) = log {
         c.stderr(f);
     }
@@ -58,7 +57,7 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
     let socket = dati.join("custode.sock");
     let mut tentativi = 0u32;
     loop {
-        let flusso = match UnixStream::connect(&socket) {
+        let flusso = match sistema::ipc::collega(&socket) {
             Ok(f) => f,
             Err(_) => {
                 // Si prova ad avviarlo subito e poi ogni 10 tentativi: se è caduto, riparte.
@@ -129,7 +128,6 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
 mod tests {
     use super::*;
     use std::io::BufRead;
-    use std::os::unix::net::UnixListener;
 
     fn prossimo(rx: &mut UnboundedReceiver<Arrivo>) -> Arrivo {
         let fine = std::time::Instant::now() + Duration::from_secs(5);
@@ -145,7 +143,7 @@ mod tests {
     #[test]
     fn richieste_da_scollegati_non_ripartono() {
         let d = tempfile::tempdir().unwrap();
-        let l = UnixListener::bind(d.path().join("custode.sock")).unwrap();
+        let l = sistema::ipc::ascolta(&d.path().join("custode.sock")).unwrap();
         let (c, mut rx) = Collegamento::avvia(d.path().into());
         let (primo, _) = l.accept().unwrap();
         assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));

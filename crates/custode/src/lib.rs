@@ -26,8 +26,7 @@ pub mod revisioni;
 
 use std::fs::{File, TryLockError};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use sistema::ipc::Ascolto;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
@@ -84,7 +83,10 @@ pub struct Libera {
 
 impl Default for Libera {
     fn default() -> Self {
-        let shell = std::env::var_os("SHELL").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| "/bin/zsh".into());
+        let shell = std::env::var_os("SHELL").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| {
+            // Senza $SHELL: la shell di sistema (zsh su macOS, bash su Linux).
+            if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into()
+        });
         let zdotdir = std::env::var_os("ZDOTDIR").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
         Libera { shell, zdotdir }
     }
@@ -210,8 +212,8 @@ pub fn docker_predefinito() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .chain(["/usr/local/bin", "/opt/homebrew/bin", "/Applications/Docker.app/Contents/Resources/bin"].map(PathBuf::from))
-        .map(|d| d.join("docker"))
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        .map(|d| d.join(if cfg!(windows) { "docker.exe" } else { "docker" }))
+        .find(|p| sistema::file::e_eseguibile(p))
 }
 
 /// Ogni secondo misura le sessioni e manda al regista ciò che è cambiato in modo visibile.
@@ -452,7 +454,7 @@ pub struct Custode {
     _lock: File,
 }
 
-fn ascolta(st: Arc<Condiviso>, ascolto: UnixListener, porta: Porta) -> JoinHandle<()> {
+fn ascolta(st: Arc<Condiviso>, ascolto: Ascolto, porta: Porta) -> JoinHandle<()> {
     thread::spawn(move || {
         for flusso in ascolto.incoming() {
             if st.fine.load(Ordering::Acquire) {
@@ -472,7 +474,7 @@ impl Custode {
         // Assoluta: le sessioni partono in altre cartelle e gli hook devono ritrovarla.
         cfg.dati = std::fs::canonicalize(&cfg.dati)?;
         // Solo la cartella dei dati di Jarvis CCode, che Jarvis CCode crea e possiede.
-        std::fs::set_permissions(&cfg.dati, std::fs::Permissions::from_mode(0o700))?;
+        sistema::file::cartella_solo_utente(&cfg.dati)?;
         let lock = File::create(cfg.dati.join("custode.lock"))?;
         // Un custode appena fermato può tenerlo ancora per un attimo: si riprova per un secondo.
         let fino = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -491,10 +493,8 @@ impl Custode {
         let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
         let mut ascolti = Vec::new();
         for s in &socket {
-            // Con il lock in mano, un socket rimasto è di un custode morto.
-            let _ = std::fs::remove_file(s);
-            ascolti.push(UnixListener::bind(s)?);
-            std::fs::set_permissions(s, std::fs::Permissions::from_mode(0o600))?;
+            // Con il lock in mano, un socket rimasto è di un custode morto: `ascolta` lo toglie.
+            ascolti.push(sistema::ipc::ascolta(s)?);
         }
         let (tx, rx) = channel();
         let cfg_radici = cfg.radici.clone();
@@ -619,15 +619,15 @@ impl Custode {
         }
         // I revisori in corso si fermano col custode: hanno un gruppo di processi loro.
         for g in self.st.revisori_vivi.lock().unwrap().drain() {
-            // SAFETY: segnale a un gruppo di processi creato da `revisioni::esegui`.
-            unsafe { libc::kill(-g, libc::SIGKILL) };
+            // Un gruppo di processi creato da `revisioni::esegui`.
+            sistema::processi::segnala_gruppo(g, sistema::processi::Segnale::Uccidi);
         }
         // Le schede cambiate dall'ultimo giro: prima che le sessioni si chiudano.
         if self.st.schede_da_salvare.swap(false, Ordering::AcqRel) {
             self.st.salva();
         }
         for s in &self.socket {
-            let _ = UnixStream::connect(s);
+            let _ = sistema::ipc::collega(s);
         }
         for c in self.st.clienti.lock().unwrap().iter() {
             c.chiudi();

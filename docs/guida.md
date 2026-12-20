@@ -98,6 +98,8 @@ Il coordinatore può chiedere una **revisione** del lavoro di una sessione a **C
 
 La prima volta per ogni progetto e revisore **conferma tu**, dalla tessera: il codice va a un servizio esterno. I revisori lavorano in sola lettura e non possono leggere chiavi e credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
 
+**Su Linux** la gabbia dei revisori è bubblewrap (`sudo apt install bubblewrap`): Jarvis CCode usa solo quello di sistema (`/usr/bin/bwrap` o `/bin/bwrap`, di root), mai uno trovato nel PATH, e senza bubblewrap funzionante il revisore non parte. Nella gabbia il revisore non vede gli altri tuoi programmi, ha una `/tmp` sua (niente agenti SSH e GPG, niente schermo), non raggiunge D-Bus e il portachiavi della sessione e riceve solo le variabili d'ambiente che gli servono (lingua, casa, chiavi e indirizzi delle API). La rete resta, perché i revisori parlano con i loro servizi. **Limite noto:** le socket Unix *astratte* (che non stanno in un file e vivono nella rete del computer, come quelle di alcuni D-Bus o di X11) restano raggiungibili; chiuderle richiederebbe un filtro seccomp.
+
 ## Voce e dettatura
 
 - **Dettatura (⌃⌥D)**, dal menu **Sessione**: detta nella sessione attiva, con la trascrizione che compare mentre parli.

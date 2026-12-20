@@ -1,0 +1,599 @@
+//! I processi: chi sono, quanto pesano, come si fermano.
+//!
+//! | | macOS | Linux | Windows |
+//! | --- | --- | --- | --- |
+//! | elenco, padre, nome, avvio | `proc_pidinfo` | `/proc/<pid>/stat` | `Toolhelp32`, `GetProcessTimes` |
+//! | figli | `proc_listchildpids` | `/proc/<pid>/task/*/children` | `Toolhelp32` |
+//! | CPU e memoria | `proc_pid_rusage` | `/proc/<pid>/stat`, `statm` | `GetProcessTimes`, `GetProcessMemoryInfo` |
+//! | memoria del computer | `sysctl` | `/proc/meminfo` | `GlobalMemoryStatusEx` |
+//! | segnali | `kill` | `kill` | `TerminateProcess` (ogni segnale chiude) |
+//! | gruppo di processi | `process_group(0)` | uguale | l'albero dei discendenti |
+//! | arresto ordinato | `sigwait` | uguale | evento della console |
+
+use std::process::Command;
+
+/// Un processo: pid, padre, nome e istante di avvio in microsecondi (0 se non si sa).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    pub pid: i32,
+    pub padre: i32,
+    /// Il nome breve del comando (`claude`, `node`, `zsh`), senza `.exe`.
+    pub comando: String,
+    /// Il nome lungo dove il sistema lo tiene (su macOS `pbi_name`), altrimenti il comando.
+    pub nome: String,
+    pub avvio: u64,
+}
+
+/// Padre, nome e avvio di un processo.
+pub fn info(pid: i32) -> Option<Info> {
+    imp::info(pid)
+}
+
+/// Tutti i processi visibili.
+pub fn tutti() -> Vec<Info> {
+    imp::tutti()
+}
+
+/// I figli diretti di un processo.
+pub fn figli(pid: i32) -> Vec<i32> {
+    imp::figli(pid)
+}
+
+/// Il processo `pid` e tutti i suoi discendenti.
+pub fn albero(pid: i32) -> Vec<i32> {
+    let mut tutti = vec![pid];
+    let mut i = 0;
+    while i < tutti.len() && tutti.len() < 4096 {
+        tutti.extend(figli(tutti[i]));
+        i += 1;
+    }
+    tutti
+}
+
+/// Tempo di CPU (ns) e memoria fisica (byte) di un processo.
+pub fn uso(pid: i32) -> Option<(u64, u64)> {
+    imp::uso(pid)
+}
+
+/// Memoria del computer in GB e percentuale libera.
+pub fn memoria() -> (u32, u8) {
+    imp::memoria()
+}
+
+/// Che cosa chiedere a un processo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Segnale {
+    /// Come la chiusura del terminale (SIGHUP): il programma può salvare e uscire.
+    Riaggancia,
+    /// Chiusura ordinata (SIGTERM).
+    Termina,
+    /// Chiusura immediata (SIGKILL).
+    Uccidi,
+}
+
+/// Manda il segnale al processo. Su Windows ogni segnale chiude subito.
+pub fn segnala(pid: i32, s: Segnale) -> bool {
+    pid > 1 && imp::segnala(pid, s)
+}
+
+/// Manda il segnale al gruppo di processi di cui `capo` è il capo (creato con [`nuovo_gruppo`]).
+/// Su Windows, che non ha gruppi così, chiude `capo` e tutti i suoi discendenti.
+pub fn segnala_gruppo(capo: i32, s: Segnale) -> bool {
+    capo > 1 && imp::segnala_gruppo(capo, s)
+}
+
+/// Il comando parte in un gruppo di processi suo: [`segnala_gruppo`] lo ferma con i figli.
+pub fn nuovo_gruppo(c: &mut Command) -> &mut Command {
+    imp::nuovo_gruppo(c)
+}
+
+/// Il comando parte staccato da chi lo avvia: sopravvive alla sua chiusura (il custode).
+pub fn staccato(c: &mut Command) -> &mut Command {
+    imp::staccato(c)
+}
+
+/// L'arresto ordinato del processo: SIGTERM, SIGINT o SIGHUP su macOS e Linux; Ctrl-C, chiusura
+/// della console o uscita dell'utente su Windows. [`prepara_arresto`] va chiamata all'inizio,
+/// prima di creare thread; [`Arresto::aspetta`] blocca finché arriva.
+pub struct Arresto(imp::Arresto);
+
+/// Si prepara a ricevere l'arresto: da chiamare prima di creare qualunque thread.
+pub fn prepara_arresto() -> Arresto {
+    Arresto(imp::prepara_arresto())
+}
+
+impl Arresto {
+    /// Aspetta l'arresto e dice quale (il numero del segnale, o dell'evento su Windows).
+    pub fn aspetta(&self) -> i32 {
+        imp::aspetta(&self.0)
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::Segnale;
+    use std::process::Command;
+
+    fn numero(s: Segnale) -> i32 {
+        match s {
+            Segnale::Riaggancia => libc::SIGHUP,
+            Segnale::Termina => libc::SIGTERM,
+            Segnale::Uccidi => libc::SIGKILL,
+        }
+    }
+
+    pub fn segnala(pid: i32, s: Segnale) -> bool {
+        // SAFETY: un segnale a un processo, nessuna memoria coinvolta.
+        unsafe { libc::kill(pid, numero(s)) == 0 }
+    }
+
+    pub fn segnala_gruppo(capo: i32, s: Segnale) -> bool {
+        // SAFETY: un segnale a un gruppo di processi, nessuna memoria coinvolta.
+        unsafe { libc::kill(-capo, numero(s)) == 0 }
+    }
+
+    pub fn nuovo_gruppo(c: &mut Command) -> &mut Command {
+        std::os::unix::process::CommandExt::process_group(c, 0)
+    }
+
+    pub fn staccato(c: &mut Command) -> &mut Command {
+        nuovo_gruppo(c)
+    }
+
+    pub struct Arresto(libc::sigset_t);
+
+    pub fn prepara_arresto() -> Arresto {
+        // I segnali di arresto si bloccano prima di creare i thread (che ereditano la maschera)
+        // e si aspettano con `sigwait`.
+        // SAFETY: maschera dei segnali del processo, impostata prima di qualunque altro thread.
+        unsafe {
+            let mut i: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut i);
+            for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                libc::sigaddset(&mut i, s);
+            }
+            libc::pthread_sigmask(libc::SIG_BLOCK, &i, std::ptr::null_mut());
+            Arresto(i)
+        }
+    }
+
+    pub fn aspetta(a: &Arresto) -> i32 {
+        let mut segnale = 0;
+        // SAFETY: attesa di uno dei segnali bloccati in `prepara_arresto`.
+        unsafe { libc::sigwait(&a.0, &mut segnale) };
+        segnale
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    pub use super::unix::*;
+    use super::Info;
+
+    fn bsd(pid: i32) -> Option<libc::proc_bsdinfo> {
+        // SAFETY: struttura semplice riempita dal kernel, dimensione passata esplicitamente.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let n = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                std::mem::size_of::<libc::proc_bsdinfo>() as i32,
+            )
+        };
+        (n as usize == std::mem::size_of::<libc::proc_bsdinfo>()).then_some(info)
+    }
+
+    fn testo(b: &[std::ffi::c_char]) -> String {
+        let b: Vec<u8> = b.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+        String::from_utf8_lossy(&b).into_owned()
+    }
+
+    fn da_bsd(pid: i32, info: &libc::proc_bsdinfo) -> Info {
+        let comando = testo(&info.pbi_comm);
+        let mut nome = testo(&info.pbi_name);
+        if nome.is_empty() {
+            nome = comando.clone();
+        }
+        Info {
+            pid,
+            padre: info.pbi_ppid as i32,
+            comando,
+            nome,
+            avvio: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        }
+    }
+
+    pub fn info(pid: i32) -> Option<Info> {
+        bsd(pid).map(|b| da_bsd(pid, &b))
+    }
+
+    pub fn tutti() -> Vec<Info> {
+        // SAFETY: con buffer nullo dice solo quanti sono.
+        let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        let mut pids = vec![0i32; n as usize + 64];
+        let byte = (pids.len() * std::mem::size_of::<i32>()) as i32;
+        // SAFETY: il buffer è valido per `byte` byte.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), byte) };
+        pids.truncate(n.max(0) as usize);
+        pids.into_iter().filter(|p| *p > 0).filter_map(info).collect()
+    }
+
+    pub fn figli(pid: i32) -> Vec<i32> {
+        let mut buf = vec![0i32; 256];
+        loop {
+            let byte = (buf.len() * std::mem::size_of::<i32>()) as i32;
+            // SAFETY: il buffer è valido per `byte` byte.
+            let n = unsafe { libc::proc_listchildpids(pid, buf.as_mut_ptr().cast(), byte) };
+            if n <= 0 {
+                return Vec::new();
+            }
+            // Su macOS il risultato è il numero di pid; se riempie il buffer si riprova più grande.
+            let n = n as usize;
+            if n < buf.len() {
+                buf.truncate(n);
+                return buf.into_iter().filter(|p| *p > 0).collect();
+            }
+            if buf.len() >= 65536 {
+                return buf;
+            }
+            buf.resize(buf.len() * 4, 0);
+        }
+    }
+
+    /// Fattore da tempo «mach» a nanosecondi (su Apple Silicon un tick non è un nanosecondo).
+    fn ns_per_tick() -> f64 {
+        #[repr(C)]
+        struct Base {
+            numer: u32,
+            denom: u32,
+        }
+        unsafe extern "C" {
+            fn mach_timebase_info(info: *mut Base) -> i32;
+        }
+        static FATTORE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        *FATTORE.get_or_init(|| {
+            let mut tb = Base { numer: 0, denom: 0 };
+            // SAFETY: struttura con lo stesso layout di `mach_timebase_info_data_t`.
+            unsafe { mach_timebase_info(&mut tb) };
+            if tb.denom == 0 { 1. } else { tb.numer as f64 / tb.denom as f64 }
+        })
+    }
+
+    pub fn uso(pid: i32) -> Option<(u64, u64)> {
+        // SAFETY: struttura zero-inizializzata del tipo che la versione 4 riempie.
+        let mut ri: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&mut ri as *mut libc::rusage_info_v4).cast())
+        };
+        if r != 0 {
+            return None;
+        }
+        let cpu = ((ri.ri_user_time + ri.ri_system_time) as f64 * ns_per_tick()) as u64;
+        Some((cpu, ri.ri_phys_footprint))
+    }
+
+    /// La stessa percentuale di `memory_pressure`.
+    pub fn memoria() -> (u32, u8) {
+        fn leggi<T: Default>(nome: &str) -> T {
+            let mut v = T::default();
+            let mut dim = std::mem::size_of::<T>();
+            let c = std::ffi::CString::new(nome).unwrap();
+            // SAFETY: `v` è grande `dim` byte.
+            unsafe { libc::sysctlbyname(c.as_ptr(), (&mut v as *mut T).cast(), &mut dim, std::ptr::null_mut(), 0) };
+            v
+        }
+        let byte: u64 = leggi("hw.memsize");
+        let libera: u32 = leggi("kern.memorystatus_level");
+        ((byte >> 30) as u32, libera.min(100) as u8)
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod imp {
+    pub use super::unix::*;
+    use super::Info;
+    use std::sync::OnceLock;
+
+    fn tick_al_secondo() -> u64 {
+        static V: OnceLock<u64> = OnceLock::new();
+        // SAFETY: sysconf legge solo una costante del sistema.
+        *V.get_or_init(|| (unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).max(1) as u64)
+    }
+
+    fn pagina() -> u64 {
+        static V: OnceLock<u64> = OnceLock::new();
+        // SAFETY: come sopra.
+        *V.get_or_init(|| (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(1) as u64)
+    }
+
+    /// L'avvio del sistema, in secondi dal 1970 (`btime` di `/proc/stat`).
+    fn avvio_sistema() -> u64 {
+        static V: OnceLock<u64> = OnceLock::new();
+        *V.get_or_init(|| {
+            std::fs::read_to_string("/proc/stat")
+                .ok()
+                .and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime ").and_then(|v| v.trim().parse().ok())))
+                .unwrap_or(0)
+        })
+    }
+
+    /// `/proc/<pid>/stat`: il comando (tra parentesi, può contenere spazi) e i campi dopo.
+    fn stat(pid: i32) -> Option<(String, Vec<String>)> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (a, b) = (s.find('(')?, s.rfind(')')?);
+        let comando = s[a + 1..b].to_string();
+        let campi = s[b + 1..].split_whitespace().map(String::from).collect();
+        Some((comando, campi))
+    }
+
+    pub fn info(pid: i32) -> Option<Info> {
+        let (comando, c) = stat(pid)?;
+        // Dopo il comando: stato(0) padre(1) … utime(11) stime(12) … starttime(19).
+        let padre = c.get(1)?.parse().ok()?;
+        let partenza: u64 = c.get(19)?.parse().ok()?;
+        let avvio = avvio_sistema() * 1_000_000 + partenza * 1_000_000 / tick_al_secondo();
+        Some(Info { pid, padre, nome: comando.clone(), comando, avvio })
+    }
+
+    fn pid_in_proc() -> Vec<i32> {
+        let Ok(d) = std::fs::read_dir("/proc") else { return Vec::new() };
+        d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).filter(|p: &i32| *p > 0).collect()
+    }
+
+    pub fn tutti() -> Vec<Info> {
+        pid_in_proc().into_iter().filter_map(info).collect()
+    }
+
+    pub fn figli(pid: i32) -> Vec<i32> {
+        // Il kernel tiene i figli di ogni thread; se il file non c'è si guarda tutto /proc.
+        if let Ok(d) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+            let mut v = Vec::new();
+            let mut letto = false;
+            for t in d.flatten() {
+                if let Ok(s) = std::fs::read_to_string(t.path().join("children")) {
+                    letto = true;
+                    v.extend(s.split_whitespace().filter_map(|x| x.parse::<i32>().ok()));
+                }
+            }
+            if letto {
+                return v;
+            }
+        }
+        tutti().into_iter().filter(|p| p.padre == pid && p.pid != pid).map(|p| p.pid).collect()
+    }
+
+    pub fn uso(pid: i32) -> Option<(u64, u64)> {
+        let (_, c) = stat(pid)?;
+        let tick: u64 = c.get(11)?.parse::<u64>().ok()? + c.get(12)?.parse::<u64>().ok()?;
+        let cpu = tick * 1_000_000_000 / tick_al_secondo();
+        let statm = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+        let residenti: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        Some((cpu, residenti * pagina()))
+    }
+
+    pub fn memoria() -> (u32, u8) {
+        let s = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let kb = |k: &str| -> u64 {
+            s.lines()
+                .find_map(|l| l.strip_prefix(k).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()))
+                .unwrap_or(0)
+        };
+        let (tot, libera) = (kb("MemTotal:"), kb("MemAvailable:"));
+        let pct = if tot == 0 { 0 } else { (libera * 100 / tot).min(100) as u8 };
+        ((tot >> 20) as u32, pct)
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::{Info, Segnale};
+    use std::process::Command;
+    use std::sync::{Condvar, Mutex};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_TERMINATE, TerminateProcess,
+    };
+
+    /// Un handle che si chiude da solo.
+    struct Maniglia(HANDLE);
+    impl Drop for Maniglia {
+        fn drop(&mut self) {
+            // SAFETY: handle aperto da noi e chiuso una volta sola.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    fn apri(pid: i32, diritti: u32) -> Option<Maniglia> {
+        // SAFETY: OpenProcess non tocca memoria nostra; un handle nullo è un errore.
+        let h = unsafe { OpenProcess(diritti, 0, pid as u32) };
+        (!h.is_null()).then_some(Maniglia(h))
+    }
+
+    /// Tutti i processi dall'istantanea: pid, padre, nome dell'eseguibile senza `.exe`.
+    fn istantanea() -> Vec<(i32, i32, String)> {
+        let mut v = Vec::new();
+        // SAFETY: istantanea dei processi; la si chiude con `Maniglia`.
+        let h = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if h == INVALID_HANDLE_VALUE {
+            return v;
+        }
+        let _h = Maniglia(h);
+        // SAFETY: struttura semplice con la dimensione impostata come chiede l'API.
+        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = unsafe { Process32FirstW(h, &mut e) } != 0;
+        while ok {
+            let fine = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            let mut nome = String::from_utf16_lossy(&e.szExeFile[..fine]);
+            if nome.to_ascii_lowercase().ends_with(".exe") {
+                nome.truncate(nome.len() - 4);
+            }
+            v.push((e.th32ProcessID as i32, e.th32ParentProcessID as i32, nome));
+            // SAFETY: come sopra.
+            ok = unsafe { Process32NextW(h, &mut e) } != 0;
+        }
+        v
+    }
+
+    fn cento_ns(f: &FILETIME) -> u64 {
+        ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
+    }
+
+    /// Avvio (µs dal 1970) e CPU (ns) di un processo.
+    fn tempi(pid: i32) -> Option<(u64, u64)> {
+        let h = apri(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut a, mut b, mut k, mut u) = (z, z, z, z);
+        // SAFETY: quattro FILETIME validi da riempire.
+        if unsafe { GetProcessTimes(h.0, &mut a, &mut b, &mut k, &mut u) } == 0 {
+            return None;
+        }
+        // FILETIME conta da 1601 in unità di 100 ns.
+        let avvio = (cento_ns(&a) / 10).saturating_sub(11_644_473_600_000_000);
+        Some((avvio, (cento_ns(&k) + cento_ns(&u)) * 100))
+    }
+
+    pub fn info(pid: i32) -> Option<Info> {
+        let (_, padre, nome) = istantanea().into_iter().find(|p| p.0 == pid)?;
+        let avvio = tempi(pid).map_or(0, |t| t.0);
+        Some(Info { pid, padre, comando: nome.clone(), nome, avvio })
+    }
+
+    /// L'avvio resta 0: aprire ogni processo costa, e chi elenca tutto non lo usa.
+    pub fn tutti() -> Vec<Info> {
+        istantanea()
+            .into_iter()
+            .filter(|p| p.0 > 0)
+            .map(|(pid, padre, nome)| Info { pid, padre, comando: nome.clone(), nome, avvio: 0 })
+            .collect()
+    }
+
+    pub fn figli(pid: i32) -> Vec<i32> {
+        istantanea().into_iter().filter(|p| p.1 == pid && p.0 != pid && p.0 > 0).map(|p| p.0).collect()
+    }
+
+    pub fn uso(pid: i32) -> Option<(u64, u64)> {
+        let (_, cpu) = tempi(pid)?;
+        let h = apri(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        // SAFETY: struttura semplice con la dimensione passata esplicitamente.
+        let mut m: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        let dim = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        m.cb = dim;
+        if unsafe { K32GetProcessMemoryInfo(h.0, &mut m, dim) } == 0 {
+            return None;
+        }
+        Some((cpu, m.WorkingSetSize as u64))
+    }
+
+    pub fn memoria() -> (u32, u8) {
+        // SAFETY: struttura semplice con la dimensione impostata come chiede l'API.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 || m.ullTotalPhys == 0 {
+            return (0, 0);
+        }
+        ((m.ullTotalPhys >> 30) as u32, (m.ullAvailPhys * 100 / m.ullTotalPhys).min(100) as u8)
+    }
+
+    pub fn segnala(pid: i32, _s: Segnale) -> bool {
+        let Some(h) = apri(pid, PROCESS_TERMINATE) else { return false };
+        // SAFETY: handle valido con il diritto di chiudere il processo.
+        unsafe { TerminateProcess(h.0, 1) != 0 }
+    }
+
+    pub fn segnala_gruppo(capo: i32, s: Segnale) -> bool {
+        // Prima i discendenti (dal più lontano), poi il capo: nessuno resta orfano a metà.
+        let albero = super::albero(capo);
+        for p in albero.iter().rev().filter(|p| **p != capo) {
+            segnala(*p, s);
+        }
+        segnala(capo, s)
+    }
+
+    pub fn nuovo_gruppo(c: &mut Command) -> &mut Command {
+        std::os::windows::process::CommandExt::creation_flags(c, CREATE_NEW_PROCESS_GROUP)
+    }
+
+    pub fn staccato(c: &mut Command) -> &mut Command {
+        std::os::windows::process::CommandExt::creation_flags(c, CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
+    }
+
+    pub struct Arresto;
+
+    static CHIESTO: (Mutex<Option<i32>>, Condvar) = (Mutex::new(None), Condvar::new());
+
+    unsafe extern "system" fn gestore(evento: u32) -> i32 {
+        *CHIESTO.0.lock().unwrap() = Some(evento as i32);
+        CHIESTO.1.notify_all();
+        // Per la chiusura della console Windows ferma il processo appena il gestore torna:
+        // si lascia il tempo al thread principale di chiudere le sessioni.
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        1
+    }
+
+    pub fn prepara_arresto() -> Arresto {
+        // SAFETY: registra una funzione `extern "system"` valida per tutta la vita del processo.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(gestore), 1) };
+        Arresto
+    }
+
+    pub fn aspetta(_a: &Arresto) -> i32 {
+        let mut g = CHIESTO.0.lock().unwrap();
+        loop {
+            if let Some(e) = *g {
+                return e;
+            }
+            g = CHIESTO.1.wait(g).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn se_stesso() {
+        let io = std::process::id() as i32;
+        let i = info(io).expect("il processo stesso si legge");
+        assert_eq!(i.pid, io);
+        assert!(i.padre > 0 && !i.comando.is_empty() && i.avvio > 0, "{i:?}");
+        assert!(tutti().iter().any(|p| p.pid == io));
+        // La CPU può essere ancora 0: su Linux si conta a scatti di 10 ms.
+        let (_cpu, mem) = uso(io).unwrap();
+        assert!(mem > 0);
+        let (gb, pct) = memoria();
+        assert!(gb > 0 && pct <= 100);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn figli_e_gruppo() {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep 30 & sleep 30 & wait"]);
+        nuovo_gruppo(&mut c);
+        let mut c = c.spawn().unwrap();
+        let pid = c.id() as i32;
+        let fino = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while figli(pid).len() < 2 && std::time::Instant::now() < fino {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let f = figli(pid);
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert_eq!(albero(pid).len(), 3);
+        assert!(f.iter().all(|p| info(*p).is_some_and(|i| i.padre == pid && i.comando == "sleep")));
+        assert!(segnala_gruppo(pid, Segnale::Uccidi));
+        c.wait().unwrap();
+    }
+}

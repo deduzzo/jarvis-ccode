@@ -1,4 +1,6 @@
 //! Prove del custode con shell al posto di Claude.
+// Prove con script di shell, socket Unix e segnali: su Windows non girano.
+#![cfg(unix)]
 
 use custode::{Comando, Config, Custode};
 use protocollo::{Evento, Richiesta, Sintesi, leggi_riga};
@@ -116,7 +118,9 @@ fn aperta_e_uscita_a_tutti() {
 #[test]
 fn cliente_lento_disconnesso() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia(d.path(), "yes regia-riempie-lo-schermo | head -c 20000000; cat");
+    // Uscita continua per tutta la prova: con i buffer dei socket grandi (Linux) un flusso breve
+    // ci starebbe tutto, e il lento non resterebbe mai indietro.
+    let cu = avvia(d.path(), "i=0; while [ $i -lt 40 ]; do yes regia-riempie-lo-schermo | head -c 5000000; i=$((i+1)); done; cat");
     let mut veloce = Cliente::nuovo(d.path());
     veloce.manda(&Richiesta::Iscriviti);
     let id = apri(&mut veloce, d.path());
@@ -700,7 +704,8 @@ fn aspetta_testo(c: &mut Cliente, id: u64, ago: &str) -> String {
             return testo(&e);
         }
     }
-    panic!("«{ago}» non comparso nella sessione {id}");
+    let ora = schermo_ora(c, id);
+    panic!("«{ago}» non comparso nella sessione {id}; schermo:\n{ora}");
 }
 
 fn segnali(dati: &Path) -> Cliente {
@@ -1407,10 +1412,16 @@ fn ripresa_durante_la_chiusura() {
 #[test]
 fn risorse_alla_finestra() {
     let d = tempfile::tempdir().unwrap();
-    let (cu, mut c, id, _) = con_una_sessione(d.path());
-    let r = c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Risorse { .. }));
-    let Some(Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, .. }) = r else { panic!("{r:?}") };
-    assert!(memoria_gb >= 1 && libera_pct <= 100 && sessioni_mb >= 1, "{memoria_gb} {libera_pct} {sessioni_mb} (sessione {id})");
+    let (cu, _c, id, _) = con_una_sessione(d.path());
+    // L'ultimo evento delle risorse arriva subito a chi si iscrive. Le risorse si rimandano solo
+    // quando cambiano in modo visibile: la sessione di prova (`cat`) può pesare meno di 1 MB e non
+    // cambiarle (Linux, i Mac di GitHub), quindi qui non si aspetta un secondo evento. La memoria
+    // delle sessioni la provano `misure::tests`.
+    let mut altro = Cliente::nuovo(d.path());
+    altro.manda(&Richiesta::Iscriviti);
+    let r = altro.aspetta(S, |e| matches!(e, Evento::Risorse { .. }));
+    let Some(Evento::Risorse { memoria_gb, libera_pct, .. }) = r else { panic!("{r:?}") };
+    assert!(memoria_gb >= 1 && libera_pct <= 100, "{memoria_gb} {libera_pct} (sessione {id})");
     // Chi arriva dopo le riceve subito.
     let mut tardi = Cliente::nuovo(d.path());
     tardi.manda(&Richiesta::Iscriviti);

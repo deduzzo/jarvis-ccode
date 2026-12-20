@@ -10,7 +10,7 @@ use std::{
 
 use block2::{Block, RcBlock};
 use std::{cell::{Cell, RefCell}, rc::Rc};
-use gpui::{NativeView, Window};
+use gpui::{AnyElement, IntoElement, NativeView, Window};
 use objc2::{
     class,
     encode::{Encode, Encoding},
@@ -147,7 +147,7 @@ fn regole() -> String {
 }
 
 pub struct VistaWeb {
-    pub vista: NativeView,
+    vista: NativeView,
     oggetto: Retained<AnyObject>,
     _delegato: Retained<AnyObject>,
     /// Le regole sono attive: si può caricare.
@@ -205,6 +205,16 @@ impl VistaWeb {
         }
     }
 
+    /// L'azione resta di Jarvis CCode anche quando la tastiera è nella pagina.
+    pub fn riserva<A: gpui::Action>(&self) {
+        self.vista.reserve_action::<A>();
+    }
+
+    /// La pagina da mettere nel pannello.
+    pub fn elemento(&self) -> AnyElement {
+        self.vista.clone().into_any_element()
+    }
+
     /// Apre la variante di un mockup della sessione in `cartella`.
     pub fn mostra(&self, indirizzo: &str, cartella: PathBuf) {
         *CARTELLA.lock().unwrap() = Some(cartella);
@@ -218,18 +228,8 @@ impl VistaWeb {
 
 /// Apre un indirizzo nel browser predefinito (dopo il clic dell'utente, solo http(s)).
 pub fn apri_nel_browser(indirizzo: &str) {
-    if !crate::mockup::apribile_nel_browser(indirizzo) {
-        return;
-    }
-    let Ok(c) = std::ffi::CString::new(indirizzo) else { return };
-    // SAFETY: classi di Foundation e AppKit, sul thread principale.
-    unsafe {
-        let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*ns_string(&c)];
-        if url.is_null() {
-            return;
-        }
-        let spazio: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-        let _: bool = msg_send![spazio, openURL: url];
+    if crate::mockup::apribile_nel_browser(indirizzo) {
+        sistema::link::apri_nel_browser(indirizzo);
     }
 }
 

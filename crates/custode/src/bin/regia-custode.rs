@@ -31,24 +31,13 @@ fn main() {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("regia")))
         .unwrap_or_else(|| PathBuf::from("regia"));
-    // I segnali di arresto si bloccano prima di creare i thread (che ereditano la maschera) e si
-    // aspettano qui: così l'arresto passa sempre da `ferma`, che chiude le sessioni.
-    // SAFETY: maschera dei segnali del processo, impostata prima di qualunque altro thread.
-    let insieme = unsafe {
-        let mut i: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut i);
-        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::sigaddset(&mut i, s);
-        }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &i, std::ptr::null_mut());
-        i
-    };
+    // L'arresto (segnali o eventi della console) si prepara prima di creare i thread e si
+    // aspetta qui: così passa sempre da `ferma`, che chiude le sessioni.
+    let arresto = sistema::processi::prepara_arresto();
     match Custode::avvia(Config { dati: dati.clone(), comando, regia, conversazioni: custode::conversazioni_predefinite(), docker: custode::docker_predefinito(), rec: custode::rec_predefinito(), brew: custode::brew_predefinito(), sox_necessario: custode::SOX_NECESSARIO, revisori: custode::revisioni::Revisori::trova(), tempi: Default::default(), radici: custode::radici_predefinite(), libera: Default::default() }) {
         Ok(c) => {
             protocollo::nota!("custode in ascolto in {}", dati.display());
-            let mut segnale = 0;
-            // SAFETY: attesa di uno dei segnali bloccati sopra.
-            unsafe { libc::sigwait(&insieme, &mut segnale) };
+            let segnale = arresto.aspetta();
             protocollo::nota!("arresto (segnale {segnale}): chiudo le sessioni");
             c.ferma();
         }

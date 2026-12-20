@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+use sistema::ipc::Flusso;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, sync_channel};
@@ -43,7 +43,7 @@ pub enum Porta {
 
 pub struct Cliente {
     coda: SyncSender<String>,
-    flusso: UnixStream,
+    flusso: Flusso,
     morto: Arc<AtomicBool>,
     /// Lo tocca solo il regista.
     iscritto: AtomicBool,
@@ -1192,8 +1192,14 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
                 let (prog, args, da_se) = crate::revisioni::comando(info.revisore, p, &info.cartella, &testo, &rapporto);
                 // Il revisore non legge le credenziali della casa (chiavi ssh, cloud, portachiavi).
                 let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-                let (prog, args) = crate::revisioni::in_sandbox(&casa, &prog, &args);
-                crate::revisioni::esegui(&prog, &args, da_se, &info.cartella, &rapporto, scadenza, &st.fine, &st.revisori_vivi)
+                // Ciò che il revisore deve vedere anche se sta in /tmp (che nella gabbia di Linux è suo).
+                let visibili = [info.cartella.as_path(), cartella_rapporti.as_path(), p.parent().unwrap_or(p)];
+                match crate::revisioni::in_sandbox(&casa, &prog, &args, &visibili) {
+                    Ok((prog, args)) => {
+                        crate::revisioni::esegui(&prog, &args, da_se, &info.cartella, &rapporto, scadenza, &st.fine, &st.revisori_vivi)
+                    }
+                    Err(e) => Err(e),
+                }
             }
         };
         let nome = info.cartella.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1564,37 +1570,19 @@ fn discende_da(pid: i32, figli: &std::collections::HashSet<u32>) -> bool {
         if figli.contains(&(p as u32)) {
             return true;
         }
-        // SAFETY: struttura semplice riempita dal kernel, dimensione passata esplicitamente.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let n = unsafe {
-            libc::proc_pidinfo(
-                p,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                (&mut info as *mut libc::proc_bsdinfo).cast(),
-                std::mem::size_of::<libc::proc_bsdinfo>() as i32,
-            )
-        };
-        if n as usize != std::mem::size_of::<libc::proc_bsdinfo>() {
+        let Some(info) = sistema::processi::info(p) else {
             // Il mittente stesso illeggibile: si rifiuta. Un antenato illeggibile è di un altro
             // utente (root): sopra di lui non ci sono sessioni.
             return p == pid;
-        }
-        p = info.pbi_ppid as i32;
+        };
+        p = info.padre;
     }
     true
 }
 
 /// Pid del processo all'altro capo del socket.
-fn pid_di(f: &UnixStream) -> Option<i32> {
-    use std::os::fd::AsRawFd;
-    let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: getsockopt su un socket valido, con buffer e lunghezza corretti.
-    let r = unsafe {
-        libc::getsockopt(f.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len)
-    };
-    (r == 0).then_some(pid)
+fn pid_di(f: &Flusso) -> Option<i32> {
+    sistema::ipc::pid_compagno(f)
 }
 
 /// Questi tasti possono lasciare una bozza nella riga del prompt? No se rispondono a un dialogo
@@ -2095,11 +2083,8 @@ fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_j
 }
 
 /// L'altro capo ha chiuso la connessione? Guarda senza leggere e senza aspettare.
-fn chiusa_dall_altra_parte(f: &UnixStream) -> bool {
-    use std::os::fd::AsRawFd;
-    let mut b = [0u8; 1];
-    let n = unsafe { libc::recv(f.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
-    n == 0 || (n < 0 && !matches!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted))
+fn chiusa_dall_altra_parte(f: &Flusso) -> bool {
+    sistema::ipc::chiuso_dall_altra_parte(f)
 }
 
 /// Mostra il mockup e aspetta l'utente, senza scadenza: finisce con la risposta, l'uscita della
@@ -2190,7 +2175,7 @@ pub fn pulisci_richieste(st: &Condiviso) {
     chiudi_richieste(st, &via);
 }
 
-pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
+pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
     if porta == Porta::Comandi {
         let figli = st.figli.lock().unwrap().clone();
         if pid_di(&flusso).is_none_or(|p| discende_da(p, &figli)) {
@@ -2210,6 +2195,8 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: UnixStream, porta: Porta) {
     }
     let (Ok(lettura), Ok(scrittura)) = (flusso.try_clone(), flusso.try_clone()) else { return };
     let _ = scrittura.set_write_timeout(Some(SCRITTURA_MAX));
+    // Lo stesso buffer su tutti i sistemi: un cliente lento si chiude dopo lo stesso tempo.
+    sistema::ipc::buffer_invio_come_mac(&scrittura);
     let (tx, rx) = sync_channel::<String>(CODA);
     let morto = Arc::new(AtomicBool::new(false));
     let cliente =
