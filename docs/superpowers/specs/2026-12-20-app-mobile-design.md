@@ -582,7 +582,7 @@ Alla fine fermare ponte e custode di prova (Ctrl-C, `kill %1`) e cancellare `$T`
    Risponde restano nel filtro del ponte, ma non si scelgono nell'interfaccia. L'elenco «Mai»
    vale sempre.
 3. **Sblocco biometrico obbligatorio all'avvio.** L'app non mostra nulla e non si collega finché
-   Face ID, impronta o il codice del telefono non la sbloccano. Scelta mia, da confermare: lo
+   Face ID, impronta o il codice del telefono non la sbloccano. Confermato dall'utente: lo
    sblocco si chiede anche quando l'app torna in primo piano dopo più di 5 minuti in background.
    Consenti nei permessi chiede sempre la biometria.
 4. **Flutter** con il nucleo Rust condiviso, come raccomandato.
