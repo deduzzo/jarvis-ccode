@@ -351,6 +351,7 @@ fn elenca(st: &Condiviso) -> Value {
         let stato = s.stato.lock().unwrap().sintesi().etichetta();
         let richieste = st.richieste.lock().unwrap().ha_aperte(s.id);
         let mockup = st.mockup.lock().unwrap().di_sessione(s.id);
+        let discute = protocollo::stato::in_discussione(s.id, &st.discussioni.lock().unwrap().tutte());
         let scheda = st.schede.lock().unwrap().di(s.id).cloned();
         v.push(json!({
             "id": s.id,
@@ -363,6 +364,7 @@ fn elenca(st: &Condiviso) -> Value {
             "attesa": s.attesa_s(),
             "richieste_aperte": richieste,
             "mockup_da_vedere": mockup,
+            "in_discussione": discute,
             "scheda": scheda,
         }));
     }

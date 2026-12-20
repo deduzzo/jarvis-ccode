@@ -1865,7 +1865,7 @@ impl Render for Finestra {
             let (etichetta, colore_etichetta) = if self.da_chiudere == Some(id) {
                 ("Cmd+W ancora per chiudere, Esc per annullare", 0xff8f8f)
             } else {
-                (sintesi.etichetta(), mosaico_vista::colore(sintesi))
+                mosaico_vista::stato(sintesi, protocollo::stato::in_discussione(id, self.discussioni.values()))
             };
             // Una sessione ha chiesto di aprire un progetto e il coordinatore ha un dubbio.
             let domanda = self.domande.iter().find(|q| q.1 == id).map(|(n, _, progetto, motivo)| {

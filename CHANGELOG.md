@@ -19,6 +19,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Miglioramenti
 
 - Le sessioni locali partono con le impostazioni consigliate per i modelli sul Mac: attribuzione spenta (la cache del modello non si invalida a ogni turno), niente traffico non essenziale, niente cache dei prompt di Anthropic, contesto uguale a quello caricato.
+- Le sessioni in una discussione confermata mostrano lo stato «in discussione» nella tessera (se non aspettano te, che resta in primo piano); anche il coordinatore lo vede nell'elenco delle sessioni.
 - Le tessere delle sessioni locali, Codex e Goose hanno un marchio col loro colore accanto al nome: viola «locale · modello», verde «Codex», azzurro «Goose».
 
 ## [v0.5.7] - 2026-12-20 20:13

@@ -7,7 +7,7 @@ use protocollo::{Sintesi, peso};
 /// Pesi delle tessere: dallo stato di ogni sessione; quella in cui si scrive pesa almeno 7, chi è
 /// in una discussione confermata almeno 4, quella che il coordinatore vuole mostrare quanto una che aspetta.
 pub fn pesi(sessioni: &[(u64, Sintesi)], attivo: Option<u64>, evidenziata: Option<u64>, discussioni: &[protocollo::InfoDiscussione]) -> Vec<Tessera> {
-    let in_discussione = |id| discussioni.iter().any(|d| d.confermata && (d.da == id || d.a == id));
+    let in_discussione = |id| protocollo::stato::in_discussione(id, discussioni);
     sessioni
         .iter()
         .map(|&(id, s)| Tessera {
@@ -72,6 +72,16 @@ impl Fermo {
             self.ferma = rett_di(id).map(|rett| Ferma { id, rett });
         }
     }
+}
+
+/// Colore dell'etichetta «in discussione», quello del segno della discussione.
+pub const COLORE_DISCUSSIONE: u32 = 0xd9ccff;
+
+/// Etichetta e colore dello stato nella tessera, con «in discussione» (vedi
+/// `protocollo::stato::etichetta`).
+pub fn stato(s: Sintesi, in_discussione: bool) -> (&'static str, u32) {
+    let e = protocollo::stato::etichetta(s, in_discussione);
+    (e, if e == "in discussione" { COLORE_DISCUSSIONE } else { colore(s) })
 }
 
 /// Colore dell'etichetta dello stato.
@@ -182,6 +192,13 @@ mod tests {
         assert_eq!(marchio(&info(None, false, false)), None);
         // Tre colori diversi fra loro.
         assert!(crate::locali_vista::COLORE_LOCALE != COLORE_CODEX && COLORE_CODEX != COLORE_GOOSE);
+    }
+
+    #[test]
+    fn etichetta_in_discussione() {
+        assert_eq!(stato(Sintesi::AspettaPrompt, true), ("in discussione", COLORE_DISCUSSIONE));
+        assert_eq!(stato(Sintesi::AspettaTe, true), ("aspetta te", colore(Sintesi::AspettaTe)));
+        assert_eq!(stato(Sintesi::InProduzione, false), ("in produzione", colore(Sintesi::InProduzione)));
     }
 
     #[test]
