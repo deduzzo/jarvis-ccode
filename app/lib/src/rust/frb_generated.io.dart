@@ -50,6 +50,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProfiliApp dco_decode_box_autoadd_profili_app(dynamic raw);
 
   @protected
+  RisorseApp dco_decode_box_autoadd_risorse_app(dynamic raw);
+
+  @protected
   SchermoApp dco_decode_box_autoadd_schermo_app(dynamic raw);
 
   @protected
@@ -92,6 +95,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LineaApp> dco_decode_list_linea_app(dynamic raw);
 
   @protected
+  List<MockupApp> dco_decode_list_mockup_app(dynamic raw);
+
+  @protected
   List<ModelloApp> dco_decode_list_modello_app(dynamic raw);
 
   @protected
@@ -107,10 +113,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ProgettoApp> dco_decode_list_progetto_app(dynamic raw);
 
   @protected
+  List<RevisioneApp> dco_decode_list_revisione_app(dynamic raw);
+
+  @protected
   List<SessioneApp> dco_decode_list_sessione_app(dynamic raw);
 
   @protected
   List<TrattoApp> dco_decode_list_tratto_app(dynamic raw);
+
+  @protected
+  List<VoceApp> dco_decode_list_voce_app(dynamic raw);
+
+  @protected
+  MockupApp dco_decode_mockup_app(dynamic raw);
 
   @protected
   ModelloApp dco_decode_modello_app(dynamic raw);
@@ -152,6 +167,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProgettoApp dco_decode_progetto_app(dynamic raw);
 
   @protected
+  RevisioneApp dco_decode_revisione_app(dynamic raw);
+
+  @protected
+  RisorseApp dco_decode_risorse_app(dynamic raw);
+
+  @protected
   SchermoApp dco_decode_schermo_app(dynamic raw);
 
   @protected
@@ -180,6 +201,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  VoceApp dco_decode_voce_app(dynamic raw);
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
@@ -213,6 +237,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProfiliApp sse_decode_box_autoadd_profili_app(SseDeserializer deserializer);
+
+  @protected
+  RisorseApp sse_decode_box_autoadd_risorse_app(SseDeserializer deserializer);
 
   @protected
   SchermoApp sse_decode_box_autoadd_schermo_app(SseDeserializer deserializer);
@@ -257,6 +284,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LineaApp> sse_decode_list_linea_app(SseDeserializer deserializer);
 
   @protected
+  List<MockupApp> sse_decode_list_mockup_app(SseDeserializer deserializer);
+
+  @protected
   List<ModelloApp> sse_decode_list_modello_app(SseDeserializer deserializer);
 
   @protected
@@ -272,10 +302,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ProgettoApp> sse_decode_list_progetto_app(SseDeserializer deserializer);
 
   @protected
+  List<RevisioneApp> sse_decode_list_revisione_app(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<SessioneApp> sse_decode_list_sessione_app(SseDeserializer deserializer);
 
   @protected
   List<TrattoApp> sse_decode_list_tratto_app(SseDeserializer deserializer);
+
+  @protected
+  List<VoceApp> sse_decode_list_voce_app(SseDeserializer deserializer);
+
+  @protected
+  MockupApp sse_decode_mockup_app(SseDeserializer deserializer);
 
   @protected
   ModelloApp sse_decode_modello_app(SseDeserializer deserializer);
@@ -319,6 +360,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProgettoApp sse_decode_progetto_app(SseDeserializer deserializer);
 
   @protected
+  RevisioneApp sse_decode_revisione_app(SseDeserializer deserializer);
+
+  @protected
+  RisorseApp sse_decode_risorse_app(SseDeserializer deserializer);
+
+  @protected
   SchermoApp sse_decode_schermo_app(SseDeserializer deserializer);
 
   @protected
@@ -347,6 +394,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  VoceApp sse_decode_voce_app(SseDeserializer deserializer);
 
   @protected
   void sse_encode_AnyhowException(
@@ -387,6 +437,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_profili_app(
     ProfiliApp self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_risorse_app(
+    RisorseApp self,
     SseSerializer serializer,
   );
 
@@ -442,6 +498,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_linea_app(List<LineaApp> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_mockup_app(
+    List<MockupApp> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_modello_app(
     List<ModelloApp> self,
     SseSerializer serializer,
@@ -469,6 +531,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_revisione_app(
+    List<RevisioneApp> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_sessione_app(
     List<SessioneApp> self,
     SseSerializer serializer,
@@ -479,6 +547,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<TrattoApp> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_voce_app(List<VoceApp> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mockup_app(MockupApp self, SseSerializer serializer);
 
   @protected
   void sse_encode_modello_app(ModelloApp self, SseSerializer serializer);
@@ -526,6 +600,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_progetto_app(ProgettoApp self, SseSerializer serializer);
 
   @protected
+  void sse_encode_revisione_app(RevisioneApp self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_risorse_app(RisorseApp self, SseSerializer serializer);
+
+  @protected
   void sse_encode_schermo_app(SchermoApp self, SseSerializer serializer);
 
   @protected
@@ -557,6 +637,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voce_app(VoceApp self, SseSerializer serializer);
 }
 
 // Section: wire_class

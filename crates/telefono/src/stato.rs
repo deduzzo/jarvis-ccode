@@ -25,6 +25,56 @@ pub struct SessioneApp {
     pub in_pila: bool,
     /// Chiusa per liberare memoria: si riprende con lo stesso id (`Riprendi`).
     pub in_standby: bool,
+    /// Processi e sottoagenti appesi (rimasti dopo la fine del lavoro).
+    pub appesi: u32,
+    /// Container Docker del suo progetto attivi.
+    pub docker: bool,
+}
+
+/// Memoria del Mac e delle sessioni.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RisorseApp {
+    pub memoria_gb: u32,
+    pub libera_pct: u8,
+    pub sessioni_mb: u32,
+    pub mcp_mb: u32,
+}
+
+/// Una revisione chiesta dal coordinatore, in qualunque stato.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RevisioneApp {
+    pub revisione: u64,
+    /// La sessione del progetto rivisto.
+    pub id: u64,
+    pub progetto: String,
+    /// `Codex` o `GLM`.
+    pub revisore: String,
+    /// `avversariale`, `sicurezza`, `strumenti`.
+    pub tipo: String,
+    /// `da_confermare`, `in_corso`, `pronta`, `fallita`, `rifiutata`.
+    pub stato: String,
+    pub motivo: String,
+    /// La prima riga utile del rapporto (pronta) o l'errore (fallita).
+    pub sintesi: String,
+}
+
+/// Un mockup aperto da una sessione: si guarda dal telefono e si risponde.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MockupApp {
+    pub mockup: u64,
+    pub id: u64,
+    pub sessione: String,
+    pub domanda: String,
+    /// I nomi delle varianti, nell'ordine.
+    pub varianti: Vec<String>,
+}
+
+/// Una voce della chat del coordinatore.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoceApp {
+    /// `utente` o `coordinatore`.
+    pub ruolo: String,
+    pub testo: String,
 }
 
 /// Un progetto trovato cercando (come ⌘K); `sessione` se è già aperto.
@@ -133,6 +183,13 @@ pub struct Cambi {
     pub progetti: Option<Vec<ProgettoApp>>,
     pub profili: Option<ProfiliApp>,
     pub coordinatore: bool,
+    pub risorse: bool,
+    pub revisioni: bool,
+    pub mockup: bool,
+    /// Le voci della chat del coordinatore appena arrivate: (id, voci, errore).
+    pub risposte: Option<(u64, Vec<VoceApp>, Option<String>)>,
+    /// Il testo di un rapporto chiesto.
+    pub rapporto: Option<(u64, String)>,
     /// Dopo un ricollegamento: le richieste da rimandare (schermo, ferme) alle sessioni rimaste
     /// le stesse.
     pub rimanda: Vec<protocollo::Richiesta>,
@@ -146,6 +203,8 @@ struct Sessione {
     agenti: u32,
     cpu: f32,
     memoria_mb: u32,
+    appesi: u32,
+    docker: bool,
 }
 
 /// Lo schermo come arriva dal custode: linee e tratti in caratteri.
@@ -172,10 +231,16 @@ pub struct StatoApp {
     attese: BTreeMap<(u8, u64), Attesa>,
     guardata: Option<u64>,
     schermo: Option<Grezzo>,
+    risorse: Option<RisorseApp>,
+    revisioni: BTreeMap<u64, RevisioneApp>,
+    mockup: BTreeMap<u64, MockupApp>,
     /// Dopo un ricollegamento, finché non arriva `Sessioni`: chi erano la sessione guardata e
     /// quelle ferme (un custode riavviato riusa gli id).
-    da_verificare: Option<(Option<(u64, String)>, Vec<(u64, String)>)>,
+    da_verificare: Option<DaVerificare>,
 }
+
+/// Dopo un ricollegamento: la sessione guardata e quelle ferme, ciascuna con chi era.
+type DaVerificare = (Option<(u64, String)>, Vec<(u64, String)>);
 
 /// Chi è una sessione: lo stesso id con un'altra conversazione o cartella è un'altra sessione.
 fn chi_e(i: &protocollo::Info) -> String {
@@ -200,6 +265,34 @@ fn linea_app(l: &Linea) -> LineaApp {
     LineaApp {
         testo: l.t.clone(),
         tratti: l.s.iter().map(|t| TrattoApp { da: utf16(&l.t, t.da), a: utf16(&l.t, t.a), fg: t.fg, bg: t.bg, grassetto: t.grassetto }).collect(),
+    }
+}
+
+fn revisione_app(info: &protocollo::InfoRevisione) -> RevisioneApp {
+    let (stato, sintesi) = match &info.stato {
+        StatoRevisione::DaConfermare => ("da_confermare", String::new()),
+        StatoRevisione::InCorso => ("in_corso", String::new()),
+        StatoRevisione::Pronta { sintesi, .. } => ("pronta", sintesi.clone()),
+        StatoRevisione::Fallita { errore } => ("fallita", errore.clone()),
+        StatoRevisione::Rifiutata => ("rifiutata", String::new()),
+    };
+    let tipo = match info.tipo {
+        protocollo::TipoRevisione::Avversariale => "avversariale",
+        protocollo::TipoRevisione::Sicurezza => "sicurezza",
+        protocollo::TipoRevisione::Strumenti => "strumenti",
+    };
+    RevisioneApp {
+        revisione: info.revisione,
+        id: info.id,
+        progetto: info.cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        revisore: match info.revisore {
+            protocollo::Revisore::Codex => "Codex".into(),
+            protocollo::Revisore::Glm => "GLM".into(),
+        },
+        tipo: tipo.into(),
+        stato: stato.into(),
+        motivo: info.motivo.clone(),
+        sintesi,
     }
 }
 
@@ -318,12 +411,33 @@ impl StatoApp {
                 self.sessioni.entry(id).or_default().scheda = scheda;
                 c.sessioni = true;
             }
-            Evento::Misure { id, agenti, cpu, memoria_mb, .. } => {
+            Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
                 if let Some(s) = self.sessioni.get_mut(&id) {
-                    (s.agenti, s.cpu, s.memoria_mb) = (agenti, cpu, memoria_mb);
+                    (s.agenti, s.cpu, s.memoria_mb, s.docker) = (agenti, cpu, memoria_mb, docker);
                     c.sessioni = true;
                 }
             }
+            Evento::Appesi { id, processi, agenti, .. } => {
+                if let Some(s) = self.sessioni.get_mut(&id) {
+                    s.appesi = processi + agenti;
+                    c.sessioni = true;
+                }
+            }
+            Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, .. } => {
+                let r = RisorseApp { memoria_gb, libera_pct, sessioni_mb, mcp_mb };
+                c.risorse = self.risorse.as_ref() != Some(&r);
+                self.risorse = Some(r);
+            }
+            Evento::Risposte { id, voci, errore } => {
+                c.risposte = Some((id, voci.into_iter().map(|v| VoceApp { ruolo: v.ruolo, testo: v.testo }).collect(), errore));
+            }
+            Evento::Rapporto { revisione, testo } => c.rapporto = Some((revisione, testo)),
+            Evento::MockupAperto { info } => {
+                let sessione = self.nome(info.id);
+                self.mockup.insert(info.mockup, MockupApp { mockup: info.mockup, id: info.id, sessione, domanda: info.domanda, varianti: info.varianti.into_iter().map(|v| v.nome).collect() });
+                c.mockup = true;
+            }
+            Evento::MockupChiuso { mockup, .. } => c.mockup = self.mockup.remove(&mockup).is_some(),
             Evento::Pila { id, in_pila } => {
                 if in_pila {
                     self.pila.insert(id);
@@ -429,6 +543,8 @@ impl StatoApp {
             Evento::DomandaChiusa { domanda } => c.attese = self.attese.remove(&(APERTURA, domanda)).is_some(),
             Evento::Revisione { info } => {
                 let chiave = (REVISIONE, info.revisione);
+                self.revisioni.insert(info.revisione, revisione_app(&info));
+                c.revisioni = true;
                 if info.stato == StatoRevisione::DaConfermare {
                     let progetto = info.cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let revisore = match info.revisore {
@@ -490,6 +606,8 @@ impl StatoApp {
                     memoria_mb: s.memoria_mb,
                     in_pila: self.pila.contains(id),
                     in_standby: false,
+                    appesi: s.appesi,
+                    docker: s.docker,
                 })
             })
             .collect();
@@ -514,6 +632,8 @@ impl StatoApp {
                 memoria_mb: 0,
                 in_pila: false,
                 in_standby: true,
+                appesi: 0,
+                docker: false,
             });
         }
         let peso = |s: &SessioneApp| match (s.tipo.as_str(), s.sintesi.as_str()) {
@@ -524,6 +644,19 @@ impl StatoApp {
         };
         v.sort_by(|a, b| peso(a).cmp(&peso(b)).then_with(|| a.nome.to_lowercase().cmp(&b.nome.to_lowercase())).then(a.id.cmp(&b.id)));
         v
+    }
+
+    pub fn risorse(&self) -> Option<RisorseApp> {
+        self.risorse.clone()
+    }
+
+    /// Le revisioni, le più recenti per prime.
+    pub fn revisioni(&self) -> Vec<RevisioneApp> {
+        self.revisioni.values().rev().cloned().collect()
+    }
+
+    pub fn mockup(&self) -> Vec<MockupApp> {
+        self.mockup.values().cloned().collect()
     }
 
     pub fn attese(&self) -> Vec<Attesa> {
@@ -603,6 +736,44 @@ mod tests {
         assert!(c.avviso.unwrap().contains("si è chiusa"));
         assert_eq!(s.guardata(), None);
         assert!(s.sessioni().is_empty());
+    }
+
+    #[test]
+    fn risorse_revisioni_mockup_e_risposte() {
+        let mut s = StatoApp::default();
+        s.applica(Evento::Sessioni { sessioni: vec![info(3, "alfa", Sintesi::InProduzione)] });
+        let c = s.applica(Evento::Risorse { memoria_gb: 16, libera_pct: 40, sessioni_mb: 900, mcp_mb: 100, fuori: vec![], liberati_mb: 0 });
+        assert!(c.risorse);
+        assert!(!s.applica(Evento::Risorse { memoria_gb: 16, libera_pct: 40, sessioni_mb: 900, mcp_mb: 100, fuori: vec![], liberati_mb: 0 }).risorse, "uguali: niente da ridisegnare");
+        assert_eq!(s.risorse().unwrap().libera_pct, 40);
+        s.applica(Evento::Appesi { id: 3, processi: 2, agenti: 1, chiesto: false });
+        s.applica(Evento::Misure { id: 3, agenti: 1, cpu: 50.0, memoria_mb: 300, docker: true });
+        let v = s.sessioni();
+        assert_eq!((v[0].appesi, v[0].docker, v[0].memoria_mb), (3, true, 300));
+        let rev = |stato| protocollo::InfoRevisione {
+            revisione: 5,
+            id: 3,
+            cartella: "/p/alfa".into(),
+            revisore: protocollo::Revisore::Codex,
+            tipo: protocollo::TipoRevisione::Sicurezza,
+            focus: "f".into(),
+            motivo: "m".into(),
+            stato,
+        };
+        assert!(s.applica(Evento::Revisione { info: rev(StatoRevisione::InCorso) }).revisioni);
+        s.applica(Evento::Revisione { info: rev(StatoRevisione::Pronta { rapporto: "/d/r.md".into(), sintesi: "2 problemi".into() }) });
+        let r = s.revisioni();
+        assert_eq!((r.len(), r[0].stato.as_str(), r[0].sintesi.as_str(), r[0].progetto.as_str(), r[0].tipo.as_str()), (1, "pronta", "2 problemi", "alfa", "sicurezza"));
+        assert!(s.attese().is_empty(), "una revisione pronta non aspetta te");
+        let m = protocollo::InfoMockup { mockup: 4, id: 3, domanda: "Quale?".into(), varianti: vec![protocollo::Variante { nome: "A".into(), url: "http://localhost:5173/".into() }] };
+        assert!(s.applica(Evento::MockupAperto { info: m }).mockup);
+        assert_eq!(s.mockup()[0], MockupApp { mockup: 4, id: 3, sessione: "alfa".into(), domanda: "Quale?".into(), varianti: vec!["A".into()] });
+        assert!(s.applica(Evento::MockupChiuso { mockup: 4, risposto: true }).mockup);
+        assert!(s.mockup().is_empty());
+        let c = s.applica(Evento::Risposte { id: 9, voci: vec![protocollo::VoceChat { ruolo: "coordinatore".into(), testo: "ciao".into() }], errore: None });
+        assert_eq!(c.risposte, Some((9, vec![VoceApp { ruolo: "coordinatore".into(), testo: "ciao".into() }], None)));
+        let c = s.applica(Evento::Rapporto { revisione: 5, testo: "# Rapporto".into() });
+        assert_eq!(c.rapporto, Some((5, "# Rapporto".into())));
     }
 
     #[test]

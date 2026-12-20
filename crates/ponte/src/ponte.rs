@@ -127,6 +127,11 @@ struct Condiviso {
     coda_byte: usize,
     /// La chiave pubblica del ponte, come nel QR.
     io: String,
+    /// Per dire al telefono come raggiungere il Mac adesso (relay attuale e scoperta di n0).
+    endpoint: Endpoint,
+    n0: bool,
+    /// Per le pagine dei mockup, solo verso i server locali delle varianti.
+    web: reqwest::Client,
     invio: Arc<dyn Invio>,
     /// L'ultimo errore d'invio delle notifiche (`None`: l'ultima è andata).
     errore_push: Mutex<Option<String>>,
@@ -201,6 +206,9 @@ impl Ponte {
             visti: Mutex::new(HashMap::new()),
             coda_byte: o.coda_byte,
             io: endpoint.id().to_string(),
+            endpoint: endpoint.clone(),
+            n0: o.relay == Relay::Pubblico,
+            web: crate::mockup::client()?,
             invio: o.invio,
             errore_push: Mutex::new(None),
         });
@@ -462,7 +470,8 @@ async fn servi(c: Arc<Condiviso>, inc: Incoming) {
             }
         },
     };
-    if send.write_all(riga(&Accoglienza::Benvenuto { nome_mac: c.nome_mac.clone() }).as_bytes()).await.is_err() {
+    let relay = c.endpoint.addr().relay_urls().next().map(|u| u.to_string());
+    if send.write_all(riga(&Accoglienza::Benvenuto { nome_mac: c.nome_mac.clone(), relay, n0: c.n0 }).as_bytes()).await.is_err() {
         return;
     }
     lettore.limite(RIGA_MAX);
@@ -694,9 +703,23 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     let ricordo = Arc::new(Mutex::new(Ricordo::default()));
     let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone()));
 
+    let pagine = Arc::new(tokio::sync::Semaphore::new(PAGINE_INSIEME));
     let chiusura = loop {
         tokio::select! {
             _ = conn.closed() => break None,
+            s = conn.accept_bi() => match s {
+                // Uno stream in più: una pagina di un mockup aperto.
+                Ok((send, recv)) => match pagine.clone().try_acquire_owned() {
+                    Ok(permesso) => {
+                        tokio::spawn(pagina_mockup(c.clone(), send, recv, ricordo.clone(), breve.clone(), permesso));
+                    }
+                    Err(_) => {
+                        let mut send = send;
+                        let _ = send.reset(7u32.into());
+                    }
+                },
+                Err(_) => break None,
+            },
             _ = lento.notified() => break Some(LENTO),
             r = lettore.riga() => match r {
                 Ok(None) => break None,
@@ -772,6 +795,36 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     protocollo::nota!("telefono {breve}: scollegato");
 }
 
+/// Pagine di mockup servite insieme per telefono: le altre si rifiutano.
+const PAGINE_INSIEME: usize = 8;
+
+/// Una pagina di mockup su uno stream suo: la richiesta (una riga), il controllo contro i mockup
+/// aperti e le varianti approvate, la risposta (una riga e il corpo). Mai il percorso nel diario.
+async fn pagina_mockup(c: Arc<Condiviso>, mut send: SendStream, recv: RecvStream, ricordo: Arc<Mutex<Ricordo>>, breve: String, _permesso: tokio::sync::OwnedSemaphorePermit) {
+    use protocollo::telefono::{ChiestaMockup, MOCKUP_RIGA_MAX};
+    let mut lettore = LettoreRighe::nuovo(recv, MOCKUP_RIGA_MAX);
+    let chiesta = match tokio::time::timeout(ATTESA_SALUTO, lettore.riga()).await {
+        Ok(Ok(Some(r))) => serde_json::from_str::<ChiestaMockup>(&r).ok(),
+        _ => None,
+    };
+    let Some(chiesta) = chiesta else {
+        let _ = send.reset(1u32.into());
+        return;
+    };
+    let trovata = blocca(&ricordo).variante(chiesta.mockup, chiesta.variante);
+    let (testa, corpo) = match trovata {
+        Some((v, cartella)) => crate::mockup::rispondi(&c.web, &v, &cartella, &chiesta).await,
+        None => {
+            let m = "mockup chiuso o variante sconosciuta";
+            (protocollo::telefono::TestaMockup { stato: 404, tipo: "text/plain; charset=utf-8".into(), lunghezza: m.len() as u64, posizione: None }, m.as_bytes().to_vec())
+        }
+    };
+    protocollo::traccia!("telefono {breve}: pagina del mockup {} variante {}: {} ({} byte)", chiesta.mockup, chiesta.variante, testa.stato, corpo.len());
+    if send.write_all(riga(&testa).as_bytes()).await.is_ok() && send.write_all(&corpo).await.is_ok() {
+        let _ = send.finish();
+    }
+}
+
 /// Ciò che il custode lega alla connessione e dimentica quando cade: la sessione aperta sul
 /// telefono (`Schermo`) e quelle tenute ferme (`Ferma`). Dopo una nuova iscrizione si rimandano,
 /// ma solo alle sessioni che sono ancora le stesse: un custode riavviato riusa gli id, e una
@@ -784,8 +837,15 @@ struct Ricordo {
     /// Chi è ogni sessione nota (uuid e cartella), dagli eventi del custode.
     chi: HashMap<u64, String>,
     /// Dopo una nuova iscrizione: che cosa rimandare, con chi era, finché non arriva `Sessioni`.
-    da_verificare: Option<(Option<(u64, String)>, Vec<(u64, String)>)>,
+    da_verificare: Option<DaVerificare>,
+    /// Le cartelle delle sessioni (per le varianti file dei mockup).
+    cartelle: HashMap<u64, PathBuf>,
+    /// I mockup aperti adesso: sessione e varianti approvate. Solo da qui escono pagine.
+    mockup: HashMap<u64, (u64, Vec<protocollo::Variante>)>,
 }
+
+/// Dopo un ricollegamento: la sessione guardata e quelle ferme, ciascuna con chi era.
+type DaVerificare = (Option<(u64, String)>, Vec<(u64, String)>);
 
 /// Chi è una sessione: lo stesso id con un'altra conversazione o cartella è un'altra sessione.
 fn chi_e(i: &protocollo::Info) -> String {
@@ -823,6 +883,8 @@ impl Ricordo {
         let ferme = self.ferme.iter().map(|&f| (f, chi(f))).collect();
         self.da_verificare = Some((guardata, ferme));
         self.chi.clear();
+        // Il custode rimanda i mockup ancora aperti: quelli di prima non valgono più.
+        self.mockup.clear();
     }
 
     /// Un evento del custode: tiene aggiornato chi è chi e, al primo `Sessioni` dopo
@@ -831,6 +893,7 @@ impl Ricordo {
         match e {
             Evento::Sessioni { sessioni } => {
                 self.chi = sessioni.iter().map(|i| (i.id, chi_e(i))).collect();
+                self.cartelle = sessioni.iter().map(|i| (i.id, i.cartella.clone())).collect();
                 let Some((guardata, ferme)) = self.da_verificare.take() else { return String::new() };
                 let stessa = |(id, chi): &(u64, String)| !chi.is_empty() && self.chi.get(id) == Some(chi);
                 let mut s = String::new();
@@ -847,15 +910,32 @@ impl Ricordo {
             }
             Evento::Aperta { info } => {
                 self.chi.insert(info.id, chi_e(info));
+                self.cartelle.insert(info.id, info.cartella.clone());
+                String::new()
+            }
+            Evento::MockupAperto { info } => {
+                self.mockup.insert(info.mockup, (info.id, info.varianti.clone()));
+                String::new()
+            }
+            Evento::MockupChiuso { mockup, .. } => {
+                self.mockup.remove(mockup);
                 String::new()
             }
             Evento::Uscita { id } => {
                 self.chi.remove(id);
+                self.cartelle.remove(id);
+                self.mockup.retain(|_, (s, _)| s != id);
                 self.dimentica(*id);
                 String::new()
             }
             _ => String::new(),
         }
+    }
+
+    /// La variante `variante` del mockup aperto `mockup`, con la cartella della sua sessione.
+    fn variante(&self, mockup: u64, variante: u32) -> Option<(protocollo::Variante, PathBuf)> {
+        let (id, varianti) = self.mockup.get(&mockup)?;
+        Some((varianti.get(variante as usize)?.clone(), self.cartelle.get(id)?.clone()))
     }
 
     /// L'evento del custode può andare al telefono? Mai ciò che resta sul Mac, e degli schermi

@@ -24,6 +24,7 @@ pub mod stato_file;
 pub mod strumenti;
 pub mod revisioni;
 pub mod telefono;
+pub mod trascrizione;
 pub use telefono::AvvioPonte;
 
 use std::fs::{File, TryLockError};

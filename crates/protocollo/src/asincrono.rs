@@ -32,6 +32,12 @@ impl<R: AsyncRead + Unpin> LettoreRighe<R> {
         LettoreRighe { r: BufReader::new(r), buf: Vec::new(), max }
     }
 
+    /// Il flusso sotto, con i byte già letti e non ancora consumati (il corpo dopo una riga di
+    /// intestazione). Una riga a metà si perde.
+    pub fn flusso(self) -> BufReader<R> {
+        self.r
+    }
+
     /// Cambia la lunghezza massima delle righe successive.
     pub fn limite(&mut self, max: usize) {
         self.max = max;

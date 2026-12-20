@@ -10,7 +10,9 @@ use protocollo::telefono::InvitoQr;
 use std::sync::{Mutex, OnceLock};
 
 pub use crate::cliente::StatoCollegamento;
-pub use crate::stato::{Attesa, CoordinatoreApp, DomandaApp, LineaApp, ModelloApp, ProfiliApp, ProfiloApp, ProgettoApp, SchermoApp, SessioneApp, TrattoApp};
+pub use crate::stato::{
+    Attesa, CoordinatoreApp, DomandaApp, LineaApp, MockupApp, ModelloApp, ProfiliApp, ProfiloApp, ProgettoApp, RevisioneApp, RisorseApp, SchermoApp, SessioneApp, TrattoApp, VoceApp,
+};
 
 use crate::frb_generated::StreamSink;
 
@@ -78,10 +80,7 @@ pub enum PassoAbbinamento {
     Errore { messaggio: String },
 }
 
-/// Il Mac salvato: l'invito senza il segreto, che non vale più.
-fn mac_da_salvare(q: &InvitoQr) -> String {
-    serde_json::to_string(&InvitoQr { invito: String::new(), ..q.clone() }).unwrap_or_default()
-}
+use crate::mac_da_salvare;
 
 /// Abbina il telefono con l'indirizzo del QR. I passi arrivano su `passi`.
 pub fn abbina(segreto: Vec<u8>, url: String, nome_telefono: String, passi: StreamSink<PassoAbbinamento>) -> anyhow::Result<()> {
@@ -134,6 +133,14 @@ pub enum NotiziaApp {
     Progetti { progetti: Vec<ProgettoApp> },
     Profili { profili: ProfiliApp },
     Coordinatore { coordinatore: CoordinatoreApp },
+    /// Il Mac ha cambiato relay: `mac` è il Mac salvato aggiornato, da rimettere nel portachiavi.
+    Relay { mac: String },
+    Risorse { risorse: RisorseApp },
+    Revisioni { revisioni: Vec<RevisioneApp> },
+    Mockup { mockup: Vec<MockupApp> },
+    /// Le ultime voci della chat del coordinatore `id`.
+    Risposte { id: u64, voci: Vec<VoceApp>, errore: Option<String> },
+    Rapporto { revisione: u64, testo: String },
 }
 
 impl From<Notizia> for NotiziaApp {
@@ -147,6 +154,12 @@ impl From<Notizia> for NotiziaApp {
             Notizia::Progetti(progetti) => NotiziaApp::Progetti { progetti },
             Notizia::Profili(profili) => NotiziaApp::Profili { profili },
             Notizia::Coordinatore(coordinatore) => NotiziaApp::Coordinatore { coordinatore },
+            Notizia::Relay(mac) => NotiziaApp::Relay { mac },
+            Notizia::Risorse(risorse) => NotiziaApp::Risorse { risorse },
+            Notizia::Revisioni(revisioni) => NotiziaApp::Revisioni { revisioni },
+            Notizia::Mockup(mockup) => NotiziaApp::Mockup { mockup },
+            Notizia::Risposte { id, voci, errore } => NotiziaApp::Risposte { id, voci, errore },
+            Notizia::Rapporto { revisione, testo } => NotiziaApp::Rapporto { revisione, testo },
         }
     }
 }
@@ -368,6 +381,92 @@ pub fn apri_notifica(chiave: Vec<u8>, blob: String) -> anyhow::Result<NotificaAp
     Ok(NotificaApp { tipo, titolo: c.titolo, testo: c.testo, sessione: c.sessione, nome: c.nome, numero: c.numero, strumento: c.strumento, dettaglio: c.dettaglio, consentibile: c.consentibile })
 }
 
+/// Le ultime voci della conversazione del coordinatore `id`: risponde `NotiziaApp::Risposte`.
+#[frb(sync)]
+pub fn ultime_risposte(id: u64) {
+    manda(Richiesta::UltimeRisposte { id });
+}
+
+/// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
+#[frb(sync)]
+pub fn rapporto(revisione: u64) {
+    manda(Richiesta::Rapporto { revisione });
+}
+
+/// La risposta dell'utente a un mockup: `approvato` o `modifica` (con `commento`) per una
+/// variante, oppure `rimandato`.
+#[frb(sync)]
+pub fn rispondi_mockup(mockup: u64, esito: String, variante: String, commento: String) {
+    let esito = match esito.as_str() {
+        "approvato" => protocollo::EsitoMockup::Approvato { variante },
+        "modifica" => protocollo::EsitoMockup::Modifica { variante, commento },
+        _ => protocollo::EsitoMockup::Rimandato,
+    };
+    manda(Richiesta::RispondiMockup { mockup, esito });
+}
+
+fn server_mockup() -> &'static Mutex<Option<crate::mockup::ServerMockup>> {
+    static S: OnceLock<Mutex<Option<crate::mockup::ServerMockup>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(None))
+}
+
+/// Apre la variante `variante` del mockup `mockup` per la vista web: l'indirizzo da caricare
+/// (un server su 127.0.0.1 con un biscotto casuale; le pagine arrivano dal ponte). Ne resta
+/// aperta una alla volta.
+pub fn apri_mockup(mockup: u64, variante: u32) -> anyhow::Result<String> {
+    let mut slot = None;
+    con(|c| slot = Some(c.slot()));
+    let slot = slot.ok_or_else(|| anyhow::anyhow!("Non collegato al Mac"))?;
+    let srv = runtime().block_on(crate::mockup::ServerMockup::avvia(slot, mockup, variante)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let url = srv.indirizzo();
+    *server_mockup().lock().unwrap_or_else(|e| e.into_inner()) = Some(srv);
+    Ok(url)
+}
+
+/// Chiude il server del mockup (la vista web si chiude).
+#[frb(sync)]
+pub fn chiudi_mockup() {
+    server_mockup().lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// Il Mac salvato con un relay scelto sul telefono (un `iroh-relay` proprio). Vuoto: nessun
+/// cambio. Il relay proprio spegne la scoperta di n0, come sul Mac.
+#[frb(sync)]
+pub fn imposta_relay(mac: String, relay: String) -> anyhow::Result<String> {
+    let mut q: InvitoQr = serde_json::from_str(&mac).map_err(|_| anyhow::anyhow!("Mac salvato illeggibile"))?;
+    let relay = relay.trim();
+    if relay.is_empty() {
+        return Ok(mac);
+    }
+    let u: iroh::RelayUrl = relay.parse().map_err(|e| anyhow::anyhow!("relay non valido: {e}"))?;
+    if !relay.starts_with("https://") {
+        anyhow::bail!("il relay deve essere un indirizzo https://");
+    }
+    q.relay = Some(u.to_string());
+    q.n0 = false;
+    Ok(mac_da_salvare(&q))
+}
+
+/// Il relay del Mac salvato, da mostrare (vuoto: nessuno).
+#[frb(sync)]
+pub fn relay_del_mac(mac: String) -> String {
+    serde_json::from_str::<InvitoQr>(&mac).ok().and_then(|q| q.relay).unwrap_or_default()
+}
+
+/// Il nome e la chiave breve del Mac salvato, per l'elenco dei Mac.
+#[frb(sync)]
+pub fn nome_del_mac(mac: String) -> anyhow::Result<InvitoApp> {
+    let q: InvitoQr = serde_json::from_str(&mac).map_err(|_| anyhow::anyhow!("Mac salvato illeggibile"))?;
+    Ok(InvitoApp { nome: if q.nome.is_empty() { "Mac".into() } else { q.nome }, nodo_breve: q.nodo.chars().take(10).collect(), relay: q.relay, diretti: q.ind.len() as u32 })
+}
+
+/// La chiave pubblica completa del Mac salvato: lo identifica nell'elenco dei Mac.
+#[frb(sync)]
+pub fn nodo_del_mac(mac: String) -> anyhow::Result<String> {
+    let q: InvitoQr = serde_json::from_str(&mac).map_err(|_| anyhow::anyhow!("Mac salvato illeggibile"))?;
+    Ok(q.nodo)
+}
+
 #[frb(sync)]
 pub fn scorri(id: u64, righe: i32) {
     manda(Richiesta::Scorri { id, righe });
@@ -419,6 +518,19 @@ mod tests {
         assert_eq!(s.len(), 32);
         assert_eq!(chiave_pubblica(s).unwrap().len(), 64);
         assert!(chiave_pubblica(vec![1, 2]).unwrap_err().to_string().contains("rovinata"));
+    }
+
+    #[test]
+    fn relay_proprio_dal_telefono() {
+        let q = InvitoQr { v: 1, nodo: "n".into(), relay: Some("https://euc1-1.relay.n0.iroh.link./".into()), ind: vec![], invito: String::new(), nome: "Mac".into(), n0: true };
+        let m = mac_da_salvare(&q);
+        assert_eq!(imposta_relay(m.clone(), "  ".into()).unwrap(), m);
+        let nuovo = imposta_relay(m.clone(), "https://relay.example.org".into()).unwrap();
+        let r: InvitoQr = serde_json::from_str(&nuovo).unwrap();
+        assert_eq!((r.relay.as_deref(), r.n0, r.nodo.as_str()), (Some("https://relay.example.org/"), false, "n"));
+        assert_eq!(relay_del_mac(nuovo), "https://relay.example.org/");
+        assert!(imposta_relay(m.clone(), "http://relay.example.org".into()).is_err(), "solo https");
+        assert!(imposta_relay(m, "non un indirizzo".into()).is_err());
     }
 
     #[test]

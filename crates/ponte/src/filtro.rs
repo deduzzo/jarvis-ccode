@@ -22,7 +22,16 @@ pub enum Livello {
 pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
     use Richiesta as R;
     let serve = match r {
-        R::Iscriviti | R::Elenco | R::Schermo { .. } | R::Scorri { .. } | R::Cerca { .. } | R::ModelliLocali => Livello::Osserva,
+        R::Iscriviti
+        | R::Elenco
+        | R::Schermo { .. }
+        | R::Scorri { .. }
+        | R::Cerca { .. }
+        | R::ModelliLocali
+        // Sola lettura: la chat del coordinatore (il custode la dà solo per la sua sessione) e il
+        // testo di un rapporto di revisione.
+        | R::UltimeRisposte { .. }
+        | R::Rapporto { .. } => Livello::Osserva,
         R::RispondiPermesso { consenti: false, .. }
         | R::ConsentiLetto { .. }
         | R::RispondiDomanda { .. }
@@ -33,6 +42,8 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::ConfermaDiscussione { .. }
         | R::ChiudiDiscussione { .. }
         | R::ConfermaRevisione { .. }
+        // La scelta su un mockup è dell'utente, come nella finestra: il telefono è l'utente.
+        | R::RispondiMockup { .. }
         | R::Riprendi { .. } => Livello::Risponde,
         R::Tasti { .. }
         | R::Incolla { .. }
@@ -65,7 +76,6 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::FileSalvato { .. }
         | R::Dettatura { .. }
         | R::Attiva { .. }
-        | R::RispondiMockup { .. }
         | R::ResiduiDocker
         // La gestione del telefono sta solo nella finestra: nessun telefono abbina o revoca.
         | R::Telefono { .. }
@@ -124,6 +134,8 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
         | E::FuoriStandby { .. }
         | E::Pila { .. }
         | E::Errore { .. }
+        | E::Risposte { .. }
+        | E::Rapporto { .. }
         | E::Fatto => true,
     }
 }
@@ -134,7 +146,16 @@ mod tests {
     use protocollo::{EsitoMockup, ModoCoordinatore, Richiesta as R};
 
     fn osserva() -> Vec<R> {
-        vec![R::Iscriviti, R::Elenco, R::Schermo { id: 1 }, R::Scorri { id: 1, righe: 3 }, R::Cerca { testo: "x".into() }, R::ModelliLocali]
+        vec![
+            R::Iscriviti,
+            R::Elenco,
+            R::Schermo { id: 1 },
+            R::Scorri { id: 1, righe: 3 },
+            R::Cerca { testo: "x".into() },
+            R::ModelliLocali,
+            R::UltimeRisposte { id: 1 },
+            R::Rapporto { revisione: 1 },
+        ]
     }
     fn risponde() -> Vec<R> {
         vec![
@@ -148,6 +169,7 @@ mod tests {
             R::ConfermaDiscussione { discussione: 1, si: true },
             R::ChiudiDiscussione { discussione: 1 },
             R::ConfermaRevisione { revisione: 1, si: true },
+            R::RispondiMockup { mockup: 1, esito: EsitoMockup::Rimandato },
             R::Riprendi { id: 1 },
         ]
     }
@@ -188,7 +210,6 @@ mod tests {
             R::FileSalvato { id: 1, percorso: "/x".into() },
             R::Dettatura { id: 1 },
             R::Attiva { id: Some(1) },
-            R::RispondiMockup { mockup: 1, esito: EsitoMockup::Rimandato },
             R::ResiduiDocker,
             // La gestione del telefono sta solo nella finestra.
             R::Telefono { attivo: true, relay: String::new() },

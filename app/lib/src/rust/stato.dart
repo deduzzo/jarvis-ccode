@@ -128,6 +128,44 @@ class LineaApp {
           tratti == other.tratti;
 }
 
+/// Un mockup aperto da una sessione: si guarda dal telefono e si risponde.
+class MockupApp {
+  final BigInt mockup;
+  final BigInt id;
+  final String sessione;
+  final String domanda;
+
+  /// I nomi delle varianti, nell'ordine.
+  final List<String> varianti;
+
+  const MockupApp({
+    required this.mockup,
+    required this.id,
+    required this.sessione,
+    required this.domanda,
+    required this.varianti,
+  });
+
+  @override
+  int get hashCode =>
+      mockup.hashCode ^
+      id.hashCode ^
+      sessione.hashCode ^
+      domanda.hashCode ^
+      varianti.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MockupApp &&
+          runtimeType == other.runtimeType &&
+          mockup == other.mockup &&
+          id == other.id &&
+          sessione == other.sessione &&
+          domanda == other.domanda &&
+          varianti == other.varianti;
+}
+
 /// Un modello locale (Unsloth Studio).
 class ModelloApp {
   final String id;
@@ -244,6 +282,96 @@ class ProgettoApp {
           sessione == other.sessione;
 }
 
+/// Una revisione chiesta dal coordinatore, in qualunque stato.
+class RevisioneApp {
+  final BigInt revisione;
+
+  /// La sessione del progetto rivisto.
+  final BigInt id;
+  final String progetto;
+
+  /// `Codex` o `GLM`.
+  final String revisore;
+
+  /// `avversariale`, `sicurezza`, `strumenti`.
+  final String tipo;
+
+  /// `da_confermare`, `in_corso`, `pronta`, `fallita`, `rifiutata`.
+  final String stato;
+  final String motivo;
+
+  /// La prima riga utile del rapporto (pronta) o l'errore (fallita).
+  final String sintesi;
+
+  const RevisioneApp({
+    required this.revisione,
+    required this.id,
+    required this.progetto,
+    required this.revisore,
+    required this.tipo,
+    required this.stato,
+    required this.motivo,
+    required this.sintesi,
+  });
+
+  @override
+  int get hashCode =>
+      revisione.hashCode ^
+      id.hashCode ^
+      progetto.hashCode ^
+      revisore.hashCode ^
+      tipo.hashCode ^
+      stato.hashCode ^
+      motivo.hashCode ^
+      sintesi.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RevisioneApp &&
+          runtimeType == other.runtimeType &&
+          revisione == other.revisione &&
+          id == other.id &&
+          progetto == other.progetto &&
+          revisore == other.revisore &&
+          tipo == other.tipo &&
+          stato == other.stato &&
+          motivo == other.motivo &&
+          sintesi == other.sintesi;
+}
+
+/// Memoria del Mac e delle sessioni.
+class RisorseApp {
+  final int memoriaGb;
+  final int liberaPct;
+  final int sessioniMb;
+  final int mcpMb;
+
+  const RisorseApp({
+    required this.memoriaGb,
+    required this.liberaPct,
+    required this.sessioniMb,
+    required this.mcpMb,
+  });
+
+  @override
+  int get hashCode =>
+      memoriaGb.hashCode ^
+      liberaPct.hashCode ^
+      sessioniMb.hashCode ^
+      mcpMb.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RisorseApp &&
+          runtimeType == other.runtimeType &&
+          memoriaGb == other.memoriaGb &&
+          liberaPct == other.liberaPct &&
+          sessioniMb == other.sessioniMb &&
+          mcpMb == other.mcpMb;
+}
+
 /// Lo schermo della sessione aperta, completo.
 class SchermoApp {
   final BigInt id;
@@ -315,6 +443,12 @@ class SessioneApp {
   /// Chiusa per liberare memoria: si riprende con lo stesso id (`Riprendi`).
   final bool inStandby;
 
+  /// Processi e sottoagenti appesi (rimasti dopo la fine del lavoro).
+  final int appesi;
+
+  /// Container Docker del suo progetto attivi.
+  final bool docker;
+
   const SessioneApp({
     required this.id,
     required this.nome,
@@ -330,6 +464,8 @@ class SessioneApp {
     required this.memoriaMb,
     required this.inPila,
     required this.inStandby,
+    required this.appesi,
+    required this.docker,
   });
 
   @override
@@ -347,7 +483,9 @@ class SessioneApp {
       cpu.hashCode ^
       memoriaMb.hashCode ^
       inPila.hashCode ^
-      inStandby.hashCode;
+      inStandby.hashCode ^
+      appesi.hashCode ^
+      docker.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -367,7 +505,9 @@ class SessioneApp {
           cpu == other.cpu &&
           memoriaMb == other.memoriaMb &&
           inPila == other.inPila &&
-          inStandby == other.inStandby;
+          inStandby == other.inStandby &&
+          appesi == other.appesi &&
+          docker == other.docker;
 }
 
 /// Un tratto di stile: `[da, a)` in unità UTF-16 del testo della riga (come le stringhe di Dart).
@@ -400,4 +540,24 @@ class TrattoApp {
           fg == other.fg &&
           bg == other.bg &&
           grassetto == other.grassetto;
+}
+
+/// Una voce della chat del coordinatore.
+class VoceApp {
+  /// `utente` o `coordinatore`.
+  final String ruolo;
+  final String testo;
+
+  const VoceApp({required this.ruolo, required this.testo});
+
+  @override
+  int get hashCode => ruolo.hashCode ^ testo.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoceApp &&
+          runtimeType == other.runtimeType &&
+          ruolo == other.ruolo &&
+          testo == other.testo;
 }

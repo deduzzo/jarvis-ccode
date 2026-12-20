@@ -6,6 +6,8 @@ versione nella barra in alto, o il menu Aiuto → Novità.
 Regole: a ogni funzione nuova, miglioramento o correzione si aggiunge una voce sotto
 `## [Unreleased]`, nello stesso commit del codice, in una delle sezioni `### Novità`,
 `### Miglioramenti`, `### Correzioni`. Una voce è una riga `- testo`, scritta per chi usa l'app.
+- Ponte del telefono: la chat del coordinatore (le ultime risposte lette dalla sua conversazione, di Claude o di Codex), il testo dei rapporti delle revisioni, la risposta ai mockup e le pagine dei mockup. Le pagine passano dal collegamento cifrato solo dagli indirizzi locali già approvati sul Mac per quel mockup, mai da altri indirizzi o porte.
+- Telefono: se sul Mac cambi il relay, il telefono lo segue da solo al primo collegamento, senza abbinarlo di nuovo.
 
 - Telefono: Apple e Google non vedono più di che tipo è una notifica né il suo numero: il raggruppamento è un valore cifrato con la chiave del telefono.
 - Notifiche push: cambiando le credenziali di Apple o Google, il Mac smette subito di usare i gettoni d'accesso di quelle vecchie; se le credenziali salvate non si leggono più, salvarne una sola non cancella più in silenzio l'altra (il Mac chiede di inserirle entrambe).

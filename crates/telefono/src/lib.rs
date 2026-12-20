@@ -6,6 +6,7 @@ mod frb_generated;
 pub mod api;
 
 pub mod cliente;
+pub mod mockup;
 pub mod stato;
 pub mod tasti;
 
@@ -45,6 +46,8 @@ pub struct Canale {
     conn: Connection,
     send: SendStream,
     recv: LettoreRighe<RecvStream>,
+    /// Come il Mac dice di essere raggiungibile adesso (relay e scoperta di n0), dal benvenuto.
+    pub indirizzo: Option<(Option<String>, bool)>,
 }
 
 impl Canale {
@@ -52,6 +55,11 @@ impl Canale {
         let mut j = serde_json::to_string(r).map_err(|e| e.to_string())?;
         j.push('\n');
         self.manda_grezzo(j.as_bytes()).await
+    }
+
+    /// La connessione, per aprire stream in più (le pagine dei mockup).
+    pub fn connessione(&self) -> Connection {
+        self.conn.clone()
     }
 
     /// Byte così come sono (per le prove di righe sbagliate).
@@ -111,6 +119,11 @@ async fn endpoint(id: &Identita, qr: &InvitoQr) -> Result<Endpoint, String> {
     b.secret_key(SecretKey::from_bytes(&id.segreto)).bind().await.map_err(|e| format!("rete del telefono: {e}"))
 }
 
+/// Il Mac da salvare: l'invito senza il segreto, che non vale più.
+pub fn mac_da_salvare(q: &InvitoQr) -> String {
+    serde_json::to_string(&InvitoQr { invito: String::new(), ..q.clone() }).unwrap_or_default()
+}
+
 /// Si collega al ponte del QR e manda il saluto.
 async fn saluta(id: &Identita, qr: &InvitoQr, saluto: &Saluto) -> Result<Canale, String> {
     let nodo: PublicKey = qr.nodo.parse().map_err(|e| format!("chiave del Mac non valida: {e}"))?;
@@ -129,7 +142,7 @@ async fn saluta(id: &Identita, qr: &InvitoQr, saluto: &Saluto) -> Result<Canale,
         .map_err(|_| "il Mac non risponde".to_string())?
         .map_err(|e| format!("collegamento al Mac: {e}"))?;
     let (send, recv) = conn.open_bi().await.map_err(|e| format!("canale: {e}"))?;
-    let mut c = Canale { endpoint, conn, send, recv: LettoreRighe::nuovo(recv, RIGA_MAX) };
+    let mut c = Canale { endpoint, conn, send, recv: LettoreRighe::nuovo(recv, RIGA_MAX), indirizzo: None };
     let mut j = serde_json::to_string(saluto).map_err(|e| e.to_string())?;
     j.push('\n');
     // Il ponte può rifiutare e chiudere prima che il saluto parta: conta il suo motivo.
@@ -166,7 +179,10 @@ pub async fn abbina(id: &Identita, qr: &InvitoQr, nome: &str, al_codice: impl Fn
         Accoglienza::Benvenuto { .. } => return Err("risposta inattesa del Mac".into()),
     }
     match accoglienza(&mut c, ATTESA_CONFERMA).await? {
-        Accoglienza::Benvenuto { .. } => Ok(c),
+        Accoglienza::Benvenuto { relay, n0, .. } => {
+            c.indirizzo = Some((relay, n0));
+            Ok(c)
+        }
         Accoglienza::Rifiutato { motivo } => Err(motivo),
         Accoglienza::Conferma { .. } => Err("risposta inattesa del Mac".into()),
     }
@@ -176,7 +192,10 @@ pub async fn abbina(id: &Identita, qr: &InvitoQr, nome: &str, al_codice: impl Fn
 pub async fn collega(id: &Identita, qr: &InvitoQr) -> Result<Canale, String> {
     let mut c = saluta(id, qr, &Saluto::Ciao).await?;
     match accoglienza(&mut c, ATTESA_COLLEGAMENTO).await? {
-        Accoglienza::Benvenuto { .. } => Ok(c),
+        Accoglienza::Benvenuto { relay, n0, .. } => {
+            c.indirizzo = Some((relay, n0));
+            Ok(c)
+        }
         Accoglienza::Rifiutato { motivo } => Err(motivo),
         Accoglienza::Conferma { .. } => Err("risposta inattesa del Mac".into()),
     }

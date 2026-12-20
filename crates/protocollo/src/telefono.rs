@@ -169,6 +169,32 @@ pub fn nome_pulito(n: &str) -> String {
     if n.trim().is_empty() { "telefono".into() } else { n }
 }
 
+/// Il corpo più grande di una pagina di mockup che passa dal ponte (byte).
+pub const MOCKUP_CORPO_MAX: u64 = 16 * 1024 * 1024;
+/// La riga di una richiesta o di una risposta di mockup.
+pub const MOCKUP_RIGA_MAX: usize = 4096;
+
+/// Dal telefono, su uno stream iroh suo (uno per pagina): una pagina di una variante di un mockup
+/// aperto. `percorso` vuoto: l'inizio della variante (il ponte risponde 302 con `posizione`).
+/// Il ponte la serve solo dagli indirizzi già approvati sul Mac per quel mockup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChiestaMockup {
+    pub mockup: u64,
+    pub variante: u32,
+    pub percorso: String,
+}
+
+/// La risposta del ponte, una riga JSON seguita da `lunghezza` byte di corpo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestaMockup {
+    pub stato: u16,
+    pub tipo: String,
+    pub lunghezza: u64,
+    /// Per un 3xx: il percorso (sempre relativo alla variante) dove andare.
+    #[serde(default)]
+    pub posizione: Option<String>,
+}
+
 /// Dal custode al ponte, sul tubo di ingresso del ponte: una riga JSON per comando.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -215,7 +241,15 @@ pub enum Saluto {
 pub enum Accoglienza {
     /// L'abbinamento aspetta la conferma sul Mac: il telefono mostra lo stesso codice.
     Conferma { codice: String },
-    Benvenuto { nome_mac: String },
+    /// `relay` e `n0`: come raggiungere il Mac adesso (il relay si può cambiare sul Mac senza
+    /// abbinare di nuovo; il telefono aggiorna il Mac salvato).
+    Benvenuto {
+        nome_mac: String,
+        #[serde(default)]
+        relay: Option<String>,
+        #[serde(default)]
+        n0: bool,
+    },
     Rifiutato { motivo: String },
 }
 
@@ -320,6 +354,11 @@ mod tests {
         let j = serde_json::to_string(&s).unwrap();
         assert_eq!(j, r#"{"op":"abbina","invito":"i","nome":"n"}"#);
         assert_eq!(serde_json::from_str::<Saluto>(r#"{"op":"ciao"}"#).unwrap(), Saluto::Ciao);
+        // Un ponte vecchio non manda il relay: vale «nessuna notizia».
+        assert_eq!(
+            serde_json::from_str::<Accoglienza>(r#"{"esito":"benvenuto","nome_mac":"M"}"#).unwrap(),
+            Accoglienza::Benvenuto { nome_mac: "M".into(), relay: None, n0: false }
+        );
         let a = Accoglienza::Rifiutato { motivo: "no".into() };
         assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"esito":"rifiutato","motivo":"no"}"#);
     }

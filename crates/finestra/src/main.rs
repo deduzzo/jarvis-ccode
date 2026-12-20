@@ -1096,6 +1096,8 @@ impl Finestra {
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
+            // Per il telefono: la finestra non le chiede.
+            Evento::Risposte { .. } | Evento::Rapporto { .. } => {}
             // Il telefono: lo mostrano il pannello del telefono e la conferma degli abbinamenti.
             // Il ridisegno lo chiede chi consegna gli arrivi, dopo ogni lotto.
             e @ (Evento::StatoTelefono { .. }
