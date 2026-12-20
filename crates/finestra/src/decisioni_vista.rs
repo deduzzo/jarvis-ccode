@@ -1,7 +1,9 @@
 //! Le decisioni recenti e le alternative da comunicare alla sessione.
 
 use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Entity, Focusable as _, FontWeight, MouseButton, ObjectFit, ScrollStrategy, Subscription, UniformListScrollHandle, Window, div, img,
@@ -96,6 +98,26 @@ fn alternative(v: &VoceDecisione, viva: bool, sospesa: bool) -> Result<Vec<Strin
     if altre.is_empty() { Err("Non ci sono altre scelte disponibili.") } else { Ok(altre) }
 }
 
+/// La variante già scelta e la sua porta. Con nomi ambigui restano foto e pulsanti.
+fn confronto(v: &VoceDecisione) -> Option<(usize, u16)> {
+    let TipoDecisione::Mockup { varianti, .. } = &v.tipo else { return None };
+    let altre = v.alternative();
+    if altre.is_empty() || altre.len() + 1 != varianti.len() {
+        return None;
+    }
+    let i = varianti.iter().position(|x| !altre.contains(&x.nome))?;
+    Some((i, protocollo::porta_locale(&varianti[i].url)?))
+}
+
+fn porta_raggiungibile(porta: u16) -> bool {
+    let indirizzo = (Ipv4Addr::LOCALHOST, porta).into();
+    TcpStream::connect_timeout(&indirizzo, Duration::from_millis(300)).is_ok()
+}
+
+fn richiesta_revisione(v: &VoceDecisione, nuova: String) -> Option<Richiesta> {
+    v.alternative().contains(&nuova).then_some(Richiesta::RivediDecisione { voce: v.n, nuova })
+}
+
 fn foto(dati: &Path, nome: &str) -> Option<PathBuf> {
     if !protocollo::nome_foto_valido(nome) {
         return None;
@@ -115,14 +137,21 @@ pub(crate) struct DecisioniVista {
     scorrimento: UniformListScrollHandle,
     caricando: bool,
     rivedi: Option<u64>,
+    /// Si annulla cambiando voce o chiudendo il pannello.
+    verifica: Option<gpui::Task<()>>,
     inviata: Option<u64>,
     nota: Option<(String, u32)>,
 }
 
 impl DecisioniVista {
+    fn annulla_revisione(&mut self) {
+        self.rivedi = None;
+        self.verifica = None;
+    }
+
     fn da_capo(&mut self) {
         self.elenco.scelta = None;
-        self.rivedi = None;
+        self.annulla_revisione();
         self.nota = None;
         self.scorrimento.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -219,6 +248,7 @@ impl Finestra {
             scorrimento: UniformListScrollHandle::new(),
             caricando: true,
             rivedi: None,
+            verifica: None,
             inviata: None,
             nota: None,
         });
@@ -238,7 +268,7 @@ impl Finestra {
             p.caricando = true;
             p.elenco.voci.clear();
             p.inviata = None;
-            p.rivedi = None;
+            p.annulla_revisione();
             self.coll.manda(Richiesta::Decisioni { dal: None, sessione: None, testo: String::new(), quante: QUANTE as u32 });
         }
     }
@@ -314,11 +344,58 @@ impl Finestra {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(p) = this.decisioni.as_mut() {
                     p.elenco.scelta = Some(n);
-                    p.rivedi = None;
+                    p.annulla_revisione();
                     p.nota = None;
                     cx.notify();
                 }
             }))
+    }
+
+    pub(crate) fn annulla_revisione(&mut self) {
+        if let Some(p) = self.decisioni.as_mut() {
+            p.annulla_revisione();
+        }
+    }
+
+    /// Durante la verifica la sessione può uscire o l'utente può cambiare voce.
+    pub(crate) fn voce_da_rivedere(&self, n: u64) -> Option<&VoceDecisione> {
+        let p = self.decisioni.as_ref()?;
+        if !self.collegato || p.rivedi != Some(n) || p.inviata.is_some() {
+            return None;
+        }
+        let v = p.elenco.voci.iter().find(|v| v.n == n)?;
+        (self.tessera(v.sessione).is_some() || self.standby.contiene(v.sessione)).then_some(v)
+    }
+
+    pub(crate) fn invia_revisione(&mut self, n: u64, nuova: String, cx: &mut Context<Self>) {
+        if let Some(richiesta) = self.voce_da_rivedere(n).and_then(|v| richiesta_revisione(v, nuova))
+            && let Some(p) = self.decisioni.as_mut()
+        {
+            p.annulla_revisione();
+            p.inviata = Some(n);
+            self.coll.manda(richiesta);
+            cx.notify();
+        }
+    }
+
+    fn apri_revisione(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.decisioni.as_mut() else { return };
+        p.elenco.scelta = Some(n);
+        p.rivedi = Some(n);
+        p.nota = None;
+        let Some((precedente, porta)) = p.elenco.voci.iter().find(|v| v.n == n).and_then(confronto) else { return };
+        p.verifica = Some(cx.spawn_in(window, async move |this, cx| {
+            let risponde = cx.background_executor().spawn(async move { porta_raggiungibile(porta) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(p) = this.decisioni.as_mut() {
+                    p.verifica = None;
+                }
+                if risponde && let Some(voce) = this.voce_da_rivedere(n).cloned() {
+                    this.affianca_decisione(&voce, precedente, window, cx);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn rivedi_decisione(&self, v: &VoceDecisione, p: &DecisioniVista, cx: &mut Context<Self>) -> gpui::Div {
@@ -328,13 +405,13 @@ impl Finestra {
         let attivo = altre.is_ok() && p.inviata.is_none();
         let aperto = p.rivedi == Some(n) && attivo;
         let bottone = pulsante("rivedi-decisione", if aperto { "Annulla" } else { "Rivedi decisione" }, attivo).when(attivo, |d| {
-            d.on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(p) = this.decisioni.as_mut() {
-                    p.elenco.scelta = Some(n);
-                    p.rivedi = (!aperto).then_some(n);
-                    p.nota = None;
-                    cx.notify();
+            d.on_click(cx.listener(move |this, _, window, cx| {
+                if aperto {
+                    this.annulla_revisione();
+                } else {
+                    this.apri_revisione(n, window, cx);
                 }
+                cx.notify();
             }))
         });
         let mut r = div().flex().flex_col().items_start().gap_2().mt_2().pt_3().border_t_1().border_color(rgb(BORDO)).child(bottone);
@@ -352,20 +429,12 @@ impl Finestra {
         let altre = match altre {
             Err(motivo) => return r.child(div().text_color(rgb(SPIEGA)).child(motivo)),
             Ok(_) if !aperto => return r,
+            Ok(_) if p.verifica.is_some() => return r.child(div().text_color(rgb(SPIEGA)).child("Verifico se il server del mockup risponde…")),
             Ok(altre) => altre,
         };
-        // TODO (idea 3): per un mockup raggiungibile aprire qui la vista affiancata,
-        // mantenendo foto e pulsanti quando il server non risponde.
         let pulsanti = altre.into_iter().enumerate().map(|(i, nuova)| {
             pulsante(("alternativa", i), nuova.clone(), true).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(p) = this.decisioni.as_mut()
-                    && p.rivedi == Some(n)
-                {
-                    p.rivedi = None;
-                    p.inviata = Some(n);
-                    this.coll.manda(Richiesta::RivediDecisione { voce: n, nuova: nuova.clone() });
-                    cx.notify();
-                }
+                this.invia_revisione(n, nuova.clone(), cx);
             }))
         });
         r.child(div().text_color(rgb(SPIEGA)).child("Scegli per avvisare la sessione. Il messaggio non concede permessi."))
@@ -610,6 +679,64 @@ mod prove {
         assert_eq!(alternative(&v, true, false).unwrap(), ["rifiutata"]);
         v.tipo = TipoDecisione::Domanda { domande: vec![("Come?".into(), vec![])] };
         assert!(alternative(&v, true, false).is_err());
+    }
+
+    #[test]
+    fn confronto_dalla_porta_della_variante_scelta_anche_dopo_una_revisione() {
+        let mut v = voce(7, 2, 3);
+        assert_eq!(confronto(&v), None);
+        v.tipo = TipoDecisione::Mockup {
+            domanda: "Quale tema?".into(),
+            varianti: vec![
+                Variante { nome: "Chiaro".into(), url: "http://localhost:5173/chiaro".into() },
+                Variante { nome: "Scuro".into(), url: "https://[::1]/scuro".into() },
+            ],
+        };
+        v.esito = "Modifica «Scuro»".into();
+        assert_eq!(confronto(&v), Some((1, 443)));
+        v.esito = "Approvato «Chiaro»".into();
+        assert_eq!(confronto(&v), Some((0, 5173)));
+        v.rivede = Some(6);
+        v.esito = "Scuro".into();
+        assert_eq!(confronto(&v), Some((1, 443)));
+        v.esito = "Sconosciuta".into();
+        assert_eq!(confronto(&v), None);
+    }
+
+    #[test]
+    fn restano_foto_e_nomi_senza_porta_locale_o_con_nomi_oscurati() {
+        let mut v = voce(7, 2, 3);
+        v.esito = "Approvato «A»".into();
+        for (url, altra) in [("", "B"), ("http://esempio.it:5173/", "B"), ("file:///pagina.html", "B"), ("http://localhost/", "…")] {
+            v.tipo = TipoDecisione::Mockup {
+                domanda: "Quale tema?".into(),
+                varianti: vec![Variante { nome: "A".into(), url: url.into() }, Variante { nome: altra.into(), url: "http://localhost/".into() }],
+            };
+            assert_eq!(confronto(&v), None);
+        }
+    }
+
+    #[test]
+    fn la_revisione_del_mockup_invia_solo_il_nome_di_un_altra_variante() {
+        let mut v = voce(7, 2, 3);
+        v.tipo = TipoDecisione::Mockup {
+            domanda: "Quale tema?".into(),
+            varianti: ["Chiaro", "Scuro", "…"].map(|nome| Variante { nome: nome.into(), url: "http://localhost/".into() }).into(),
+        };
+        v.esito = "Approvato «Scuro»".into();
+        assert_eq!(richiesta_revisione(&v, "Chiaro".into()), Some(Richiesta::RivediDecisione { voce: 7, nuova: "Chiaro".into() }));
+        for nome in ["Scuro", "…", "Inesistente"] {
+            assert_eq!(richiesta_revisione(&v, nome.into()), None);
+        }
+    }
+
+    #[test]
+    fn porta_raggiungibile_solo_finche_il_server_ascolta() {
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let porta = server.local_addr().unwrap().port();
+        assert!(porta_raggiungibile(porta));
+        drop(server);
+        assert!(!porta_raggiungibile(porta));
     }
 
     #[test]

@@ -486,6 +486,22 @@ pub fn indirizzo_locale(url: &str, cartella: &Path) -> Result<(), String> {
     file_locale(url, cartella).map(|_| ())
 }
 
+/// Porta del server HTTP o HTTPS locale, anche quando è implicita.
+pub fn porta_locale(url: &str) -> Option<u16> {
+    let (schema, resto) = url.split_once("://")?;
+    let predefinita = match schema {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    indirizzo_locale(url, Path::new("")).ok()?;
+    let autorita = resto.split(['/', '?', '#']).next()?;
+    match autorita.strip_prefix("[::1]").unwrap_or(autorita).split_once(':') {
+        Some((_, porta)) => porta.parse().ok().filter(|p| *p != 0),
+        None => Some(predefinita),
+    }
+}
+
 /// Il file di un indirizzo `file://` dentro `cartella` (percorso vero, senza `..` né link che
 /// escono), o il motivo per cui non va bene. Su Windows `file:///C:/a/b.html` è `C:/a/b.html`.
 pub fn file_locale(url: &str, cartella: &Path) -> Result<std::path::PathBuf, String> {
@@ -1087,6 +1103,33 @@ mod tests {
         assert_eq!(Sintesi::AspettaPrompt.etichetta(), "aspetta un prompt");
         assert_eq!(Sintesi::InProduzione.etichetta(), "in produzione");
         assert_eq!(Sintesi::Sconosciuto.etichetta(), "sconosciuto");
+    }
+
+    #[test]
+    fn porte_http_locali() {
+        for (url, porta) in [
+            ("http://localhost:5173/", 5173),
+            ("https://127.0.0.1:8080/a?b=1", 8080),
+            ("http://[::1]:3000#titolo", 3000),
+            ("https://[::1]?p=:123", 443),
+            ("http://[::1]/", 80),
+            ("http://localhost?q=:42", 80),
+            ("https://127.0.0.1", 443),
+        ] {
+            assert_eq!(porta_locale(url), Some(porta), "{url}");
+        }
+        for url in [
+            "https://example.com:5173/",
+            "http://localhost.example.com/",
+            "http://localhost:1@evil",
+            "http://[::1]@evil",
+            "file:///tmp/mockup.html",
+            "ftp://localhost:21",
+            "http://localhost:65536/",
+            "http://localhost:0/",
+        ] {
+            assert_eq!(porta_locale(url), None, "{url}");
+        }
     }
 
     #[test]

@@ -2,29 +2,15 @@
 
 use crate::server::Condiviso;
 use crate::sessione::Sessione;
+use protocollo::porta_locale;
 use sistema::processi::{self, Segnale};
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-
-/// Solo HTTP e HTTPS: per i file non serve accedere al disco.
-fn porta_locale(url: &str) -> Option<u16> {
-    let (schema, resto) = url.split_once("://")?;
-    let predefinita = match schema {
-        "http" => 80,
-        "https" => 443,
-        _ => return None,
-    };
-    protocollo::indirizzo_locale(url, Path::new("")).ok()?;
-    let autorita = resto.split(['/', '?', '#']).next()?;
-    match autorita.strip_prefix("[::1]").unwrap_or(autorita).split_once(':') {
-        Some((_, porta)) => porta.parse().ok().filter(|p| *p != 0),
-        None => Some(predefinita),
-    }
-}
 
 /// Una riga illeggibile potrebbe nascondere un processo estraneo.
 #[cfg(unix)]
@@ -185,32 +171,6 @@ pub(crate) fn spegni(st: &Arc<Condiviso>, s: &Sessione, url: &str) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn porte_http_locali() {
-        for (url, porta) in [
-            ("http://localhost:5173/", 5173),
-            ("https://127.0.0.1:8080/a?b=1", 8080),
-            ("http://[::1]:3000#titolo", 3000),
-            ("http://[::1]/", 80),
-            ("http://localhost?q=:42", 80),
-            ("https://127.0.0.1", 443),
-        ] {
-            assert_eq!(porta_locale(url), Some(porta), "{url}");
-        }
-        for url in [
-            "https://example.com:5173/",
-            "http://localhost.example.com/",
-            "http://localhost:1@evil",
-            "http://[::1]@evil",
-            "file:///tmp/mockup.html",
-            "ftp://localhost:21",
-            "http://localhost:65536/",
-            "http://localhost:0/",
-        ] {
-            assert_eq!(porta_locale(url), None, "{url}");
-        }
-    }
 
     fn processi() -> Processi {
         Processi {

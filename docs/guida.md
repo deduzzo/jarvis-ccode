@@ -56,7 +56,11 @@ Con **⌘+clic** su ciò che compare in un terminale:
 
 ### Mockup
 
-Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. La pagina si apre nella vista web sopra il mosaico, con le varianti affiancate. Scegli, approva, chiedi una modifica o rimanda: la risposta torna alla sessione, che aspetta. Le pagine non locali chiedono conferma prima di aprirsi.
+Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa.
+
+Con almeno due varianti, **Affianca** apre il confronto a tutta finestra. Se le varianti sono più di tre, fai clic in alto sul nome di una variante visibile, poi su quella che vuoi mettere al suo posto. **Scegli questa** approva la variante della colonna e ha lo stesso effetto di **Approva**. Con **Esc** torni al pannello senza rispondere e ritrovi il commento che stavi scrivendo.
+
+Sul Mac, scorri una pagina locale e le altre seguono in proporzione alla loro altezza. La vista web blocca le pagine esterne. Su Linux e Windows ogni colonna mostra il nome e l’indirizzo della variante. Usa **Apri nel browser** per vedere le pagine una alla volta, poi torna al confronto per scegliere. Su questi sistemi mancano l’anteprima incorporata e lo scorrimento sincronizzato.
 
 Con **Approva** o **Chiedi modifica**, Jarvis CCode conserva per 30 giorni una scheda locale della scelta senza il commento e, sul Mac, una foto della variante in vista. Con **Rimanda** non salva nulla.
 
@@ -79,6 +83,8 @@ Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre 
 Apri **Sessione → Decisioni…** (⇧⌘D) per ritrovare le ultime 500 scelte su permessi, domande, mockup e discussioni fra sessioni. Puoi scegliere una sessione, filtrare per **Oggi**, **Ieri**, **7 giorni** o **Tutto** e cercare una parola nella domanda, nell’esito, nel nome della sessione o dello strumento. Seleziona una voce per vedere i dettagli e, se disponibile, la foto del mockup. **Esc** chiude il pannello.
 
 Con **Rivedi decisione** puoi scegliere un’altra opzione o variante, oppure cambiare la risposta a un permesso o a una discussione. Quando fai clic sull’alternativa, il registro aggiunge una voce collegata alla prima e il custode mette in coda un messaggio per la sessione. Se usi il coordinatore, riceve un breve avviso. La sessione valuta se può ancora cambiare strada. **La revisione non autorizza alcuna azione** e non riapre le richieste. Se serve un permesso, la sessione deve chiederlo di nuovo.
+
+Per un mockup, se il server locale della variante scelta risponde, ritrovi le varianti affiancate. La colonna con **scelta prima** indica la decisione che stai rivedendo. Usa **Scegli questa** su un’altra colonna per comunicarla alla sessione oppure **Esc** per tornare al registro. Se il server non risponde, puoi scegliere fra i nomi delle varianti e consultare la foto, se disponibile.
 
 Il messaggio parte quando la sessione aspetta un nuovo prompt, senza bozze né richieste aperte. Se è sospesa, scegli **Riprendi**. Se è chiusa, puoi solo consultare le sue decisioni. **La coda è in memoria**. Chiudendo la sessione o riavviando il custode prima della consegna perdi il messaggio, anche se la revisione resta nel registro.
 

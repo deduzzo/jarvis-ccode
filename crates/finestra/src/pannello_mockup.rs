@@ -32,10 +32,17 @@ impl Finestra {
 
     fn mostra_variante(&mut self) {
         let Some((m, url)) = self.mockup.pagina() else { return };
-        let cartella = self.tessera(m.id).map(|t| t.info.cartella.clone()).unwrap_or_default();
         if let Some(w) = &self.web {
-            w.mostra(url, cartella);
+            w.mostra(url, self.cartella_mockup(m.id));
         }
+    }
+
+    pub(crate) fn cartella_mockup(&self, id: u64) -> std::path::PathBuf {
+        #[cfg(feature = "foto")]
+        if let Some(d) = &self.prova_affianca {
+            return d.path().to_owned();
+        }
+        self.tessera(id).map(|t| t.info.cartella.clone()).unwrap_or_default()
     }
 
     pub(crate) fn chiudi_mockup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -45,10 +52,15 @@ impl Finestra {
         cx.notify();
     }
 
-    fn rispondi_mockup(&mut self, scelta: Scelta, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn rispondi_mockup(&mut self, scelta: Scelta, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((info, esito)) = self.mockup.rispondi(scelta, Instant::now()) {
-            let foto = self.foto_mockup(&info, &esito);
+            let web = match scelta {
+                Scelta::ApprovaColonna(i) => self.confronto.as_ref().and_then(|c| c.vista(i)),
+                _ => self.web.as_ref(),
+            };
+            let foto = self.foto_mockup(&info, &esito, web);
             self.coll.manda(Richiesta::RispondiMockup { mockup: info.mockup, esito, foto });
+            self.confronto = None;
             self.web = None;
             self.fuoco.focus(window, cx);
         }
@@ -60,7 +72,7 @@ impl Finestra {
     }
 
     /// Salva la scheda e chiede la foto prima di togliere la vista web.
-    fn foto_mockup(&self, info: &InfoMockup, esito: &EsitoMockup) -> Option<String> {
+    fn foto_mockup(&self, info: &InfoMockup, esito: &EsitoMockup, web: Option<&vista_web::VistaWeb>) -> Option<String> {
         let ora = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let nome = self.nome_sessione_mockup(info.id);
         let mockup = info.mockup;
@@ -71,7 +83,7 @@ impl Finestra {
                 return None;
             }
         };
-        let Some(web) = &self.web else {
+        let Some(web) = web else {
             protocollo::guaio!("mockup {mockup}: vista web assente, resta la scheda");
             return None;
         };
@@ -133,7 +145,7 @@ impl Finestra {
 
     /// Il pannello, se c'è un mockup in vista.
     pub(crate) fn vista_mockup(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(r) = vista_web::rifiutato() {
+        if let Some(r) = self.web.as_ref().and_then(|web| web.rifiutato()) {
             self.rifiutato = Some(r);
         }
         let v = self.mockup.in_vista.as_ref()?;
@@ -161,7 +173,7 @@ impl Finestra {
                 .text_color(rgb(if attiva { 0xe8f0ff } else { 0x9fb0c8 }))
                 .cursor_pointer()
         };
-        let schede = varianti.iter().enumerate().map(|(i, nome)| {
+        let schede: Vec<_> = varianti.iter().enumerate().map(|(i, nome)| {
             pillola(i == variante).child(nome.clone()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -174,6 +186,17 @@ impl Finestra {
                     cx.notify();
                 }),
             )
+        }).collect();
+        let affianca = (varianti.len() >= 2).then(|| {
+            pillola(false)
+                .id("affianca")
+                .role(gpui::Role::Button)
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(TEAL))
+                .hover(|d| d.border_color(rgb(TEAL)))
+                .child("Affianca")
+                .on_click(cx.listener(|this, _, window, cx| this.affianca_mockup(window, cx)))
         });
         let misure = Misura::TUTTE.into_iter().map(|m| {
             pillola(m == misura).child(m.nome()).on_mouse_down(
@@ -293,7 +316,8 @@ impl Finestra {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .children(schede)
+                    .child(div().flex().flex_wrap().gap_2().min_w_0().children(schede))
+                    .children(affianca)
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_color(rgb(0x6f7f99)).child(accorciato(&url, 80)))
                     .children(misure),
             )

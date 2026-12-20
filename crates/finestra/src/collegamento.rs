@@ -31,6 +31,11 @@ impl Collegamento {
     pub fn avvia(dati: PathBuf) -> (Collegamento, UnboundedReceiver<Arrivo>) {
         let (tx, rx) = mpsc::channel::<Richiesta>();
         let (arrivi, uscita) = unbounded();
+        // Il mockup della prova è inventato: nessuna richiesta a un custode vero.
+        #[cfg(feature = "foto")]
+        if std::env::var_os("REGIA_PROVA_AFFIANCA").is_some() {
+            return (Collegamento { tx }, uscita);
+        }
         thread::spawn(move || ciclo(dati, rx, arrivi));
         (Collegamento { tx }, uscita)
     }

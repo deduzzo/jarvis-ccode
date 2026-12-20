@@ -13,17 +13,18 @@ use std::path::PathBuf;
 
 use gpui::{AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window, div, rgb};
 
-/// Su questi sistemi la vista non rifiuta niente: non carica niente.
-pub fn rifiutato() -> Option<String> {
-    None
-}
-
+#[derive(Clone)]
 pub struct VistaWeb {
     indirizzo: RefCell<Option<String>>,
     cartella: RefCell<PathBuf>,
 }
 
 impl VistaWeb {
+    /// La vista non carica niente e quindi non rifiuta indirizzi.
+    pub fn rifiutato(&self) -> Option<String> {
+        None
+    }
+
     pub fn nuova<V: 'static>(_window: &mut Window, _cx: &mut gpui::Context<V>) -> Self {
         VistaWeb { indirizzo: RefCell::new(None), cartella: RefCell::new(PathBuf::new()) }
     }

@@ -1,6 +1,7 @@
 //! Jarvis CCode: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
+mod affianca;
 mod aspetto;
 mod benvenuto;
 mod bersaglio;
@@ -138,6 +139,9 @@ pub struct Finestra {
     mockup: mockup::MockupVista,
     /// La vista web del pannello del mockup, solo mentre è aperto.
     web: Option<vista_web::VistaWeb>,
+    confronto: Option<affianca::Confronto>,
+    #[cfg(feature = "foto")]
+    prova_affianca: Option<tempfile::TempDir>,
     /// Ultimo indirizzo che la vista web ha rifiutato.
     rifiutato: Option<String>,
     /// La tastiera torna al mosaico al prossimo disegno (la vista web è stata tolta).
@@ -1318,6 +1322,10 @@ impl Finestra {
     /// Porta in primo piano la tessera `id`: libera la ferma e fa ripartire il sollevamento.
     /// Toglie la vista web del mockup; la tastiera torna al mosaico.
     fn togli_web(&mut self) {
+        if self.confronto.take().is_some() {
+            self.annulla_revisione();
+            self.rifocalizza = true;
+        }
         if self.web.take().is_some() {
             self.rifocalizza = true;
         }
@@ -1668,6 +1676,21 @@ impl Render for Suggerimento {
 
 impl Render for Finestra {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "foto")]
+        if self.prova_affianca.is_none() && std::env::var_os("REGIA_PROVA_AFFIANCA").is_some() {
+            self.prova_confronto(window, cx);
+        }
+        // Nel confronto non si disegna la stessa vista web due volte e non si
+        // mandano tasti o azioni ai pannelli coperti.
+        if let Some(confronto) = self.vista_confronto(window, cx) {
+            return div()
+                .size_full()
+                .relative()
+                .track_focus(&self.fuoco)
+                .on_action(cx.listener(|this, _: &Chiudi, window, cx| this.chiudi_confronto(window, cx)))
+                .on_action(cx.listener(|this, _: &Esci, window, cx| this.esci(window, cx)))
+                .child(confronto);
+        }
         let t0 = Instant::now();
         let tema = self.tema.clone();
         let vp = window.viewport_size();
@@ -2732,7 +2755,8 @@ fn main() {
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         // Per la foto automatica non sottrarre la tastiera a chi sta lavorando.
-        let solo_foto = cfg!(feature = "foto") && std::env::var("REGIA_PROVA_DECISIONI").as_deref() == Ok("foto");
+        let prova_affianca = cfg!(feature = "foto") && std::env::var_os("REGIA_PROVA_AFFIANCA").is_some();
+        let solo_foto = cfg!(feature = "foto") && ["REGIA_PROVA_DECISIONI", "REGIA_PROVA_AFFIANCA"].iter().any(|k| std::env::var(k).as_deref() == Ok("foto"));
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let dati = dati.clone();
         cx.open_window(
@@ -2746,8 +2770,10 @@ fn main() {
             move |window, cx| {
                 cx.new(|cx| {
                     let (coll, mut arrivi) = Collegamento::avvia(dati.clone());
-                    Finestra::controlla_aggiornamenti(cx);
-                    Finestra::controlla_versione_claude(cx);
+                    if !prova_affianca {
+                        Finestra::controlla_aggiornamenti(cx);
+                        Finestra::controlla_versione_claude(cx);
+                    }
                     cx.spawn(async move |this, cx| {
                         while let Some(primo) = arrivi.next().await {
                             // Tutto ciò che è già arrivato in un solo aggiornamento, poi al più un
@@ -2830,7 +2856,7 @@ fn main() {
                     // Primo avvio su questo Mac: la configurazione iniziale, prima di tutto.
                     let benvenuto = (!imp.configurata).then(benvenuto::Benvenuto::nuovo);
                     #[cfg(feature = "foto")]
-                    let benvenuto = benvenuto.filter(|_| std::env::var_os("REGIA_PROVA_DECISIONI").is_none());
+                    let benvenuto = benvenuto.filter(|_| !prova_affianca && std::env::var_os("REGIA_PROVA_DECISIONI").is_none());
                     if benvenuto.is_some() {
                         Finestra::controlla_programmi(cx);
                     }
@@ -2850,6 +2876,9 @@ fn main() {
                         da_fare_aperto: false,
                         mockup: Default::default(),
                         web: None,
+                        confronto: None,
+                        #[cfg(feature = "foto")]
+                        prova_affianca: None,
                         rifiutato: None,
                         rifocalizza: false,
                         sopra: None,

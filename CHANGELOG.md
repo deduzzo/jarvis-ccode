@@ -18,6 +18,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Con «Sospendi ora» nel menu ◐ della tessera o nel menu Sessione puoi liberare subito la memoria di una sessione ferma e riprenderla più tardi con ⌘K.
 - Quando approvi un mockup o chiedi una modifica, Jarvis CCode conserva per 30 giorni la scheda della scelta e, sul Mac, una foto della variante che stai guardando.
 - Con Sessione → Decisioni… (⇧⌘D) puoi cercare le scelte degli ultimi 90 giorni e comunicare alla sessione che hai cambiato idea, senza concedere nuovi permessi.
+- Con «Affianca» puoi confrontare fino a tre varianti di un mockup a tutta finestra e scegliere quella che preferisci. Sul Mac le pagine locali scorrono insieme.
 
 ### Correzioni
 
