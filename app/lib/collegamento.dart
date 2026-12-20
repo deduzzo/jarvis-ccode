@@ -21,6 +21,20 @@ class Collegamento extends ChangeNotifier {
   List<ProgettoApp>? progetti;
   ProfiliApp? profili;
   CoordinatoreApp? coordinatore;
+  RisorseApp? risorse;
+  List<RevisioneApp> revisioni = const [];
+  List<MockupApp> mockup = const [];
+
+  /// La chat del coordinatore: le ultime voci lette dalla sua conversazione.
+  List<VoceApp> voci = const [];
+  BigInt? vociDi;
+  String? erroreVoci;
+
+  /// I rapporti delle revisioni già chiesti, per numero.
+  final rapporti = <BigInt, String>{};
+
+  /// Il Mac ha cambiato relay: il Mac salvato aggiornato, da rimettere nel portachiavi.
+  void Function(String mac)? suRelay;
 
   /// Il nucleo ha smesso di rispondere (un errore nel flusso): si può riprovare.
   String? errore;
@@ -107,6 +121,9 @@ class Collegamento extends ChangeNotifier {
     sessioniArrivate = false;
     attese = const [];
     schermo = null;
+    mockup = const [];
+    revisioni = const [];
+    risorse = null;
     notifyListeners();
     _chiusura = _chiusura.then((_) async {
       // Prima il nucleo: in sottofondo il sistema può sospendere l'app da un momento all'altro,
@@ -144,6 +161,21 @@ class Collegamento extends ChangeNotifier {
         this.profili = profili;
       case NotiziaApp_Coordinatore(:final coordinatore):
         this.coordinatore = coordinatore;
+      case NotiziaApp_Relay(:final mac):
+        _mac = mac;
+        suRelay?.call(mac);
+      case NotiziaApp_Risorse(:final risorse):
+        this.risorse = risorse;
+      case NotiziaApp_Revisioni(:final revisioni):
+        this.revisioni = revisioni;
+      case NotiziaApp_Mockup(:final mockup):
+        this.mockup = mockup;
+      case NotiziaApp_Risposte(:final id, :final voci, :final errore):
+        vociDi = id;
+        this.voci = voci;
+        erroreVoci = errore;
+      case NotiziaApp_Rapporto(:final revisione, :final testo):
+        rapporti[revisione] = testo;
     }
     notifyListeners();
   }

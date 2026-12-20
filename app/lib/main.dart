@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'collegamento.dart';
 import 'custodia.dart';
 import 'dettatura.dart';
+import 'lettore.dart';
 import 'notifiche.dart';
 import 'nucleo.dart';
 import 'sblocco.dart';
@@ -29,6 +30,7 @@ Future<void> main() async {
     custodia: CustodiaPortachiavi(),
     biometria: BiometriaVera(),
     dettatura: DettaturaVera(),
+    lettore: LettoreVero(),
     notifiche: NotificheNative(),
     link: linkDiProva ? AppLinks().uriLinkStream.map((u) => u.toString()) : const Stream.empty(),
   ));
@@ -46,6 +48,8 @@ class JarvisApp extends StatefulWidget {
     this.accettaLink = linkDiProva,
     this.adesso = DateTime.now,
     this.dettatura,
+    this.lettore,
+    this.vistaWeb = true,
     this.notifiche = const NotificheAssenti(),
   });
 
@@ -67,6 +71,12 @@ class JarvisApp extends StatefulWidget {
 
   /// La dettatura per i campi: `null` la nasconde (prove).
   final Dettatura? dettatura;
+
+  /// La voce che legge le risposte del coordinatore: `null` la nasconde (prove).
+  final Lettore? lettore;
+
+  /// Le prove la spengono: niente vista web.
+  final bool vistaWeb;
 
   /// Le notifiche del sistema (le prove ne usano di finte).
   final Notifiche notifiche;
@@ -104,6 +114,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     _orologio = Timer.periodic(const Duration(seconds: 15), (_) => sblocco.controlla(widget.adesso()));
     _tocchi = widget.notifiche.risposte.listen(_inArrivo);
     sblocco.addListener(_sbloccoCambiato);
+    collegamento.suRelay = _relayDelMac;
     _link = widget.link.listen((u) {
       if (widget.accettaLink && u.startsWith('jarvisccode://abbina')) setState(() => _linkInArrivo = u);
     });
@@ -330,6 +341,39 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     setState(() => _privato = stato != AppLifecycleState.resumed && sblocco.aperto);
   }
 
+  /// Il Mac ha comunicato un relay nuovo: si salva (il collegamento lo usa già).
+  Future<void> _relayDelMac(String mac) async {
+    try {
+      await widget.custodia.salvaMac(mac);
+      if (mounted) setState(() => _mac = mac);
+    } catch (_) {
+      // Portachiavi non disponibile: al prossimo avvio si riparte dal relay di prima.
+    }
+  }
+
+  /// Un relay scelto sul telefono: con la biometria, perché cambia la strada verso il Mac.
+  Future<String?> _impostaRelay(String relay) async {
+    final mac = _mac, s = _segreto;
+    if (mac == null || s == null) return 'Nessun Mac abbinato';
+    String nuovo;
+    try {
+      nuovo = widget.nucleo.impostaRelay(mac, relay);
+    } catch (e) {
+      return 'Relay non valido: $e';
+    }
+    if (!await sblocco.conferma('Cambia il relay')) return null;
+    try {
+      await widget.custodia.salvaMac(nuovo);
+    } catch (e) {
+      return 'Il portachiavi non risponde: $e';
+    }
+    setState(() => _mac = nuovo);
+    await collegamento.ferma();
+    collegamento.avvia(s, nuovo);
+    await _preparaNotifiche();
+    return null;
+  }
+
   Future<void> _abbinato(String mac) async {
     // Un Mac nuovo al posto di un altro: il vecchio non deve più poter leggere le notifiche.
     if (_mac != null && _mac != mac) await _cambiaChiaveNotifiche();
@@ -359,6 +403,16 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       await widget.notifiche.salvaChiave(widget.nucleo.nuovaChiaveNotifiche());
     } catch (_) {
       // Portachiavi non disponibile: le notifiche erano già spente.
+    }
+  }
+
+  String _relayMostrato() {
+    final m = _mac;
+    if (m == null) return '';
+    try {
+      return widget.nucleo.relayDelMac(m);
+    } catch (_) {
+      return '';
     }
   }
 
@@ -406,7 +460,11 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       sblocco: sblocco,
       onDimentica: _dimentica,
       onAbbinaAltro: () => setState(() => _abbinaAltro = true),
+      onRelay: _impostaRelay,
+      relay: _relayMostrato(),
       dettatura: widget.dettatura,
+      lettore: widget.lettore,
+      vistaWeb: widget.vistaWeb,
     );
   }
 

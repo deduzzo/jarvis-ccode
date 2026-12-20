@@ -21,6 +21,12 @@ export 'src/rust/api.dart'
         NotiziaApp_Progetti,
         NotiziaApp_Profili,
         NotiziaApp_Coordinatore,
+        NotiziaApp_Relay,
+        NotiziaApp_Risorse,
+        NotiziaApp_Revisioni,
+        NotiziaApp_Mockup,
+        NotiziaApp_Risposte,
+        NotiziaApp_Rapporto,
         PassoAbbinamento,
         PassoAbbinamento_Codice,
         PassoAbbinamento_Fatto,
@@ -80,6 +86,25 @@ abstract class Nucleo {
 
   /// `claude`, `codex` o `nessuno`.
   void scegliCoordinatore(String modo, bool voce);
+
+  /// Le ultime voci della chat del coordinatore: risponde con `NotiziaApp_Risposte`.
+  void ultimeRisposte(BigInt id);
+
+  /// Il testo del rapporto di una revisione pronta: risponde con `NotiziaApp_Rapporto`.
+  void rapporto(BigInt revisione);
+
+  /// `approvato` o `modifica` (con commento) per una variante, oppure `rimandato`.
+  void rispondiMockup(BigInt mockup, String esito, String variante, String commento);
+
+  /// L'indirizzo locale da aprire nella vista web per una variante di un mockup.
+  Future<String> apriMockup(BigInt mockup, int variante);
+  void chiudiMockup();
+
+  /// Il Mac salvato con il relay scelto (vuoto: invariato); lancia un'eccezione se non è valido.
+  String impostaRelay(String mac, String relay);
+
+  /// Il relay del Mac salvato (vuoto: nessuno).
+  String relayDelMac(String mac);
 
   Uint8List nuovaChiaveNotifiche();
 
@@ -152,6 +177,21 @@ class NucleoRust implements Nucleo {
   void riprendi(BigInt id) => rust.riprendi(id: id);
   @override
   void scegliCoordinatore(String modo, bool voce) => rust.scegliCoordinatore(modo: modo, voce: voce);
+  @override
+  void ultimeRisposte(BigInt id) => rust.ultimeRisposte(id: id);
+  @override
+  void rapporto(BigInt revisione) => rust.rapporto(revisione: revisione);
+  @override
+  void rispondiMockup(BigInt mockup, String esito, String variante, String commento) =>
+      rust.rispondiMockup(mockup: mockup, esito: esito, variante: variante, commento: commento);
+  @override
+  Future<String> apriMockup(BigInt mockup, int variante) => rust.apriMockup(mockup: mockup, variante: variante);
+  @override
+  void chiudiMockup() => rust.chiudiMockup();
+  @override
+  String impostaRelay(String mac, String relay) => rust.impostaRelay(mac: mac, relay: relay);
+  @override
+  String relayDelMac(String mac) => rust.relayDelMac(mac: mac);
   @override
   Uint8List nuovaChiaveNotifiche() => rust.nuovaChiaveNotifiche();
   @override

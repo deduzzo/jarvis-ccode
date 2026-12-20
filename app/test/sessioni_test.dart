@@ -205,6 +205,8 @@ void main() {
       memoriaMb: 0,
       inPila: true,
       inStandby: false,
+      appesi: 0,
+      docker: false,
     );
     c.applica(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'alfa'), pila, sessioneProva(6, 'delta', sintesi: 'standby', standby: true)]));
     await t.pumpAndSettle();

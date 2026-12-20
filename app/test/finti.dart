@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/dettatura.dart';
+import 'package:jarvis_ccode/lettore.dart';
 import 'package:jarvis_ccode/notifiche.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
@@ -139,6 +140,30 @@ class NucleoFinto implements Nucleo {
   void riprendi(BigInt id) => chiamate.add('riprendi($id)');
   @override
   void scegliCoordinatore(String modo, bool voce) => chiamate.add('coordinatore($modo,$voce)');
+  @override
+  void ultimeRisposte(BigInt id) => chiamate.add('risposte($id)');
+  @override
+  void rapporto(BigInt revisione) => chiamate.add('rapporto($revisione)');
+  @override
+  void rispondiMockup(BigInt mockup, String esito, String variante, String commento) =>
+      chiamate.add('mockup($mockup,$esito,$variante,$commento)');
+  @override
+  Future<String> apriMockup(BigInt mockup, int variante) async {
+    chiamate.add('apriMockup($mockup,$variante)');
+    return 'http://127.0.0.1:1/__jc/prova';
+  }
+
+  @override
+  void chiudiMockup() => chiamate.add('chiudiMockup');
+  @override
+  String impostaRelay(String mac, String relay) {
+    if (relay.isNotEmpty && !relay.startsWith('https://')) throw Exception('il relay deve essere https');
+    chiamate.add('relay($relay)');
+    return mac.replaceFirst('"relay":null', '"relay":"$relay"');
+  }
+
+  @override
+  String relayDelMac(String mac) => RegExp(r'"relay":"([^"]*)"').firstMatch(mac)?.group(1) ?? '';
   int _chiavi = 0;
   @override
   Uint8List nuovaChiaveNotifiche() => Uint8List.fromList(List.filled(32, 7 + _chiavi++));
@@ -170,7 +195,18 @@ SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'
       memoriaMb: 120,
       inPila: false,
       inStandby: standby,
+      appesi: 0,
+      docker: false,
     );
+
+/// Una voce finta: ricorda che cosa ha letto.
+class LettoreFinto implements Lettore {
+  final letti = <String>[];
+  @override
+  Future<void> leggi(String testo) async => letti.add(testo);
+  @override
+  Future<void> ferma() async {}
+}
 
 /// Una dettatura comandata dalla prova: `parla` manda il testo riconosciuto.
 class DettaturaFinta implements Dettatura {
