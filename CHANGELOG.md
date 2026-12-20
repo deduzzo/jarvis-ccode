@@ -13,7 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
-- Il coordinatore può portarti in primo piano una sessione che ha bisogno di te; se stai scrivendo in un'altra tessera non sposta niente e ti mostra un avviso.
+- Il coordinatore può mostrarti una sessione che ha bisogno di te: la sua tessera si ingrandisce e si colora per qualche secondo. Non diventa attiva da sola: quello che scrivi resta dove stai scrivendo, finché non la clicchi.
 - Il coordinatore sa da quanto tempo ogni sessione aspetta un prompt o una tua risposta.
 
 ### Miglioramenti

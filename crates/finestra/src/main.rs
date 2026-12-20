@@ -232,6 +232,8 @@ pub struct Finestra {
     pub(crate) aperture: usize,
     fuoco: FocusHandle,
     avviso: Option<(String, Instant)>,
+    /// La tessera che il coordinatore vuole mostrare (mai attiva da sola).
+    evidenza: mosaico_vista::Evidenza,
     fotogrammi: u32,
     speso: Duration,
     da: Instant,
@@ -908,16 +910,14 @@ impl Finestra {
         coordinatore_vista::da_fare(&sessioni, &self.standby.tutte(), &self.schede)
     }
 
-    /// Il coordinatore chiede di mostrare una sessione. Mentre l'utente scrive in una tessera
-    /// (tenuta ferma dal primo tasto all'Invio) non si sposta niente: i tasti finirebbero in un
-    /// terminale che non ha scelto. Allora solo un avviso.
+    /// Il coordinatore chiede di mostrare una sessione: la tessera si ingrandisce e si colora per
+    /// qualche secondo. Non diventa attiva e non prende la tastiera (lo fa solo un clic
+    /// dell'utente), e una sessione nella pila resta lì.
     fn primo_piano_dal_coordinatore(&mut self, id: u64) {
-        let Some(nome) = self.tessere.iter().find(|t| t.info.id == id && !t.info.coordinatore).map(|t| t.info.nome.clone()) else { return };
-        if self.fermo.scrive_altrove(id) {
-            self.avviso = Some((format!("Il coordinatore vorrebbe mostrarti «{nome}»: finisci di scrivere e cliccala quando vuoi."), Instant::now()));
-        } else {
-            self.porta_avanti(id);
+        if self.pila.contiene(id) || !self.tessere.iter().any(|t| t.info.id == id && !t.info.coordinatore) {
+            return;
         }
+        self.evidenza.chiedi(id, Instant::now());
     }
 
     /// In primo piano, anche se era nella pila.
@@ -1221,6 +1221,9 @@ impl Finestra {
     }
 
     fn attiva(&mut self, id: u64) {
+        if self.evidenza.di(Instant::now()) == Some(id) {
+            self.evidenza.togli();
+        }
         if self.attivo != Some(id) {
             self.attivo = Some(id);
             self.fermo.libera();
@@ -1586,7 +1589,8 @@ impl Render for Finestra {
             .collect();
         let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
         let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { fascia::SPENTA_H };
-        let pesi = mosaico_vista::pesi(&stati, self.attivo);
+        let evidenziata = self.evidenza.di(Instant::now()).filter(|e| self.attivo != Some(*e));
+        let pesi = mosaico_vista::pesi_con(&stati, self.attivo, evidenziata);
         let sopra = MARGINE + BARRA_H + 6.;
         let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE - fascia_h).max(0.) };
         // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.
@@ -1911,7 +1915,14 @@ impl Render for Finestra {
                 .text_size(px(f))
                 .line_height(px(ch))
                 .border_1()
-                .border_color(rgb(if attivo { tema.bordo_attivo } else { tema.bordo }))
+                .border_color(rgb(if attivo {
+                    tema.bordo_attivo
+                } else if evidenziata == Some(id) {
+                    // Il coordinatore la vuole mostrare: il colore di «aspetta te».
+                    mosaico_vista::colore(protocollo::Sintesi::AspettaTe)
+                } else {
+                    tema.bordo
+                }))
                 .rounded_md()
                 .overflow_hidden()
                 .on_mouse_down(
@@ -2722,6 +2733,7 @@ fn main() {
                         aperture: 0,
                         fuoco,
                         avviso: (!errori_temi.is_empty()).then(|| (errori_temi.join("\n"), Instant::now())),
+                        evidenza: Default::default(),
                         fotogrammi: 0,
                         speso: Duration::ZERO,
                         da: Instant::now(),

@@ -13,6 +13,8 @@ use crate::sessione::Sessione;
 
 pub const SCHERMO_MAX: usize = 200;
 pub const PROPOSTA_MAX: usize = 4000;
+/// Al più una richiesta di primo piano ogni tanto: il coordinatore non fa ballare il mosaico.
+pub const PRIMO_PIANO_OGNI: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// I prompt proposti, al più uno per sessione.
 #[derive(Default)]
@@ -147,11 +149,24 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             Ok(json!({ "id": s.id, "standby": true }))
         }
         "porta_in_primo_piano" => {
-            // La finestra la porta in primo piano solo se l'utente non sta scrivendo in
-            // un'altra tessera: i tasti non devono finire in un terminale che non ha scelto.
-            let s = di_lavoro(st, numero(a, "id")?)?;
+            // La finestra ingrandisce e colora la tessera per qualche secondo, ma non la rende
+            // attiva: la tastiera resta dov'è finché l'utente non clicca. Le sessioni ferme
+            // (pila, standby) non si riprendono da qui.
+            let id = numero(a, "id")?;
+            if crate::server::in_standby(st, id) || st.pila.lock().unwrap().in_pila(id) {
+                return Err(format!("la sessione {id} è ferma (nella pila o in standby): non la porto in primo piano"));
+            }
+            let s = di_lavoro(st, id)?;
+            {
+                let mut ultimo = st.ultimo_primo_piano.lock().unwrap();
+                let ora = std::time::Instant::now();
+                if ultimo.is_some_and(|t| ora.duration_since(t) < PRIMO_PIANO_OGNI) {
+                    return Err("troppo presto: al più una richiesta di primo piano ogni 2 secondi".into());
+                }
+                *ultimo = Some(ora);
+            }
             st.ordina(Ordine::Tutti(Evento::PrimoPiano { id: s.id }));
-            Ok(json!({ "id": s.id, "nota": "Chiesto alla finestra: se l'utente sta scrivendo in un'altra sessione resta dov'è e vede un avviso." }))
+            Ok(json!({ "id": s.id, "nota": "La tessera si ingrandisce e si colora per qualche secondo; non diventa attiva: la sceglie l'utente con un clic." }))
         }
         "riprendi" => {
             let id = numero(a, "id")?;
@@ -349,7 +364,7 @@ pub fn istruzioni() -> String {
     "Sei il coordinatore di Jarvis CCode, l'app che tiene aperte molte sessioni di Claude Code in un mosaico. \
      Aiuti l'utente a non perdere il filo: chi ha finito, chi aspetta, che cosa fa ciascuna sessione. \
      Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni (con «attesa»: da quanti secondi una sessione aspetta); \
-     porta_in_primo_piano (mostra all'utente una sessione nel mosaico, quando la deve guardare lui); leggi_schermo (ultime righe \
+     porta_in_primo_piano (ingrandisce e colora per qualche secondo una sessione che l'utente deve guardare; non la rende attiva, al più una volta ogni 2 secondi); leggi_schermo (ultime righe \
      di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
      nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); ritira_proposta \
      (quando una proposta è superata); standby e \

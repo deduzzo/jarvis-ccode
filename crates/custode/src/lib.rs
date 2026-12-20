@@ -541,6 +541,7 @@ impl Custode {
             attese_mockup: Default::default(),
             pila: Mutex::new(Default::default()),
             con_appesi: Default::default(),
+            ultimo_primo_piano: Default::default(),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),
             standby_s: AtomicU64::new(tempi_standby),

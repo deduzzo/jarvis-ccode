@@ -264,6 +264,8 @@ pub struct Condiviso {
     pub mockup: Mutex<crate::mockup::Registro>,
     pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
     pub pila: Mutex<crate::pila::Pila>,
+    /// L'ultima richiesta di primo piano del coordinatore (al più una ogni `strumenti::PRIMO_PIANO_OGNI`).
+    pub ultimo_primo_piano: Mutex<Option<Instant>>,
     /// Sessioni con processi o sottoagenti appesi all'ultimo giro del regista.
     pub con_appesi: Mutex<std::collections::HashSet<u64>>,
     /// La sessione in primo piano nella finestra (0: nessuna).

@@ -3095,7 +3095,16 @@ fn primo_piano_e_attesa_dal_coordinatore() {
     assert!(attesa(&seg_k).as_u64().is_some_and(|x| x >= 1), "{}", attesa(&seg_k));
     strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": s})).unwrap();
     assert!(c.aspetta(S, |e| matches!(e, Evento::PrimoPiano { id } if *id == s)).is_some());
+    // Al più una ogni 2 secondi.
+    let e = strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": s}));
+    assert!(e.as_ref().is_err_and(|e| e.contains("troppo presto")), "{e:?}");
+    std::thread::sleep(Duration::from_millis(2100));
     assert!(strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": k})).is_err(), "non il coordinatore");
     assert!(strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": 999})).is_err());
+    // Una sessione in standby resta ferma.
+    strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s})).unwrap();
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id } if *id == s)).is_some());
+    let e = strumento(d.path(), k, &seg_k, "porta_in_primo_piano", serde_json::json!({"id": s}));
+    assert!(e.as_ref().is_err_and(|e| e.contains("ferma")), "{e:?}");
     cu.ferma();
 }
