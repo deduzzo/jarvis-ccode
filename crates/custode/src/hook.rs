@@ -69,7 +69,9 @@ pub fn argomenti_codex(regia: &Path) -> Vec<String> {
     let attendi = s(&format!("{} attendi", tra_apici(regia)));
     let mut v = Vec::new();
     for ev in EVENTI_CODEX {
-        let mut voci = vec![format!("{{hooks=[{{type=\"command\",command={segnale},timeout=5}}]}}")];
+        // Codex concede a SessionEnd al più 3 s.
+        let t = if ev == "SessionEnd" { 3 } else { 5 };
+        let mut voci = vec![format!("{{hooks=[{{type=\"command\",command={segnale},timeout={t}}}]}}")];
         if ev == "PermissionRequest" {
             voci.push(format!("{{hooks=[{{type=\"command\",command={attendi},timeout={ATTESA_HOOK_S}}}]}}"));
         }
@@ -79,11 +81,23 @@ pub fn argomenti_codex(regia: &Path) -> Vec<String> {
     v
 }
 
-/// Il progetto ha hook di Codex suoi: con `--dangerously-bypass-hook-trust` partirebbero senza la
-/// fiducia dell'utente. In quel caso Jarvis CCode non salta la fiducia.
+/// Il progetto potrebbe avere configurazione di Codex sua: con `--dangerously-bypass-hook-trust`
+/// i suoi hook partirebbero senza la fiducia dell'utente. Si risale dalla cartella fino alla
+/// radice (Codex legge `.codex` anche nelle cartelle sopra): una qualsiasi `.codex` che non sia
+/// quella dell'utente, o una cartella illeggibile, e Jarvis CCode non salta la fiducia.
 pub fn progetto_con_hook_codex(cartella: &Path) -> bool {
-    let d = cartella.join(".codex");
-    d.join("hooks.json").exists() || d.join("hooks").exists() || std::fs::read_to_string(d.join("config.toml")).is_ok_and(|t| t.contains("hooks"))
+    let personale = std::fs::canonicalize(sistema::cartelle::casa().join(".codex")).ok();
+    let Ok(cartella) = std::fs::canonicalize(cartella) else { return true };
+    for d in cartella.ancestors() {
+        let c = d.join(".codex");
+        match std::fs::symlink_metadata(&c) {
+            Ok(_) if personale.as_deref().is_some_and(|p| p == c) => {}
+            Ok(_) => return true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -139,8 +153,11 @@ mod tests {
         assert!(perm.contains(r#"command="'/x y/regia' segnale""#), "{perm}");
         let d = tempfile::tempdir().unwrap();
         assert!(!progetto_con_hook_codex(d.path()));
+        // Anche solo una `.codex` in una cartella sopra il progetto basta.
+        let sotto = d.path().join("a/b");
+        std::fs::create_dir_all(&sotto).unwrap();
         std::fs::create_dir_all(d.path().join(".codex")).unwrap();
-        std::fs::write(d.path().join(".codex/hooks.json"), "{}").unwrap();
-        assert!(progetto_con_hook_codex(d.path()));
+        assert!(progetto_con_hook_codex(&sotto));
+        assert!(progetto_con_hook_codex(&d.path().join("non-esiste")));
     }
 }

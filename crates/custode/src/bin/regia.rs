@@ -8,6 +8,10 @@
 //!   regia notifica-codex                           (fine turno del coordinatore Codex)
 //!   regia progetti [parole]                        (anche da una sessione)
 //!   regia apri-progetto <nome> --motivo "…"        (solo da una sessione)
+//!   regia profili                                  (profili e modelli di Unsloth Studio)
+//!   regia apri-con <profilo> <cartella>            (Claude, Codex o un profilo salvato)
+//!   regia locale <modello> <cartella> [compito]    (sessione con un modello di Unsloth Studio)
+//!   regia profilo-predefinito [nome]               (il profilo di ⌘N; senza nome: Claude)
 
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Read, Write};
@@ -354,6 +358,18 @@ fn main() {
             std::process::exit(0);
         }
         ["elenco"] => Richiesta::Elenco,
+        ["profili"] => Richiesta::ModelliLocali,
+        ["apri-con", profilo, c] => {
+            let p = PathBuf::from(c);
+            Richiesta::ApriProfilo { cartella: std::fs::canonicalize(&p).unwrap_or(p), profilo: profilo.to_string() }
+        }
+        ["locale", modello, c, compito @ ..] => {
+            let p = PathBuf::from(c);
+            let compito = (!compito.is_empty()).then(|| compito.join(" "));
+            Richiesta::ApriLocale { cartella: std::fs::canonicalize(&p).unwrap_or(p), modello: modello.to_string(), compito }
+        }
+        ["profilo-predefinito"] => Richiesta::ProfiloPredefinito { nome: String::new() },
+        ["profilo-predefinito", nome] => Richiesta::ProfiloPredefinito { nome: nome.to_string() },
         ["apri", c] => {
             let p = PathBuf::from(c);
             Richiesta::Apri { cartella: std::fs::canonicalize(&p).unwrap_or(p) }
@@ -367,12 +383,19 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "uso: regia elenco | apri <cartella> | chiudi <id> | progetti [parole] | apri-progetto <nome> --motivo \"…\""
+                "uso: regia elenco | apri <cartella> | apri-con <profilo> <cartella> | locale <modello> <cartella> [compito] | profili | profilo-predefinito [nome] | chiudi <id> | progetti [parole] | apri-progetto <nome> --motivo \"…\""
             );
             std::process::exit(2);
         }
     };
-    match chiedi(&richiesta, Duration::from_secs(10)) {
+    // Unsloth Studio può metterci un po' a rispondere.
+    let attesa = match richiesta {
+        Richiesta::ModelliLocali | Richiesta::ApriProfilo { .. } => 60,
+        // Il primo caricamento ottimizzato del modello.
+        Richiesta::ApriLocale { .. } => 300,
+        _ => 10,
+    };
+    match chiedi(&richiesta, Duration::from_secs(attesa)) {
         Ok(e) => {
             println!("{}", serde_json::to_string(&e).unwrap());
             if matches!(e, Evento::Errore { .. }) {

@@ -252,6 +252,8 @@ pub fn argomenti_sessione_codex(regia: &Path, istruzioni: &str, cartella: &Path,
     }
     v.extend(crate::hook::argomenti_codex(regia));
     v.extend(argomenti_codex_mcp(regia, istruzioni, "[\"mcp\"]"));
+    // La proposta di aggiornamento fermerebbe ogni sessione del mosaico prima di partire.
+    v.extend(["-c".to_string(), "check_for_update_on_startup=false".to_string()]);
     if sola_lettura {
         v.extend(["-s".to_string(), "read-only".to_string()]);
     }

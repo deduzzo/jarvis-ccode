@@ -130,6 +130,10 @@ impl Profili {
     /// Aggiunge o sostituisce un profilo salvato. I nomi di Claude e Codex sono riservati.
     pub fn metti(&mut self, p: Profilo) -> Result<(), String> {
         valida(&p)?;
+        // Un predefinito sostituito non resta predefinito: la ★ la rimette solo l'utente.
+        if self.predefinito.eq_ignore_ascii_case(&p.nome) && self.salvati.iter().any(|x| x.nome.eq_ignore_ascii_case(&p.nome) && *x != p) {
+            self.predefinito.clear();
+        }
         self.salvati.retain(|x| !x.nome.eq_ignore_ascii_case(&p.nome));
         self.salvati.push(p);
         Ok(())
@@ -268,6 +272,14 @@ mod tests {
         s.tipo = Tipo::Endpoint { url: "ftp://x".into(), modello: "m".into(), chiave: None, contesto: None, verifica: false };
         assert!(p.metti(s).is_err());
         assert!(p.metti(server()).is_ok());
+        p.predefinito = "Server aziendale".into();
+        // Lo stesso profilo rimesso uguale resta predefinito; cambiato, no.
+        p.metti(server()).unwrap();
+        assert_eq!(p.predefinito().nome, "Server aziendale");
+        let mut altro = server();
+        altro.tipo = Tipo::Endpoint { url: "https://altro.example".into(), modello: "m".into(), chiave: None, contesto: None, verifica: false };
+        p.metti(altro).unwrap();
+        assert_eq!(p.predefinito().nome, CLAUDE);
         assert!(p.togli("SERVER AZIENDALE"));
         assert_eq!(p.tutti().len(), 2);
     }

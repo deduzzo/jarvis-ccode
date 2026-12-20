@@ -20,6 +20,16 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Il coordinatore elenca i modelli locali e propone sessioni locali con un primo compito: si aprono solo con il tuo sì in «Da fare». Poi le guida: ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva.
 - Profili delle sessioni: oltre a Claude e Codex, profili salvati per modelli di Unsloth Studio o per un server con API compatibile con Anthropic (per esempio un'IA aziendale). Ogni profilo server ha anche un file di impostazioni di Claude Code usabile fuori dall'app.
 
+### Miglioramenti
+
+- Comandi `regia profili`, `regia apri-con <profilo> <cartella>`, `regia locale <modello> <cartella> [compito]` e `regia profilo-predefinito [nome]` per aprire sessioni dal terminale.
+- Le sessioni Codex partono senza la proposta di aggiornamento di Codex, che le fermerebbe prima del primo prompt.
+
+### Correzioni
+
+- Sicurezza: per le sessioni Codex la fiducia degli hook si salta solo per quelli di Jarvis CCode; se il progetto o una cartella sopra ha una configurazione `.codex` sua, decide Codex come sempre.
+- Sicurezza: un profilo predefinito sostituito dal coordinatore smette di essere il predefinito; lo rimetti tu con la ★.
+
 ## [v0.3.4] - 2026-12-20 01:50
 
 ### Miglioramenti

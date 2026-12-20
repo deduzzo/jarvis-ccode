@@ -1634,8 +1634,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             let (st2, c) = (st.clone(), cliente.clone());
             // Il caricamento del modello può durare: in un filo suo.
             std::thread::spawn(move || {
-                if let Err(e) = apri_locale(&st2, &cartella, &modello, compito) {
-                    c.manda(&errore(e));
+                match apri_locale(&st2, &cartella, &modello, compito) {
+                    // La CLI aspetta l'esito: aperta, con il suo id.
+                    Ok(id) => c.manda(&Evento::EsitoStrumento { esito: Ok(serde_json::json!({ "aperta": id })) }),
+                    Err(e) => c.manda(&errore(e)),
                 }
             });
             None
@@ -1643,8 +1645,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         Richiesta::ApriProfilo { cartella, profilo } => {
             let (st2, c) = (st.clone(), cliente.clone());
             std::thread::spawn(move || {
-                if let Err(e) = apri_profilo(&st2, &cartella, &profilo, None) {
-                    c.manda(&errore(e));
+                match apri_profilo(&st2, &cartella, &profilo, None) {
+                    // La CLI aspetta l'esito: aperta, con il suo id.
+                    Ok(id) => c.manda(&Evento::EsitoStrumento { esito: Ok(serde_json::json!({ "aperta": id })) }),
+                    Err(e) => c.manda(&errore(e)),
                 }
             });
             None
