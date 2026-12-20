@@ -1573,7 +1573,7 @@ impl Render for Finestra {
             .collect();
         let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
         let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { fascia::SPENTA_H };
-        let pesi = mosaico_vista::pesi(&stati, self.attivo);
+        let pesi = mosaico_vista::pesi(&stati, self.attivo, &discussioni);
         let sopra = MARGINE + BARRA_H + 6.;
         let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE - fascia_h).max(0.) };
         // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.

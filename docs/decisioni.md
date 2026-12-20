@@ -52,3 +52,4 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-19 | Nome della finestra | L'eseguibile è `regia-finestra`: il disco di macOS non distingue `Regia` da `regia`. |
 | 2026-12-19 | Barra del titolo | Ogni sessione mostra i sottoagenti attivi («s01 (+3)»), CPU e memoria in tempo reale (icone attive con il valore) e un'icona se usa container Docker. |
 | 2026-12-19 | Agenti e processi appesi | Il coordinatore li cerca periodicamente ma non li chiude direttamente: chiede alla sessione di chiuderli e verifica che siano spariti. |
+| 2026-12-20 | Peso di «aspetta un prompt» | 7, poco meno di una richiesta o domanda (8), pari alla tessera in cui si scrive. Chi è in una discussione confermata pesa almeno 4 (la discussione occupa 4 per membro); vale sempre lo stato più urgente. |

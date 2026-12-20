@@ -696,13 +696,28 @@ pub fn prepara_incolla(testo: &str, tra_parentesi: bool) -> Vec<u8> {
     if tra_parentesi { format!("\x1b[200~{corpo}\x1b[201~").into_bytes() } else { corpo.into_bytes() }
 }
 
-/// Peso di una tessera nel mosaico.
-pub fn peso(s: Sintesi, scrive: bool) -> f32 {
-    match s {
-        Sintesi::AspettaTe | Sintesi::AspettaPrompt => 8.,
-        _ if scrive => 7.,
-        Sintesi::InProduzione | Sintesi::Sconosciuto => 2.,
-    }
+/// Peso di una sessione che aspetta l'utente (permesso, domanda, mockup): la più grande.
+pub const PESO_RICHIESTA: f32 = 8.;
+/// Peso della tessera in cui si scrive.
+pub const PESO_SCRIVE: f32 = 7.;
+/// Peso di una sessione che ha finito e aspetta un prompt: poco meno di una richiesta.
+pub const PESO_PROMPT: f32 = 7.;
+/// Peso di ogni membro di una discussione confermata: la discussione occupa 4 per membro.
+pub const PESO_DISCUSSIONE: f32 = 4.;
+/// Peso di una sessione che lavora da sola (o in stato sconosciuto).
+pub const PESO_PRODUZIONE: f32 = 2.;
+
+/// Peso di una tessera nel mosaico: conta lo stato più urgente fra richiesta, scrittura, prompt,
+/// discussione e produzione.
+pub fn peso(s: Sintesi, scrive: bool, in_discussione: bool) -> f32 {
+    let stato = match s {
+        Sintesi::AspettaTe => PESO_RICHIESTA,
+        Sintesi::AspettaPrompt => PESO_PROMPT,
+        Sintesi::InProduzione | Sintesi::Sconosciuto => PESO_PRODUZIONE,
+    };
+    let scrive = if scrive { PESO_SCRIVE } else { 0. };
+    let discussione = if in_discussione { PESO_DISCUSSIONE } else { 0. };
+    stato.max(scrive).max(discussione)
 }
 
 /// Peso di una sessione in standby (tappa 2).
@@ -780,12 +795,25 @@ mod tests {
 
     #[test]
     fn pesi() {
-        assert_eq!(peso(Sintesi::AspettaTe, false), 8.);
-        assert_eq!(peso(Sintesi::AspettaPrompt, false), 8.);
-        assert_eq!(peso(Sintesi::InProduzione, true), 7.);
-        assert_eq!(peso(Sintesi::AspettaTe, true), 8.);
-        assert_eq!(peso(Sintesi::InProduzione, false), 2.);
-        assert_eq!(peso(Sintesi::Sconosciuto, false), 2.);
+        assert_eq!(peso(Sintesi::AspettaTe, false, false), 8.);
+        assert_eq!(peso(Sintesi::AspettaPrompt, false, false), 7.);
+        assert_eq!(peso(Sintesi::InProduzione, true, false), 7.);
+        assert_eq!(peso(Sintesi::AspettaTe, true, false), 8.);
+        assert_eq!(peso(Sintesi::InProduzione, false, false), 2.);
+        assert_eq!(peso(Sintesi::Sconosciuto, false, false), 2.);
+        assert_eq!(peso(Sintesi::InProduzione, false, true), 4.);
+        assert_eq!(peso(Sintesi::AspettaTe, false, true), 8.);
+        assert_eq!(peso(Sintesi::AspettaPrompt, false, true), 7.);
+    }
+
+    /// Ordine di urgenza: richiesta > prompt > discussione > produzione.
+    #[test]
+    fn pesi_in_ordine() {
+        let p = |s, d| peso(s, false, d);
+        assert!(p(Sintesi::AspettaTe, false) > p(Sintesi::AspettaPrompt, false));
+        assert!(p(Sintesi::AspettaPrompt, false) > p(Sintesi::InProduzione, true));
+        assert!(p(Sintesi::InProduzione, true) > p(Sintesi::InProduzione, false));
+        assert!(PESO_STANDBY < p(Sintesi::InProduzione, false));
     }
 
     #[test]

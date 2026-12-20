@@ -4,9 +4,11 @@
 use mosaico::{Ferma, Rett, Tessera};
 use protocollo::{Sintesi, peso};
 
-/// Pesi delle tessere: dallo stato di ogni sessione; quella in cui si scrive pesa almeno 7.
-pub fn pesi(sessioni: &[(u64, Sintesi)], attivo: Option<u64>) -> Vec<Tessera> {
-    sessioni.iter().map(|&(id, s)| Tessera { id, peso: peso(s, attivo == Some(id)) }).collect()
+/// Pesi delle tessere: dallo stato di ogni sessione; quella in cui si scrive pesa almeno 7, chi è
+/// in una discussione confermata almeno 4.
+pub fn pesi(sessioni: &[(u64, Sintesi)], attivo: Option<u64>, discussioni: &[protocollo::InfoDiscussione]) -> Vec<Tessera> {
+    let in_discussione = |id| discussioni.iter().any(|d| d.confermata && (d.da == id || d.a == id));
+    sessioni.iter().map(|&(id, s)| Tessera { id, peso: peso(s, attivo == Some(id), in_discussione(id)) }).collect()
 }
 
 /// La tessera in cui si scrive resta dov'è finché non si invia.
@@ -129,22 +131,45 @@ mod tests {
     #[test]
     fn pesi_da_stati() {
         let s = [(1, Sintesi::AspettaTe), (2, Sintesi::InProduzione), (3, Sintesi::Sconosciuto), (4, Sintesi::AspettaPrompt)];
-        let p = pesi(&s, Some(2));
+        let p = pesi(&s, Some(2), &[]);
         let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
-        assert_eq!((di(1), di(2), di(3), di(4)), (8., 7., 2., 8.));
+        assert_eq!((di(1), di(2), di(3), di(4)), (8., 7., 2., 7.));
         // Una sessione che aspetta resta a 8 anche quando ci si scrive.
-        assert_eq!(pesi(&s, Some(1)).iter().find(|t| t.id == 1).unwrap().peso, 8.);
+        assert_eq!(pesi(&s, Some(1), &[]).iter().find(|t| t.id == 1).unwrap().peso, 8.);
+    }
+
+    /// Chi è in una discussione confermata pesa 4; una discussione da confermare non conta.
+    #[test]
+    fn pesi_in_discussione() {
+        let d = |da, a, confermata| protocollo::InfoDiscussione {
+            discussione: 1,
+            da,
+            a,
+            progetto: String::new(),
+            argomento: String::new(),
+            confermata,
+            attesa: None,
+        };
+        let s = [(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::InProduzione), (4, Sintesi::AspettaTe)];
+        let p = pesi(&s, None, &[d(1, 2, true), d(3, 4, false), d(4, 1, true)]);
+        let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
+        assert_eq!((di(1), di(2), di(3), di(4)), (4., 4., 2., 8.));
+        // La sessione che aspetta un prompt sta sopra quella in discussione, sotto la richiesta.
+        let s = [(1, Sintesi::AspettaTe), (2, Sintesi::AspettaPrompt), (3, Sintesi::InProduzione)];
+        let p = pesi(&s, None, &[d(3, 9, true)]);
+        let ordine: Vec<f32> = p.iter().map(|t| t.peso).collect();
+        assert_eq!(ordine, [8., 7., 4.]);
     }
 
     #[test]
     fn ferma_resta_ferma() {
         let mut s = vec![(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::AspettaPrompt)];
-        let prima = disponi(AREA, &pesi(&s, Some(2)), None);
+        let prima = disponi(AREA, &pesi(&s, Some(2), &[]), None);
         let mut f = Fermo::default();
         f.tasto(2, Some(rett(&prima, 2)), false);
         s[0].1 = Sintesi::AspettaTe;
         s[2].1 = Sintesi::InProduzione;
-        let dopo = disponi(AREA, &pesi(&s, Some(2)), f.ferma);
+        let dopo = disponi(AREA, &pesi(&s, Some(2), &[]), f.ferma);
         assert_eq!(rett(&dopo, 2), rett(&prima, 2));
     }
 

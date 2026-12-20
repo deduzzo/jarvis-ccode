@@ -18,6 +18,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
+- Mosaico: una sessione che ha finito e aspetta un prompt occupa poco meno spazio di una che aspetta una tua risposta, così le richieste vere restano le più grandi. Le sessioni in una discussione confermata hanno più spazio di quelle che lavorano da sole.
 - Telefono: un telefono abbinato che manda troppe richieste in poco tempo viene frenato dal Mac. Le richieste in più non vengono eseguite e il telefono riceve l'avviso di rallentare, ma resta collegato.
 
 ## [v0.5.5] - 2026-12-20 18:19
