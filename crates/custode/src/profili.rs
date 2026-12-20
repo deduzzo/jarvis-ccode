@@ -67,6 +67,18 @@ impl Profilo {
         matches!(&self.tipo, Tipo::Unsloth { .. } | Tipo::Endpoint { verifica: true, .. } | Tipo::Goose { url: Some(_), .. })
     }
 
+    /// L'impronta di quello che il profilo fa (programma, server, modello, chiave): una sessione
+    /// aperta con un profilo riparte solo se il profilo è ancora quello approvato.
+    pub fn impronta(&self) -> String {
+        // FNV-1a a 64 bit: stabile fra versioni e piattaforme.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in serde_json::to_vec(&self.tipo).unwrap_or_default() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{h:016x}")
+    }
+
     /// Il profilo per la finestra.
     pub fn info(&self) -> protocollo::ProfiloInfo {
         let tipo = match &self.tipo {
@@ -350,5 +362,16 @@ mod tests {
         let mut pr = Profili::default();
         assert!(pr.metti(s).is_ok());
         assert_eq!(pr.tutti().len(), 4);
+    }
+
+    #[test]
+    fn impronta_cambia_con_il_server() {
+        let a = server();
+        let mut b = server();
+        assert_eq!(a.impronta(), b.impronta());
+        b.descrizione = "altra".into();
+        assert_eq!(a.impronta(), b.impronta(), "la descrizione non conta");
+        b.tipo = Tipo::Endpoint { url: "http://altro".into(), modello: "qwen-coder".into(), chiave: Some("segreta".into()), contesto: Some(65536), verifica: true };
+        assert_ne!(a.impronta(), b.impronta());
     }
 }

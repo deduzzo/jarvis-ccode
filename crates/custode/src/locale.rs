@@ -27,6 +27,9 @@ pub struct Locale {
     /// Il profilo salvato da cui viene (per `endpoint`: le coordinate stanno lì).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profilo: Option<String>,
+    /// L'impronta del profilo approvato all'apertura: se poi cambia, la sessione non riparte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impronta: Option<String>,
 }
 
 impl Locale {

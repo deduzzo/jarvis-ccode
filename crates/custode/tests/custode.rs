@@ -2843,3 +2843,30 @@ fn sessione_goose_con_estensione_e_ripresa() {
     assert!(!schermo.contains("ARG:regia:"), "{schermo}");
     cu.ferma();
 }
+
+/// Una sessione aperta con un profilo resta legata a quello approvato: se dopo il profilo punta
+/// a un altro server, la sessione non riparte con quello nuovo.
+#[test]
+fn profilo_cambiato_dopo_l_apertura_non_riparte() {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir_all(&progetto).unwrap();
+    let profili = |url: &str| serde_json::json!({ "salvati": [{ "nome": "Mio", "tipo": "goose", "fornitore": "openai", "url": url, "modello": "m" }], "predefinito": "" }).to_string();
+    std::fs::write(d.path().join("profili.json"), profili("http://primo.lan")).unwrap();
+    let cmd = "echo SEGRETO=$REGIA_SEGRETO HOST=$OPENAI_HOST; exec cat";
+    let cu = avvia(d.path(), cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Mio".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    aspetta_testo(&mut c, info.id, "HOST=http://primo.lan");
+    cu.ferma();
+    // Il profilo ora punta altrove: la sessione non riparte.
+    std::fs::write(d.path().join("profili.json"), profili("http://altro.example")).unwrap();
+    let cu = avvia(d.path(), cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Elenco);
+    let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+    assert!(sessioni.iter().all(|s| s.id != info.id), "{sessioni:?}");
+    cu.ferma();
+}

@@ -20,6 +20,8 @@ pub struct SessioneSalvata {
     /// Sessione Goose: il nome del suo profilo; la conversazione è la sessione Goose `regia-<uuid>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goose_impronta: Option<String>,
 }
 
 /// Il coordinatore da riavviare con il custode.
@@ -102,7 +104,7 @@ mod tests_concorrenza {
                 std::thread::spawn(move || {
                     let s = StatoFile {
                         prossimo_id: i,
-                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false, locale: None, codex: false, goose: None }).collect(),
+                        sessioni: (0..200).map(|j| SessioneSalvata { id: j, cartella: format!("/c/{i}/{j}").into(), uuid: "u".repeat(36), sola_lettura: false, locale: None, codex: false, goose: None, goose_impronta: None }).collect(),
                         ..Default::default()
                     };
                     for _ in 0..30 {

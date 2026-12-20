@@ -568,7 +568,7 @@ impl Custode {
                 st.codex.lock().unwrap().insert(s.id);
             }
             if let Some(g) = &s.goose {
-                st.goose.lock().unwrap().insert(s.id, g.clone());
+                st.goose.lock().unwrap().insert(s.id, (g.clone(), s.goose_impronta.clone().unwrap_or_default()));
             }
         }
         for (id, k) in &salvato.schede {
