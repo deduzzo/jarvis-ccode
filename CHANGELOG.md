@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-20 09:09
+
 ### Novità
 
 - Sessioni Goose nel mosaico (Jarvis CCode → Nuova sessione con… → Goose): con il fornitore della sua configurazione o con il tuo abbonamento Claude, coordinate come le altre e riprese dopo lo standby. I profili salvati possono usare Goose verso un server compatibile con Anthropic o OpenAI.
