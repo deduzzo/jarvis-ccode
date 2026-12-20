@@ -648,6 +648,8 @@ m""#);
     #[cfg(windows)]
     mod windows {
         use super::super::{Accesso, Gabbia, leggibile_da_tutti_i_pacchetti, voci_per};
+        use std::fs::OpenOptions;
+        use std::io::{ErrorKind, Write};
         use std::path::{Path, PathBuf};
 
         /// Il figlio delle prove: fa l'operazione di `REGIA_GABBIA_OP` (`leggi:`, `scrivi:` o
@@ -660,7 +662,7 @@ m""#);
             let (cosa, p) = op.split_once(':').unwrap();
             let r = match cosa {
                 "leggi" => std::fs::read_to_string(p).map(|t| println!("LETTO[{t}]")),
-                "scrivi" => std::fs::write(p, "scritto"),
+                "scrivi" => OpenOptions::new().write(true).create_new(true).open(p).and_then(|mut f| f.write_all(b"scritto")),
                 "elenca" => std::fs::read_dir(p).map(|_| ()),
                 _ => panic!("operazione sconosciuta {cosa}"),
             };
@@ -739,11 +741,22 @@ m""#);
             (codice, testo)
         }
 
-        /// Un file della prova, cancellato anche se la prova fallisce.
+        fn assente(p: &Path) -> bool {
+            // Anche un collegamento interrotto occupa il nome.
+            match p.symlink_metadata() {
+                Ok(_) => false,
+                Err(e) if e.kind() == ErrorKind::NotFound => true,
+                Err(e) => panic!("{}: {e}", p.display()),
+            }
+        }
+
+        /// Un file creato dal figlio, cancellato anche se la prova fallisce.
         struct DaCancellare(PathBuf);
         impl Drop for DaCancellare {
             fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
+                if self.0.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    let _ = std::fs::remove_file(&self.0);
+                }
             }
         }
 
@@ -781,25 +794,35 @@ m""#);
 
             // La casa vera: un file creato apposta (e poi cancellato), e la casa stessa.
             let casa = crate::cartelle::casa();
-            let vero = DaCancellare(casa.join(format!("regia-gabbia-prova-{}.txt", std::process::id())));
-            std::fs::write(&vero.0, "segreto nella casa vera").unwrap();
-            let (c, t) = nella_gabbia(&g, &p, &format!("leggi:{}", s(&vero.0)));
+            // In caso di collisione make_in riprova con un nuovo suffisso casuale.
+            let pid = std::process::id();
+            let mut vero = tempfile::Builder::new()
+                .prefix(&format!("regia-gabbia-prova-{pid}-"))
+                .suffix(".txt")
+                .make_in(&casa, |p| OpenOptions::new().write(true).create_new(true).open(p))
+                .unwrap();
+            vero.write_all(b"segreto nella casa vera").unwrap();
+            let vero = vero.into_temp_path();
+            let (c, t) = nella_gabbia(&g, &p, &format!("leggi:{}", s(&vero)));
             assert_eq!(c, 5, "{t}");
             assert!(!t.contains("segreto"), "{t}");
             let (c, t) = nella_gabbia(&g, &p, &format!("elenca:{}", s(&casa)));
             assert_eq!(c, 5, "{t}");
 
             // Fuori dalla cartella di lavoro non si scrive: né nel progetto, né accanto, né nella casa.
+            let scritto = (0..).map(|n| casa.join(format!("regia-gabbia-scritto-{pid}-{n}.txt"))).find(|p| assente(p)).unwrap();
             for f in [
                 p.progetto.join("scritto.txt"),
                 p.fuori.join("scritto.txt"),
                 p.casa_finta.join(".ssh").join("authorized_keys"),
-                casa.join(format!("regia-gabbia-scritto-{}.txt", std::process::id())),
+                scritto,
             ] {
-                let _via = DaCancellare(f.clone());
+                assert!(assente(&f), "{}", f.display());
                 let (c, t) = nella_gabbia(&g, &p, &format!("scrivi:{}", s(&f)));
+                // In caso di collisione il figlio non ha creato il file e non va cancellato.
+                let _via = (c == 0).then(|| DaCancellare(f.clone()));
                 assert_eq!(c, 5, "{}: {t}", f.display());
-                assert!(!f.exists(), "{}", f.display());
+                assert!(assente(&f), "{}", f.display());
             }
 
             // La prova non è vuota: lo stesso figlio fuori dalla gabbia legge la chiave finta.
@@ -945,4 +968,3 @@ console.log('fine');
         }
     }
 }
-

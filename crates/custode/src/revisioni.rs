@@ -329,10 +329,14 @@ fn sorveglia<F>(
     prova: impl Fn(&mut F) -> std::io::Result<Option<bool>>,
     ferma: impl Fn(&mut F),
 ) -> Result<bool, String> {
+    let scaduta = || format!("fermata dopo {} minuti", DURATA_MAX.as_secs() / 60);
     let (pid, mut figlio) = {
         let mut v = vivi.lock().unwrap();
         if fermo.load(Ordering::Acquire) {
             return Err("custode fermato".into());
+        }
+        if Instant::now() > scadenza {
+            return Err(scaduta());
         }
         let (pid, f) = avvia().map_err(|e| format!("non parte: {e}"))?;
         v.insert(pid as i32);
@@ -347,7 +351,7 @@ fn sorveglia<F>(
             }
             Ok(None) if Instant::now() > scadenza => {
                 ferma(&mut figlio);
-                break Err(format!("fermata dopo {} minuti", DURATA_MAX.as_secs() / 60));
+                break Err(scaduta());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(e) => {
@@ -988,6 +992,19 @@ mod tests {
         assert_eq!(motivo_errore(&err), "fine");
         assert_eq!(motivo_errore("\nNode.js v22.24.0\n"), "nessun rapporto");
         assert_eq!(motivo_errore(&"è".repeat(201)), "è".repeat(200));
+    }
+
+    #[test]
+    fn revisione_gia_scaduta_non_parte() {
+        let esito = sorveglia::<()>(
+            Instant::now() - Duration::from_secs(1),
+            &AtomicBool::new(false),
+            &Mutex::new(HashSet::new()),
+            || panic!("avvio dopo la scadenza"),
+            |_| unreachable!(),
+            |_| unreachable!(),
+        );
+        assert_eq!(esito, Err("fermata dopo 30 minuti".into()));
     }
 
     /// Il limite di 30 minuti: allo scadere si ferma il gruppo intero, anche i figli del revisore.

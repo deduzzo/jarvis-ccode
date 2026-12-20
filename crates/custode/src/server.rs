@@ -1263,7 +1263,7 @@ fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_
         return Err("Codex non fa revisioni di sicurezza: chiedila a glm".into());
     }
     if st.cfg.revisori.di(revisore).is_none() {
-        let dove = if cfg!(windows) { "questo computer" } else { "questo Mac" };
+        let dove = if cfg!(target_os = "macos") { "questo Mac" } else { "questo computer" };
         return Err(format!("{} non è installato su {dove}", crate::revisioni::nome_revisore(revisore)));
     }
     let focus = crate::schede::riga(a.get("focus").and_then(|v| v.as_str()).unwrap_or(""), 600);
