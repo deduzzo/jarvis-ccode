@@ -55,6 +55,10 @@ impl Archivio for Guastabile {
         self.ok()?;
         self.dentro.registra_push(chiave, p)
     }
+    fn dimentica_push(&self, chiave: &str, token: &str) -> Result<bool, String> {
+        self.ok()?;
+        self.dentro.dimentica_push(chiave, token)
+    }
     fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String> {
         self.ok()?;
         self.dentro.credenziali_push()
@@ -1010,7 +1014,10 @@ async fn registra_e_notifica_solo_se_scollegato() {
     assert_eq!(v.len(), 2, "{v:?}");
     let (dest, blob, collasso) = &v[1];
     assert_eq!((dest.piattaforma, dest.token.as_str()), (Piattaforma::Apns, "a1b2c3"));
-    assert!(collasso.starts_with('r'));
+    // Ad Apple e Google arriva un valore opaco: né tipo né numero dell'attesa.
+    assert_eq!(collasso.len(), 32, "{collasso}");
+    assert!(collasso.bytes().all(|b| b.is_ascii_hexdigit()), "{collasso}");
+    assert_ne!(collasso, &v[0].2, "attese diverse, raggruppamenti diversi");
     assert!(!blob.contains("touch"));
     let cont = protocollo::notifica::decifra(&chiave, blob).unwrap();
     assert_eq!((cont.dettaglio.as_str(), cont.strumento.as_str(), cont.sessione, cont.consentibile), ("touch prova.txt", "Bash", id, true));
@@ -1091,13 +1098,33 @@ async fn credenziali_dal_custode_nel_portachiavi() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn credenziali_illeggibili_non_si_cancellano_in_silenzio() {
+    let b = banco().await;
+    b.archivio.salva_credenziali_push(b"{rotto").unwrap();
+    use base64::Engine as _;
+    let doc = ring::signature::EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &ring::rand::SystemRandom::new()).unwrap();
+    let p8 = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", base64::engine::general_purpose::STANDARD.encode(doc.as_ref()));
+    let apns = protocollo::CredenzialiApns { team: "T".into(), chiave_id: "K1".into(), p8, sviluppo: true };
+    // Solo APNs: l'FCM salvato (illeggibile) andrebbe perso senza che l'utente lo sappia.
+    let e = b.ponte.credenziali(Some(apns.clone()), None).unwrap_err();
+    assert!(e.contains("illeggibili"), "{e}");
+    assert_eq!(b.archivio.credenziali_push().unwrap().as_deref(), Some(&b"{rotto"[..]), "niente cancellato");
+    // Tutte e due insieme: si riparte da capo.
+    let pem = include_str!("chiave_rsa_di_prova.pem");
+    let fcm = serde_json::json!({ "project_id": "p", "client_email": "e", "private_key": pem }).to_string();
+    b.ponte.credenziali(Some(apns), Some(fcm)).unwrap();
+    assert_eq!(b.ponte.stato_push().0, true);
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn prova_notifica_a_tutti() {
     let mut b = banco().await;
     let (_c, _, chiave, _) = con_notifiche(&mut b).await;
     b.ponte.prova_notifica();
     let v = notifiche(&b, 1).await;
     assert_eq!(v.len(), 1);
-    assert_eq!(v[0].2, "prova");
+    assert_eq!(v[0].2.len(), 32, "raggruppamento opaco anche per la prova");
     assert_eq!(protocollo::notifica::decifra(&chiave, &v[0].1).unwrap().tipo, protocollo::notifica::TipoNotifica::Prova);
     b.chiudi().await;
 }

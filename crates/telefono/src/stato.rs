@@ -133,6 +133,9 @@ pub struct Cambi {
     pub progetti: Option<Vec<ProgettoApp>>,
     pub profili: Option<ProfiliApp>,
     pub coordinatore: bool,
+    /// Dopo un ricollegamento: le richieste da rimandare (schermo, ferme) alle sessioni rimaste
+    /// le stesse.
+    pub rimanda: Vec<protocollo::Richiesta>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -169,6 +172,14 @@ pub struct StatoApp {
     attese: BTreeMap<(u8, u64), Attesa>,
     guardata: Option<u64>,
     schermo: Option<Grezzo>,
+    /// Dopo un ricollegamento, finché non arriva `Sessioni`: chi erano la sessione guardata e
+    /// quelle ferme (un custode riavviato riusa gli id).
+    da_verificare: Option<(Option<(u64, String)>, Vec<(u64, String)>)>,
+}
+
+/// Chi è una sessione: lo stesso id con un'altra conversazione o cartella è un'altra sessione.
+fn chi_e(i: &protocollo::Info) -> String {
+    format!("{}|{}", i.uuid, i.cartella.display())
 }
 
 fn sintesi(s: Sintesi) -> &'static str {
@@ -225,8 +236,14 @@ impl StatoApp {
     /// Dimentica sessioni, attese e schermo (ricollegamento: il custode rimanda tutto), ma
     /// ricorda quale sessione era aperta.
     pub fn azzera(&mut self) {
+        let chi = |id: u64| self.sessioni.get(&id).and_then(|s| s.info.as_ref()).map(chi_e).unwrap_or_default();
+        let verifica = match self.da_verificare.take() {
+            // Due ricollegamenti di fila senza `Sessioni`: vale ancora la prima annotazione.
+            Some(v) => v,
+            None => (self.guardata.map(|g| (g, chi(g))), self.ferme.iter().map(|&f| (f, chi(f))).collect()),
+        };
         let (guardata, ferme) = (self.guardata, std::mem::take(&mut self.ferme));
-        *self = StatoApp { guardata, ferme, ..Default::default() };
+        *self = StatoApp { guardata, ferme, da_verificare: Some(verifica), ..Default::default() };
     }
 
     /// Il telefono tiene ferma (o libera) una sessione.
@@ -251,6 +268,22 @@ impl StatoApp {
         let mut c = Cambi::default();
         match e {
             Evento::Sessioni { sessioni } => {
+                if let Some((guardata, ferme)) = self.da_verificare.take() {
+                    let stessa = |(id, chi): &(u64, String)| !chi.is_empty() && sessioni.iter().any(|i| i.id == *id && chi_e(i) == *chi);
+                    let buone: BTreeSet<u64> = ferme.iter().filter(|f| stessa(f)).map(|f| f.0).collect();
+                    c.rimanda.extend(buone.iter().map(|&id| protocollo::Richiesta::Ferma { id, ferma: true }));
+                    // Quelle chieste dopo il ricollegamento sono già partite e restano.
+                    self.ferme.retain(|id| buone.contains(id) || !ferme.iter().any(|f| f.0 == *id));
+                    match guardata {
+                        Some(g) if stessa(&g) => c.rimanda.push(protocollo::Richiesta::Schermo { id: g.0 }),
+                        Some(_) => {
+                            c.avviso = Some("La sessione aperta si è chiusa".into());
+                            self.smetti();
+                            c.schermo = true;
+                        }
+                        None => {}
+                    }
+                }
                 let vive: BTreeSet<u64> = sessioni.iter().filter(|i| !i.libera).map(|i| i.id).collect();
                 self.sessioni.retain(|id, _| vive.contains(id));
                 for i in sessioni.into_iter().filter(|i| !i.libera) {
@@ -570,6 +603,31 @@ mod tests {
         assert!(c.avviso.unwrap().contains("si è chiusa"));
         assert_eq!(s.guardata(), None);
         assert!(s.sessioni().is_empty());
+    }
+
+    #[test]
+    fn ferme_solo_con_lo_stesso_uuid() {
+        use protocollo::Richiesta;
+        let mut s = StatoApp::default();
+        let con = |id: u64, uuid: &str| Info { uuid: uuid.into(), ..info(id, "x", Sintesi::AspettaTe) };
+        s.applica(Evento::Sessioni { sessioni: vec![con(1, "a"), con(2, "b")] });
+        s.ferma(1, true);
+        s.ferma(2, true);
+        s.guarda(2);
+        // Il Mac si riavvia: l'id 2 è adesso un'altra sessione.
+        s.azzera();
+        let c = s.applica(Evento::Sessioni { sessioni: vec![con(1, "a"), con(2, "nuova")] });
+        assert_eq!(c.rimanda, vec![Richiesta::Ferma { id: 1, ferma: true }]);
+        assert_eq!(s.ferme(), vec![1]);
+        assert_eq!(s.guardata(), None);
+        assert!(c.avviso.is_some());
+        // La stessa sessione si ritrova.
+        s.guarda(1);
+        s.azzera();
+        let c = s.applica(Evento::Sessioni { sessioni: vec![con(1, "a")] });
+        assert_eq!(c.rimanda, vec![Richiesta::Ferma { id: 1, ferma: true }, Richiesta::Schermo { id: 1 }]);
+        // Un secondo elenco non rimanda niente.
+        assert!(s.applica(Evento::Sessioni { sessioni: vec![con(1, "a")] }).rimanda.is_empty());
     }
 
     #[test]

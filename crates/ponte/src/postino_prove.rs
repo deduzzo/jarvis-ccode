@@ -103,7 +103,7 @@ async fn apns_intestazioni() {
     assert_eq!(a.intestazione("apns-topic"), Some("it.deduzzo.jarvisccode"));
     assert_eq!(a.intestazione("apns-push-type"), Some("alert"));
     assert_eq!(a.intestazione("apns-priority"), Some("10"));
-    assert_eq!(a.intestazione("apns-collapse-id"), Some("r7"));
+    assert_eq!(a.intestazione("apns-collapse-id"), Some("r7"), "il postino manda il raggruppamento che riceve (già opaco)");
     let corpo: serde_json::Value = serde_json::from_str(&a.corpo).unwrap();
     assert_eq!(corpo["jc"], "BLOB");
     assert_eq!(corpo["aps"]["mutable-content"], 1);
@@ -185,4 +185,23 @@ async fn su_file_pronto_per_simctl() {
     assert_eq!(a["jc"], "BLOB");
     let f: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join("002-fcm.json")).unwrap()).unwrap();
     assert_eq!(f["message"]["data"]["jc"], "BLOB");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_cambia_con_le_credenziali() {
+    let (base, viste) = finto(Arc::new(google)).await;
+    let p = Postino::con_indirizzi(None, Some(base.clone())).unwrap();
+    let vecchio: super::AccountServizio = serde_json::from_str(&account()).unwrap();
+    let mut nuovo_json: serde_json::Value = serde_json::from_str(&account()).unwrap();
+    nuovo_json["client_email"] = "nuovo@jarvis-prova.iam.gserviceaccount.com".into();
+    p.imposta(Credenziali::default().con(None, Some(nuovo_json.to_string())).unwrap());
+    // Uno scambio partito con l'account vecchio finisce dopo il cambio e riempie la cache.
+    p.token_accesso(&vecchio).await.unwrap();
+    p.manda(&android(), "BLOB", "c").await.unwrap();
+    let v = viste.lock().unwrap().clone();
+    let token: Vec<&Vista> = v.iter().filter(|x| x.percorso == "/token").collect();
+    assert_eq!(token.len(), 2, "il token dell'account vecchio non vale per il nuovo");
+    let jwt = token[1].corpo.split("assertion=").nth(1).unwrap();
+    let corpo = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1).unwrap()).unwrap();
+    assert!(String::from_utf8(corpo).unwrap().contains("nuovo@"));
 }

@@ -70,6 +70,9 @@ pub trait Archivio: Send + Sync {
     fn revoca(&self, chiave: &str) -> Result<bool, String>;
     /// Registra (o dimentica, con `None`) le notifiche del dispositivo; `false` se non c'è.
     fn registra_push(&self, chiave: &str, p: Option<RegistroPush>) -> Result<bool, String>;
+    /// Dimentica le notifiche del dispositivo solo se il token è ancora `token` (scaduto): una
+    /// registrazione nuova arrivata nel frattempo resta. `true` se dimenticate.
+    fn dimentica_push(&self, chiave: &str, token: &str) -> Result<bool, String>;
     /// Le credenziali push (JSON), se salvate.
     fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String>;
     fn salva_credenziali_push(&self, dati: &[u8]) -> Result<(), String>;
@@ -266,6 +269,14 @@ impl<V: Voci> Archivio for Sigillato<V> {
             return Ok(true);
         }
         d.push = p;
+        self.salva(&v)?;
+        Ok(true)
+    }
+    fn dimentica_push(&self, chiave: &str, token: &str) -> Result<bool, String> {
+        let _g = self.tieni();
+        let mut v = self.elenco()?;
+        let Some(d) = v.iter_mut().find(|d| d.chiave == chiave && d.push.as_ref().is_some_and(|p| p.token == token)) else { return Ok(false) };
+        d.push = None;
         self.salva(&v)?;
         Ok(true)
     }
@@ -469,6 +480,21 @@ mod tests {
         m.registra_push("k1", Some(p)).unwrap();
         m.revoca("k1").unwrap();
         assert!(m.dispositivi().is_empty());
+    }
+
+    #[test]
+    fn token_scaduto_non_cancella_quello_nuovo() {
+        let m = Memoria::default();
+        m.aggiungi(disp("k1", "iPhone")).unwrap();
+        let reg = |t: &str| RegistroPush { piattaforma: crate::postino::Piattaforma::Fcm, token: t.into(), chiave: "ab".repeat(32) };
+        m.registra_push("k1", Some(reg("vecchio"))).unwrap();
+        // Il telefono registra un token nuovo mentre l'invio con il vecchio fallisce.
+        m.registra_push("k1", Some(reg("nuovo"))).unwrap();
+        assert!(!m.dimentica_push("k1", "vecchio").unwrap());
+        assert_eq!(m.dispositivi()[0].push.as_ref().map(|p| p.token.as_str()), Some("nuovo"));
+        assert!(m.dimentica_push("k1", "nuovo").unwrap());
+        assert_eq!(m.dispositivi()[0].push, None);
+        assert!(!m.dimentica_push("altro", "nuovo").unwrap());
     }
 
     #[test]

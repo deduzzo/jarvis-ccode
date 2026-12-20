@@ -163,16 +163,9 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
         // Le attese di prima possono essere chiuse o, con un custode riavviato, avere gli stessi
         // numeri di richieste nuove: l'app le dimentica e aspetta quelle che il custode rimanda.
         uscita(Notizia::Attese(stato.attese()));
+        // Schermo e ferme si rimandano solo all'arrivo di `Sessioni`, alle sessioni rimaste le
+        // stesse (vedi `StatoApp::azzera`).
         let mut ok = canale.manda(&Richiesta::Iscriviti).await.is_ok();
-        if ok && let Some(g) = stato.guardata() {
-            ok = canale.manda(&Richiesta::Schermo { id: g }).await.is_ok();
-        }
-        // Il custode dimentica le ferme di una connessione caduta: si rimandano.
-        for id in stato.ferme() {
-            if ok {
-                ok = canale.manda(&Richiesta::Ferma { id, ferma: true }).await.is_ok();
-            }
-        }
         if ok && let Some(r) = &notifiche {
             ok = canale.manda(r).await.is_ok();
         }
@@ -183,6 +176,11 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
                     None => break,
                     Some(e) => {
                         let c = stato.applica(e);
+                        for r in &c.rimanda {
+                            if canale.manda(r).await.is_err() {
+                                break;
+                            }
+                        }
                         if c.sessioni {
                             uscita(Notizia::Sessioni(stato.sessioni()));
                         }

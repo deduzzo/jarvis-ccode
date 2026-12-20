@@ -6,6 +6,11 @@ versione nella barra in alto, o il menu Aiuto → Novità.
 Regole: a ogni funzione nuova, miglioramento o correzione si aggiunge una voce sotto
 `## [Unreleased]`, nello stesso commit del codice, in una delle sezioni `### Novità`,
 `### Miglioramenti`, `### Correzioni`. Una voce è una riga `- testo`, scritta per chi usa l'app.
+
+- Telefono: Apple e Google non vedono più di che tipo è una notifica né il suo numero: il raggruppamento è un valore cifrato con la chiave del telefono.
+- Notifiche push: cambiando le credenziali di Apple o Google, il Mac smette subito di usare i gettoni d'accesso di quelle vecchie; se le credenziali salvate non si leggono più, salvarne una sola non cancella più in silenzio l'altra (il Mac chiede di inserirle entrambe).
+- Telefono: un token scaduto non cancella più quello nuovo registrato nello stesso momento, e le notifiche di aperture, revisioni e discussioni di una sessione chiusa non arrivano più.
+- Telefono: dopo un riavvio del Mac le sessioni tenute ferme e quella aperta sul telefono si ritrovano solo se sono ancora le stesse, mai su un'altra sessione che ha preso lo stesso numero.
 Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rinominare
 `[Unreleased]` a mano.
 
