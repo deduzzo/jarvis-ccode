@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use protocollo::telefono::ComandoPonte;
 use protocollo::{Evento, Info, Linea, Richiesta, Sintesi, leggi_riga};
 
 use crate::Config;
@@ -215,6 +216,8 @@ fn chiedi_apertura(st: &Condiviso, chi: u64, nome: &str, motivo: &str) -> protoc
 }
 
 pub struct Condiviso {
+    /// Il ponte del telefono.
+    pub telefono: Arc<crate::telefono::Telefono>,
     /// Le modifica solo il regista; gli altri le leggono.
     pub sessioni: Mutex<Vec<Arc<Sessione>>>,
     pub clienti: Mutex<Vec<Arc<Cliente>>>,
@@ -1827,13 +1830,13 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             st.attesa_pila_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
             None
         }
-        // Il telefono: il Task 3 della Fase 1 le collega al ponte.
-        Richiesta::Telefono { .. }
-        | Richiesta::Abbina
-        | Richiesta::AnnullaAbbinamento
-        | Richiesta::ConfermaAbbinamento { .. }
-        | Richiesta::Dispositivi
-        | Richiesta::RevocaDispositivo { .. } => Some(errore("telefono non disponibile")),
+        // Il telefono, solo dalla finestra: il ponte non le inoltra mai dai telefoni.
+        Richiesta::Telefono { attivo, relay } => st.telefono.imposta(attivo, relay).err().map(errore),
+        Richiesta::Abbina => st.telefono.comanda(ComandoPonte::Invito).err().map(errore),
+        Richiesta::AnnullaAbbinamento => st.telefono.comanda(ComandoPonte::AnnullaInvito).err().map(errore),
+        Richiesta::ConfermaAbbinamento { abbinamento, si } => st.telefono.comanda(ComandoPonte::Conferma { abbinamento, si }).err().map(errore),
+        Richiesta::Dispositivi => st.telefono.comanda(ComandoPonte::Dispositivi).err().map(errore),
+        Richiesta::RevocaDispositivo { chiave } => st.telefono.comanda(ComandoPonte::Revoca { chiave }).err().map(errore),
         Richiesta::Rispondi { domanda, si } => {
             let Some(d) = st.domande.lock().unwrap().remove(&domanda) else {
                 return Some(errore("domanda già chiusa"));
@@ -2276,6 +2279,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             Ok(Ordine::Iscrivi(c)) => {
                 if !iscritti.iter().any(|x| Arc::ptr_eq(x, &c)) {
                     c.manda(&Evento::Sessioni { sessioni: st.elenco() });
+                    c.manda(&st.telefono.stato());
                     for e in ultime.values() {
                         c.manda(e);
                     }

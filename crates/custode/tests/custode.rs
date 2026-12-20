@@ -61,6 +61,7 @@ fn avvia(dati: &Path, cmd: &str) -> Custode {
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio")
 }
@@ -254,6 +255,7 @@ fn socket_privato_e_istanza_unica() {
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
 ;
     assert!(secondo.err().unwrap().to_string().contains("già in esecuzione"));
@@ -541,6 +543,7 @@ fn risposta_a_un_permesso_non_blocca_il_coordinatore() {
         },
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -595,6 +598,7 @@ fn coordinatore_chiede_e_verifica() {
         },
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -685,6 +689,7 @@ fn avvia_con_progetti(dati: &Path, progetti: &[&str]) -> Custode {
         tempi: Default::default(),
         radici: vec![dev],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio")
 }
@@ -831,6 +836,7 @@ fn pila_dal_vero() {
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -918,6 +924,7 @@ fn con_una_domanda_non_va_nella_pila() {
         tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![d.path().join("dev")],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     std::thread::sleep(Duration::from_millis(300));
@@ -959,6 +966,7 @@ fn indice_pronto_all_avvio() {
         tempi: Default::default(),
         radici: vec![d.path().join("dev")],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -988,6 +996,7 @@ fn ridimensionare_non_toglie_dalla_pila() {
         tempi: custode::Tempi { giro: Duration::from_secs(3), pila: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -1048,6 +1057,7 @@ fn chiusura_con_tanto_output_finale() {
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -1100,6 +1110,7 @@ fn con_una_sessione(d: &Path) -> (Custode, Cliente, u64, String) {
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d);
@@ -1289,6 +1300,7 @@ fn custode_con_standby(d: &Path) -> Custode {
         },
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio")
 }
@@ -1749,6 +1761,7 @@ fn custode_con_zsh(d: &Path) -> Custode {
         tempi: Default::default(),
         radici: vec![],
         libera: custode::Libera { shell: "/bin/zsh".into(), zdotdir: Some(zdot) },
+        ponte: Default::default(),
     })
     .expect("avvio")
 }
@@ -2079,6 +2092,7 @@ fn avvia_svelto(dati: &Path) -> Custode {
         tempi: custode::Tempi { giro: Duration::from_millis(200), avvisi: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio")
 }
@@ -2332,6 +2346,7 @@ fn avvia_con_docker(dati: &Path, docker: Option<std::path::PathBuf>) -> Custode 
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio")
 }
@@ -2429,6 +2444,7 @@ fn avvia_con_rec_e_brew(dati: &Path, rec: Option<std::path::PathBuf>, brew: Opti
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio")
 }
@@ -2567,6 +2583,7 @@ fn dettatura_senza_sox_se_non_serve() {
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio");
     let mut c = Cliente::nuovo(d.path());
@@ -2611,6 +2628,7 @@ fn avvia_con_revisori(dati: &Path, codex: Option<std::path::PathBuf>) -> Custode
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio")
 }

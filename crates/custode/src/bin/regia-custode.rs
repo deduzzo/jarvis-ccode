@@ -33,8 +33,13 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("regia"));
     // L'arresto (segnali o eventi della console) si prepara prima di creare i thread e si
     // aspetta qui: così passa sempre da `ferma`, che chiude le sessioni.
+    // Solo per le prove: argomenti in più per il ponte (per esempio un archivio in memoria).
+    let mut ponte = custode::AvvioPonte::default();
+    if let Ok(a) = std::env::var("REGIA_PONTE_ARGOMENTI") {
+        ponte.argomenti = a.split_whitespace().map(str::to_string).collect();
+    }
     let arresto = sistema::processi::prepara_arresto();
-    match Custode::avvia(Config { dati: dati.clone(), comando, regia, conversazioni: custode::conversazioni_predefinite(), docker: custode::docker_predefinito(), rec: custode::rec_predefinito(), brew: custode::brew_predefinito(), sox_necessario: custode::SOX_NECESSARIO, revisori: custode::revisioni::Revisori::trova(), tempi: Default::default(), radici: custode::radici_predefinite(), libera: Default::default() }) {
+    match Custode::avvia(Config { dati: dati.clone(), comando, regia, conversazioni: custode::conversazioni_predefinite(), docker: custode::docker_predefinito(), rec: custode::rec_predefinito(), brew: custode::brew_predefinito(), sox_necessario: custode::SOX_NECESSARIO, revisori: custode::revisioni::Revisori::trova(), tempi: Default::default(), radici: custode::radici_predefinite(), libera: Default::default(), ponte }) {
         Ok(c) => {
             protocollo::nota!("custode in ascolto in {}", dati.display());
             let segnale = arresto.aspetta();

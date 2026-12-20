@@ -66,6 +66,7 @@ fn avvia_custode(dati: &Path) -> Custode {
         tempi: custode::Tempi { giro: Duration::from_millis(200), avvisi: Duration::from_secs(1), ..Default::default() },
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .expect("avvio del custode")
 }
@@ -606,5 +607,117 @@ async fn custodito_abbina_e_revoca() {
     tokio::time::timeout(S, servizio).await.expect("il ponte si ferma a fine tubo").unwrap();
     if let Some(cu) = custode.0.take() {
         tokio::task::spawn_blocking(move || cu.ferma()).await.unwrap();
+    }
+}
+
+/// La finestra: un cliente della porta dei comandi.
+struct Finestra {
+    scrivi: tokio::net::unix::OwnedWriteHalf,
+    leggi: protocollo::asincrono::LettoreRighe<tokio::net::unix::OwnedReadHalf>,
+}
+
+impl Finestra {
+    async fn nuova(dati: &Path) -> Finestra {
+        let s = tokio::net::UnixStream::connect(dati.join("custode.sock")).await.unwrap();
+        let (r, w) = s.into_split();
+        Finestra { scrivi: w, leggi: protocollo::asincrono::LettoreRighe::nuovo(r, protocollo::RIGA_MAX) }
+    }
+    async fn manda(&mut self, r: &Richiesta) {
+        use tokio::io::AsyncWriteExt;
+        self.scrivi.write_all((serde_json::to_string(r).unwrap() + "\n").as_bytes()).await.unwrap();
+    }
+    async fn aspetta(&mut self, f: impl Fn(&Evento) -> bool) -> Evento {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let l = self.leggi.riga().await.unwrap().expect("custode aperto");
+                let e: Evento = serde_json::from_str(&l).unwrap();
+                if f(&e) {
+                    return e;
+                }
+            }
+        })
+        .await
+        .expect("evento in tempo")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custode_accende_il_ponte_vero() {
+    let dir = tempfile::tempdir().unwrap();
+    let dati = dir.path().to_path_buf();
+    let avvio = custode::AvvioPonte { programma: env!("CARGO_BIN_EXE_jarvis-ponte").into(), argomenti: vec!["--archivio-di-prova".into(), "--relay".into(), "nessuno".into()] };
+    let d2 = dati.clone();
+    let mut cu = Guardia(Some(
+        tokio::task::spawn_blocking(move || {
+            Custode::avvia(Config {
+                dati: d2.clone(),
+                comando: Comando::Shell("echo pronto; exec cat".into()),
+                regia: "/usr/bin/true".into(),
+                conversazioni: d2.join("conversazioni"),
+                docker: None,
+                rec: None,
+                brew: None,
+                sox_necessario: false,
+                revisori: Default::default(),
+                tempi: Default::default(),
+                radici: vec![],
+                libera: Default::default(),
+                ponte: avvio,
+            })
+            .unwrap()
+        })
+        .await
+        .unwrap(),
+    ));
+    let mut f = Finestra::nuova(&dati).await;
+    f.manda(&Richiesta::Iscriviti).await;
+    f.manda(&Richiesta::Telefono { attivo: true, relay: String::new() }).await;
+    f.aspetta(|e| matches!(e, Evento::StatoTelefono { acceso: true, .. })).await;
+    f.manda(&Richiesta::Abbina).await;
+    let Evento::QrAbbinamento { url, scade_s } = f.aspetta(|e| matches!(e, Evento::QrAbbinamento { .. })).await else { unreachable!() };
+    assert_eq!(scade_s, 300);
+    let qr = InvitoQr::da_url(&url).unwrap();
+    assert!(!qr.n0, "senza relay niente scoperta di n0");
+    let id = Identita::nuova();
+    let telefono = tokio::spawn({
+        let (id, qr) = (id.clone(), qr.clone());
+        async move { telefono::abbina(&id, &qr, "iPhone vero", |_| {}).await }
+    });
+    let Evento::DaConfermare { abbinamento, nome, .. } = f.aspetta(|e| matches!(e, Evento::DaConfermare { .. })).await else { unreachable!() };
+    assert_eq!(nome, "iPhone vero");
+    f.manda(&Richiesta::ConfermaAbbinamento { abbinamento, si: true }).await;
+    let Evento::AbbinamentoChiuso { esito, .. } = f.aspetta(|e| matches!(e, Evento::AbbinamentoChiuso { .. })).await else { unreachable!() };
+    assert_eq!(esito, "abbinato");
+    let mut c = telefono.await.unwrap().expect("abbinato");
+    c.manda(&Richiesta::Elenco).await.unwrap();
+    assert!(aspetta(&mut c, |e| matches!(e, Evento::Sessioni { .. })).await.is_some());
+    // Un QR nuovo mentre il telefono è collegato: la finestra lo vede, il telefono no.
+    f.manda(&Richiesta::Abbina).await;
+    f.aspetta(|e| matches!(e, Evento::QrAbbinamento { .. })).await;
+    f.manda(&Richiesta::AnnullaAbbinamento).await;
+    c.manda(&Richiesta::Elenco).await.unwrap();
+    let mut visti = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(e) = c.ricevi().await {
+            visti.push(e);
+        }
+    })
+    .await;
+    assert!(!visti.iter().any(|e| !ponte::evento_al_telefono(e)), "eventi del Mac arrivati al telefono: {visti:?}");
+    // Il telefono non gestisce i dispositivi.
+    c.manda(&Richiesta::Dispositivi).await.unwrap();
+    let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!() };
+    assert!(messaggio.contains("Dal telefono non si può"), "{messaggio}");
+    f.manda(&Richiesta::Dispositivi).await;
+    let Evento::Dispositivi { dispositivi } = f.aspetta(|e| matches!(e, Evento::Dispositivi { dispositivi } if !dispositivi.is_empty())).await else { unreachable!() };
+    assert_eq!(dispositivi[0].chiave, id.chiave_pubblica());
+    assert!(dispositivi[0].collegato);
+    f.manda(&Richiesta::RevocaDispositivo { chiave: id.chiave_pubblica() }).await;
+    let chiuso = tokio::time::timeout(Duration::from_secs(3), async { while c.ricevi().await.is_some() {} }).await;
+    assert!(chiuso.is_ok(), "la revoca dalla finestra chiude subito il telefono");
+    f.manda(&Richiesta::Telefono { attivo: false, relay: String::new() }).await;
+    f.aspetta(|e| matches!(e, Evento::StatoTelefono { attivo: false, acceso: false, .. })).await;
+    if let Some(x) = cu.0.take() {
+        tokio::task::spawn_blocking(move || x.ferma()).await.unwrap();
     }
 }

@@ -65,6 +65,7 @@ fn avvia(dati: &Path, prog: &Path) -> Custode {
         tempi: Default::default(),
         radici: vec![],
         libera: Default::default(),
+        ponte: Default::default(),
     })
     .unwrap()
 }

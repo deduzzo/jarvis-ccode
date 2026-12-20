@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Il telefono si accende dalle impostazioni: Jarvis CCode avvia il ponte per il telefono, lo riaccende se cade e lo ricorda ai riavvii. Di serie è spento.
 - Prima prova del collegamento dal telefono: `jarvis-ponte` e `telefono-prova` si abbinano con un QR e un codice di conferma, direttamente o attraverso un relay. Non è ancora nell'app.
 
 ### Miglioramenti
@@ -25,6 +26,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Telefono: una revoca fatta dalla finestra chiude subito il collegamento aperto di quel telefono.
 - Telefono: se il telefono se ne va mentre il Mac chiede la conferma dell'abbinamento, un «sì» dato dopo non lo abbina più.
 - Telefono: un telefono che non riesce a stare dietro agli aggiornamenti viene scollegato invece di far crescere la memoria del Mac.
 - Telefono: arrivano al telefono solo gli schermi della sessione che sta guardando, non quelli di tutte le sessioni aperte prima.

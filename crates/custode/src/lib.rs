@@ -23,6 +23,8 @@ pub mod sessione;
 pub mod stato_file;
 pub mod strumenti;
 pub mod revisioni;
+pub mod telefono;
+pub use telefono::AvvioPonte;
 
 use std::fs::{File, TryLockError};
 use std::io;
@@ -71,6 +73,8 @@ pub struct Config {
     pub radici: Vec<PathBuf>,
     /// La shell dei terminali liberi.
     pub libera: Libera,
+    /// Il ponte del telefono, acceso quando l'utente attiva il telefono.
+    pub ponte: AvvioPonte,
 }
 
 /// La shell dei terminali liberi e dove sono i file di zsh dell'utente.
@@ -501,7 +505,9 @@ impl Custode {
         let attesa_pila = cfg.tempi.pila.as_secs().max(1);
         let tempi_standby = cfg.tempi.standby.as_secs().max(1);
         let cfg_dati = cfg.dati.clone();
+        let telefono = telefono::Telefono::nuovo(&cfg.dati, cfg.ponte.clone(), tx.clone());
         let st = Arc::new(Condiviso {
+            telefono,
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
             prossimo: AtomicU64::new(1),
@@ -605,6 +611,8 @@ impl Custode {
             let s = st.clone();
             fili.push(thread::spawn(move || guarda_docker(s, comando, progetti)));
         }
+        // Il telefono, se l'utente l'aveva acceso: con le porte già aperte, il ponte le trova.
+        st.telefono.riprendi();
         Ok(Custode { st, socket, fili, _lock: lock })
     }
 
@@ -617,6 +625,8 @@ impl Custode {
         if self.st.fine.swap(true, Ordering::AcqRel) {
             return;
         }
+        // Il ponte del telefono si spegne per primo: è un cliente come gli altri.
+        self.st.telefono.ferma();
         // I revisori in corso si fermano col custode: hanno un gruppo di processi loro.
         for g in self.st.revisori_vivi.lock().unwrap().drain() {
             // Un gruppo di processi creato da `revisioni::esegui`.
