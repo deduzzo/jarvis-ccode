@@ -3015,3 +3015,26 @@ fn leggi_schermo_senza_bozza() {
     assert!(testo.contains("riga del prompt omessa"), "{testo}");
     cu.ferma();
 }
+
+/// Lo standby chiesto dal coordinatore fa i controlli di quello automatico: un sottoagente
+/// ancora al lavoro lo ferma.
+#[test]
+fn standby_del_coordinatore_aspetta_i_sottoagenti() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "SubagentStart", "agent_id": "a1"}) });
+    std::thread::sleep(Duration::from_millis(200));
+    let e = strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s}));
+    assert!(e.is_err(), "{e:?}");
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "SubagentStop", "agent_id": "a1"}) });
+    std::thread::sleep(Duration::from_millis(200));
+    strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id": s})).unwrap();
+    cu.ferma();
+}

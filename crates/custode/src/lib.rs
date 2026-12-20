@@ -263,16 +263,15 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             }
             if giro && !in_consegna.contains(&s.id) {
                 let (consegna, senza_appesi) = cerca_appesi(&st, s, &albero, ora, &mut cercatori, &mut coord);
-                let ferma_senza_compiti = senza_appesi
-                    && !s.occupata()
-                    && st.attiva.load(Ordering::Acquire) != s.id
-                    && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
-                    && !st.richieste.lock().unwrap().ha_aperte(s.id)
-                    && !st.mockup.lock().unwrap().di_sessione(s.id)
-                    && {
-                        let stato = s.stato.lock().unwrap();
-                        stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
-                    };
+                {
+                    let mut appesi = st.con_appesi.lock().unwrap();
+                    if senza_appesi {
+                        appesi.remove(&s.id);
+                    } else {
+                        appesi.insert(s.id);
+                    }
+                }
+                let ferma_senza_compiti = server::ferma_senza_compiti(&st, s);
                 let attesa = std::time::Duration::from_secs(st.attesa_pila_s.load(Ordering::Acquire));
                 let standby = std::time::Duration::from_secs(st.standby_s.load(Ordering::Acquire));
                 let mut pila = st.pila.lock().unwrap();
@@ -540,6 +539,7 @@ impl Custode {
             mockup: Default::default(),
             attese_mockup: Default::default(),
             pila: Mutex::new(Default::default()),
+            con_appesi: Default::default(),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),
             standby_s: AtomicU64::new(tempi_standby),

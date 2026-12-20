@@ -17,6 +17,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Le sessioni in sola lettura lo sono davvero: uscire dal modo plan non basta più a Claude per modificare file; Codex resta nel sandbox di sola lettura e Goose chiede all'utente prima di ogni strumento.
 - Il coordinatore non legge più quello che stai scrivendo nel prompt di una sessione: quando guarda lo schermo, la riga di input è tolta.
 
+### Correzioni
+
+- Lo standby chiesto dal coordinatore fa gli stessi controlli di quello automatico: non chiude più una sessione con sottoagenti al lavoro, processi appesi o una domanda d'apertura in sospeso.
+
 ## [v0.5.5] - 2026-12-20 18:19
 
 ### Novità

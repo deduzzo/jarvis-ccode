@@ -138,13 +138,9 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
         }
         "standby" => {
             let s = di_lavoro(st, numero(a, "id")?)?;
-            let ferma = !s.occupata()
-                && st.attiva.load(Ordering::Acquire) != s.id
-                && !st.richieste.lock().unwrap().ha_aperte(s.id)
-                && !st.mockup.lock().unwrap().di_sessione(s.id)
-                && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt;
-            if !ferma {
-                return Err("la sessione non è ferma su un prompt senza richieste: niente standby".into());
+            // Gli stessi controlli dello standby automatico.
+            if !crate::server::ferma_senza_compiti(st, &s) {
+                return Err("la sessione non è ferma su un prompt senza compiti (richieste, mockup, domande, sottoagenti o processi appesi, o è in primo piano): niente standby".into());
             }
             let mb = crate::misure::campione(&crate::misure::albero(s.pid as i32)).1 / (1024 * 1024);
             crate::server::metti_in_standby(st, &s, mb as u32);

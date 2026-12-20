@@ -261,6 +261,8 @@ pub struct Condiviso {
     pub mockup: Mutex<crate::mockup::Registro>,
     pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
     pub pila: Mutex<crate::pila::Pila>,
+    /// Sessioni con processi o sottoagenti appesi all'ultimo giro del regista.
+    pub con_appesi: Mutex<std::collections::HashSet<u64>>,
     /// La sessione in primo piano nella finestra (0: nessuna).
     pub attiva: AtomicU64,
     pub attesa_pila_s: AtomicU64,
@@ -1459,6 +1461,22 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
     let uguale = s.segreto.len() == segreto.len()
         && s.segreto.bytes().zip(segreto.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
     uguale.then_some(s)
+}
+
+/// La sessione può andare in standby: ferma su un prompt, senza sottoagenti né processi appesi,
+/// senza richieste, mockup o domande d'apertura, e non in primo piano. La stessa regola per lo
+/// standby automatico e per quello chiesto dal coordinatore. Un lucchetto alla volta.
+pub fn ferma_senza_compiti(st: &Condiviso, s: &Sessione) -> bool {
+    !st.con_appesi.lock().unwrap().contains(&s.id)
+        && !s.occupata()
+        && st.attiva.load(Ordering::Acquire) != s.id
+        && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
+        && !st.richieste.lock().unwrap().ha_aperte(s.id)
+        && !st.mockup.lock().unwrap().di_sessione(s.id)
+        && {
+            let stato = s.stato.lock().unwrap();
+            stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
+        }
 }
 
 /// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
