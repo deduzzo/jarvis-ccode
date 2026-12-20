@@ -190,6 +190,7 @@ async fn ciclo_dentro(id: Identita, mut mac: InvitoQr, mut rx: mpsc::UnboundedRe
         {
             mac.relay = Some(r);
             mac.n0 = n0;
+            canale.trasporto.scoperta(canale.conn.remote_id(), n0);
             uscita(Notizia::Relay(crate::mac_da_salvare(&mac)));
         }
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(canale.connessione());

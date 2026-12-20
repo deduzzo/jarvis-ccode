@@ -9,17 +9,16 @@ pub mod cliente;
 pub mod mockup;
 pub mod stato;
 pub mod tasti;
+mod trasporto;
 
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
-use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::SecretKey;
 use protocollo::asincrono::LettoreRighe;
 use protocollo::telefono::{ALPN, Accoglienza, InvitoQr, Saluto, codice_conferma};
 use protocollo::{Evento, RIGA_MAX, Richiesta};
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::OnceCell;
+use trasporto::Trasporto;
 
 /// Quanto si aspetta la conferma sul Mac (il ponte aspetta 2 minuti).
 const ATTESA_CONFERMA: Duration = Duration::from_secs(150);
@@ -45,7 +44,7 @@ impl Identita {
 
 /// Il canale aperto con il ponte: righe JSON del protocollo nei due sensi.
 pub struct Canale {
-    endpoint: Arc<OnceCell<Endpoint>>,
+    trasporto: Arc<Trasporto>,
     conn: Connection,
     send: SendStream,
     recv: LettoreRighe<RecvStream>,
@@ -101,34 +100,8 @@ impl Canale {
 
     pub async fn chiudi(self) {
         self.conn.close(0u32.into(), b"ciao");
-        // Chiudere l'endpoint chiuderebbe anche i canali degli altri Mac.
-        if let Some(ep) = Arc::into_inner(self.endpoint).and_then(OnceCell::into_inner) {
-            ep.close().await;
-        }
+        self.trasporto.rilascia().await;
     }
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Rete {
-    Diretta,
-    Pubblica,
-    Privata(RelayUrl),
-}
-
-/// Un relay iroh accetta un solo endpoint attivo per identità. Si condivide il trasporto,
-/// mai il canale QUIC. Tutti i relay di n0 usano la stessa scoperta pubblica, ogni relay
-/// privato ne resta separato. I riferimenti deboli non tengono la rete accesa in background.
-fn trasporto(telefono: PublicKey, rete: Rete) -> Arc<OnceCell<Endpoint>> {
-    type Trasporti = HashMap<(PublicKey, Rete), Weak<OnceCell<Endpoint>>>;
-    static RETI: LazyLock<Mutex<Trasporti>> = LazyLock::new(Mutex::default);
-    let mut reti = RETI.lock().unwrap_or_else(|e| e.into_inner());
-    reti.retain(|_, ep| ep.strong_count() > 0);
-    let posto = reti.entry((telefono, rete)).or_default();
-    posto.upgrade().unwrap_or_else(|| {
-        let ep = Arc::new(OnceCell::new());
-        *posto = Arc::downgrade(&ep);
-        ep
-    })
 }
 
 /// Il Mac da salvare: l'invito senza il segreto, che non vale più.
@@ -138,37 +111,13 @@ pub fn mac_da_salvare(q: &InvitoQr) -> String {
 
 /// Si collega al ponte del QR e manda il saluto.
 async fn saluta(id: &Identita, qr: &InvitoQr, saluto: &Saluto) -> Result<Canale, String> {
-    let nodo: PublicKey = qr.nodo.parse().map_err(|e| format!("chiave del Mac non valida: {e}"))?;
-    let mut addr = EndpointAddr::new(nodo);
-    let rete = if let Some(u) = &qr.relay {
-        let relay: RelayUrl = u.parse().map_err(|e| format!("relay non valido: {e}"))?;
-        addr = addr.with_relay_url(relay.clone());
-        if qr.n0 { Rete::Pubblica } else { Rete::Privata(relay) }
-    } else {
-        Rete::Diretta
-    };
-    for i in &qr.ind {
-        if let Ok(a) = i.parse::<SocketAddr>() {
-            addr = addr.with_ip_addr(a);
-        }
-    }
-    let chiave = SecretKey::from_bytes(&id.segreto);
-    let endpoint = trasporto(chiave.public(), rete.clone());
-    // L'apertura della rete si fa una volta sola. Ogni connect ha il suo timeout.
-    let ep = endpoint.get_or_try_init(|| async {
-        let b = match rete {
-            Rete::Diretta => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
-            Rete::Pubblica => Endpoint::builder(presets::N0),
-            Rete::Privata(u) => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([u])),
-        };
-        b.secret_key(chiave).bind().await.map_err(|e| format!("rete del telefono: {e}"))
-    }).await?;
-    let conn = tokio::time::timeout(ATTESA_COLLEGAMENTO, ep.connect(addr, ALPN))
+    let (trasporto, addr) = Trasporto::prepara(id, qr).await?;
+    let conn = tokio::time::timeout(ATTESA_COLLEGAMENTO, trasporto.endpoint.connect(addr, ALPN))
         .await
         .map_err(|_| "il Mac non risponde".to_string())?
         .map_err(|e| format!("collegamento al Mac: {e}"))?;
     let (send, recv) = conn.open_bi().await.map_err(|e| format!("canale: {e}"))?;
-    let mut c = Canale { endpoint, conn, send, recv: LettoreRighe::nuovo(recv, RIGA_MAX), indirizzo: None };
+    let mut c = Canale { trasporto, conn, send, recv: LettoreRighe::nuovo(recv, RIGA_MAX), indirizzo: None };
     let mut j = serde_json::to_string(saluto).map_err(|e| e.to_string())?;
     j.push('\n');
     // Il ponte può rifiutare e chiudere prima che il saluto parta: conta il suo motivo.
@@ -224,23 +173,5 @@ pub async fn collega(id: &Identita, qr: &InvitoQr) -> Result<Canale, String> {
         }
         Accoglienza::Rifiutato { motivo } => Err(motivo),
         Accoglienza::Conferma { .. } => Err("risposta inattesa del Mac".into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trasporto_condiviso_solo_fra_mac_sulla_stessa_rete() {
-        let id = SecretKey::generate().public();
-        let rete = Rete::Privata("https://uno.example/".parse().unwrap());
-        let ep = trasporto(id, rete.clone());
-        assert!(Arc::ptr_eq(&ep, &trasporto(id, rete.clone())));
-        assert!(!Arc::ptr_eq(&ep, &trasporto(SecretKey::generate().public(), rete)));
-        assert!(!Arc::ptr_eq(&ep, &trasporto(id, Rete::Privata("https://due.example/".parse().unwrap()))));
-        assert!(!Arc::ptr_eq(&ep, &trasporto(id, Rete::Pubblica)));
-        assert!(!Arc::ptr_eq(&ep, &trasporto(id, Rete::Diretta)));
-        assert!(Arc::into_inner(ep).is_some());
     }
 }

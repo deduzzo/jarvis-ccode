@@ -35,6 +35,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Su Windows, macOS e Linux ogni revisione con Codex usa una cartella temporanea privata e non può più modificare le tue impostazioni di Codex.
+- Il telefono può restare collegato a più Mac sullo stesso relay anche quando uno lo usa in automatico e l’altro lo ha configurato a mano.
 - Se il QR tarda più di 20 secondi, ora puoi riprovare. Spegnere il ponte non genera più un falso errore nel diario.
 - L'aggiornamento non resta più bloccato sulla versione vecchia quando il custode è appeso: dopo 10 secondi viene chiuso a forza e l'app nuova si installa.
 
