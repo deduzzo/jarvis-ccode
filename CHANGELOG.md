@@ -11,6 +11,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Configurazione iniziale al primo avvio su un Mac: prima la cartella dei progetti, poi il coordinatore (Claude o ChatGPT/Codex, con quale dei due è installato), poi i progetti da aprire subito o uno nuovo. Chi usava già Jarvis CCode non la vede; si rifà dal menu Aiuto → «Rifai la configurazione iniziale…».
+- Il «+» accanto alla cartella dei progetti crea un progetto nuovo: scrivi il nome, Jarvis CCode crea la cartella vuota e ti fa scegliere il terminale (Claude, Codex, Goose, profili, modelli locali) che si apre lì, pronto per inizializzare il progetto.
+
 ## [v0.5.2] - 2026-12-20 16:04
 
 ### Novità

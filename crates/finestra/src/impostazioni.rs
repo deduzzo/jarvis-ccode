@@ -54,6 +54,9 @@ pub struct Impostazioni {
     pub aspetti: std::collections::BTreeMap<String, crate::aspetto::Aspetto>,
     /// Ogni quante ore Jarvis CCode ricorda al coordinatore le revisioni di sicurezza (0: mai).
     pub ore_sicurezza: u32,
+    /// La configurazione iniziale (cartella, coordinatore, progetti) è fatta. Un file salvato
+    /// prima che esistesse vale come «fatta»: la vede solo chi non ha ancora un file.
+    pub configurata: bool,
 }
 
 impl Default for Impostazioni {
@@ -74,6 +77,7 @@ impl Default for Impostazioni {
             profilo_retro: None,
             aspetti: Default::default(),
             ore_sicurezza: 24,
+            configurata: true,
         }
     }
 }
@@ -129,13 +133,14 @@ impl Impostazioni {
         self
     }
 
-    /// Legge il file; se manca o è rovinato restituisce le impostazioni predefinite.
+    /// Legge il file; se è rovinato restituisce le impostazioni predefinite. Se manca è il primo
+    /// avvio su questo Mac: le predefinite, con la configurazione iniziale da fare.
     pub fn carica(percorso: &Path) -> Self {
-        std::fs::read_to_string(percorso)
-            .ok()
-            .and_then(|testo| serde_json::from_str::<Self>(&testo).ok())
-            .unwrap_or_default()
-            .sistemata()
+        match std::fs::read_to_string(percorso) {
+            Ok(testo) => serde_json::from_str::<Self>(&testo).unwrap_or_default().sistemata(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self { configurata: false, ..Self::default() },
+            Err(_) => Self::default(),
+        }
     }
 
     /// Scrive su un file a parte e poi lo rinomina: un'interruzione non lascia il file a metà.
@@ -301,6 +306,45 @@ mod prove {
         assert_eq!(con_tilde(std::path::Path::new("/Users/prova/dev/x"), casa), "~/dev/x");
         assert_eq!(con_tilde(casa, casa), "~");
         assert_eq!(con_tilde(std::path::Path::new("/Volumes/Lavoro"), casa), "/Volumes/Lavoro");
+    }
+
+    #[test]
+    fn primo_avvio_solo_senza_file() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        // Nessun file: Mac nuovo, la configurazione iniziale è da fare.
+        assert!(!Impostazioni::carica(&f).configurata);
+        // Un file di una versione di prima, senza il campo: chi c'era già non la vede.
+        std::fs::write(&f, r#"{"automatica":true,"cartelle":["~/lavoro"]}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert!(imp.configurata);
+        assert_eq!(imp.cartelle, vec!["~/lavoro".to_string()]);
+        // Un file rovinato non la fa ricomparire.
+        std::fs::write(&f, "{ rotto").unwrap();
+        assert!(Impostazioni::carica(&f).configurata);
+    }
+
+    #[test]
+    fn primo_avvio_giro_completo() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("sotto/impostazioni.json");
+        let mut imp = Impostazioni::carica(&f);
+        assert!(!imp.configurata);
+        // Scelta la cartella si salva, ma la configurazione non è finita: se si esce ricompare.
+        imp.cartelle = vec!["~/progetti".into()];
+        imp.salva(&f).unwrap();
+        let mut imp = Impostazioni::carica(&f);
+        assert!(!imp.configurata && imp.cartelle == vec!["~/progetti".to_string()]);
+        // «Fatto»: non ricompare più.
+        imp.configurata = true;
+        imp.salva(&f).unwrap();
+        assert!(Impostazioni::carica(&f).configurata);
+        // «Rifai la configurazione iniziale» la riapre senza perdere il resto.
+        let mut imp = Impostazioni::carica(&f);
+        imp.configurata = false;
+        imp.salva(&f).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert!(!imp.configurata && imp.cartelle == vec!["~/progetti".to_string()]);
     }
 
     #[test]
