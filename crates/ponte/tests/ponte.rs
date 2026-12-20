@@ -2,7 +2,7 @@
 
 use custode::{Comando, Config, Custode};
 use ponte::archivio::{Archivio, Dispositivo, Memoria};
-use ponte::ponte::{DaConfermare, Opzioni, Ponte, Relay};
+use ponte::ponte::{Avviso, DaConfermare, Opzioni, Ponte, Relay};
 use protocollo::telefono::InvitoQr;
 use protocollo::{Evento, Richiesta};
 use std::path::Path;
@@ -77,21 +77,27 @@ struct Banco {
     ponte: Ponte,
     archivio: Arc<Guastabile>,
     conferme: Receiver<DaConfermare>,
+    avvisi: tokio::sync::mpsc::UnboundedReceiver<Avviso>,
 }
 
 async fn banco_con(validita: Duration) -> Banco {
+    banco_pieno(validita, ponte::coda::CODA_BYTE).await
+}
+
+async fn banco_pieno(validita: Duration, coda_byte: usize) -> Banco {
     let dir = tempfile::tempdir().unwrap();
     let dati = dir.path().to_path_buf();
     let custode = Guardia(Some(avvia_custode(&dati)));
     let archivio = Arc::new(Guastabile::default());
     let mut ponte = Ponte::avvia(
-        Opzioni { dati: dati.clone(), relay: Relay::Nessuno, nome_mac: "Mac di prova".into(), intervallo: Duration::from_millis(100), validita_invito: validita },
+        Opzioni { dati: dati.clone(), relay: Relay::Nessuno, nome_mac: "Mac di prova".into(), intervallo: Duration::from_millis(100), validita_invito: validita, coda_byte },
         archivio.clone(),
     )
     .await
     .expect("avvio del ponte");
     let conferme = ponte.conferme().expect("conferme");
-    Banco { _dir: dir, dati, custode, ponte, archivio, conferme }
+    let avvisi = ponte.avvisi().expect("avvisi");
+    Banco { _dir: dir, dati, custode, ponte, archivio, conferme, avvisi }
 }
 
 async fn banco() -> Banco {
@@ -399,4 +405,206 @@ async fn sconosciuto_senza_invito_chiuso_subito() {
     assert!(e.contains("non abbinato"), "{e}");
     ep.close().await;
     b.chiudi().await;
+}
+
+/// Un telefono che si presenta con l'invito e se ne va appena vede il codice.
+async fn abbina_e_scappa(qr: &InvitoQr) {
+    let ep = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal).relay_mode(iroh::RelayMode::Disabled).bind().await.unwrap();
+    let mut addr = iroh::EndpointAddr::new(qr.nodo.parse().unwrap());
+    for i in &qr.ind {
+        addr = addr.with_ip_addr(i.parse().unwrap());
+    }
+    let conn = ep.connect(addr, protocollo::telefono::ALPN).await.expect("handshake");
+    let (mut send, recv) = conn.open_bi().await.unwrap();
+    let saluto = serde_json::to_string(&protocollo::telefono::Saluto::Abbina { invito: qr.invito.clone(), nome: "fuggitivo".into() }).unwrap() + "\n";
+    send.write_all(saluto.as_bytes()).await.unwrap();
+    let mut l = protocollo::asincrono::LettoreRighe::nuovo(recv, 4096);
+    let riga = l.riga().await.unwrap().unwrap();
+    assert!(riga.contains("conferma"), "{riga}");
+    conn.close(0u32.into(), b"via");
+    ep.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conferma_dopo_la_partenza() {
+    let mut b = banco().await;
+    let qr = b.ponte.invito().await.unwrap();
+    let fuga = tokio::spawn({
+        let qr = qr.clone();
+        async move { abbina_e_scappa(&qr).await }
+    });
+    let d = tokio::time::timeout(S, b.conferme.recv()).await.unwrap().unwrap();
+    fuga.await.unwrap();
+    // Il ponte si accorge che il telefono non c'è più, prima che l'utente risponda.
+    let esito = tokio::time::timeout(S, async {
+        loop {
+            if let Some(Avviso::Esito { abbinamento, esito }) = b.avvisi.recv().await {
+                if abbinamento == d.abbinamento {
+                    return esito;
+                }
+            }
+        }
+    })
+    .await
+    .expect("esito in tempo");
+    assert!(esito.contains("non c'è più"), "{esito}");
+    let _ = d.rispondi.send(true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(b.archivio.dispositivi().is_empty(), "il sì dopo la partenza non abbina");
+    b.chiudi().await;
+}
+
+async fn apri_sessione(c: &mut Canale, dati: &Path, nome: &str) -> u64 {
+    let cartella = dati.join(nome);
+    std::fs::create_dir_all(&cartella).unwrap();
+    c.manda(&Richiesta::Apri { cartella }).await.unwrap();
+    let Some(Evento::Aperta { info }) = aspetta(c, |e| matches!(e, Evento::Aperta { info } if info.nome == nome)).await else { panic!("nessuna sessione {nome}") };
+    info.id
+}
+
+/// Gli id delle sessioni di cui arrivano `Righe` in `per`.
+async fn righe_viste(c: &mut Canale, per: Duration) -> std::collections::BTreeSet<u64> {
+    let mut v = std::collections::BTreeSet::new();
+    let _ = tokio::time::timeout(per, async {
+        while let Some(e) = c.ricevi().await {
+            if let Evento::Righe { id, .. } = e {
+                v.insert(id);
+            }
+        }
+    })
+    .await;
+    v
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn righe_solo_della_sessione_aperta() {
+    let mut b = banco().await;
+    let (_, _, r) = b.abbina("iPhone", true).await;
+    let mut c = r.unwrap();
+    let a = apri_sessione(&mut c, &b.dati, "alfa").await;
+    let bb = apri_sessione(&mut c, &b.dati, "beta").await;
+    c.manda(&Richiesta::Schermo { id: a }).await.unwrap();
+    assert!(aspetta(&mut c, |e| matches!(e, Evento::Righe { id, .. } if *id == a)).await.is_some());
+    c.manda(&Richiesta::Schermo { id: bb }).await.unwrap();
+    assert!(aspetta(&mut c, |e| matches!(e, Evento::Righe { id, .. } if *id == bb)).await.is_some());
+    // Si scrive in `a`: il custode ne manderebbe le righe, il ponte no.
+    let tasti = |id| Richiesta::Incolla { id, testo: "ciao\n".into() };
+    c.manda(&tasti(a)).await.unwrap();
+    let viste = righe_viste(&mut c, Duration::from_secs(1)).await;
+    assert!(!viste.contains(&a), "righe di una sessione non più aperta: {viste:?}");
+    c.manda(&Richiesta::Schermo { id: 0 }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.manda(&tasti(bb)).await.unwrap();
+    c.manda(&tasti(a)).await.unwrap();
+    let viste = righe_viste(&mut c, Duration::from_secs(1)).await;
+    assert!(viste.is_empty(), "nessuna sessione aperta, eppure: {viste:?}");
+    b.chiudi().await;
+}
+
+/// Una «finestra» sul socket del custode che allarga il terminale della sessione e ci scrive
+/// senza sosta per `per`: lo schermo cambia tutto a ogni fotogramma.
+fn rumore(dati: &Path, id: u64, per: Duration) {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(dati.join("custode.sock")).unwrap();
+    let riga = |r: &Richiesta| serde_json::to_string(r).unwrap() + "\n";
+    s.write_all(riga(&Richiesta::Dimensione { id, cols: 400, righe: 150 }).as_bytes()).unwrap();
+    let fino = std::time::Instant::now() + per;
+    let mut n = 0u64;
+    while std::time::Instant::now() < fino {
+        n += 1;
+        let testo = format!("{n} {}\n", "rumore ".repeat(50));
+        if s.write_all(riga(&Richiesta::Incolla { id, testo }).as_bytes()).is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn telefono_lento_chiuso() {
+    let mut b = banco_pieno(Duration::from_secs(300), 64 * 1024).await;
+    let (_, _, r) = b.abbina("lento", true).await;
+    let mut lento = r.unwrap();
+    let (_, _, r) = b.abbina("svelto", true).await;
+    let mut svelto = r.unwrap();
+    let a = apri_sessione(&mut lento, &b.dati, "rumorosa").await;
+    // Il lento apre lo schermo e smette di leggere mentre la sessione cambia tutto lo schermo.
+    lento.manda(&Richiesta::Schermo { id: a }).await.unwrap();
+    let dati = b.dati.clone();
+    let fonte = tokio::task::spawn_blocking(move || rumore(&dati, a, Duration::from_secs(15)));
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    // Lo svelto intanto chiede l'elenco e legge: resta vivo.
+    svelto.manda(&Richiesta::Elenco).await.unwrap();
+    assert!(aspetta(&mut svelto, |e| matches!(e, Evento::Sessioni { .. })).await.is_some());
+    // Il lento, se riprende a leggere, trova la fine del collegamento.
+    let chiuso = tokio::time::timeout(Duration::from_secs(10), async { while lento.ricevi().await.is_some() {} }).await;
+    assert!(chiuso.is_ok(), "il telefono lento va chiuso");
+    assert!(lento.motivo_chiusura().is_some_and(|m| m.contains("non tiene il passo")), "{:?}", lento.motivo_chiusura());
+    fonte.await.unwrap();
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custodito_abbina_e_revoca() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut custode = Guardia(Some(avvia_custode(dir.path())));
+    let p = Ponte::avvia(
+        Opzioni { dati: dir.path().to_path_buf(), relay: Relay::Nessuno, nome_mac: "Mac".into(), intervallo: Duration::from_millis(100), validita_invito: Duration::from_secs(300), coda_byte: ponte::coda::CODA_BYTE },
+        Arc::new(Memoria::default()),
+    )
+    .await
+    .unwrap();
+    let (verso_ponte, ingresso) = tokio::io::duplex(1 << 16);
+    let (uscita, dal_ponte) = tokio::io::duplex(1 << 16);
+    let servizio = tokio::spawn(ponte::ponte::custodito(p, ingresso, uscita));
+    let (mut verso_ponte, mut notizie) = (verso_ponte, protocollo::asincrono::LettoreRighe::nuovo(dal_ponte, 1 << 20));
+    use protocollo::telefono::{ComandoPonte, NotiziaPonte};
+    use tokio::io::AsyncWriteExt;
+    let mut prossima = async |f: &dyn Fn(&NotiziaPonte) -> bool| -> NotiziaPonte {
+        tokio::time::timeout(S, async {
+            loop {
+                let r = notizie.riga().await.unwrap().expect("tubo aperto");
+                let n: NotiziaPonte = serde_json::from_str(&r).unwrap();
+                if f(&n) {
+                    return n;
+                }
+            }
+        })
+        .await
+        .expect("notizia in tempo")
+    };
+    let comanda = |c: ComandoPonte| serde_json::to_string(&c).unwrap() + "\n";
+    assert_eq!(prossima(&|n| matches!(n, NotiziaPonte::Pronto)).await, NotiziaPonte::Pronto);
+    verso_ponte.write_all(comanda(ComandoPonte::Invito).as_bytes()).await.unwrap();
+    let NotiziaPonte::Invito { url, scade_s } = prossima(&|n| matches!(n, NotiziaPonte::Invito { .. })).await else { unreachable!() };
+    assert_eq!(scade_s, 300);
+    let qr = InvitoQr::da_url(&url).unwrap();
+    let id = Identita::nuova();
+    let telefono = tokio::spawn({
+        let (id, qr) = (id.clone(), qr.clone());
+        async move { telefono::abbina(&id, &qr, "iPhone \u{202E}ilarom", |_| {}).await }
+    });
+    let NotiziaPonte::DaConfermare { abbinamento, nome, codice } = prossima(&|n| matches!(n, NotiziaPonte::DaConfermare { .. })).await else { unreachable!() };
+    assert_eq!(nome, "iPhone ilarom");
+    assert_eq!(codice.len(), 6);
+    verso_ponte.write_all(comanda(ComandoPonte::Conferma { abbinamento, si: true }).as_bytes()).await.unwrap();
+    let NotiziaPonte::AbbinamentoChiuso { esito, .. } = prossima(&|n| matches!(n, NotiziaPonte::AbbinamentoChiuso { .. })).await else { unreachable!() };
+    assert_eq!(esito, "abbinato");
+    let mut c = telefono.await.unwrap().expect("abbinato");
+    c.manda(&Richiesta::Elenco).await.unwrap();
+    aspetta(&mut c, |e| matches!(e, Evento::Sessioni { .. })).await.unwrap();
+    verso_ponte.write_all(comanda(ComandoPonte::Dispositivi).as_bytes()).await.unwrap();
+    let NotiziaPonte::Dispositivi { dispositivi } = prossima(&|n| matches!(n, NotiziaPonte::Dispositivi { dispositivi } if dispositivi.iter().any(|d| d.collegato))).await else { unreachable!() };
+    assert_eq!(dispositivi.len(), 1);
+    assert_eq!(dispositivi[0].chiave, id.chiave_pubblica());
+    assert!(dispositivi[0].ultimo.is_some());
+    verso_ponte.write_all(comanda(ComandoPonte::Revoca { chiave: id.chiave_pubblica() }).as_bytes()).await.unwrap();
+    let chiuso = tokio::time::timeout(Duration::from_secs(2), async { while c.ricevi().await.is_some() {} }).await;
+    assert!(chiuso.is_ok(), "la revoca chiude subito");
+    // Il tubo si chiude: il ponte si ferma da solo.
+    drop(verso_ponte);
+    tokio::time::timeout(S, servizio).await.expect("il ponte si ferma a fine tubo").unwrap();
+    if let Some(cu) = custode.0.take() {
+        tokio::task::spawn_blocking(move || cu.ferma()).await.unwrap();
+    }
 }

@@ -1,9 +1,13 @@
 //! jarvis-ponte --dati CARTELLA [--relay nessuno|pubblico|URL]
 //!              [--portachiavi-di-sviluppo | --archivio-di-prova]
-//!              abbina | servi | dispositivi | revoca CHIAVE
+//!              abbina | servi | custodito | dispositivi | revoca CHIAVE
 //!
 //! Il ponte fra il telefono e il custode. Nell'uso reale lo avvia il custode, dentro l'app
-//! firmata; questi comandi servono alla prova della Fase 0.
+//! firmata, con `custodito`: comandi da stdin e notizie su stdout. Gli altri comandi servono
+//! alle prove da terminale.
+//!
+//! Codici d'uscita: 2 per un errore di avvio, 3 se il portachiavi non si apre (manca il diritto
+//! del gruppo di accesso: serve l'app firmata).
 
 use ponte::archivio::{Archivio, Memoria};
 use ponte::ponte::{Opzioni, Ponte, Relay};
@@ -13,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USO: &str = "uso: jarvis-ponte --dati CARTELLA [--relay nessuno|pubblico|URL] [--portachiavi-di-sviluppo | --archivio-di-prova] abbina | servi | dispositivi | revoca CHIAVE";
+const USO: &str = "uso: jarvis-ponte --dati CARTELLA [--relay nessuno|pubblico|URL] [--portachiavi-di-sviluppo | --archivio-di-prova] abbina | servi | custodito | dispositivi | revoca CHIAVE";
 
 #[derive(PartialEq)]
 enum Dove {
@@ -23,9 +27,13 @@ enum Dove {
 }
 
 fn esci(m: &str) -> ! {
+    esci_con(m, 2)
+}
+
+fn esci_con(m: &str, codice: i32) -> ! {
     protocollo::guaio!("{m}");
     eprintln!("{m}");
-    std::process::exit(2)
+    std::process::exit(codice)
 }
 
 fn nome_del_mac() -> String {
@@ -56,7 +64,7 @@ fn archivio(dove: &Dove) -> Arc<dyn Archivio> {
         #[cfg(target_os = "macos")]
         Dove::ProtezioneDati => match ponte::archivio::Portachiavi::protezione_dati() {
             Ok(p) => Arc::new(p),
-            Err(e) => esci(&format!("jarvis-ponte non parte: {e}")),
+            Err(e) => esci_con(&format!("jarvis-ponte non parte: {e}"), 3),
         },
         #[cfg(not(target_os = "macos"))]
         _ => esci("jarvis-ponte: su questo sistema c'è solo --archivio-di-prova"),
@@ -117,17 +125,38 @@ async fn main() {
             Ok(false) => println!("Nessun dispositivo con questa chiave."),
             Err(e) => esci(&e),
         },
+        ["custodito"] => {
+            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE };
+            let p = match Ponte::avvia(o, archivio(&dove)).await {
+                Ok(p) => p,
+                Err(e) => esci(&format!("jarvis-ponte: {e}")),
+            };
+            // Fino alla fine del tubo, o a SIGTERM dal custode.
+            tokio::select! {
+                _ = ponte::ponte::custodito(p, tokio::io::stdin(), tokio::io::stdout()) => {}
+                _ = fine() => {}
+            }
+        }
         [cmd @ ("abbina" | "servi")] => {
             let abbina = *cmd == "abbina";
             if !abbina && dove != Dove::ProtezioneDati {
                 eprintln!("Nota: con questo archivio nessun dispositivo è abbinato all'avvio.");
             }
-            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA };
+            let o = Opzioni { dati, relay, nome_mac: nome_del_mac(), intervallo: Duration::from_millis(100), validita_invito: INVITO_VALIDITA, coda_byte: ponte::coda::CODA_BYTE };
             let mut p = match Ponte::avvia(o, archivio(&dove)).await {
                 Ok(p) => p,
                 Err(e) => esci(&format!("jarvis-ponte: {e}")),
             };
             let mut conferme = p.conferme().expect("conferme");
+            // Gli esiti degli abbinamenti si leggono e si mostrano (la coda non deve crescere).
+            let mut avvisi = p.avvisi().expect("avvisi");
+            tokio::spawn(async move {
+                while let Some(a) = avvisi.recv().await {
+                    if let ponte::ponte::Avviso::Esito { esito, .. } = a {
+                        eprintln!("Abbinamento: {esito}.");
+                    }
+                }
+            });
             if abbina {
                 let qr = match p.invito().await {
                     Ok(q) => q,

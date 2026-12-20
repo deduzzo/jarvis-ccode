@@ -89,9 +89,15 @@ impl Canale {
 async fn endpoint(id: &Identita, qr: &InvitoQr) -> Result<Endpoint, String> {
     let b = match &qr.relay {
         None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
-        Some(u) => {
+        // Il relay pubblico: con la scoperta di n0 il telefono ritrova il Mac anche se cambia rete.
+        Some(u) if qr.n0 => {
             let u: RelayUrl = u.parse().map_err(|e| format!("relay non valido: {e}"))?;
             Endpoint::builder(presets::N0).relay_mode(RelayMode::custom([u]))
+        }
+        // Un relay proprio: niente server di n0, il Mac si trova attraverso il suo relay.
+        Some(u) => {
+            let u: RelayUrl = u.parse().map_err(|e| format!("relay non valido: {e}"))?;
+            Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([u]))
         }
     };
     b.secret_key(SecretKey::from_bytes(&id.segreto)).bind().await.map_err(|e| format!("rete del telefono: {e}"))

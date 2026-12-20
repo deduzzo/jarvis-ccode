@@ -25,6 +25,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Telefono: se il telefono se ne va mentre il Mac chiede la conferma dell'abbinamento, un «sì» dato dopo non lo abbina più.
+- Telefono: un telefono che non riesce a stare dietro agli aggiornamenti viene scollegato invece di far crescere la memoria del Mac.
+- Telefono: arrivano al telefono solo gli schermi della sessione che sta guardando, non quelli di tutte le sessioni aperte prima.
+- Telefono: con un relay proprio, né il Mac né il telefono usano più i server di n0 per trovarsi.
 - Sicurezza: il nome del telefono nella conferma dell'abbinamento non può più contenere caratteri invisibili o che girano il testo, che potrebbero far sembrare un telefono un altro.
 - Nel pannello «Nuova sessione con…» Codex e Goose hanno la loro descrizione invece di ripetere il nome.
 - Sicurezza: una sessione aperta con un profilo resta legata a quello che hai approvato. Se poi il profilo cambia server, modello o chiave, la sessione non riparte con quello nuovo.

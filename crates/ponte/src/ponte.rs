@@ -2,19 +2,21 @@
 //! connessione al custode come fa la finestra, filtrando le richieste e dosando gli schermi.
 
 use crate::archivio::{Archivio, Dispositivo};
+use crate::coda::{self, Mittente, Ricevente};
 use crate::dosatore::Dosatore;
-use crate::filtro::{Livello, ammessa};
+use crate::filtro::{Livello, ammessa, evento_al_telefono};
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
 use protocollo::asincrono::{ErroreRiga, LettoreRighe};
-use protocollo::telefono::{ALPN, Accoglienza, InvitoQr, Saluto, codice_conferma, nome_pulito, nuovo_invito};
-use protocollo::{Evento, RIGA_MAX, Richiesta};
+use protocollo::telefono::{ALPN, Accoglienza, ComandoPonte, InvitoQr, NotiziaPonte, Saluto, codice_conferma, nome_pulito, nuovo_invito};
+use protocollo::{Evento, InfoDispositivo, RIGA_MAX, Richiesta};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 /// Quanto si aspetta la conferma dell'utente sul Mac.
@@ -52,13 +54,41 @@ pub struct Opzioni {
     pub intervallo: Duration,
     /// Quanto vale un invito (`INVITO_VALIDITA` nell'uso reale).
     pub validita_invito: Duration,
+    /// Byte in coda al più per verso e per telefono (`coda::CODA_BYTE` nell'uso reale).
+    pub coda_byte: usize,
 }
 
 /// Un abbinamento che aspetta la decisione dell'utente sul Mac.
 pub struct DaConfermare {
+    /// Il numero dell'abbinamento, per la risposta della finestra.
+    pub abbinamento: u64,
     pub nome: String,
     pub codice: String,
     pub rispondi: oneshot::Sender<bool>,
+}
+
+/// Notizie del ponte per chi lo governa (il custode, attraverso `custodito`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Avviso {
+    /// Fine di un abbinamento: «abbinato», «rifiutato sul Mac», «il telefono non c'è più», …
+    Esito { abbinamento: u64, esito: String },
+    /// Un telefono si è collegato o scollegato: l'elenco dei dispositivi è cambiato.
+    Dispositivi,
+}
+
+/// Quando e come si è collegato un telefono l'ultima volta, in questa accensione.
+#[derive(Clone, Copy, Default)]
+struct Visto {
+    ultimo: u64,
+    diretto: Option<bool>,
+}
+
+fn adesso() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn diretto(conn: &Connection) -> Option<bool> {
+    conn.paths().iter().find(|p| p.is_selected()).map(|p| p.is_ip())
 }
 
 struct Condiviso {
@@ -72,8 +102,19 @@ struct Condiviso {
     /// Le connessioni aperte per chiave del telefono, per chiuderle alla revoca.
     collegati: Mutex<HashMap<String, Vec<Connection>>>,
     conferme: mpsc::Sender<DaConfermare>,
+    avvisi: mpsc::UnboundedSender<Avviso>,
+    /// Numero dell'ultimo abbinamento chiesto.
+    abbinamenti: AtomicU64,
+    visti: Mutex<HashMap<String, Visto>>,
+    coda_byte: usize,
     /// La chiave pubblica del ponte, come nel QR.
     io: String,
+}
+
+impl Condiviso {
+    fn avvisa(&self, a: Avviso) {
+        let _ = self.avvisi.send(a);
+    }
 }
 
 pub struct Ponte {
@@ -81,6 +122,8 @@ pub struct Ponte {
     c: Arc<Condiviso>,
     relay: Relay,
     conferme: Option<mpsc::Receiver<DaConfermare>>,
+    avvisi: Option<mpsc::UnboundedReceiver<Avviso>>,
+    validita: Duration,
     ascolto: tokio::task::JoinHandle<()>,
 }
 
@@ -109,13 +152,15 @@ impl Ponte {
         let b = match &o.relay {
             Relay::Nessuno => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
             Relay::Pubblico => Endpoint::builder(presets::N0),
+            // Un relay proprio: niente scoperta di n0 (nessun indirizzo pubblicato sui loro DNS).
             Relay::Proprio(u) => {
                 let u: RelayUrl = u.parse().map_err(|e| format!("relay non valido: {e}"))?;
-                Endpoint::builder(presets::N0).relay_mode(RelayMode::custom([u]))
+                Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([u]))
             }
         };
         let endpoint = b.secret_key(segreto).alpns(vec![ALPN.to_vec()]).bind().await.map_err(|e| format!("rete del ponte: {e}"))?;
         let (tx, rx) = mpsc::channel(4);
+        let (tx_avvisi, rx_avvisi) = mpsc::unbounded_channel();
         let c = Arc::new(Condiviso {
             dati: o.dati,
             nome_mac: o.nome_mac,
@@ -125,6 +170,10 @@ impl Ponte {
             invito: Mutex::new(None),
             collegati: Mutex::new(HashMap::new()),
             conferme: tx,
+            avvisi: tx_avvisi,
+            abbinamenti: AtomicU64::new(0),
+            visti: Mutex::new(HashMap::new()),
+            coda_byte: o.coda_byte,
             io: endpoint.id().to_string(),
         });
         protocollo::nota!("ponte in ascolto come {} (relay {:?})", endpoint.id().fmt_short(), o.relay);
@@ -136,7 +185,7 @@ impl Ponte {
                 }
             }
         });
-        Ok(Ponte { endpoint, c, relay: o.relay, conferme: Some(rx), ascolto })
+        Ok(Ponte { endpoint, c, relay: o.relay, conferme: Some(rx), avvisi: Some(rx_avvisi), validita: o.validita_invito, ascolto })
     }
 
     /// Un invito nuovo per il QR; quello di prima non vale più.
@@ -176,6 +225,34 @@ impl Ponte {
     /// Le richieste di conferma degli abbinamenti; si prende una volta.
     pub fn conferme(&mut self) -> Option<mpsc::Receiver<DaConfermare>> {
         self.conferme.take()
+    }
+
+    /// Esiti degli abbinamenti e cambi dell'elenco; si prende una volta.
+    pub fn avvisi(&mut self) -> Option<mpsc::UnboundedReceiver<Avviso>> {
+        self.avvisi.take()
+    }
+
+    /// I telefoni abbinati, con l'ultimo collegamento di questa accensione.
+    pub fn dispositivi(&self) -> Vec<InfoDispositivo> {
+        let collegati = blocca(&self.c.collegati);
+        let visti = blocca(&self.c.visti);
+        self.c
+            .archivio
+            .dispositivi()
+            .into_iter()
+            .map(|d| {
+                let aperte = collegati.get(&d.chiave).map(|v| v.as_slice()).unwrap_or_default();
+                let visto = visti.get(&d.chiave).copied();
+                InfoDispositivo {
+                    collegato: !aperte.is_empty(),
+                    diretto: aperte.iter().find_map(diretto).or(visto.and_then(|v| v.diretto)),
+                    ultimo: if aperte.is_empty() { visto.map(|v| v.ultimo) } else { Some(adesso()) },
+                    chiave: d.chiave,
+                    nome: d.nome,
+                    abbinato: d.abbinato,
+                }
+            })
+            .collect()
     }
 
     /// Toglie il dispositivo dall'elenco e chiude subito le sue connessioni. `true` se presente.
@@ -257,20 +334,43 @@ async fn servi(c: Arc<Condiviso>, inc: Incoming) {
                 return;
             }
             let nome = nome_pulito(&nome);
-            protocollo::nota!("telefono {breve}: abbinamento chiesto, aspetto la conferma sul Mac");
+            let numero = c.abbinamenti.fetch_add(1, Ordering::AcqRel) + 1;
+            let esito = |e: &str| c.avvisa(Avviso::Esito { abbinamento: numero, esito: e.into() });
+            protocollo::nota!("telefono {breve}: abbinamento {numero} chiesto, aspetto la conferma sul Mac");
             let (tx, rx) = oneshot::channel();
-            if c.conferme.send(DaConfermare { nome: nome.clone(), codice, rispondi: tx }).await.is_err() {
+            if c.conferme.send(DaConfermare { abbinamento: numero, nome: nome.clone(), codice, rispondi: tx }).await.is_err() {
+                esito("il Mac non può confermare adesso");
                 return rifiuta(&conn, send, &breve, "il Mac non può confermare adesso").await;
             }
-            if !matches!(tokio::time::timeout(ATTESA_CONFERMA, rx).await, Ok(Ok(true))) {
-                return rifiuta(&conn, send, &breve, "abbinamento non confermato sul Mac").await;
+            // Si aspetta l'utente, ma anche il telefono: se se ne va, un «sì» dopo non vale più.
+            let risposta = tokio::select! {
+                r = tokio::time::timeout(ATTESA_CONFERMA, rx) => Some(matches!(r, Ok(Ok(true)))),
+                _ = conn.closed() => None,
+            };
+            match risposta {
+                None => {
+                    protocollo::nota!("telefono {breve}: andato via prima della conferma");
+                    esito("il telefono non c'è più");
+                    return;
+                }
+                Some(false) => {
+                    esito("rifiutato sul Mac");
+                    return rifiuta(&conn, send, &breve, "abbinamento non confermato sul Mac").await;
+                }
+                Some(true) => {}
             }
-            let abbinato = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            // Il telefono può essersene andato proprio mentre arrivava il sì.
+            if conn.close_reason().is_some() {
+                esito("il telefono non c'è più");
+                return;
+            }
             // Decisione dell'utente: ogni telefono abbinato ha il controllo completo.
-            if let Err(e) = c.archivio.aggiungi(Dispositivo { chiave: chiave.clone(), nome, livello: Livello::Completo, abbinato }) {
+            if let Err(e) = c.archivio.aggiungi(Dispositivo { chiave: chiave.clone(), nome, livello: Livello::Completo, abbinato: adesso() }) {
                 protocollo::guaio!("abbinamento non salvato: {e}");
+                esito("il Mac non è riuscito a salvare l'abbinamento");
                 return rifiuta(&conn, send, &breve, "il Mac non è riuscito a salvare l'abbinamento").await;
             }
+            esito("abbinato");
             protocollo::nota!("telefono {breve}: abbinato");
             Livello::Completo
         }
@@ -308,6 +408,10 @@ fn sessione_di(r: &Richiesta) -> Option<u64> {
     serde_json::to_value(r).ok().and_then(|v| v.get("id").and_then(|i| i.as_u64()))
 }
 
+/// Perché si chiude un telefono, scritto nell'ultimo `Errore` e nel motivo della chiusura.
+const LENTO: &str = "il telefono non tiene il passo: collegamento chiuso";
+const TROPPE: &str = "troppe richieste in coda: collegamento chiuso";
+
 /// Un telefono riconosciuto: righe del telefono → filtro → custode; eventi del custode →
 /// dosatore → telefono.
 async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut lettore: LettoreRighe<RecvStream>, chiave: String, breve: String, livello: Livello) {
@@ -316,24 +420,29 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     if !matches!(c.archivio.cerca(&chiave), Ok(Some(_))) {
         conn.close(2u32.into(), b"revocato");
     }
+    blocca(&c.visti).insert(chiave.clone(), Visto { ultimo: adesso(), diretto: diretto(&conn) });
+    c.avvisa(Avviso::Dispositivi);
     protocollo::nota!("telefono {breve}: collegato (livello {livello:?})");
 
-    let (tx_tel, mut rx_tel) = mpsc::channel::<String>(1024);
+    // Code limitate in byte: un telefono che non legge (o che manda troppo) non riempie la memoria.
+    let (tx_tel, mut rx_tel) = coda::coda(c.coda_byte);
+    let lento = Arc::new(tokio::sync::Notify::new());
     let scrittore = tokio::spawn(async move {
-        while let Some(l) = rx_tel.recv().await {
+        while let Some(l) = rx_tel.ricevi().await {
             if send.write_all(l.as_bytes()).await.is_err() {
                 break;
             }
         }
         let _ = send.finish();
     });
-    let (tx_cu, rx_cu) = mpsc::channel::<String>(1024);
+    let (tx_cu, rx_cu) = coda::coda(c.coda_byte);
     let ricordo = Arc::new(Mutex::new(Ricordo::default()));
-    let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), breve.clone(), ricordo.clone()));
+    let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone()));
 
     let chiusura = loop {
         tokio::select! {
             _ = conn.closed() => break None,
+            _ = lento.notified() => break Some(LENTO),
             r = lettore.riga() => match r {
                 Ok(None) => break None,
                 Err(ErroreRiga::TroppoLunga) => break Some("riga troppo lunga: collegamento chiuso"),
@@ -345,7 +454,9 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
                         let id = sessione_di(&r).map(|i| format!(" sessione {i}")).unwrap_or_default();
                         if !ammessa(&r, livello) {
                             protocollo::nota!("telefono {breve}: {nome}{id} rifiutata dal filtro");
-                            let _ = tx_tel.send(errore(format!("Dal telefono non si può: {nome}"))).await;
+                            if tx_tel.manda(errore(format!("Dal telefono non si può: {nome}"))).is_err() {
+                                break Some(LENTO);
+                            }
                             continue;
                         }
                         if protocollo::diario::frequente_richiesta(&r) {
@@ -354,8 +465,12 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
                             protocollo::nota!("telefono {breve}: {nome}{id} lunghezza {}", l.len());
                         }
                         blocca(&ricordo).nota(&r);
-                        if tx_cu.send(riga(&r)).await.is_err() {
-                            break None;
+                        // `Schermo { id: 0 }`: nessuna sessione aperta sul telefono; resta qui.
+                        if matches!(r, Richiesta::Schermo { id: 0 }) {
+                            continue;
+                        }
+                        if tx_cu.manda(riga(&r)).is_err() {
+                            break Some(TROPPE);
                         }
                     }
                 },
@@ -366,33 +481,43 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     let _ = custode.await;
     if let Some(m) = chiusura {
         protocollo::nota!("telefono {breve}: {m}");
-        let _ = tx_tel.send(errore(m)).await;
+        let _ = tx_tel.manda(errore(m));
     }
     drop(tx_tel);
-    let _ = tokio::time::timeout(Duration::from_secs(2), scrittore).await;
-    // Il telefono legge l'ultimo messaggio e chiude lui; altrimenti si chiude qui.
-    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
-    conn.close(0u32.into(), b"fine");
+    if chiusura == Some(LENTO) {
+        // Chi non legge non leggerà nemmeno il saluto: si chiude subito.
+        scrittore.abort();
+        conn.close(5u32.into(), LENTO.as_bytes());
+    } else {
+        let _ = tokio::time::timeout(Duration::from_secs(2), scrittore).await;
+        // Il telefono legge l'ultimo messaggio e chiude lui; altrimenti si chiude qui.
+        let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+        conn.close(0u32.into(), b"fine");
+    }
     if let Some(v) = blocca(&c.collegati).get_mut(&chiave) {
         v.retain(|x| x.stable_id() != conn.stable_id());
     }
+    if let Some(v) = blocca(&c.visti).get_mut(&chiave) {
+        v.ultimo = adesso();
+    }
+    c.avvisa(Avviso::Dispositivi);
     protocollo::nota!("telefono {breve}: scollegato");
 }
 
-/// Ciò che il custode lega alla connessione e dimentica quando cade: le sessioni guardate
-/// (`Schermo`) e quelle tenute ferme (`Ferma`). Dopo una nuova iscrizione si rimandano.
+/// Ciò che il custode lega alla connessione e dimentica quando cade: la sessione aperta sul
+/// telefono (`Schermo`) e quelle tenute ferme (`Ferma`). Dopo una nuova iscrizione si rimandano.
 #[derive(Default)]
 struct Ricordo {
-    guardate: std::collections::BTreeSet<u64>,
+    /// La sessione aperta sul telefono: solo i suoi schermi escono verso il telefono.
+    guardata: Option<u64>,
     ferme: std::collections::BTreeSet<u64>,
 }
 
 impl Ricordo {
     fn nota(&mut self, r: &Richiesta) {
         match r {
-            Richiesta::Schermo { id } => {
-                self.guardate.insert(*id);
-            }
+            Richiesta::Schermo { id: 0 } => self.guardata = None,
+            Richiesta::Schermo { id } => self.guardata = Some(*id),
             Richiesta::Ferma { id, ferma: true } => {
                 self.ferme.insert(*id);
             }
@@ -405,7 +530,9 @@ impl Ricordo {
     }
 
     fn dimentica(&mut self, id: u64) {
-        self.guardate.remove(&id);
+        if self.guardata == Some(id) {
+            self.guardata = None;
+        }
         self.ferme.remove(&id);
     }
 
@@ -415,16 +542,25 @@ impl Ricordo {
         for &id in &self.ferme {
             s.push_str(&riga(&Richiesta::Ferma { id, ferma: true }));
         }
-        for &id in &self.guardate {
+        if let Some(id) = self.guardata {
             s.push_str(&riga(&Richiesta::Schermo { id }));
         }
         s
     }
+
+    /// L'evento del custode può andare al telefono? Mai ciò che resta sul Mac, e degli schermi
+    /// solo quelli della sessione aperta.
+    fn esce(&self, e: &Evento) -> bool {
+        match e {
+            Evento::Righe { id, .. } => self.guardata == Some(*id),
+            e => evento_al_telefono(e),
+        }
+    }
 }
 
 /// La connessione al custode per un telefono: si iscrive, inoltra, e se il custode cade riprova
-/// ogni mezzo secondo, si iscrive di nuovo e torna a guardare le stesse sessioni.
-async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: mpsc::Receiver<String>, tx_tel: mpsc::Sender<String>, breve: String, ricordo: Arc<Mutex<Ricordo>>) {
+/// ogni mezzo secondo, si iscrive di nuovo e torna a guardare la stessa sessione.
+async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: Ricevente, tx_tel: Mittente, lento: Arc<tokio::sync::Notify>, breve: String, ricordo: Arc<Mutex<Ricordo>>) {
     let mut avvisato = false;
     loop {
         let s = match tokio::net::UnixStream::connect(&sock).await {
@@ -453,17 +589,19 @@ async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: mpsc::R
                 r = rd.riga() => match r {
                     Ok(Some(l)) => match serde_json::from_str::<Evento>(&l) {
                         Ok(e) => {
+                            let mut g = blocca(&ricordo);
                             if let Evento::Uscita { id } = e {
-                                blocca(&ricordo).dimentica(id);
+                                g.dimentica(id);
                             }
-                            dos.metti(e, Instant::now())
+                            // `Uscita` passa sempre: svuota anche l'attesa del dosatore.
+                            if matches!(e, Evento::Uscita { .. }) || g.esce(&e) { drop(g); dos.metti(e, Instant::now()) } else { Vec::new() }
                         }
                         // Un evento che questa versione non conosce: si salta.
                         Err(_) => Vec::new(),
                     },
                     _ => break,
                 },
-                r = rx_cu.recv() => match r {
+                r = rx_cu.ricevi() => match r {
                     None => return,
                     Some(l) => {
                         if wr.write_all(l.as_bytes()).await.is_err() {
@@ -480,7 +618,12 @@ async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: mpsc::R
                 } => dos.scadute(Instant::now()),
             };
             for e in fuori {
-                if tx_tel.send(riga(&e)).await.is_err() {
+                // Lo schermo in attesa nel dosatore può essere di una sessione non più aperta.
+                if matches!(e, Evento::Righe { .. }) && !blocca(&ricordo).esce(&e) {
+                    continue;
+                }
+                if tx_tel.manda(riga(&e)).is_err() {
+                    lento.notify_one();
                     return;
                 }
             }
@@ -488,4 +631,69 @@ async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: mpsc::R
         protocollo::nota!("telefono {breve}: il custode si è chiuso, riprovo");
         tokio::time::sleep(RIPROVA_CUSTODE).await;
     }
+}
+
+/// Il ponte governato dal custode sui tubi: comandi (`ComandoPonte`) da `ingresso`, notizie
+/// (`NotiziaPonte`) su `uscita`, una riga JSON ciascuno. A fine ingresso (il custode ha chiuso
+/// il tubo o non c'è più) il ponte si ferma.
+pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscita: impl AsyncWrite + Unpin) {
+    let mut conferme = p.conferme().expect("conferme del ponte già prese");
+    let mut avvisi = p.avvisi().expect("avvisi del ponte già presi");
+    let mut lettore = LettoreRighe::nuovo(ingresso, 64 * 1024);
+    let mut attese: HashMap<u64, oneshot::Sender<bool>> = HashMap::new();
+    let scade_s = p.validita.as_secs().min(u64::from(u32::MAX)) as u32;
+    let mut manda = async |n: NotiziaPonte| uscita.write_all(riga(&n).as_bytes()).await.is_ok() && uscita.flush().await.is_ok();
+    if !manda(NotiziaPonte::Pronto).await {
+        return p.ferma().await;
+    }
+    loop {
+        let n = tokio::select! {
+            r = lettore.riga() => match r {
+                Ok(Some(l)) => match serde_json::from_str::<ComandoPonte>(&l) {
+                    Err(_) => Some(NotiziaPonte::Errore { messaggio: "comando del ponte non valido".into() }),
+                    Ok(ComandoPonte::Invito) => Some(match p.invito().await {
+                        Ok(q) => NotiziaPonte::Invito { url: q.in_url(), scade_s },
+                        Err(e) => NotiziaPonte::Errore { messaggio: e },
+                    }),
+                    Ok(ComandoPonte::AnnullaInvito) => {
+                        p.annulla_invito();
+                        None
+                    }
+                    Ok(ComandoPonte::Conferma { abbinamento, si }) => match attese.remove(&abbinamento) {
+                        // Il telefono può essere già andato: l'esito arriva dal ponte stesso.
+                        Some(tx) => {
+                            let _ = tx.send(si);
+                            None
+                        }
+                        None => Some(NotiziaPonte::AbbinamentoChiuso { abbinamento, esito: "abbinamento già chiuso".into() }),
+                    },
+                    Ok(ComandoPonte::Dispositivi) => Some(NotiziaPonte::Dispositivi { dispositivi: p.dispositivi() }),
+                    Ok(ComandoPonte::Revoca { chiave }) => match p.revoca(&chiave) {
+                        Ok(_) => Some(NotiziaPonte::Dispositivi { dispositivi: p.dispositivi() }),
+                        Err(e) => Some(NotiziaPonte::Errore { messaggio: format!("revoca non salvata: {e}") }),
+                    },
+                },
+                // Tubo chiuso o rotto: il custode non c'è più.
+                _ => break,
+            },
+            Some(d) = conferme.recv() => {
+                attese.insert(d.abbinamento, d.rispondi);
+                Some(NotiziaPonte::DaConfermare { abbinamento: d.abbinamento, nome: d.nome, codice: d.codice })
+            }
+            Some(a) = avvisi.recv() => match a {
+                Avviso::Esito { abbinamento, esito } => {
+                    attese.remove(&abbinamento);
+                    Some(NotiziaPonte::AbbinamentoChiuso { abbinamento, esito })
+                }
+                Avviso::Dispositivi => Some(NotiziaPonte::Dispositivi { dispositivi: p.dispositivi() }),
+            },
+        };
+        if let Some(n) = n
+            && !manda(n).await
+        {
+            break;
+        }
+    }
+    protocollo::nota!("ponte: tubo del custode chiuso, mi fermo");
+    p.ferma().await;
 }
