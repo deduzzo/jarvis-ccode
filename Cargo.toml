@@ -4,7 +4,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-version = "0.5.9"
+version = "0.5.10"
 license = "MIT"
 
 [profile.release]

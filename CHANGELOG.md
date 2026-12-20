@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.10] - 2026-12-20 22:31
+
 ### Correzioni
 
 - Con Docker acceso e un progetto attivo il custode si bloccava dopo pochi secondi: il QR per abbinare il telefono non compariva più, la finestra smetteva di aggiornarsi e alla chiusura il custode restava appeso.
