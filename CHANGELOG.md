@@ -15,6 +15,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Claude, Codex e Goose partono dalla tua shell di login ($SHELL) invece che sempre da zsh: con bash o un'altra shell il PATH è quello che usi nel terminale. Con fish o senza shell dichiarata si usa zsh, bash o sh, la prima che c'è.
 - Linux e Windows: le scorciatoie usano Ctrl+Maiusc al posto di ⌘ (Ctrl da solo resta alle sessioni), Ctrl+clic apre file e link, F1 la guida; i tasti scritti nell'app e nella guida sono quelli del tuo sistema.
+- Linux e Windows: quando esce una versione con il pacchetto per il tuo sistema compare «Jarvis CCode X disponibile · Scarica», che apre la pagina della release. L'installazione automatica per ora c'è solo sul Mac.
 
 ## [v0.5.6] - 2026-12-20 19:17
 

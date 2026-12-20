@@ -2,6 +2,10 @@
 //! più nuova la propone. Su conferma la scarica, ne verifica lo sha256, controlla che sia davvero
 //! Jarvis CCode, e la mette al posto di quella in uso con un piccolo script che aspetta l'uscita della
 //! finestra, ferma il custode (le sessioni riprendono da sole), sostituisce l'app e la riapre.
+//!
+//! Su Linux e Windows, per ora, la release si propone solo se contiene il pacchetto di quel sistema
+//! (`pacchetto`), e il clic apre la sua pagina su GitHub: la sostituzione automatica (AppImage,
+//! cartella in `%LOCALAPPDATA%`) non c'è ancora, e senza firma su Windows non sarebbe verificabile.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,6 +25,24 @@ pub struct Release {
     pub versione: String,
     pub zip: String,
     pub sha: String,
+    /// La pagina della release su GitHub (vuota se GitHub non la dà o non è `https`).
+    pub pagina: String,
+}
+
+/// L'aggiornamento si scarica e si installa da solo (macOS), o si apre la pagina della release.
+pub const AUTOMATICO: bool = cfg!(target_os = "macos");
+
+/// Il nome del pacchetto di questo sistema nella release `versione`.
+pub fn pacchetto(versione: &str) -> String {
+    pacchetto_per(versione, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn pacchetto_per(versione: &str, os: &str, arch: &str) -> String {
+    match os {
+        "macos" => format!("jarvis-ccode-{versione}.zip"),
+        "windows" => format!("jarvis-ccode-{versione}-windows-{arch}.zip"),
+        _ => format!("jarvis-ccode-{versione}-{os}-{arch}.tar.gz"),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,8 +73,13 @@ fn versione(v: &str) -> Option<(u64, u64, u64)> {
     Some((p[0].parse().ok()?, p[1].parse().ok()?, p[2].parse().ok()?))
 }
 
-/// La release dalla risposta di GitHub: il tag e i due file `jarvis-ccode-X.zip` e `jarvis-ccode-X.zip.sha256`.
+/// La release dalla risposta di GitHub: il tag, il pacchetto di questo sistema (`pacchetto`) e il
+/// suo `.sha256`. Senza il pacchetto di questo sistema non c'è niente da proporre.
 pub fn leggi(json: &str) -> Option<Release> {
+    leggi_per(json, pacchetto)
+}
+
+fn leggi_per(json: &str, pacchetto: impl Fn(&str) -> String) -> Option<Release> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) {
         return None;
@@ -63,13 +90,16 @@ pub fn leggi(json: &str) -> Option<Release> {
     let file = |nome: &str| {
         v["assets"].as_array()?.iter().find(|a| a["name"] == nome).and_then(|a| a["browser_download_url"].as_str()).map(String::from)
     };
-    let zip = file(&format!("jarvis-ccode-{versione}.zip"))?;
-    let sha = file(&format!("jarvis-ccode-{versione}.zip.sha256"))?;
-    Some(Release { versione, zip, sha })
+    let nome = pacchetto(&versione);
+    let zip = file(&nome)?;
+    let sha = file(&format!("{nome}.sha256"))?;
+    let pagina = v["html_url"].as_str().filter(|u| u.starts_with("https://") && sistema::link::apribile(u)).unwrap_or_default().to_string();
+    Some(Release { versione, zip, sha, pagina })
 }
 
 fn curl(url: &str, uscita: Option<&Path>) -> Result<String, String> {
-    let mut c = Command::new("/usr/bin/curl");
+    // curl c'è su macOS, su Linux quasi sempre e su Windows 10 e successivi (System32).
+    let mut c = Command::new(if cfg!(target_os = "macos") { "/usr/bin/curl" } else { "curl" });
     c.args(["-fsSL", "--max-time", "300", "--proto", "=https,file", "-A", "Jarvis CCode", "-H", "Accept: application/vnd.github+json"]);
     if let Some(u) = uscita {
         c.arg("-o").arg(u);
@@ -81,14 +111,17 @@ fn curl(url: &str, uscita: Option<&Path>) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// Guarda l'ultima release: `Some` solo se più nuova di questa. Per ora le release contengono
-/// solo l'app per macOS: sugli altri sistemi non c'è niente da proporre.
+/// Guarda l'ultima release: `Some` solo se più nuova di questa e se ha il pacchetto di questo
+/// sistema. Fuori dal Mac una release senza il suo pacchetto non è un errore: si aspetta la prossima.
 pub fn controlla(url: &str, attuale: &str) -> Result<Option<Release>, String> {
-    if !cfg!(target_os = "macos") {
-        protocollo::traccia!("aggiornamento automatico non ancora disponibile su questo sistema");
+    let testo = curl(url, None)?;
+    let Some(r) = leggi(&testo) else {
+        if AUTOMATICO {
+            return Err("release senza i file di Jarvis CCode".into());
+        }
+        protocollo::traccia!("l'ultima release non ha il pacchetto {}", pacchetto("X"));
         return Ok(None);
-    }
-    let r = leggi(&curl(url, None)?).ok_or("release senza i file di Jarvis CCode")?;
+    };
     Ok(piu_nuova(&r.versione, attuale).then_some(r))
 }
 
@@ -229,21 +262,42 @@ mod tests {
     }
 
     fn json(ver: &str, base: &str) -> String {
+        let p = pacchetto(ver);
         serde_json::json!({
             "tag_name": format!("v{ver}"), "draft": false, "prerelease": false,
+            "html_url": format!("https://github.com/deduzzo/jarvis-ccode/releases/tag/v{ver}"),
             "assets": [
-                {"name": format!("jarvis-ccode-{ver}.zip"), "browser_download_url": format!("{base}/jarvis-ccode-{ver}.zip")},
-                {"name": format!("jarvis-ccode-{ver}.zip.sha256"), "browser_download_url": format!("{base}/jarvis-ccode-{ver}.zip.sha256")},
+                {"name": p, "browser_download_url": format!("{base}/{p}")},
+                {"name": format!("{p}.sha256"), "browser_download_url": format!("{base}/{p}.sha256")},
             ]
         })
         .to_string()
     }
 
     #[test]
+    fn un_pacchetto_per_sistema() {
+        assert_eq!(pacchetto_per("1.2.3", "macos", "aarch64"), "jarvis-ccode-1.2.3.zip");
+        assert_eq!(pacchetto_per("1.2.3", "linux", "x86_64"), "jarvis-ccode-1.2.3-linux-x86_64.tar.gz");
+        assert_eq!(pacchetto_per("1.2.3", "windows", "x86_64"), "jarvis-ccode-1.2.3-windows-x86_64.zip");
+        // Una release col solo pacchetto del Mac non si propone su Linux.
+        let solo_mac = serde_json::json!({
+            "tag_name": "v0.9.0",
+            "assets": [
+                {"name": "jarvis-ccode-0.9.0.zip", "browser_download_url": "https://x/a.zip"},
+                {"name": "jarvis-ccode-0.9.0.zip.sha256", "browser_download_url": "https://x/a.zip.sha256"},
+            ]
+        })
+        .to_string();
+        assert!(leggi_per(&solo_mac, |v| pacchetto_per(v, "linux", "x86_64")).is_none());
+        assert!(leggi_per(&solo_mac, |v| pacchetto_per(v, "macos", "aarch64")).is_some());
+    }
+
+    #[test]
     fn release_letta_e_senza_file_scartata() {
         let r = leggi(&json("0.2.0", "https://x")).unwrap();
         assert_eq!(r.versione, "0.2.0");
-        assert_eq!(r.zip, "https://x/jarvis-ccode-0.2.0.zip");
+        assert_eq!(r.zip, format!("https://x/{}", pacchetto("0.2.0")));
+        assert_eq!(r.pagina, "https://github.com/deduzzo/jarvis-ccode/releases/tag/v0.2.0");
         assert!(leggi(r#"{"tag_name":"v0.2.0","assets":[]}"#).is_none());
         assert!(leggi(r#"{"tag_name":"v0.2.0","prerelease":true,"assets":[]}"#).is_none());
     }
