@@ -306,6 +306,34 @@ pub struct Coord {
     pub uuid: String,
     /// La voce è già stata attivata in questa sessione del coordinatore.
     pub voce_avviata: bool,
+    /// Le riaperture automatiche recenti: un coordinatore che cade di continuo non si riapre all'infinito.
+    pub riavvii: Riavvii,
+}
+
+/// Quante volte il coordinatore si riapre da solo prima di fermarsi e dirlo all'utente.
+pub const RIAVVII_MAX: usize = 3;
+/// La finestra di tempo in cui si contano le riaperture.
+pub const RIAVVII_FINESTRA: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Le riaperture automatiche del coordinatore negli ultimi due minuti.
+#[derive(Clone, Debug, Default)]
+pub struct Riavvii(Vec<Instant>);
+
+impl Riavvii {
+    /// Se il coordinatore può riaprirsi ora; se sì, conta la riapertura.
+    pub fn consenti(&mut self, ora: Instant) -> bool {
+        self.0.retain(|t| ora.saturating_duration_since(*t) < RIAVVII_FINESTRA);
+        if self.0.len() >= RIAVVII_MAX {
+            return false;
+        }
+        self.0.push(ora);
+        true
+    }
+
+    /// Una scelta dell'utente ricomincia il conto.
+    pub fn azzera(&mut self) {
+        self.0.clear();
+    }
 }
 
 impl Coord {
@@ -565,6 +593,46 @@ pub fn avvia_coordinatore(st: &Condiviso, id: Option<u64>, uuid: Option<&str>) -
     Ok(s)
 }
 
+/// Il coordinatore è fra le sessioni uscite: scrive nel registro le sue ultime righe (per capire
+/// perché si è chiuso) e lo riapre, se l'utente non l'ha spento e non cade di continuo.
+fn coordinatore_uscito(st: &Condiviso, uscite: &[u64]) {
+    let uscito = st.coord.lock().unwrap().id.filter(|k| uscite.contains(k));
+    let Some(k) = uscito else { return };
+    if let Some(s) = st.sessioni().into_iter().find(|s| s.id == k) {
+        let schermo = s.istantanea();
+        let righe: Vec<&str> = schermo.linee.iter().map(|l| l.t.trim()).filter(|r| !r.is_empty()).collect();
+        let coda = righe[righe.len().saturating_sub(12)..].join(" ⏎ ");
+        protocollo::guaio!("il coordinatore (sessione {k}) si è chiuso; ultime righe: {coda}");
+    }
+    let (modo, uuid, riapri) = {
+        let mut c = st.coord.lock().unwrap();
+        c.id = None;
+        let riapri = c.modo != protocollo::ModoCoordinatore::Nessuno && c.riavvii.consenti(Instant::now());
+        (c.modo, c.uuid.clone(), riapri)
+    };
+    if riapri {
+        // Claude riprende la sua conversazione; Codex riparte con lo stesso nome di sessione.
+        let uuid = (!uuid.is_empty()).then_some(uuid.as_str());
+        match avvia_coordinatore(st, None, uuid) {
+            Ok(s) => {
+                protocollo::nota!("coordinatore riaperto da solo (sessione {})", s.id);
+                st.nascenti.lock().unwrap().push(s.clone());
+                st.ordina(Ordine::Aperta(s, None));
+            }
+            Err(e) => {
+                protocollo::guaio!("coordinatore: non riparte: {e}");
+                st.ordina(Ordine::Tutti(errore(format!("Il coordinatore non riparte: {e}"))));
+            }
+        }
+    } else if modo != protocollo::ModoCoordinatore::Nessuno {
+        st.ordina(Ordine::Tutti(errore(
+            "Il coordinatore si è chiuso tre volte in due minuti e non lo riapro più da solo: sceglilo di nuovo dalla sua barra (⇄) quando vuoi riprovare.",
+        )));
+    }
+    st.ordina(Ordine::Tutti(st.coord.lock().unwrap().evento()));
+    st.salva();
+}
+
 /// Sceglie il coordinatore: spegne quello di prima se il modo cambia, avvia il nuovo.
 fn scegli_coordinatore(st: &Condiviso, modo: protocollo::ModoCoordinatore, voce: bool) -> Option<Evento> {
     let vecchio = {
@@ -580,6 +648,7 @@ fn scegli_coordinatore(st: &Condiviso, modo: protocollo::ModoCoordinatore, voce:
         let vecchio = c.id.take();
         c.modo = modo;
         c.uuid.clear();
+        c.riavvii.azzera();
         vecchio
     };
     if let Some(s) = vecchio.and_then(|id| st.trova(id)) {
@@ -2526,13 +2595,10 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     st.ordina(Ordine::Tutti(Evento::Revisione { info }));
                 }
             }
-            // Il coordinatore uscito da solo resta scelto ma spento: lo riavvia l'utente.
+            // Il coordinatore deve esserci sempre: uscito per qualsiasi motivo, si riapre da solo
+            // (al più tre volte in due minuti, poi lo dice). Spento resta solo se l'utente lo spegne.
             if !st.fine.load(Ordering::Acquire) {
-                let mut c = st.coord.lock().unwrap();
-                if c.id.is_some_and(|k| uscite.contains(&k)) {
-                    c.id = None;
-                    st.ordina(Ordine::Tutti(c.evento()));
-                }
+                coordinatore_uscito(&st, &uscite);
             }
             // Uscita vera (non standby, non arresto del custode): la scheda non serve più.
             if !st.fine.load(Ordering::Acquire) {

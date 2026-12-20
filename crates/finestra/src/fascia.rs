@@ -18,7 +18,69 @@ fn bottone(testo: &str, colore: u32) -> gpui::Div {
     div().flex_none().px_1().rounded_sm().bg(rgb(colore)).text_color(rgb(0xe8f0ff)).cursor_pointer().child(testo.to_string())
 }
 
+/// L'altezza della barra quando il coordinatore non è acceso.
+pub const SPENTA_H: f32 = 30.;
+
 impl Finestra {
+    /// Il coordinatore non c'è: una barra sottile lo dice e lo riaccende con un clic. Se era scelto
+    /// ed è caduto (il custode lo riapre da solo, al più tre volte in due minuti) offre «Riapri».
+    pub(crate) fn fascia_spenta(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (modo, voce, _) = self.coord;
+        let accendi = |testo: &str, id: &'static str, m: ModoCoordinatore| {
+            div()
+                .flex_none()
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(0x5b4fa0))
+                .bg(rgb(0x2a2160))
+                .text_color(rgb(0xf1ecff))
+                .cursor_pointer()
+                .child(testo.to_string())
+                .id(id)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.coord.0 = m;
+                        this.coll.manda(Richiesta::ScegliCoordinatore { modo: m, voce });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        };
+        let (testo, pulsanti): (String, Vec<AnyElement>) = match modo {
+            ModoCoordinatore::Nessuno => (
+                "◆ Coordinatore spento (sconsigliato): nessuno tiene il filo delle sessioni".into(),
+                vec![
+                    accendi("Accendi Claude", "accendi-claude", ModoCoordinatore::Claude).into_any_element(),
+                    accendi("Accendi ChatGPT (Codex)", "accendi-codex", ModoCoordinatore::Codex).into_any_element(),
+                ],
+            ),
+            m => (
+                format!("◆ Il coordinatore ({}) si è chiuso", if m == ModoCoordinatore::Codex { "ChatGPT (Codex)" } else { "Claude" }),
+                vec![accendi("Riapri", "riapri-coordinatore", m).into_any_element()],
+            ),
+        };
+        div()
+            .absolute()
+            .left(px(MARGINE))
+            .top(px(vh - MARGINE - SPENTA_H + 4.))
+            .w(px(vw - 2. * MARGINE))
+            .h(px(SPENTA_H - 4.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x3b3466))
+            .bg(rgb(0x17133a))
+            .text_size(px(12.))
+            .child(div().flex_1().text_color(rgb(VIOLA)).child(testo))
+            .children(pulsanti)
+            .into_any_element()
+    }
+
     fn nome_di(&self, id: u64, riserva: &str) -> String {
         self.tessera(id).map_or_else(|| riserva.to_string(), |t| t.info.nome.clone())
     }
@@ -134,7 +196,8 @@ impl Finestra {
                         .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
                         .child(div().flex_1())
                         .children(tags)
-                        .child(self.scambia_coordinatore(cx)),
+                        .child(self.scambia_coordinatore(cx))
+                        .child(self.spegni_coordinatore(cx)),
                 )
                 .child(
                     div()
@@ -179,6 +242,65 @@ impl Finestra {
                     cx.notify();
                 }),
             )
+            .into_any_element()
+    }
+
+    /// «Spegni» nella barra del coordinatore: sconsigliato, quindi chiede conferma. Spento, il
+    /// coordinatore non si riapre più da solo finché non lo si sceglie di nuovo.
+    fn spegni_coordinatore(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pulsante = |testo: &str, id: &'static str, sfondo: u32, bordo: u32, colore: u32| {
+            div()
+                .flex_none()
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(bordo))
+                .bg(rgb(sfondo))
+                .text_color(rgb(colore))
+                .cursor_pointer()
+                .child(testo.to_string())
+                .id(id)
+        };
+        if !self.spegni_coord {
+            return pulsante("⏻ Spegni", "spegni-coordinatore", 0x16142c, 0x3b3466, 0x9a90c0)
+                .tooltip(|_, cx| {
+                    cx.new(|_| Suggerimento("Spegne il coordinatore (sconsigliato): nessuno tiene più il filo delle sessioni e non si riapre da solo".into()))
+                        .into()
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.spegni_coord = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element();
+        }
+        div()
+            .flex_none()
+            .flex()
+            .gap_1()
+            .child(
+                pulsante("Spegni davvero (sconsigliato)", "spegni-conferma", 0x3a1420, 0x7a2a3c, 0xffc2cc).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.spegni_coord = false;
+                        this.coord.0 = ModoCoordinatore::Nessuno;
+                        this.coll.manda(Richiesta::ScegliCoordinatore { modo: ModoCoordinatore::Nessuno, voce: this.coord.1 });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(pulsante("Annulla", "spegni-annulla", 0x16142c, 0x3b3466, 0xc9bdf5).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.spegni_coord = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            ))
             .into_any_element()
     }
 

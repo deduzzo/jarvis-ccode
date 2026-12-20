@@ -148,6 +148,8 @@ pub struct Finestra {
     proposte: HashMap<u64, protocollo::InfoProposta>,
     /// Il coordinatore: modo, voce e id della sua sessione se è viva.
     coord: (protocollo::ModoCoordinatore, bool, Option<u64>),
+    /// «Spegni» premuto una volta nella barra del coordinatore: aspetta la conferma.
+    spegni_coord: bool,
     /// Discussioni fra sessioni, per numero.
     discussioni: std::collections::BTreeMap<u64, protocollo::InfoDiscussione>,
     /// Il tag che filtra il mosaico (un clic nella fascia del coordinatore).
@@ -1522,7 +1524,7 @@ impl Render for Finestra {
             .filter_map(|id| self.tessera(id).map(|t| (id, t.info.sintesi)))
             .collect();
         let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
-        let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { 0. };
+        let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { fascia::SPENTA_H };
         let pesi = mosaico_vista::pesi(&stati, self.attivo);
         let sopra = MARGINE + BARRA_H + 6.;
         let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE - fascia_h).max(0.) };
@@ -1976,7 +1978,10 @@ impl Render for Finestra {
             .detach();
         }
         let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
-        let fascia = coord_id.and_then(|k| self.fascia(k, vw, vh, fascia_h, dim.mosaico.clamp(11., 15.), rapporto, tag, window, cx));
+        let fascia = match coord_id {
+            Some(k) => self.fascia(k, vw, vh, fascia_h, dim.mosaico.clamp(11., 15.), rapporto, tag, window, cx),
+            None => Some(self.fascia_spenta(vw, vh, cx)),
+        };
         if in_corsa {
             window.request_animation_frame();
         }
@@ -2537,6 +2542,7 @@ fn main() {
                         schede: HashMap::new(),
                         proposte: HashMap::new(),
                         coord: Default::default(),
+                        spegni_coord: false,
                         discussioni: Default::default(),
                         filtro_tag: None,
                         pulizia: None,

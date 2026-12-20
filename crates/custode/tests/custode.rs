@@ -1937,6 +1937,37 @@ fn coordinatore_avviato_e_fermato() {
     assert!(!stato.contains("\"claude\""), "spento: non torna {stato}");
 }
 
+/// Il coordinatore che si chiude da solo (errore, uscita del programma) si riapre: al più tre volte
+/// in due minuti, poi lo dice all'utente. Sceglierlo di nuovo ricomincia il conto.
+#[test]
+fn coordinatore_chiuso_si_riapre_da_solo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (mut id, _) = coordinatore(&mut c);
+    for giro in 0..3 {
+        // Ctrl-D: `cat` finisce, come un coordinatore che esce per un errore.
+        tasti(&mut c, id, "\u{4}");
+        assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some(), "giro {giro}: uscita");
+        let nuovo = match c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) {
+            Some(Evento::Aperta { info }) => info.id,
+            altro => panic!("giro {giro}: il coordinatore non si è riaperto: {altro:?}"),
+        };
+        assert_ne!(nuovo, id);
+        assert!(c.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { id: Some(x), .. } if *x == nuovo)).is_some());
+        id = nuovo;
+    }
+    // Quarta uscita in due minuti: resta chiuso e lo dice.
+    tasti(&mut c, id, "\u{4}");
+    let e = c.aspetta(S, |e| matches!(e, Evento::Errore { .. } | Evento::Aperta { .. }));
+    assert!(matches!(&e, Some(Evento::Errore { messaggio }) if messaggio.contains("tre volte")), "{e:?}");
+    // Sceglierlo di nuovo lo riapre.
+    let (id2, _) = coordinatore(&mut c);
+    assert_ne!(id2, id);
+    cu.ferma();
+}
+
 #[test]
 fn strumento_solo_dal_coordinatore() {
     let d = tempfile::tempdir().unwrap();
