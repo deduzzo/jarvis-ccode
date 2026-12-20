@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Prima prova del collegamento dal telefono: `jarvis-ponte` e `telefono-prova` si abbinano con un QR e un codice di conferma, anche da reti diverse. Non è ancora nell'app.
+
 ### Correzioni
 
 - Nel pannello «Nuova sessione con…» Codex e Goose hanno la loro descrizione invece di ripetere il nome.

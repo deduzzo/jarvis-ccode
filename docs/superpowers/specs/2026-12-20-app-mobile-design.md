@@ -506,6 +506,50 @@ trascrizione, revisioni e rapporti, risorse e misure, mockup (il ponte inoltra s
 indirizzi locali approvati del mockup attraverso iroh), relay proprio dalle impostazioni, più Mac
 nello stesso telefono, widget e Live Activity («3 sessioni ti aspettano»).
 
+## Misure della Fase 0 (20 dicembre 2026)
+
+Prova sullo stesso Mac (MacBook Air, Wi‑Fi di casa), build di debug, custode di prova in una
+cartella temporanea (`regia-custode --dati <tmp> --comando-prova "bash --norc"`), ponte con
+`--relay pubblico --archivio-di-prova`, relay n0 `euc1-1.relay.n0.iroh.link`. Tre giri per caso.
+
+| Caso | Collegamento | Percorso | Andata e ritorno di `Elenco` (20 prove) | Schermo completo |
+| --- | --- | --- | --- | --- |
+| QR completo (indirizzi diretti + relay) | 34–49 ms | diretto da subito | mediana 0,9–1,3 ms, massimo 4,7–7,7 ms | 2535 byte (shell 80×24) |
+| QR senza indirizzi diretti (solo relay) | 407–433 ms | relay al collegamento, diretto dopo le prove (hole punching) | mediana 0,9–2,5 ms, massimo 3,5–43,9 ms | 2535 byte |
+
+Visti anche: codice di conferma uguale ai due lati (772907), conferma dal terminale del Mac,
+`sessioni`, `schermo 1`, `consenti 4242` → il custode risponde «richiesta già chiusa» (passa il
+filtro, decide il custode). Il diario del ponte registra solo tipo, sessione e lunghezza.
+
+Che cosa queste misure **non** dicono: sullo stesso Mac il percorso diretto è la rete locale.
+Restano da misurare il tempo di collegamento e la quota diretto/relay **da un'altra rete fisica**
+(per esempio un portatile sull'hotspot del telefono, o un VPS), e la latenza di un tasto.
+
+### Prova da un'altra rete (da fare a mano)
+
+Sul Mac (custode di prova, non quello di tutti i giorni):
+
+```sh
+cargo build -p custode --bin regia-custode -p ponte -p telefono
+T=$(mktemp -d); mkdir -p $T/dati $T/diari $T/progetto
+REGIA_DIARI=$T/diari target/debug/regia-custode --dati $T/dati --comando-prova "bash --norc" &
+REGIA_DIARI=$T/diari target/debug/jarvis-ponte --dati $T/dati --relay pubblico --archivio-di-prova abbina
+# copia la riga jarvisccode://… stampata; alla domanda «Abbinare …? Codice …» rispondi s
+```
+
+Sull'altro computer, su un'altra rete (hotspot del telefono o VPS), con lo stesso repository:
+
+```sh
+cargo build -p telefono
+target/debug/telefono-prova --dir /tmp/tel abbina 'jarvisccode://…'   # stesso codice del Mac
+target/debug/telefono-prova --dir /tmp/tel sessioni
+target/debug/telefono-prova --dir /tmp/tel misura                     # ripetere 3 volte
+```
+
+Per una sessione da guardare, sul Mac: `printf '{"op":"apri","cartella":"%s"}\n' $T/progetto | nc -U $T/dati/custode.sock`.
+Annotare qui collegamento, percorso (diretto/relay al collegamento e dopo), mediana e massimo.
+Alla fine fermare ponte e custode di prova (Ctrl-C, `kill %1`) e cancellare `$T` e `/tmp/tel`.
+
 ## Rischi
 
 - **Potenza del livello Completo**: chi ha il telefono sbloccato e la biometria ha in mano il Mac.
