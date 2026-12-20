@@ -6,13 +6,6 @@ versione nella barra in alto, o il menu Aiuto → Novità.
 Regole: a ogni funzione nuova, miglioramento o correzione si aggiunge una voce sotto
 `## [Unreleased]`, nello stesso commit del codice, in una delle sezioni `### Novità`,
 `### Miglioramenti`, `### Correzioni`. Una voce è una riga `- testo`, scritta per chi usa l'app.
-- Ponte del telefono: la chat del coordinatore (le ultime risposte lette dalla sua conversazione, di Claude o di Codex), il testo dei rapporti delle revisioni, la risposta ai mockup e le pagine dei mockup. Le pagine passano dal collegamento cifrato solo dagli indirizzi locali già approvati sul Mac per quel mockup, mai da altri indirizzi o porte.
-- Telefono: se sul Mac cambi il relay, il telefono lo segue da solo al primo collegamento, senza abbinarlo di nuovo.
-
-- Telefono: Apple e Google non vedono più di che tipo è una notifica né il suo numero: il raggruppamento è un valore cifrato con la chiave del telefono.
-- Notifiche push: cambiando le credenziali di Apple o Google, il Mac smette subito di usare i gettoni d'accesso di quelle vecchie; se le credenziali salvate non si leggono più, salvarne una sola non cancella più in silenzio l'altra (il Mac chiede di inserirle entrambe).
-- Telefono: un token scaduto non cancella più quello nuovo registrato nello stesso momento, e le notifiche di aperture, revisioni e discussioni di una sessione chiusa non arrivano più.
-- Telefono: dopo un riavvio del Mac le sessioni tenute ferme e quella aperta sul telefono si ritrovano solo se sono ancora le stesse, mai su un'altra sessione che ha preso lo stesso numero.
 Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rinominare
 `[Unreleased]` a mano.
 
@@ -20,6 +13,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Ponte del telefono: la chat del coordinatore (le ultime risposte lette dalla sua conversazione, di Claude o di Codex), il testo dei rapporti delle revisioni, la risposta ai mockup e le pagine dei mockup. Le pagine passano dal collegamento cifrato solo dagli indirizzi locali già approvati sul Mac per quel mockup, mai da altri indirizzi o porte.
+- Telefono: se sul Mac cambi il relay, il telefono lo segue da solo al primo collegamento, senza abbinarlo di nuovo.
 - Telefono: le notifiche si decifrano sul telefono (su iPhone con un'estensione, su Android con il servizio di Firebase) e hanno i pulsanti «Consenti…» e «Nega»: aprono l'app, mostrano il comando per intero e chiedono Face ID, impronta o codice prima di rispondere.
 - Impostazioni → Telefono → Notifiche push: inserisci Team ID, Key ID e chiave .p8 di Apple (con «Sandbox» per l'app installata da Xcode) e l'account di servizio di Firebase; il Mac le tiene nel portachiavi e non le mostra più. «Notifica di prova» ne manda una a ogni telefono abbinato.
 - Telefono: nuova sessione con la scelta del profilo (★ il predefinito) e la ricerca dei progetti come con ⌘K; il coordinatore come una chat, con il suo schermo e il modo (spento, Claude, Codex); dettatura con il microfono che riempie il campo senza inviare; le sessioni in pila o in standby si riprendono con un tocco.
@@ -40,6 +35,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - A ogni modifica Jarvis CCode si compila e si prova da solo su macOS, Linux e Windows, così le tre versioni restano allineate.
 
 ### Correzioni
+- Telefono: Apple e Google non vedono più di che tipo è una notifica né il suo numero: il raggruppamento è un valore cifrato con la chiave del telefono.
+- Notifiche push: cambiando le credenziali di Apple o Google, il Mac smette subito di usare i gettoni d'accesso di quelle vecchie; se le credenziali salvate non si leggono più, salvarne una sola non cancella più in silenzio l'altra (il Mac chiede di inserirle entrambe).
+- Telefono: un token scaduto non cancella più quello nuovo registrato nello stesso momento, e le notifiche di aperture, revisioni e discussioni di una sessione chiusa non arrivano più.
+- Telefono: dopo un riavvio del Mac le sessioni tenute ferme e quella aperta sul telefono si ritrovano solo se sono ancora le stesse, mai su un'altra sessione che ha preso lo stesso numero.
 - Telefono: dopo «Consenti» dalla notifica non compare più «Questa richiesta sul Mac è già chiusa» quando il Mac era già collegato; «Invia» del coordinatore è spento finché il coordinatore è spento.
 
 - Telefono: se il portachiavi del telefono o il collegamento con il Mac danno errore, l'app lo dice e offre «Riprova» invece di restare vuota; il pulsante «+» non ha più l'ombra quadrata.
