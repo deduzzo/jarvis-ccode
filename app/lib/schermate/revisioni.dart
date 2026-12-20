@@ -83,10 +83,29 @@ class SchermataRapporto extends StatefulWidget {
 }
 
 class _SchermataRapportoState extends State<SchermataRapporto> {
+  bool _confermata = false;
+
   @override
   void initState() {
     super.initState();
-    widget.collegamento.nucleo.rapporto(widget.revisione.revisione);
+    widget.collegamento.addListener(_cambio);
+    _cambio();
+  }
+
+  @override
+  void dispose() {
+    widget.collegamento.removeListener(_cambio);
+    super.dispose();
+  }
+
+  void _cambio() {
+    final c = widget.collegamento;
+    // Il custode rimanda le revisioni una alla volta. Il solo numero può
+    // essere stato riusato: confronta anche sessione, progetto e contenuto.
+    final presente = c.stato == StatoCollegamento.collegato && c.revisioni.contains(widget.revisione);
+    if (presente == _confermata) return;
+    _confermata = presente;
+    if (presente) c.nucleo.rapporto(widget.revisione.revisione);
   }
 
   @override
@@ -97,6 +116,10 @@ class _SchermataRapportoState extends State<SchermataRapporto> {
       body: ListenableBuilder(
         listenable: widget.collegamento,
         builder: (context, _) {
+          if (!_confermata) {
+            final collegato = widget.collegamento.stato == StatoCollegamento.collegato;
+            return Center(child: Text(collegato ? 'Questa revisione non è disponibile sul Mac' : 'In attesa del collegamento al Mac…', style: const TextStyle(color: Colori.tenue)));
+          }
           final t = widget.collegamento.rapporti[widget.revisione.revisione];
           return AnimatedSwitcher(
             duration: durata,

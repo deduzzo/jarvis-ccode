@@ -114,6 +114,7 @@ void main() {
   testWidgets('revisioni e rapporto', (t) async {
     final nuc = NucleoFinto();
     final c = Collegamento(nuc);
+    c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, messaggio: ''));
     RevisioneApp r(int n, String stato) => RevisioneApp(
         revisione: BigInt.from(n), id: BigInt.one, progetto: 'alfa', revisore: 'Codex', tipo: 'sicurezza', stato: stato, motivo: '', sintesi: stato == 'pronta' ? '2 problemi' : '');
     c.applica(NotiziaApp.revisioni(revisioni: [r(5, 'pronta'), r(4, 'in_corso')]));

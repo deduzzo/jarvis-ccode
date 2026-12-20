@@ -18,6 +18,7 @@ const profili = ProfiliApp(
 Future<(NucleoFinto, Collegamento, List<BigInt?>)> mostra(WidgetTester t) async {
   final nuc = NucleoFinto();
   final c = Collegamento(nuc);
+  c.applica(const NotiziaApp.collegamento(stato: StatoCollegamento.collegato, messaggio: ''));
   final esiti = <BigInt?>[];
   await t.pumpWidget(MaterialApp(
     home: Builder(

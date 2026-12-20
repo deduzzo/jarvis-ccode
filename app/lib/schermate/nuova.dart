@@ -24,17 +24,32 @@ class _SchermataNuovaState extends State<SchermataNuova> {
   final _cartella = TextEditingController();
   Timer? _attesa;
   String? _profilo;
+  bool _richiesti = false;
 
   @override
   void initState() {
     super.initState();
     widget.collegamento.progetti = null;
-    widget.collegamento.nucleo.chiediProfili();
-    widget.collegamento.nucleo.cerca('');
+    widget.collegamento.profili = null;
+    widget.collegamento.addListener(_cambio);
+    _cambio();
+  }
+
+  void _cambio() {
+    final c = widget.collegamento;
+    if (c.stato != StatoCollegamento.collegato) {
+      _attesa?.cancel();
+      _richiesti = false;
+    } else if (!_richiesti) {
+      _richiesti = true;
+      c.nucleo.chiediProfili();
+      c.nucleo.cerca(_cerca.text.trim());
+    }
   }
 
   @override
   void dispose() {
+    widget.collegamento.removeListener(_cambio);
     _attesa?.cancel();
     _cerca.dispose();
     _cartella.dispose();
@@ -43,22 +58,28 @@ class _SchermataNuovaState extends State<SchermataNuova> {
 
   void _scrive(String t) {
     _attesa?.cancel();
+    if (widget.collegamento.stato != StatoCollegamento.collegato) return;
     _attesa = Timer(const Duration(milliseconds: 250), () => widget.collegamento.nucleo.cerca(t.trim()));
   }
 
   String? _scelto(ProfiliApp? p) {
     if (p == null || p.profili.isEmpty) return null;
     final s = _profilo;
-    if (s != null && p.profili.any((x) => x.nome == s)) return s;
+    if (s != null) return p.profili.any((x) => x.nome == s) ? s : null;
     if (p.profili.any((x) => x.nome == p.predefinito)) return p.predefinito;
     return p.profili.first.nome;
   }
 
+  bool get _puoAprire {
+    final c = widget.collegamento;
+    return c.stato == StatoCollegamento.collegato && c.profili != null && (_profilo == null || _scelto(c.profili) != null);
+  }
+
   void _apri(String cartella) {
     final c = cartella.trim();
-    if (c.isEmpty) return;
+    if (c.isEmpty || !_puoAprire) return;
     final profilo = _scelto(widget.collegamento.profili);
-    // Un Mac senza profili (o che non ha ancora risposto) apre Claude come prima.
+    // Solo un elenco esplicitamente vuoto permette di aprire Claude senza profilo.
     if (profilo == null) {
       widget.collegamento.nucleo.apri(c);
     } else {
@@ -81,13 +102,18 @@ class _SchermataNuovaState extends State<SchermataNuova> {
               final c = widget.collegamento;
               final profili = c.profili;
               final scelto = _scelto(profili);
+              final puoAprire = _puoAprire;
               final progetti = c.progetti;
               return ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                 children: [
                   const _Titolo('Profilo'),
+                  if (profili != null && _profilo != null && scelto == null)
+                    Text('Il profilo «$_profilo» non è più disponibile. Scegline un altro.', style: const TextStyle(color: Colori.ambra)),
                   if (profili == null)
                     const Padding(padding: EdgeInsets.only(bottom: 12), child: Text('I profili arrivano dal Mac…', style: TextStyle(color: Colori.tenue)))
+                  else if (profili.profili.isEmpty && _profilo != null)
+                    TextButton(onPressed: () => setState(() => _profilo = null), child: const Text('Usa Claude'))
                   else if (profili.profili.isEmpty)
                     const Padding(padding: EdgeInsets.only(bottom: 12), child: Text('Claude', style: TextStyle(color: Colori.tenue)))
                   else
@@ -135,7 +161,7 @@ class _SchermataNuovaState extends State<SchermataNuova> {
                             padding: const EdgeInsets.only(bottom: 8),
                             child: _Progetto(
                               progetto: p,
-                              onTap: () => p.sessione != null ? Navigator.of(context).pop(p.sessione) : _apri(p.cartella),
+                              onTap: p.sessione != null ? () => Navigator.of(context).pop(p.sessione) : puoAprire ? () => _apri(p.cartella) : null,
                             ),
                           ),
                     ]),
@@ -147,12 +173,12 @@ class _SchermataNuovaState extends State<SchermataNuova> {
                       child: TextField(
                         controller: _cartella,
                         autocorrect: false,
-                        onSubmitted: _apri,
+                        onSubmitted: puoAprire ? _apri : null,
                         decoration: const InputDecoration(labelText: 'Cartella sul Mac', hintText: '/Users/…/progetto', isDense: true),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    PulsanteNeon(testo: 'Apri', onPressed: () => _apri(_cartella.text)),
+                    PulsanteNeon(testo: 'Apri', onPressed: puoAprire ? () => _apri(_cartella.text) : null),
                   ]),
                 ],
               );
@@ -180,7 +206,7 @@ class _Progetto extends StatelessWidget {
   const _Progetto({required this.progetto, required this.onTap});
 
   final ProgettoApp progetto;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

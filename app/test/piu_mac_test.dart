@@ -121,6 +121,7 @@ void main() {
     expect(find.text('alfa'), findsOneWidget);
     await tocca(t, find.byTooltip('Nuova sessione'));
     await tocca(t, find.descendant(of: find.byType(SimpleDialog), matching: find.text('Mac ufficio')));
+    p.b.notizie.add(const NotiziaApp.profili(profili: ProfiliApp(profili: [], predefinito: '', modelli: [])));
     await t.enterText(find.widgetWithText(TextField, 'Cartella sul Mac'), '/progetto');
     await tocca(t, find.text('Apri'));
     expect(p.b.chiamate, containsAllInOrder(['profili', 'cerca()', 'apri(/progetto)']));

@@ -214,7 +214,10 @@ class Collegamento extends ChangeNotifier {
           atteseArrivate = false;
           attese = const [];
           mockup = const [];
+          revisioni = const [];
           rapporti.clear();
+          profili = null;
+          progetti = null;
           anteprime = const {};
         }
         this.stato = stato;

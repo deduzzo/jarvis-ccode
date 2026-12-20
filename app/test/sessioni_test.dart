@@ -112,11 +112,15 @@ void main() {
     expect(nuc.chiamate, containsAllInOrder(['invia(3)', 'apertura(4,true)']));
   });
 
-  testWidgets('nuova sessione', (t) async {
-    final (nuc, _, _) = await mostra(t);
+  testWidgets('nuova sessione su un Mac senza profili', (t) async {
+    final (nuc, c, _) = await mostra(t);
     await t.tap(find.byTooltip('Nuova sessione'));
     await t.pumpAndSettle();
     await t.enterText(find.widgetWithText(TextField, 'Cartella sul Mac'), '/Users/prova/progetto');
+    await t.tap(find.text('Apri'));
+    expect(nuc.chiamate.where((x) => x.startsWith('apri')), isEmpty);
+    c.applica(const NotiziaApp.profili(profili: ProfiliApp(profili: [], predefinito: '', modelli: [])));
+    await t.pumpAndSettle();
     await t.tap(find.text('Apri'));
     await t.pumpAndSettle();
     expect(nuc.chiamate, contains('apri(/Users/prova/progetto)'));
