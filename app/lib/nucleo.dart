@@ -27,6 +27,7 @@ export 'src/rust/api.dart'
         NotiziaApp_Mockup,
         NotiziaApp_Risposte,
         NotiziaApp_Rapporto,
+        NotiziaApp_Anteprime,
         PassoAbbinamento,
         PassoAbbinamento_Codice,
         PassoAbbinamento_Fatto,
@@ -72,6 +73,10 @@ abstract class Nucleo {
   void confermaDiscussione(BigInt discussione, bool si);
   void tieniFerma(BigInt id, bool ferma);
   void scorri(BigInt id, int righe);
+
+  /// Le anteprime degli schermi di tutte le sessioni (il mosaico): risponde con
+  /// `NotiziaApp_Anteprime`.
+  void anteprime();
 
   /// Cerca fra i progetti del Mac: risponde con `NotiziaApp_Progetti`.
   void cerca(String testo);
@@ -165,6 +170,8 @@ class NucleoRust implements Nucleo {
   void tieniFerma(BigInt id, bool ferma) => rust.tieniFerma(id: id, ferma: ferma);
   @override
   void scorri(BigInt id, int righe) => rust.scorri(id: id, righe: righe);
+  @override
+  void anteprime() => rust.anteprime();
   @override
   void cerca(String testo) => rust.cerca(testo: testo);
   @override

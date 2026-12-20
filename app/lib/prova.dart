@@ -274,6 +274,25 @@ class NucleoProva implements Nucleo {
     if (_guardata == id) _mandaSchermo();
   }
 
+  /// Le ultime righe scritte di ogni sessione viva, come il custode le manda al mosaico.
+  @override
+  void anteprime() {
+    const quante = 12;
+    final fuori = <AnteprimaApp>[];
+    for (final s in _sessioni) {
+      if (s.standby || (s.id == _coordinatore && _modo == 'nessuno')) continue;
+      final linee = [...s.linee, ...s.richiesta];
+      if (s.richiesta.isEmpty && s.sintesi == 'in_produzione') {
+        linee.add(riga([('✻ ', 13, false), ('${s.attivita}… ', 13, true), ('(${s.secondi}s)', 8, false)]));
+      }
+      while (linee.isNotEmpty && linee.last.testo.trim().isEmpty) {
+        linee.removeLast();
+      }
+      fuori.add(AnteprimaApp(id: s.id, cols: _cols, linee: linee.sublist(max(0, linee.length - quante))));
+    }
+    _dopo(const Duration(milliseconds: 60), () => _manda(NotiziaApp.anteprime(anteprime: fuori)));
+  }
+
   @override
   void riprendi(BigInt id) {
     final s = _sessione(id);
@@ -691,6 +710,7 @@ class NucleoProva implements Nucleo {
       tag: const ['react', 'typescript'],
       cpu: 2,
       memoriaMb: 540,
+      contestoPct: 88,
       linee: [
         ..._intestazione('claude', 'negozio-web'),
         semplice(''),
@@ -725,6 +745,7 @@ class NucleoProva implements Nucleo {
       agenti: 2,
       cpu: 34,
       memoriaMb: 720,
+      bloccataMin: 12,
       linee: [
         ..._intestazione('codex', 'api-prenotazioni'),
         semplice(''),
@@ -922,6 +943,8 @@ class _Sessione {
     this.cpu = 1,
     this.memoriaMb = 200,
     this.standby = false,
+    this.contestoPct,
+    this.bloccataMin,
     List<LineaApp>? linee,
   }) : linee = linee ?? [];
 
@@ -937,6 +960,10 @@ class _Sessione {
   double cpu;
   int memoriaMb;
   bool standby;
+
+  /// Gli allarmi della sessione: contesto quasi pieno, lavoro fermo da tanti minuti.
+  int? contestoPct;
+  int? bloccataMin;
   final List<LineaApp> linee;
 
   /// La richiesta aperta nel terminale (la cornice del permesso), sotto le righe.
@@ -970,6 +997,8 @@ class _Sessione {
         inStandby: standby,
         appesi: 0,
         docker: false,
+        contestoPct: contestoPct,
+        bloccataMin: bloccataMin,
       );
 }
 

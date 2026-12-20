@@ -136,6 +136,8 @@ class NucleoFinto implements Nucleo {
   @override
   void scorri(BigInt id, int righe) => chiamate.add('scorri($id,$righe)');
   @override
+  void anteprime() => chiamate.add('anteprime');
+  @override
   void cerca(String testo) => chiamate.add('cerca($testo)');
   @override
   void chiediProfili() => chiamate.add('profili');
@@ -197,13 +199,15 @@ class NucleoFinto implements Nucleo {
   }
 }
 
-SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione', bool standby = false}) => SessioneApp(
+SessioneApp sessioneProva(int id, String nome,
+        {String sintesi = 'in_produzione', bool standby = false, String compito = 'Scrive i test', int? contestoPct, int? bloccataMin}) =>
+    SessioneApp(
       id: BigInt.from(id),
       nome: nome,
       cartella: '/Users/prova/$nome',
       sintesi: sintesi,
       tipo: 'claude',
-      compito: 'Scrive i test',
+      compito: compito,
       attivita: 'legge i file',
       consiglio: '',
       tag: const ['rust'],
@@ -214,6 +218,8 @@ SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'
       inStandby: standby,
       appesi: 0,
       docker: false,
+      contestoPct: contestoPct,
+      bloccataMin: bloccataMin,
     );
 
 /// Una voce finta: ricorda che cosa ha letto.

@@ -9,6 +9,7 @@ import '../lettore.dart';
 import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
+import '../terminale_pittore.dart';
 import 'attese.dart';
 import 'coordinatore.dart';
 import 'mockup.dart';
@@ -76,6 +77,16 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
   String? _banner;
   Timer? _via;
 
+  /// Il testo della ricerca fra le sessioni (nome, progetto, compito).
+  final _cerca = TextEditingController();
+
+  /// La vista a mosaico: anteprime degli schermi in una griglia.
+  bool _mosaico = false;
+
+  /// Mentre il mosaico è visibile, le anteprime si chiedono di nuovo ogni tanto.
+  Timer? _anteprime;
+  static const _ogniAnteprime = Duration(seconds: 4);
+
   @override
   void initState() {
     super.initState();
@@ -100,7 +111,28 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
       i.cancel();
     }
     _via?.cancel();
+    _anteprime?.cancel();
+    _cerca.dispose();
     super.dispose();
+  }
+
+  void _scegliVista(bool mosaico) {
+    if (mosaico == _mosaico) return;
+    HapticFeedback.selectionClick();
+    setState(() => _mosaico = mosaico);
+    _anteprime?.cancel();
+    _anteprime = null;
+    if (!mosaico) return;
+    _chiediAnteprime();
+    _anteprime = Timer.periodic(_ogniAnteprime, (_) => _chiediAnteprime());
+  }
+
+  /// Solo se si vede: con il terminale aperto sopra, o scollegati, non si chiede niente.
+  void _chiediAnteprime() {
+    if (!mounted || !_mosaico) return;
+    if (widget.collegamento.stato != StatoCollegamento.collegato) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    widget.nucleo.anteprime();
   }
 
   void _apriTerminale(SessioneApp s) {
@@ -289,7 +321,10 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                     ]),
                   ),
                   const SizedBox(height: 24),
-                  const _Titolo('Sessioni'),
+                  Row(children: [
+                    const Expanded(child: _Titolo('Sessioni')),
+                    _SceltaVista(mosaico: _mosaico, onScegli: _scegliVista),
+                  ]),
                   if (c.sessioni.isEmpty)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 32),
@@ -298,17 +333,49 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: Colori.tenue),
                       ),
-                    ),
-                  for (final s in c.sessioni.where((s) => !s.inStandby))
-                    Padding(
-                      key: ValueKey('s${s.id}'),
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: SchedaSessione(sessione: s, onTap: () => _apriTerminale(s), onRiprendi: s.inPila ? () => widget.nucleo.riprendi(s.id) : null),
-                    ),
-                  if (c.sessioni.any((s) => s.inStandby)) ...[
+                    )
+                  else ...[
+                    CampoCerca(controller: _cerca, onChanged: (_) => setState(() {})),
+                    const SizedBox(height: 12),
+                  ],
+                  ...(() {
+                    final trovate = filtraSessioni(c.sessioni, _cerca.text);
+                    final vive = trovate.where((s) => !s.inStandby).toList();
+                    if (c.sessioni.isNotEmpty && trovate.isEmpty) {
+                      return [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 24),
+                          child: Text('Nessuna sessione per «${_cerca.text.trim()}»',
+                              key: const ValueKey('nessuna-trovata'), textAlign: TextAlign.center, style: const TextStyle(color: Colori.tenue)),
+                        ),
+                      ];
+                    }
+                    return [
+                      AnimatedSwitcher(
+                        duration: durata,
+                        transitionBuilder: passaggio,
+                        child: _mosaico
+                            ? GrigliaMosaico(
+                                key: const ValueKey('mosaico'),
+                                sessioni: vive,
+                                anteprime: c.anteprime,
+                                onTap: _apriTerminale,
+                              )
+                            : Column(key: const ValueKey('elenco'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                                for (final s in vive)
+                                  Padding(
+                                    key: ValueKey('s${s.id}'),
+                                    padding: const EdgeInsets.only(bottom: 12),
+                                    child: SchedaSessione(sessione: s, onTap: () => _apriTerminale(s), onRiprendi: s.inPila ? () => widget.nucleo.riprendi(s.id) : null),
+                                  ),
+                              ]),
+                      ),
+                    ];
+                  })(),
+                  if (filtraSessioni(c.sessioni, _cerca.text).any((s) => s.inStandby)) ...[
                     const SizedBox(height: 12),
                     const _Titolo('In standby'),
-                    for (final s in c.sessioni.where((s) => s.inStandby))
+                    for (final s in filtraSessioni(c.sessioni, _cerca.text).where((s) => s.inStandby))
                       Padding(
                         key: ValueKey('s${s.id}'),
                         padding: const EdgeInsets.only(bottom: 12),
@@ -574,6 +641,10 @@ class SchedaSessione extends StatelessWidget {
             const SizedBox(width: 6),
             _Etichetta(stato, colore),
           ]),
+          if (haAllarmi(s)) ...[
+            const SizedBox(height: 8),
+            Allarmi(sessione: s),
+          ],
           if (s.compito.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(s.compito, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -612,7 +683,7 @@ class SchedaSessione extends StatelessWidget {
 }
 
 class _Etichetta extends StatelessWidget {
-  const _Etichetta(this.testo, this.colore);
+  const _Etichetta(this.testo, this.colore, {super.key});
 
   final String testo;
   final Color colore;
@@ -627,4 +698,232 @@ class _Etichetta extends StatelessWidget {
         ),
         child: Text(testo, style: TextStyle(color: colore, fontSize: 11, fontWeight: FontWeight.w600)),
       );
+}
+
+/// Le sessioni che corrispondono alla ricerca: ogni parola deve stare nel nome, nella cartella
+/// del progetto, nel compito o nei tag (senza badare a maiuscole e accenti).
+List<SessioneApp> filtraSessioni(List<SessioneApp> sessioni, String testo) {
+  final parole = senzaAccenti(testo.toLowerCase()).split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  if (parole.isEmpty) return sessioni;
+  return sessioni.where((s) {
+    final dove = senzaAccenti([s.nome, s.cartella, s.compito, ...s.tag].join(' ').toLowerCase());
+    return parole.every(dove.contains);
+  }).toList();
+}
+
+/// Le lettere accentate italiane come lettere semplici, per la ricerca.
+String senzaAccenti(String s) {
+  const da = 'àáâäèéêëìíîïòóôöùúûü';
+  const a = 'aaaaeeeeiiiioooouuuu';
+  final b = StringBuffer();
+  for (final r in s.runes) {
+    final c = String.fromCharCode(r);
+    final i = da.indexOf(c);
+    b.write(i < 0 ? c : a[i]);
+  }
+  return b.toString();
+}
+
+/// Il campo per cercare fra le sessioni, in cima all'elenco.
+class CampoCerca extends StatelessWidget {
+  const CampoCerca({super.key, required this.controller, required this.onChanged});
+
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) => TextField(
+        key: const ValueKey('cerca-sessioni'),
+        controller: controller,
+        onChanged: onChanged,
+        autocorrect: false,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: 'Cerca fra le sessioni',
+          prefixIcon: const Icon(Icons.search_rounded),
+          isDense: true,
+          suffixIcon: ListenableBuilder(
+            listenable: controller,
+            builder: (_, _) => controller.text.isEmpty
+                ? const SizedBox.shrink()
+                : IconButton(
+                    key: const ValueKey('cerca-vuota'),
+                    tooltip: 'Cancella',
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () {
+                      controller.clear();
+                      onChanged('');
+                    },
+                  ),
+          ),
+        ),
+      );
+}
+
+/// L'interruttore fra elenco e mosaico.
+class _SceltaVista extends StatelessWidget {
+  const _SceltaVista({required this.mosaico, required this.onScegli});
+
+  final bool mosaico;
+  final ValueChanged<bool> onScegli;
+
+  Widget _pulsante(String chiave, String aiuto, IconData icona, bool scelto, VoidCallback premi) => Tooltip(
+        message: aiuto,
+        child: GestureDetector(
+          key: ValueKey(chiave),
+          onTap: premi,
+          child: AnimatedContainer(
+            duration: durata,
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              color: scelto ? Colori.azzurro.withValues(alpha: 0.16) : Colors.transparent,
+              border: Border.all(color: scelto ? Colori.azzurro.withValues(alpha: 0.5) : Colors.transparent),
+            ),
+            child: Icon(icona, size: 18, color: scelto ? Colori.azzurro : Colori.tenue),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(color: Colori.vetro, borderRadius: BorderRadius.circular(13), border: Border.all(color: Colori.bordo)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            _pulsante('vista-elenco', 'Elenco', Icons.view_agenda_rounded, !mosaico, () => onScegli(false)),
+            const SizedBox(width: 2),
+            _pulsante('vista-mosaico', 'Mosaico', Icons.grid_view_rounded, mosaico, () => onScegli(true)),
+          ]),
+        ),
+      );
+}
+
+/// La sessione ha un allarme del Mac (contesto quasi pieno, ferma da tanto)?
+bool haAllarmi(SessioneApp s) => s.contestoPct != null || s.bloccataMin != null;
+
+/// Gli allarmi di una sessione, come nel titolo della sua tessera sul Mac: «◔ 87%» e «⏸ 12 min».
+class Allarmi extends StatelessWidget {
+  const Allarmi({super.key, required this.sessione, this.compatti = false});
+
+  final SessioneApp sessione;
+
+  /// Nel mosaico: solo il simbolo e il numero.
+  final bool compatti;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = sessione;
+    final c = s.contestoPct, b = s.bloccataMin;
+    return Wrap(spacing: 6, runSpacing: 4, children: [
+      if (c != null)
+        _Etichetta(compatti ? '◔ $c%' : '◔ contesto al $c%', c >= 95 ? Colori.rosso : Colori.ambra, key: ValueKey('allarme-contesto-${s.id}')),
+      if (b != null)
+        _Etichetta(compatti ? '⏸ $b min' : '⏸ ferma da $b min', Colori.ambra, key: ValueKey('allarme-bloccata-${s.id}')),
+    ]);
+  }
+}
+
+/// Il mosaico compatto: una griglia di anteprime degli schermi; un tocco apre il terminale.
+class GrigliaMosaico extends StatelessWidget {
+  const GrigliaMosaico({super.key, required this.sessioni, required this.anteprime, required this.onTap});
+
+  final List<SessioneApp> sessioni;
+  final Map<BigInt, AnteprimaApp> anteprime;
+  final ValueChanged<SessioneApp> onTap;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, vincoli) {
+        final colonne = vincoli.maxWidth >= 640 ? 3 : 2;
+        return GridView.count(
+          crossAxisCount: colonne,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.zero,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          childAspectRatio: 0.78,
+          children: [
+            for (final s in sessioni)
+              TesseraMosaico(key: ValueKey('tessera-${s.id}'), sessione: s, anteprima: anteprime[s.id], onTap: () => onTap(s)),
+          ],
+        );
+      });
+}
+
+/// Una tessera del mosaico: stato, nome, allarmi e l'anteprima dello schermo.
+class TesseraMosaico extends StatelessWidget {
+  const TesseraMosaico({super.key, required this.sessione, required this.anteprima, required this.onTap});
+
+  final SessioneApp sessione;
+  final AnteprimaApp? anteprima;
+  final VoidCallback onTap;
+
+  static const _cella = 10.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = sessione;
+    final (colore, stato) = _sintesi(s.sintesi);
+    final a = anteprima;
+    return GestureDetector(
+      onTap: onTap,
+      child: Vetro(
+        padding: const EdgeInsets.all(10),
+        raggio: 16,
+        bordo: colore.withValues(alpha: s.sintesi == 'aspetta_te' ? 0.7 : 0.3),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: colore, boxShadow: [BoxShadow(color: colore.withValues(alpha: 0.7), blurRadius: 6)]),
+            ),
+            const SizedBox(width: 6),
+            Expanded(child: Text(s.nome, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700))),
+          ]),
+          const SizedBox(height: 2),
+          Text(stato, style: TextStyle(color: colore, fontSize: 11, fontWeight: FontWeight.w600)),
+          if (haAllarmi(s)) ...[
+            const SizedBox(height: 4),
+            Allarmi(sessione: s, compatti: true),
+          ],
+          const SizedBox(height: 6),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                color: Colori.fondo,
+                padding: const EdgeInsets.all(4),
+                child: AnimatedSwitcher(
+                  duration: durata,
+                  child: a == null || a.linee.isEmpty
+                      ? Align(
+                          key: const ValueKey('senza'),
+                          alignment: Alignment.topLeft,
+                          child: Text(s.attivita.isNotEmpty ? s.attivita : s.compito,
+                              maxLines: 6, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colori.tenue, fontSize: 11)),
+                        )
+                      : FittedBox(
+                          key: ValueKey('anteprima-${s.id}'),
+                          fit: BoxFit.contain,
+                          alignment: Alignment.bottomLeft,
+                          child: CustomPaint(
+                            size: PittoreTerminale.misura(a.cols, a.linee.length, _cella),
+                            painter: PittoreTerminale(
+                              SchermoApp(id: a.id, cols: a.cols, righe: a.linee.length, cursoreColonna: 0, linee: a.linee, appCursore: false),
+                              cella: _cella,
+                            ),
+                          ),
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 }

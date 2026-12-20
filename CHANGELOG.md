@@ -15,6 +15,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Telefono: arriva una notifica quando una sessione si chiude da sola con un errore e quando il coordinatore si ferma e non si riapre più da solo. Come le altre è cifrata e dice solo il nome della sessione e il codice d'uscita, mai quello che c'era sullo schermo.
 - Impostazioni → Telefono: sotto ogni telefono abbinato si leggono le sue ultime azioni («ha consentito Bash in jarvis-code, oggi alle 14:02», «ha scritto 42 caratteri in api»), mai il contenuto. Il diario del Mac dice per ogni risposta a un permesso o a una domanda se è arrivata dal Mac o da quale telefono.
+- Telefono: in cima all'elenco delle sessioni c'è un campo per cercarle per nome, progetto, compito o tag, e un interruttore passa dall'elenco al mosaico: una griglia compatta con l'anteprima dello schermo di ogni sessione, aggiornata ogni pochi secondi; un tocco apre il terminale. Funziona anche in «Prova senza Mac».
+- Telefono: la scheda di una sessione mostra gli allarmi del Mac, «◔ contesto al 87%» quando il contesto supera l'85% e «⏸ ferma da 12 min» quando lavora da 10 minuti senza progressi.
 
 ### Miglioramenti
 
