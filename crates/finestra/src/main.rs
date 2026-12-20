@@ -26,6 +26,11 @@ mod novita;
 mod aggiornamento_vista;
 mod retro;
 mod revisioni_vista;
+// La vista web dei mockup: WKWebView su macOS; altrove per ora un avviso nel pannello.
+#[cfg(target_os = "macos")]
+mod vista_web;
+#[cfg(not(target_os = "macos"))]
+#[path = "vista_web_altri.rs"]
 mod vista_web;
 
 use std::collections::HashMap;

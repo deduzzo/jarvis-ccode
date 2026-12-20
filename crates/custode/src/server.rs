@@ -1183,8 +1183,12 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
                 let (prog, args, da_se) = crate::revisioni::comando(info.revisore, p, &info.cartella, &testo, &rapporto);
                 // Il revisore non legge le credenziali della casa (chiavi ssh, cloud, portachiavi).
                 let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-                let (prog, args) = crate::revisioni::in_sandbox(&casa, &prog, &args);
-                crate::revisioni::esegui(&prog, &args, da_se, &info.cartella, &rapporto, scadenza, &st.fine, &st.revisori_vivi)
+                match crate::revisioni::in_sandbox(&casa, &prog, &args) {
+                    Ok((prog, args)) => {
+                        crate::revisioni::esegui(&prog, &args, da_se, &info.cartella, &rapporto, scadenza, &st.fine, &st.revisori_vivi)
+                    }
+                    Err(e) => Err(e),
+                }
             }
         };
         let nome = info.cartella.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -2179,6 +2183,8 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
     }
     let (Ok(lettura), Ok(scrittura)) = (flusso.try_clone(), flusso.try_clone()) else { return };
     let _ = scrittura.set_write_timeout(Some(SCRITTURA_MAX));
+    // Lo stesso buffer su tutti i sistemi: un cliente lento si chiude dopo lo stesso tempo.
+    sistema::ipc::buffer_invio_come_mac(&scrittura);
     let (tx, rx) = sync_channel::<String>(CODA);
     let morto = Arc::new(AtomicBool::new(false));
     let cliente =

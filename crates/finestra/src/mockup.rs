@@ -166,6 +166,8 @@ impl MockupVista {
 }
 
 /// La vista web può aprire questo indirizzo? Le pagine vuote e quelle locali dei mockup.
+// Serve alla vista web, che per ora c'è solo su macOS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn navigazione_ammessa(url: &str, cartella: &Path) -> bool {
     url == "about:blank" || protocollo::indirizzo_locale(url, cartella).is_ok()
 }

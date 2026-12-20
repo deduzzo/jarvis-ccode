@@ -83,7 +83,10 @@ pub struct Libera {
 
 impl Default for Libera {
     fn default() -> Self {
-        let shell = std::env::var_os("SHELL").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| "/bin/zsh".into());
+        let shell = std::env::var_os("SHELL").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| {
+            // Senza $SHELL: la shell di sistema (zsh su macOS, bash su Linux).
+            if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into()
+        });
         let zdotdir = std::env::var_os("ZDOTDIR").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
         Libera { shell, zdotdir }
     }

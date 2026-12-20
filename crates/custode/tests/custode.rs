@@ -118,7 +118,9 @@ fn aperta_e_uscita_a_tutti() {
 #[test]
 fn cliente_lento_disconnesso() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia(d.path(), "yes regia-riempie-lo-schermo | head -c 20000000; cat");
+    // Uscita continua per tutta la prova: con i buffer dei socket grandi (Linux) un flusso breve
+    // ci starebbe tutto, e il lento non resterebbe mai indietro.
+    let cu = avvia(d.path(), "i=0; while [ $i -lt 40 ]; do yes regia-riempie-lo-schermo | head -c 5000000; i=$((i+1)); done; cat");
     let mut veloce = Cliente::nuovo(d.path());
     veloce.manda(&Richiesta::Iscriviti);
     let id = apri(&mut veloce, d.path());
@@ -1410,9 +1412,19 @@ fn ripresa_durante_la_chiusura() {
 fn risorse_alla_finestra() {
     let d = tempfile::tempdir().unwrap();
     let (cu, mut c, id, _) = con_una_sessione(d.path());
-    let r = c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Risorse { .. }));
+    // Su macOS la sessione (`cat`) pesa almeno 1 MB e il suo arrivo cambia le risorse, che si
+    // rimandano. Su Linux la memoria residente di `cat` sta sotto 1 MB: niente cambia, e vale
+    // l'ultimo evento, che arriva subito a chi si iscrive.
+    let r = if cfg!(target_os = "macos") {
+        c.aspetta(Duration::from_secs(8), |e| matches!(e, Evento::Risorse { .. }))
+    } else {
+        let mut altro = Cliente::nuovo(d.path());
+        altro.manda(&Richiesta::Iscriviti);
+        altro.aspetta(S, |e| matches!(e, Evento::Risorse { .. }))
+    };
     let Some(Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, .. }) = r else { panic!("{r:?}") };
-    assert!(memoria_gb >= 1 && libera_pct <= 100 && sessioni_mb >= 1, "{memoria_gb} {libera_pct} {sessioni_mb} (sessione {id})");
+    let pesa = sessioni_mb >= 1 || !cfg!(target_os = "macos");
+    assert!(memoria_gb >= 1 && libera_pct <= 100 && pesa, "{memoria_gb} {libera_pct} {sessioni_mb} (sessione {id})");
     // Chi arriva dopo le riceve subito.
     let mut tardi = Cliente::nuovo(d.path());
     tardi.manda(&Richiesta::Iscriviti);

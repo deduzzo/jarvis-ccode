@@ -1,10 +1,13 @@
 //! Il nome dell'app e il passaggio dai nomi vecchi («Regia», «JCCode») a Jarvis CCode.
 
+#[cfg(target_os = "macos")]
 use std::path::Path;
 
 /// Il nome delle cartelle di dati, diari e cache.
 pub const NOME: &str = sistema::cartelle::NOME;
-/// I nomi di prima, dal più recente: si sposta il primo che c'è.
+/// I nomi di prima, dal più recente: si sposta il primo che c'è. Solo sul Mac: le versioni con
+/// i nomi vecchi esistevano solo lì.
+#[cfg(target_os = "macos")]
 const VECCHI: [&str; 2] = ["JCCode", "Regia"];
 
 /// Sposta dati e diari dalle cartelle col nome vecchio a quelle nuove, una volta sola: solo se le

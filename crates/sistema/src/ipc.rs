@@ -47,6 +47,17 @@ pub fn chiuso_dall_altra_parte(f: &Flusso) -> bool {
     imp::chiuso_dall_altra_parte(f)
 }
 
+/// Il buffer d'invio di macOS per i socket locali (`net.local.stream.sendspace`).
+pub const BUFFER_INVIO_MAC: usize = 8192;
+
+/// Porta il buffer d'invio del flusso a quello di macOS. Così un cliente che non legge resta
+/// indietro e viene chiuso dopo lo stesso tempo su tutti i sistemi: con i buffer grandi di Linux
+/// (circa 200 KB) minuti di piccoli eventi ci starebbero senza che la scrittura si blocchi mai.
+/// Su macOS non cambia niente.
+pub fn buffer_invio_come_mac(f: &Flusso) {
+    imp::buffer_invio(f, BUFFER_INVIO_MAC)
+}
+
 #[cfg(unix)]
 mod imp {
     use super::Flusso;
@@ -72,6 +83,24 @@ mod imp {
             libc::getsockopt(f.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut c as *mut libc::ucred).cast(), &mut len)
         };
         (r == 0 && c.pid > 0).then_some(c.pid)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn buffer_invio(_f: &Flusso, _byte: usize) {}
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn buffer_invio(f: &Flusso, byte: usize) {
+        let v = byte as libc::c_int;
+        // SAFETY: setsockopt su un socket valido con un intero.
+        unsafe {
+            libc::setsockopt(
+                f.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&v as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
     }
 
     pub fn chiuso_dall_altra_parte(f: &Flusso) -> bool {
@@ -106,6 +135,14 @@ mod imp {
             )
         };
         (r == 0 && pid > 0).then_some(pid as i32)
+    }
+
+    pub fn buffer_invio(f: &Flusso, byte: usize) {
+        let v = byte as i32;
+        // SAFETY: setsockopt su un socket valido con un intero.
+        unsafe {
+            ws::setsockopt(f.as_raw_socket() as ws::SOCKET, ws::SOL_SOCKET, ws::SO_SNDBUF, (&v as *const i32).cast(), std::mem::size_of::<i32>() as i32)
+        };
     }
 
     pub fn chiuso_dall_altra_parte(f: &Flusso) -> bool {

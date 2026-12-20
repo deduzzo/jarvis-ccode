@@ -353,8 +353,15 @@ const RISERVATE: [&str; 14] = [
     "Library/Application Support/Firefox",
 ];
 
-/// Il comando dentro una sandbox di macOS che nega la lettura delle cartelle riservate.
-pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
+/// Cartelle riservate che esistono solo su Linux (browser e portachiavi).
+#[cfg(all(unix, not(target_os = "macos")))]
+const RISERVATE_LINUX: [&str; 4] = [".mozilla", ".config/google-chrome", ".config/chromium", ".local/share/keyrings"];
+
+/// Il comando dentro una gabbia che nega la lettura delle cartelle riservate: `sandbox-exec` su
+/// macOS, `bwrap` (bubblewrap) su Linux. `Err` con il motivo se su questo sistema la gabbia non
+/// c'è: allora il revisore non parte.
+#[cfg(target_os = "macos")]
+pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
     let mut profilo = String::from("(version 1)\n(allow default)\n");
     for r in RISERVATE {
         let p = casa.join(r);
@@ -363,7 +370,47 @@ pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> (PathBuf, V
     }
     let mut a = vec!["-p".to_string(), profilo, programma.display().to_string()];
     a.extend(args.iter().cloned());
-    (PathBuf::from("/usr/bin/sandbox-exec"), a)
+    Ok((PathBuf::from("/usr/bin/sandbox-exec"), a))
+}
+
+/// Su Linux: tutto il sistema com'è, con le cartelle riservate coperte da una cartella vuota
+/// (i file da `/dev/null`). Serve `bwrap` funzionante (spazi dei nomi utente permessi).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+    static BWRAP: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let bwrap = BWRAP.get_or_init(|| {
+        let b = cerca("bwrap").or_else(|| Some(PathBuf::from("/usr/bin/bwrap")).filter(|p| p.is_file()))?;
+        let prova = Command::new(&b).args(["--dev-bind", "/", "/", "true"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        prova.is_ok_and(|s| s.success()).then_some(b)
+    });
+    let Some(bwrap) = bwrap else {
+        return Err("la gabbia dei revisori non c'è: installa bubblewrap (bwrap), per esempio `sudo apt install bubblewrap`".into());
+    };
+    let mut a: Vec<String> = ["--dev-bind", "/", "/", "--die-with-parent"].map(String::from).into();
+    let mut visti = HashSet::new();
+    for r in RISERVATE.iter().chain(RISERVATE_LINUX.iter()) {
+        let p = casa.join(r);
+        if !visti.insert(p.clone()) {
+            continue;
+        }
+        let Ok(m) = std::fs::metadata(&p) else { continue };
+        let p = p.display().to_string();
+        if m.is_dir() {
+            a.extend(["--tmpfs".into(), p]);
+        } else {
+            a.extend(["--ro-bind".into(), "/dev/null".into(), p]);
+        }
+    }
+    a.push("--".into());
+    a.push(programma.display().to_string());
+    a.extend(args.iter().cloned());
+    Ok((bwrap.clone(), a))
+}
+
+/// Su Windows la gabbia non c'è ancora: il revisore non parte.
+#[cfg(windows)]
+pub fn in_sandbox(_casa: &Path, _programma: &Path, _args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+    Err("su Windows la gabbia dei revisori non c'è ancora: il revisore non parte".into())
 }
 
 /// Le skill installate: nome e descrizione dal frontmatter dei SKILL.md (utente e plugin).
@@ -586,10 +633,19 @@ mod tests {
         std::fs::write(casa.path().join(".ssh/id_prova"), "chiave").unwrap();
         std::fs::write(casa.path().join("progetto.txt"), "codice").unwrap();
         let casa = casa.path().canonicalize().unwrap();
-        let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join(".ssh/id_prova").display().to_string()]);
+        let (p, a) = match in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join(".ssh/id_prova").display().to_string()]) {
+            Ok(c) => c,
+            // Linux senza bubblewrap utilizzabile (un container senza spazi dei nomi): la gabbia
+            // manca e lo si dice; il revisore non partirebbe.
+            Err(e) if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
+                assert!(e.contains("bubblewrap"), "{e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
         let o = Command::new(&p).args(&a).output().unwrap();
         assert!(!o.status.success() && o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
-        let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join("progetto.txt").display().to_string()]);
+        let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join("progetto.txt").display().to_string()]).unwrap();
         let o = Command::new(&p).args(&a).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "codice");
     }

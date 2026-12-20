@@ -10,7 +10,7 @@ use std::{
 
 use block2::{Block, RcBlock};
 use std::{cell::{Cell, RefCell}, rc::Rc};
-use gpui::{NativeView, Window};
+use gpui::{AnyElement, IntoElement, NativeView, Window};
 use objc2::{
     class,
     encode::{Encode, Encoding},
@@ -147,7 +147,7 @@ fn regole() -> String {
 }
 
 pub struct VistaWeb {
-    pub vista: NativeView,
+    vista: NativeView,
     oggetto: Retained<AnyObject>,
     _delegato: Retained<AnyObject>,
     /// Le regole sono attive: si può caricare.
@@ -203,6 +203,16 @@ impl VistaWeb {
             ];
             VistaWeb { vista: nativa, oggetto: vista, _delegato: delegato, pronta, in_attesa }
         }
+    }
+
+    /// L'azione resta di Jarvis CCode anche quando la tastiera è nella pagina.
+    pub fn riserva<A: gpui::Action>(&self) {
+        self.vista.reserve_action::<A>();
+    }
+
+    /// La pagina da mettere nel pannello.
+    pub fn elemento(&self) -> AnyElement {
+        self.vista.clone().into_any_element()
     }
 
     /// Apre la variante di un mockup della sessione in `cartella`.

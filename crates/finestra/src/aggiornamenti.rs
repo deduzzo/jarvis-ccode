@@ -81,8 +81,13 @@ fn curl(url: &str, uscita: Option<&Path>) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// Guarda l'ultima release: `Some` solo se più nuova di questa.
+/// Guarda l'ultima release: `Some` solo se più nuova di questa. Per ora le release contengono
+/// solo l'app per macOS: sugli altri sistemi non c'è niente da proporre.
 pub fn controlla(url: &str, attuale: &str) -> Result<Option<Release>, String> {
+    if !cfg!(target_os = "macos") {
+        protocollo::traccia!("aggiornamento automatico non ancora disponibile su questo sistema");
+        return Ok(None);
+    }
     let r = leggi(&curl(url, None)?).ok_or("release senza i file di Jarvis CCode")?;
     Ok(piu_nuova(&r.versione, attuale).then_some(r))
 }
@@ -123,8 +128,7 @@ pub fn prepara(r: &Release, cache: &Path) -> Result<PathBuf, String> {
         return Err("la versione nell'archivio non è quella della release".into());
     }
     for b in ["regia-finestra", "regia-custode", "regia"] {
-        let eseguibile = std::fs::metadata(app.join("Contents/MacOS").join(b))
-            .is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
+        let eseguibile = sistema::file::e_eseguibile(&app.join("Contents/MacOS").join(b));
         if !eseguibile {
             return Err(format!("nell'archivio manca {b}, o non è eseguibile"));
         }
@@ -196,7 +200,7 @@ pub fn lancia(nuova: &Path, app: &Path) -> Result<(), String> {
     std::fs::write(&s, script(nuova, app, std::process::id())).map_err(|e| format!("script: {e}"))?;
     let mut c = Command::new("/bin/sh");
     c.arg(&s).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    sistema::processi::nuovo_gruppo(&mut c);
     c.spawn().map_err(|e| format!("script: {e}"))?;
     Ok(())
 }
@@ -245,6 +249,8 @@ mod tests {
     }
 
     /// Un'app finta, impacchettata come la release: preparata se lo sha256 torna, scartata se no.
+    // Usa ditto e open: solo macOS, come lo script che prova.
+    #[cfg(target_os = "macos")]
     #[test]
     fn prepara_verifica_lo_sha256_e_che_sia_regia() {
         let d = tempfile::tempdir().unwrap();
@@ -283,6 +289,8 @@ mod tests {
     }
 
     /// Lo script sostituisce l'app quando il processo indicato è uscito, e la riapre.
+    // Usa ditto e open: solo macOS, come lo script che prova.
+    #[cfg(target_os = "macos")]
     #[test]
     fn lo_script_sostituisce_l_app() {
         let d = tempfile::tempdir().unwrap();
@@ -328,6 +336,7 @@ mod tests {
     }
 
     /// Contro GitHub vero: `cargo test -p finestra -- --ignored release_vera`.
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn release_vera() {
@@ -340,6 +349,7 @@ mod tests {
 
     /// Percorso intero su un'app vera: `AGG_URL`, `AGG_APP` (l'app da sostituire), `AGG_PID` (la
     /// sua finestra), `AGG_ID` (identificativo). Prepara, poi lancia lo script come farebbe il clic.
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn scambio_vero() {
