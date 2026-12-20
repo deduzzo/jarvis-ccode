@@ -29,6 +29,7 @@ class SchermataAbbina extends StatefulWidget {
     this.fotocamera = true,
     this.onAnnulla,
     this.macAttuale,
+    this.onProva,
   });
 
   final Nucleo nucleo;
@@ -44,6 +45,9 @@ class SchermataAbbina extends StatefulWidget {
 
   /// Già abbinato a un Mac: si può tornare indietro.
   final VoidCallback? onAnnulla;
+
+  /// «Prova senza Mac»: l'app con un Mac finto, senza abbinare niente.
+  final VoidCallback? onProva;
 
   @override
   State<SchermataAbbina> createState() => _SchermataAbbinaState();
@@ -238,6 +242,10 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
               style: const TextStyle(color: Colori.ambra, fontSize: 13),
             ),
           ],
+          if (widget.onProva != null && _fase == _Fase.pronto) ...[
+            const SizedBox(height: 16),
+            _ProvaSenzaMac(onTap: widget.onProva!),
+          ],
           const SizedBox(height: 20),
           if (widget.fotocamera && _fase == _Fase.pronto) ...[
             Vetro(
@@ -340,4 +348,38 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
         ]);
     }
   }
+}
+
+/// Il pulsante per provare l'app senza un Mac: chi non ne ha uno (o vuole solo guardare) vede
+/// tutte le schermate con sessioni di esempio.
+class _ProvaSenzaMac extends StatelessWidget {
+  const _ProvaSenzaMac({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: const ValueKey('prova-senza-mac'),
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Vetro(
+            bordo: Colori.ambra.withValues(alpha: 0.55),
+            child: const Row(children: [
+              Icon(Icons.science_rounded, color: Colori.ambra, size: 28),
+              SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Prova senza Mac', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                  SizedBox(height: 2),
+                  Text('Un Mac finto con sessioni di esempio: niente si collega davvero.',
+                      style: TextStyle(color: Colori.tenue, fontSize: 13, height: 1.3)),
+                ]),
+              ),
+              Icon(Icons.chevron_right_rounded, color: Colori.ambra),
+            ]),
+          ),
+        ),
+      );
 }

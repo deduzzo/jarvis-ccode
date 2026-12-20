@@ -32,6 +32,8 @@ class SchermataSessioni extends StatefulWidget {
     this.dettatura,
     this.lettore,
     this.vistaWeb = true,
+    this.onProva,
+    this.onEsciDallaProva,
   });
 
   final Nucleo nucleo;
@@ -58,6 +60,12 @@ class SchermataSessioni extends StatefulWidget {
 
   /// Apre lo scanner per abbinare un altro Mac (con conferma e biometria).
   final VoidCallback onAbbinaAltro;
+
+  /// «Prova senza Mac» dal menu: il Mac vero si scollega e i suoi dati restano dove sono.
+  final VoidCallback? onProva;
+
+  /// C'è solo nella prova: il menu ha «Esci dalla prova» al posto delle voci del Mac vero.
+  final VoidCallback? onEsciDallaProva;
 
   @override
   State<SchermataSessioni> createState() => _SchermataSessioniState();
@@ -212,15 +220,23 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                         'relay' => _relay(),
                         'altro' => widget.onAbbinaAltro(),
                         'dimentica' => _dimentica(),
+                        'prova' => widget.onProva?.call(),
+                        'esci-prova' => widget.onEsciDallaProva?.call(),
                         _ => widget.onPassaA?.call(v.substring(4)),
                       },
-                      itemBuilder: (_) => [
-                        for (final a in widget.altri) PopupMenuItem(value: 'mac:${a.mac}', child: Text('Passa a ${a.nome}')),
-                        const PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
-                        if (widget.onRelay != null) const PopupMenuItem(value: 'relay', child: Text('Relay')),
-                        const PopupMenuItem(value: 'altro', child: Text('Abbina un altro Mac')),
-                        const PopupMenuItem(value: 'dimentica', child: Text('Dimentica il Mac')),
-                      ],
+                      itemBuilder: (_) => widget.onEsciDallaProva != null
+                          ? const [
+                              PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
+                              PopupMenuItem(value: 'esci-prova', child: Text('Esci dalla prova')),
+                            ]
+                          : [
+                              for (final a in widget.altri) PopupMenuItem(value: 'mac:${a.mac}', child: Text('Passa a ${a.nome}')),
+                              const PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
+                              if (widget.onRelay != null) const PopupMenuItem(value: 'relay', child: Text('Relay')),
+                              const PopupMenuItem(value: 'altro', child: Text('Abbina un altro Mac')),
+                              const PopupMenuItem(value: 'dimentica', child: Text('Dimentica il Mac')),
+                              if (widget.onProva != null) const PopupMenuItem(value: 'prova', child: Text('Prova senza Mac')),
+                            ],
                     ),
                   ]),
                   const SizedBox(height: 12),
