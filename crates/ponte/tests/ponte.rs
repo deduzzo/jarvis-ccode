@@ -1,7 +1,7 @@
 //! Prove del ponte: custode vero in una cartella temporanea, archivio in memoria, relay spento.
 
 use custode::{Comando, Config, Custode};
-use ponte::archivio::{Archivio, Memoria};
+use ponte::archivio::{Archivio, Dispositivo, Memoria};
 use ponte::ponte::{DaConfermare, Opzioni, Ponte, Relay};
 use protocollo::telefono::InvitoQr;
 use protocollo::{Evento, Richiesta};
@@ -12,6 +12,45 @@ use telefono::{Canale, Identita};
 use tokio::sync::mpsc::Receiver;
 
 const S: Duration = Duration::from_secs(10);
+
+/// Un archivio in memoria che si può «guastare»: ogni operazione dà errore, come un portachiavi
+/// bloccato.
+#[derive(Default)]
+struct Guastabile {
+    dentro: Memoria,
+    rotto: std::sync::atomic::AtomicBool,
+}
+
+impl Guastabile {
+    fn rompi(&self) {
+        self.rotto.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn ok(&self) -> Result<(), String> {
+        if self.rotto.load(std::sync::atomic::Ordering::SeqCst) { Err("portachiavi bloccato".into()) } else { Ok(()) }
+    }
+}
+
+impl Archivio for Guastabile {
+    fn chiave_ponte(&self) -> Result<[u8; 32], String> {
+        self.ok()?;
+        self.dentro.chiave_ponte()
+    }
+    fn dispositivi(&self) -> Vec<Dispositivo> {
+        if self.ok().is_err() { Vec::new() } else { self.dentro.dispositivi() }
+    }
+    fn cerca(&self, chiave: &str) -> Result<Option<Dispositivo>, String> {
+        self.ok()?;
+        self.dentro.cerca(chiave)
+    }
+    fn aggiungi(&self, d: Dispositivo) -> Result<(), String> {
+        self.ok()?;
+        self.dentro.aggiungi(d)
+    }
+    fn revoca(&self, chiave: &str) -> Result<bool, String> {
+        self.ok()?;
+        self.dentro.revoca(chiave)
+    }
+}
 
 fn avvia_custode(dati: &Path) -> Custode {
     Custode::avvia(Config {
@@ -36,7 +75,7 @@ struct Banco {
     dati: std::path::PathBuf,
     custode: Guardia,
     ponte: Ponte,
-    archivio: Arc<Memoria>,
+    archivio: Arc<Guastabile>,
     conferme: Receiver<DaConfermare>,
 }
 
@@ -44,7 +83,7 @@ async fn banco_con(validita: Duration) -> Banco {
     let dir = tempfile::tempdir().unwrap();
     let dati = dir.path().to_path_buf();
     let custode = Guardia(Some(avvia_custode(&dati)));
-    let archivio = Arc::new(Memoria::default());
+    let archivio = Arc::new(Guastabile::default());
     let mut ponte = Ponte::avvia(
         Opzioni { dati: dati.clone(), relay: Relay::Nessuno, nome_mac: "Mac di prova".into(), intervallo: Duration::from_millis(100), validita_invito: validita },
         archivio.clone(),
@@ -291,5 +330,73 @@ async fn custode_riavviato() {
     let dati = b.dati.clone();
     b.custode.0 = Some(tokio::task::spawn_blocking(move || avvia_custode(&dati)).await.unwrap());
     assert!(aspetta(&mut c, |e| matches!(e, Evento::Sessioni { .. })).await.is_some(), "Sessioni dopo il riavvio");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custode_riavviato_riprende_lo_schermo() {
+    let mut b = banco().await;
+    let (_, _, r) = b.abbina("iPhone", true).await;
+    let mut c = r.unwrap();
+    let cartella = b.dati.join("progetto");
+    std::fs::create_dir_all(&cartella).unwrap();
+    c.manda(&Richiesta::Apri { cartella }).await.unwrap();
+    let Some(Evento::Aperta { info }) = aspetta(&mut c, |e| matches!(e, Evento::Aperta { .. })).await else { panic!("nessuna sessione") };
+    c.manda(&Richiesta::Schermo { id: info.id }).await.unwrap();
+    assert!(aspetta(&mut c, |e| matches!(e, Evento::Righe { id, .. } if *id == info.id)).await.is_some());
+    let cu = b.custode.0.take().unwrap();
+    tokio::task::spawn_blocking(move || cu.ferma()).await.unwrap();
+    let dati = b.dati.clone();
+    b.custode.0 = Some(tokio::task::spawn_blocking(move || avvia_custode(&dati)).await.unwrap());
+    // Il custode riprende la sessione: il ponte torna a guardarla senza che il telefono chieda.
+    let Some(Evento::Sessioni { sessioni }) = aspetta(&mut c, |e| matches!(e, Evento::Sessioni { sessioni } if !sessioni.is_empty())).await else { panic!("nessun elenco dopo il riavvio") };
+    let id = sessioni[0].id;
+    assert!(aspetta(&mut c, |e| matches!(e, Evento::Righe { id: i, completo: true, .. } if *i == id)).await.is_some(), "schermo dopo il riavvio");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoca_chiude_anche_con_portachiavi_guasto() {
+    let mut b = banco().await;
+    let (id, _, r) = b.abbina("iPhone", true).await;
+    let mut c = r.unwrap();
+    c.manda(&Richiesta::Elenco).await.unwrap();
+    aspetta(&mut c, |e| matches!(e, Evento::Sessioni { .. })).await.unwrap();
+    b.archivio.rompi();
+    assert!(b.ponte.revoca(&id.chiave_pubblica()).is_err(), "l'errore del portachiavi arriva a chi revoca");
+    let chiuso = tokio::time::timeout(Duration::from_secs(2), async { while c.ricevi().await.is_some() {} }).await;
+    assert!(chiuso.is_ok(), "la connessione si chiude comunque");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn portachiavi_guasto_non_vuol_dire_non_abbinato() {
+    let mut b = banco().await;
+    let (id, qr, r) = b.abbina("iPhone", true).await;
+    r.unwrap().chiudi().await;
+    b.archivio.rompi();
+    let e = telefono::collega(&id, &qr).await.err().expect("rifiutato");
+    assert!(!e.contains("non abbinato"), "{e}");
+    assert!(e.contains("non può verificare"), "{e}");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sconosciuto_senza_invito_chiuso_subito() {
+    let b = banco().await;
+    let qr = b.ponte.invito().await.unwrap();
+    b.ponte.annulla_invito();
+    // Un estraneo che si collega e non dice nulla: senza invito attivo si chiude dopo l'handshake.
+    let ep = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal).relay_mode(iroh::RelayMode::Disabled).bind().await.unwrap();
+    let mut addr = iroh::EndpointAddr::new(qr.nodo.parse().unwrap());
+    for i in &qr.ind {
+        addr = addr.with_ip_addr(i.parse().unwrap());
+    }
+    let conn = ep.connect(addr, protocollo::telefono::ALPN).await.expect("handshake");
+    assert!(tokio::time::timeout(Duration::from_secs(2), conn.closed()).await.is_ok(), "chiusa subito");
+    // Con il protocollo vero il telefono legge il motivo.
+    let e = telefono::collega(&Identita::nuova(), &qr).await.err().expect("rifiutato");
+    assert!(e.contains("non abbinato"), "{e}");
+    ep.close().await;
     b.chiudi().await;
 }

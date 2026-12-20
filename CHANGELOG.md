@@ -13,7 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
-- Prima prova del collegamento dal telefono: `jarvis-ponte` e `telefono-prova` si abbinano con un QR e un codice di conferma, anche da reti diverse. Non è ancora nell'app.
+- Prima prova del collegamento dal telefono: `jarvis-ponte` e `telefono-prova` si abbinano con un QR e un codice di conferma, direttamente o attraverso un relay. Non è ancora nell'app.
 
 ### Correzioni
 

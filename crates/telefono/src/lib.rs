@@ -72,6 +72,14 @@ impl Canale {
         self.conn.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt())
     }
 
+    /// Il motivo scritto dal Mac quando ha chiuso la connessione, se l'ha chiusa lui.
+    pub fn motivo_chiusura(&self) -> Option<String> {
+        match self.conn.close_reason()? {
+            iroh::endpoint::ConnectionError::ApplicationClosed(a) => Some(String::from_utf8_lossy(&a.reason).into_owned()),
+            _ => None,
+        }
+    }
+
     pub async fn chiudi(self) {
         self.conn.close(0u32.into(), b"ciao");
         self.endpoint.close().await;
@@ -115,11 +123,12 @@ async fn saluta(id: &Identita, qr: &InvitoQr, saluto: &Saluto) -> Result<Canale,
 }
 
 async fn accoglienza(c: &mut Canale, attesa: Duration) -> Result<Accoglienza, String> {
-    let riga = tokio::time::timeout(attesa, c.recv.riga())
-        .await
-        .map_err(|_| "il Mac non ha risposto in tempo".to_string())?
-        .map_err(|e| format!("risposta del Mac: {e}"))?
-        .ok_or("il Mac ha chiuso il collegamento")?;
+    let letta = tokio::time::timeout(attesa, c.recv.riga()).await.map_err(|_| "il Mac non ha risposto in tempo".to_string())?;
+    let riga = match letta {
+        Ok(Some(r)) => r,
+        // Il ponte può chiudere subito dopo l'handshake: il motivo sta nella chiusura.
+        _ => return Err(c.motivo_chiusura().unwrap_or_else(|| "il Mac ha chiuso il collegamento".into())),
+    };
     serde_json::from_str(&riga).map_err(|_| "risposta del Mac incomprensibile: aggiorna l'app".to_string())
 }
 

@@ -35,6 +35,9 @@ pub trait Archivio: Send + Sync {
     fn chiave_ponte(&self) -> Result<[u8; 32], String>;
     /// L'elenco dei dispositivi; vuoto se manca, è illeggibile o non porta il sigillo giusto.
     fn dispositivi(&self) -> Vec<Dispositivo>;
+    /// Il dispositivo con questa chiave. `Err` se l'archivio non si legge: non vuol dire «non
+    /// abbinato» (un elenco manomesso, invece, vale come vuoto: `Ok(None)`).
+    fn cerca(&self, chiave: &str) -> Result<Option<Dispositivo>, String>;
     /// Aggiunge un dispositivo; uno con la stessa chiave viene sostituito.
     fn aggiungi(&self, d: Dispositivo) -> Result<(), String>;
     /// Toglie il dispositivo; `false` se non c'era.
@@ -200,6 +203,10 @@ impl<V: Voci> Archivio for Sigillato<V> {
             Vec::new()
         })
     }
+    fn cerca(&self, chiave: &str) -> Result<Option<Dispositivo>, String> {
+        let _g = self.tieni();
+        Ok(self.elenco()?.into_iter().find(|d| d.chiave == chiave))
+    }
     fn aggiungi(&self, d: Dispositivo) -> Result<(), String> {
         let _g = self.tieni();
         let mut v = self.elenco()?;
@@ -274,7 +281,15 @@ mod mac {
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::string::CFString;
     use security_framework::passwords::{PasswordOptions, delete_generic_password_options, generic_password};
+    use core_foundation::string::CFStringRef;
+    use security_framework_sys::access_control::kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
     use security_framework_sys::item::kSecValueData;
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        /// Non esposta da `security-framework-sys`.
+        static kSecAttrAccessible: CFStringRef;
+    }
     use security_framework_sys::keychain_item::SecItemAdd;
 
     const NON_TROVATA: i32 = -25300; // errSecItemNotFound
@@ -314,6 +329,13 @@ mod mac {
         fn aggiungi(&self, voce: &str, dati: &[u8]) -> Result<(), ErroreVoce> {
             #[allow(deprecated)]
             let mut coppie = self.opzioni(voce).query;
+            if self.protezione_dati {
+                // Leggibile anche a Mac bloccato (il ponte serve proprio quando l'utente non c'è),
+                // mai nei backup né su un altro Mac.
+                // SAFETY: costanti statiche del framework Security.
+                let (k, v) = unsafe { (CFString::wrap_under_get_rule(kSecAttrAccessible), CFString::wrap_under_get_rule(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)) };
+                coppie.push((k, v.into_CFType()));
+            }
             // SAFETY: costante statica del framework Security, viva per tutto il programma.
             let chiave = unsafe { CFString::wrap_under_get_rule(kSecValueData) };
             coppie.push((chiave, CFData::from_buffer(dati).into_CFType()));

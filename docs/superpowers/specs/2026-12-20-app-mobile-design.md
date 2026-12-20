@@ -358,7 +358,9 @@ Che cosa **non** protegge:
 dal team J9B2J29CRS con il diritto `keychain-access-groups = [J9B2J29CRS.it.deduzzo.jarvis-ccode]`
 (e il profilo di provisioning che lo autorizza); provare che il ponte firmato parte e scrive lì,
 che un binario non firmato riceve `errSecMissingEntitlement` (-34018) e non parte, e che
-`security find-generic-password -s it.deduzzo.jarvis-ccode.ponte` non vede le voci. In Fase 0
+`security find-generic-password -s it.deduzzo.jarvis-ccode.ponte` non vede le voci. Le voci si creano con
+`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (leggibili a Mac bloccato dopo il primo sblocco,
+mai nei backup): provare anche il ponte firmato **a Mac bloccato**, con un telefono che si ricollega. In Fase 0
 questo ramo del codice non è provato: il binario di sviluppo non è firmato.
 
 ### Registro delle azioni
