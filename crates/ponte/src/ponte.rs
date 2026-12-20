@@ -678,6 +678,7 @@ pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscit
                         Ok(_) => Some(NotiziaPonte::Dispositivi { dispositivi: p.dispositivi() }),
                         Err(e) => Some(NotiziaPonte::Errore { messaggio: format!("revoca non salvata: {e}") }),
                     },
+                    Ok(ComandoPonte::Credenziali { .. } | ComandoPonte::ProvaNotifica) => Some(NotiziaPonte::Errore { messaggio: "notifiche push non ancora disponibili".into() }),
                 },
                 // Tubo chiuso o rotto: il custode non c'è più.
                 _ => break,

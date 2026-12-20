@@ -65,6 +65,8 @@ struct Stato {
     generazione: u64,
     /// Il custode si ferma: niente più accensioni.
     finito: bool,
+    /// L'ultimo `StatoPush` del ponte, per chi si iscrive.
+    push: Option<Evento>,
 }
 
 pub struct Telefono {
@@ -106,6 +108,11 @@ impl Telefono {
     /// `StatoTelefono`, per chi si iscrive.
     pub fn stato(&self) -> Evento {
         Self::evento(&self.blocca())
+    }
+
+    /// L'ultimo `StatoPush` del ponte, se è arrivato.
+    pub fn stato_push(&self) -> Option<Evento> {
+        self.blocca().push.clone()
     }
 
     /// All'avvio del custode: riaccende il ponte se l'utente lo aveva acceso.
@@ -337,6 +344,11 @@ impl Telefono {
             NotiziaPonte::DaConfermare { abbinamento, nome, codice } => Evento::DaConfermare { abbinamento, nome, codice },
             NotiziaPonte::AbbinamentoChiuso { abbinamento, esito } => Evento::AbbinamentoChiuso { abbinamento, esito },
             NotiziaPonte::Dispositivi { dispositivi } => Evento::Dispositivi { dispositivi },
+            NotiziaPonte::StatoPush { apns, fcm, errore } => {
+                let e = Evento::StatoPush { apns, fcm, errore };
+                self.blocca().push = Some(e.clone());
+                e
+            }
         };
         self.pubblica(e);
     }

@@ -4,6 +4,7 @@
 pub mod asincrono;
 pub mod diario;
 pub mod nome;
+pub mod notifica;
 pub mod stato;
 pub mod telefono;
 
@@ -121,6 +122,37 @@ pub enum Richiesta {
     Dispositivi,
     /// Dalla finestra: toglie un telefono e chiude subito il suo collegamento.
     RevocaDispositivo { chiave: String },
+    /// Dal telefono, solo al ponte (che la intercetta e non la inoltra mai): dove mandare le
+    /// notifiche push e con quale chiave cifrarle. `piattaforma`: `apns` o `fcm`; `chiave`: 32
+    /// byte in esadecimale, generati dal telefono.
+    RegistraNotifiche { piattaforma: String, token: String, chiave: String },
+    /// Dalla finestra (solo porta comandi): le credenziali per mandare le push, da tenere nel
+    /// portachiavi del ponte. `None` lascia quelle che ci sono. `fcm`: il JSON dell'account di
+    /// servizio di Firebase.
+    CredenzialiPush { apns: Option<CredenzialiApns>, fcm: Option<String> },
+    /// Dalla finestra: una notifica di prova a ogni telefono che le riceve.
+    ProvaNotifica,
+}
+
+/// La chiave per mandare notifiche con APNs (account sviluppatore Apple dell'utente).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredenzialiApns {
+    /// Team ID dell'account sviluppatore.
+    pub team: String,
+    /// Key ID della chiave APNs.
+    pub chiave_id: String,
+    /// Il file `.p8` (PEM della chiave privata).
+    pub p8: String,
+    /// `true` per l'app firmata in sviluppo (APNs sandbox).
+    #[serde(default)]
+    pub sviluppo: bool,
+}
+
+/// Mai la chiave nelle stampe.
+impl std::fmt::Debug for CredenzialiApns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CredenzialiApns {{ team: {:?}, chiave_id: {:?}, sviluppo: {} }}", self.team, self.chiave_id, self.sviluppo)
+    }
 }
 
 /// Un telefono abbinato, come lo mostra la finestra.
@@ -599,6 +631,9 @@ pub enum Evento {
     /// Fine di un abbinamento: «abbinato», «rifiutato», «il telefono non c'è più», …
     AbbinamentoChiuso { abbinamento: u64, esito: String },
     Dispositivi { dispositivi: Vec<InfoDispositivo> },
+    /// Le notifiche push: credenziali APNs e FCM presenti nel portachiavi del ponte, e l'ultimo
+    /// errore d'invio (solo sul Mac).
+    StatoPush { apns: bool, fcm: bool, errore: Option<String> },
 }
 
 /// Prepara il testo degli appunti per il terminale. Toglie i caratteri di controllo tranne

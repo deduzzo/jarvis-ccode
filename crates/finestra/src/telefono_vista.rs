@@ -46,6 +46,16 @@ pub struct StatoTelefono {
     pub attese: Vec<Attesa>,
     pub esito: Option<Esito>,
     pub dispositivi: Vec<InfoDispositivo>,
+    /// Le notifiche push: credenziali presenti nel portachiavi del ponte e l'ultimo errore.
+    pub push: Push,
+}
+
+/// Lo stato delle notifiche push come lo racconta il ponte.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Push {
+    pub apns: bool,
+    pub fcm: bool,
+    pub errore: Option<String>,
 }
 
 impl StatoTelefono {
@@ -85,6 +95,10 @@ impl StatoTelefono {
             }
             Evento::Dispositivi { dispositivi } => {
                 self.dispositivi = dispositivi.clone();
+                false
+            }
+            Evento::StatoPush { apns, fcm, errore } => {
+                self.push = Push { apns: *apns, fcm: *fcm, errore: errore.clone() };
                 false
             }
             _ => false,
