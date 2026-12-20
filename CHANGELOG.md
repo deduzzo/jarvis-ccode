@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Nel pannello «Nuova sessione con…» Codex e Goose hanno la loro descrizione invece di ripetere il nome.
 - Sicurezza: una sessione aperta con un profilo resta legata a quello che hai approvato. Se poi il profilo cambia server, modello o chiave, la sessione non riparte con quello nuovo.
 
 ## [v0.4.0] - 2026-12-20 09:09

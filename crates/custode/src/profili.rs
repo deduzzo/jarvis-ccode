@@ -88,7 +88,14 @@ impl Profilo {
             Tipo::Unsloth { .. } => "unsloth",
             Tipo::Endpoint { .. } => "endpoint",
         };
-        protocollo::ProfiloInfo { nome: self.nome.clone(), tipo: tipo.into(), descrizione: crate::server::descrivi_profilo(self) }
+        // Nel pannello: la descrizione scritta, o quello che il profilo fa (server, modello).
+        let descrizione = match &self.tipo {
+            Tipo::Claude | Tipo::Codex => self.descrizione.clone(),
+            Tipo::Goose { .. } if self.nome == GOOSE => self.descrizione.clone(),
+            _ if !self.descrizione.is_empty() => format!("{} · {}", self.descrizione, crate::server::descrivi_profilo(self)),
+            _ => crate::server::descrivi_profilo(self),
+        };
+        protocollo::ProfiloInfo { nome: self.nome.clone(), tipo: tipo.into(), descrizione }
     }
 
     /// Il profilo per il coordinatore e per la finestra: senza la chiave.
