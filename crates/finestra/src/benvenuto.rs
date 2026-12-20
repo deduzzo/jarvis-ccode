@@ -233,8 +233,10 @@ impl Finestra {
     }
 
     /// Un tasto con il campo del nome aperto. Le lettere arrivano come testo (immissione).
-    pub(crate) fn tasto_nuovo(&mut self, tasto: &str, cmd: bool, cx: &mut Context<Self>) {
-        let Some(n) = self.nuovo.as_mut() else { return };
+    /// Vero se il tasto è stato usato qui. Le lettere no: arrivano come testo da
+    /// `replace_text_in_range`, che le mette nel campo; fermarle qui le perderebbe.
+    pub(crate) fn tasto_nuovo(&mut self, tasto: &str, cmd: bool, cx: &mut Context<Self>) -> bool {
+        let Some(n) = self.nuovo.as_mut() else { return false };
         match (tasto, cmd) {
             ("v", true) => {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
@@ -242,17 +244,24 @@ impl Finestra {
                     n.errore = None;
                 }
             }
-            (_, true) => return,
+            (_, true) => return true,
             ("backspace", _) => {
                 n.campo.cancella_indietro();
                 n.errore = None;
             }
             ("left", _) => n.campo.sinistra(),
             ("right", _) => n.campo.destra(),
-            ("enter", _) => return self.conferma_nuovo_progetto(cx),
-            _ => return,
+            ("enter", _) => {
+                self.conferma_nuovo_progetto(cx);
+                return true;
+            }
+            ("escape", _) => {
+                self.nuovo = None;
+            }
+            _ => return false,
         }
         cx.notify();
+        true
     }
 
     pub(crate) fn vista_nuovo_progetto(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -15,6 +15,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Telefono: «Prova senza Mac» mostra tutta l'app con un Mac finto e sessioni di esempio (terminali, un permesso da consentire o negare, il coordinatore che risponde, un mockup, le revisioni, una sessione nuova), senza collegarsi a niente e senza salvare nulla. Si trova nella schermata di abbinamento e, con un Mac già abbinato, nel menu; una striscia «Prova · Mac finto» resta sempre in vista con «Esci».
 
+### Correzioni
+
+- Nel «+» per un progetto nuovo ora si scrive il nome dalla tastiera: prima le lettere si perdevano e funzionava solo incollare con ⌘V. Esc chiude il riquadro.
+
 ## [v0.5.4] - 2026-12-20 17:14
 
 ### Correzioni

@@ -1318,8 +1318,11 @@ impl Finestra {
         // Il nome del progetto nuovo e la configurazione iniziale stanno sopra tutto: i tasti
         // non vanno alle sessioni sotto.
         if self.nuovo.is_some() {
-            self.tasto_nuovo(&k.key, m.platform, cx);
-            cx.stop_propagation();
+            // Le lettere non si fermano qui: arrivano come testo (replace_text_in_range) e vanno
+            // nel campo, mai alle sessioni sotto.
+            if self.tasto_nuovo(&k.key, m.platform, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.benvenuto.is_some() {
@@ -1435,7 +1438,9 @@ impl EntityInputHandler for Finestra {
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(n) = self.nuovo.as_mut() {
-            n.campo.inserisci(testo);
+            // Tab e simili non fanno parte di un nome di cartella.
+            let pulito: String = testo.chars().filter(|c| !c.is_control()).collect();
+            n.campo.inserisci(&pulito);
             n.errore = None;
             cx.notify();
             return;
