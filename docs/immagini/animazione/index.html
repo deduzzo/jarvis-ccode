@@ -1,166 +1,165 @@
 <!DOCTYPE html>
 <html lang="it"><head><meta charset="utf-8">
+<!-- Animazione del README: 24 secondi, dati inventati. tempo(s) disegna l'istante s. -->
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{width:1280px;height:720px;background:#05070c;font-family:Menlo,monospace;color:#c9d3e0;overflow:hidden;position:relative}
-#win{position:absolute;inset:0;background:#0b0f17;border-radius:10px;overflow:hidden}
-#titolo{height:28px;background:#1b1f27;display:flex;align-items:center;padding-left:12px;gap:8px;font:12px -apple-system,Helvetica,sans-serif;color:#9aa4b2}
+#win{position:absolute;inset:0;background:#0b0f17;overflow:hidden}
+#titolo{height:28px;background:#1b1f27;display:flex;align-items:center;padding-left:12px;gap:8px;font:12px -apple-system,Helvetica,sans-serif;color:#9aa4b2;position:relative}
 .dot{width:12px;height:12px;border-radius:50%}
-#titolo span.t{position:absolute;left:0;right:0;text-align:center;pointer-events:none}
+#titolo .t{position:absolute;left:0;right:0;text-align:center}
 #barra{height:34px;display:flex;align-items:center;gap:10px;padding:0 10px;font-size:11.5px;border-bottom:1px solid #1c2433;background:#0e131d}
-.cerca{background:#151c29;border:1px solid #243047;border-radius:6px;padding:5px 10px;width:300px;color:#7d8aa0}
+.cerca{background:#151c29;border:1px solid #243047;border-radius:6px;padding:5px 10px;width:280px;color:#7d8aa0}
 .chip{background:#1a2232;border-radius:5px;padding:4px 9px;color:#aab6c8}
-.sp{flex:1}
-.mis{color:#7d8aa0}
-#mosaico{position:absolute;top:62px;left:0;right:0;height:520px;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:6px;padding:6px}
-.tes{background:#080b12;border:1px solid #1f2838;border-radius:6px;overflow:hidden;position:relative;display:flex;flex-direction:column}
-.tes .h{height:20px;display:flex;align-items:center;gap:8px;padding:0 8px;font-size:10.5px;background:#0f1522;border-bottom:1px solid #1a2333}
-.tes .h b{color:#e6edf6;font-weight:600}
-.tes .h .st{margin-left:auto}
+.sp{flex:1}.mis{color:#7d8aa0}
+.tes{position:absolute;width:311px;height:176px;background:#080b12;border:1px solid #1f2838;border-radius:6px;overflow:hidden;display:flex;flex-direction:column;transform-origin:center}
+.tes .h{height:18px;flex:none;display:flex;align-items:center;gap:6px;padding:0 7px;font-size:9.5px;background:#0f1522;border-bottom:1px solid #1a2333}
+.tes .h b{color:#e6edf6}.tes .h .st{margin-left:auto}
 .lav{color:#6fb3ff}.asp{color:#8fd694}.perm{color:#ffb547}
 .tes .c{flex:1;position:relative;overflow:hidden}
-.tes .s{position:absolute;left:0;right:0;top:0;padding:5px 8px;font-size:10.5px;line-height:15px;white-space:pre}
-.g{color:#6b778b}.v{color:#8fd694}.a{color:#ffb547}.r{color:#ff7a7a}.bl{color:#6fb3ff}.u{text-decoration:underline;text-decoration-color:#6fb3ff}
-.fade{position:absolute;left:0;right:0;height:22px;pointer-events:none}
-.fade.t{top:0;background:linear-gradient(#080b12,transparent)}
-.fade.b{bottom:0;background:linear-gradient(transparent,#080b12)}
-#coord{position:absolute;left:6px;right:6px;bottom:6px;height:126px;background:#0c1220;border:1px solid #2a3550;border-radius:6px;font-size:11px;padding:0}
-#coord .h{height:22px;display:flex;align-items:center;gap:8px;padding:0 10px;background:#121a2c;border-bottom:1px solid #22304a;color:#c4b5fd}
-#coord .h .sw{margin-left:auto;background:#1a2440;border-radius:4px;padding:2px 8px;color:#aab6c8}
-#coord .n{padding:8px 12px;line-height:17px;position:relative;height:100px}
-#coord .n div{position:absolute;left:12px;right:12px;top:8px;opacity:0}
-/* finestre sopra il mosaico */
-.sopra{position:absolute;background:#0f1420;border:1px solid #3a4a6a;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,.6);overflow:hidden;opacity:0}
-.sopra .h{height:26px;display:flex;align-items:center;gap:8px;padding:0 10px;font-size:11px;background:#18203a;color:#dbe4f0}
+.tes .s{position:absolute;left:0;right:0;bottom:0;padding:3px 7px;font-size:9px;line-height:12px;white-space:pre}
+.tes .in{flex:none;font-size:9px;line-height:12px;padding:0 7px 3px;white-space:pre}
+.tes .in .sep{color:#2a3346;overflow:hidden}
+.g{color:#6b778b}.v{color:#8fd694}.a{color:#ffb547}.r{color:#ff7a7a}.bl{color:#6fb3ff}.cc{color:#d97757}.w{color:#e6edf6}
+.u{text-decoration:underline;text-decoration-color:#6fb3ff}
+.alone{position:absolute;inset:-1px;border-radius:6px;border:2px solid #ffb547;box-shadow:0 0 22px rgba(255,181,71,.6);opacity:0;pointer-events:none}
+.nuova{position:absolute;inset:-1px;border-radius:6px;border:2px solid #a78bfa;box-shadow:0 0 22px rgba(167,139,250,.6);opacity:0;pointer-events:none}
+#coord{position:absolute;left:6px;right:6px;bottom:6px;height:94px;background:#0c1220;border:1px solid #2a3550;border-radius:6px;overflow:hidden}
+#coord .h{height:18px;display:flex;align-items:center;gap:8px;padding:0 8px;font-size:9.5px;background:#121a2c;border-bottom:1px solid #22304a;color:#c4b5fd}
+#coord .h .sw{margin-left:auto;background:#1a2440;border-radius:4px;padding:1px 7px;color:#aab6c8}
+#coord .c{position:absolute;top:19px;left:0;right:0;bottom:0;overflow:hidden}
+#coord .s{position:absolute;left:0;right:0;bottom:3px;padding:0 9px;font-size:10px;line-height:13px;white-space:pre}
+.sopra{position:absolute;z-index:30;background:#0f1420;border:1px solid #3a4a6a;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,.65);overflow:hidden;opacity:0;transform-origin:center}
+.sopra .h{height:24px;display:flex;align-items:center;gap:8px;padding:0 10px;font-size:10.5px;background:#18203a;color:#dbe4f0}
 .sopra .h .x{margin-left:auto;color:#8a97ad}
-.ed{display:flex;font-size:12px;line-height:18px}
-.ed .nr{color:#4b5568;text-align:right;padding:6px 8px;background:#0c111b;width:38px}
-.ed .tx{padding:6px 10px;white-space:pre;flex:1;position:relative}
+.url{background:#0b1020;border-radius:4px;padding:2px 8px;color:#9fb0c8;font-size:10px}
+.ed{display:flex;font-size:11px;line-height:16px}
+.ed .nr{color:#4b5568;text-align:right;padding:5px 7px;background:#0c111b;width:34px}
+.ed .tx{padding:5px 9px;white-space:pre;flex:1;position:relative}
 .kw{color:#c792ea}.fn{color:#82aaff}.st2{color:#c3e88d}.nu{color:#f78c6c}.cm{color:#5c6a82}
-.riga{position:absolute;left:0;right:0;height:18px;background:rgba(111,179,255,.12)}
-.toast{position:absolute;padding:6px 12px;border-radius:6px;background:#173323;color:#a7f3c0;font-size:11.5px;opacity:0;border:1px solid #2f6b47}
-.dlg{position:absolute;left:440px;top:250px;width:400px;background:#161d2c;border:1px solid #3d4c6c;border-radius:10px;padding:16px;font:13px -apple-system,Helvetica,sans-serif;color:#e3e9f3;opacity:0;box-shadow:0 20px 60px rgba(0,0,0,.6)}
-.dlg p{color:#9fb0c8;font-size:12px;margin:6px 0 14px;font-family:Menlo,monospace}
-.btn{display:inline-block;padding:5px 14px;border-radius:6px;background:#243049;color:#dbe4f0;margin-left:8px;font-size:12px}
+.riga{position:absolute;left:0;right:0;height:16px;background:rgba(111,179,255,.13)}
+.toast{position:absolute;padding:5px 11px;border-radius:6px;background:#173323;color:#a7f3c0;font-size:11px;opacity:0;border:1px solid #2f6b47;z-index:40}
+.btn{display:inline-block;padding:3px 11px;border-radius:5px;background:#243049;color:#dbe4f0;font:11px -apple-system,Helvetica,sans-serif}
 .btn.pri{background:#2f6fe0;color:#fff}
-.mock{display:flex;gap:14px;padding:14px;font:12px -apple-system,Helvetica,sans-serif}
-.var{flex:1;background:#f6f7fb;border-radius:8px;padding:12px;color:#1d2433;border:3px solid transparent}
-.var h4{font-size:13px;margin-bottom:8px}
-.var .riga2{height:9px;background:#dfe4ee;border-radius:4px;margin:6px 0}
-.var .bt{display:inline-block;margin-top:8px;padding:5px 12px;border-radius:6px;color:#fff;font-size:11px}
-.var .kpi{display:flex;gap:6px;margin:8px 0}.var .kpi div{flex:1;height:38px;border-radius:6px}
-#cursore{position:absolute;width:18px;height:22px;left:0;top:0;z-index:50;pointer-events:none}
-#tasto{position:absolute;z-index:51;background:#e8edf5;color:#111;border-radius:5px;padding:2px 7px;font:bold 11px -apple-system,Helvetica,sans-serif;opacity:0;box-shadow:0 2px 6px rgba(0,0,0,.5)}
-.alone{position:absolute;inset:-2px;border-radius:7px;border:2px solid #ffb547;box-shadow:0 0 22px rgba(255,181,71,.55);opacity:0;pointer-events:none}
+.pag{background:#fff;color:#1d2433;font:12px -apple-system,Helvetica,sans-serif;height:100%}
+#cursore{position:absolute;width:18px;height:22px;left:0;top:0;z-index:60}
+#tasto{position:absolute;z-index:61;background:#e8edf5;color:#111;border-radius:5px;padding:2px 7px;font:bold 11px -apple-system,Helvetica,sans-serif;opacity:0;box-shadow:0 2px 6px rgba(0,0,0,.5)}
+.invia{display:inline-block;background:#2f6fe0;color:#fff;border-radius:3px;padding:0 5px;margin-left:6px}
 </style></head><body>
 <div id="win">
  <div id="titolo"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="t">Jarvis CCode 0.3.4</span></div>
- <div id="barra"><span class="cerca">Cerca progetti e sessioni&nbsp;&nbsp;⌘K</span><span class="sp"></span><span class="chip">Guida</span><span class="chip">Docker</span><span class="chip">v0.3.4</span><span class="mis">Mac 71 % libera · 9 sessioni · 1,6 GB</span></div>
- <div id="mosaico"></div>
- <div id="coord"><div class="h">◆ Coordinatore · Claude <span class="asp">aspetta un prompt</span><span class="sw">⇄ Codex</span></div>
-  <div class="n">
-   <div id="n1">● Nove sessioni al lavoro. <span class="g">api</span> sta correggendo l'IVA, <span class="g">web</span> prepara la nuova dashboard, <span class="g">infra</span> aggiorna le immagini Docker.</div>
-   <div id="n2">● <span class="g">web</span> ti mostra due varianti della dashboard: scegli tu, la sessione aspetta la risposta.</div>
-   <div id="n3">● Hai salvato <span class="bl">src/totali.rs</span> dall'editor: vuoi che lo dica ad <span class="g">api</span>? <span class="btn pri" style="font-size:10px;padding:1px 8px">Proponi</span></div>
-   <div id="n4">● <span class="g">bot</span> chiede il permesso per <span class="a">npm install date-fns</span>. Decidi tu: io non posso approvare.</div>
-  </div></div>
+ <div id="barra"><span class="cerca">Cerca progetti e sessioni&nbsp;&nbsp;⌘K</span><span class="sp"></span><span class="chip" id="pila">Pila 0</span><span class="chip">Guida</span><span class="chip">Docker</span><span class="chip">v0.3.4</span><span class="mis" id="mis">Mac 71 % libera · 10 sessioni</span></div>
+ <div id="tessere"></div>
+ <div id="coord"><div class="h">◆ Coordinatore · Claude Code <span id="cst" class="lav">lavora</span><span class="sw">⇄ Codex</span></div><div class="c"><div class="s" id="cs"></div></div></div>
 </div>
-<div id="editor" class="sopra" style="left:120px;top:90px;width:700px;height:400px"><div class="h">✎ api · src/totali.rs:42 <span class="g">⌘S salva · ⌘F cerca</span><span class="x">✕</span></div>
- <div class="ed"><div class="nr">38<br>39<br>40<br>41<br>42<br>43<br>44<br>45<br>46<br>47<br>48<br>49<br>50<br>51<br>52<br>53<br>54<br>55<br>56<br>57</div><div class="tx"><div class="riga" style="top:78px"></div><span class="cm">/// Totale di una fattura, IVA compresa.</span>
-<span class="kw">pub fn</span> <span class="fn">totale</span>(righe: &amp;[Riga]) -&gt; Euro {
+<div id="web" class="sopra" style="width:470px;height:300px"><div class="h">◧ web · anteprima <span class="url">http://localhost:5173/</span><span class="x">✕</span></div>
+ <div class="pag"><div style="background:#1e3a8a;color:#fff;padding:14px 18px"><div style="font-size:17px;font-weight:700">Vendite di dicembre</div><div style="opacity:.75;font-size:11px">aggiornato adesso</div></div>
+ <div style="display:flex;gap:8px;padding:12px 16px"><div style="flex:1;background:#eef2ff;border-radius:7px;padding:8px"><div style="font-size:10px;color:#64748b">Ordini</div><b style="font-size:17px">1.284</b></div><div style="flex:1;background:#ecfdf5;border-radius:7px;padding:8px"><div style="font-size:10px;color:#64748b">Incasso</div><b style="font-size:17px">96.410 €</b></div><div style="flex:1;background:#fff7ed;border-radius:7px;padding:8px"><div style="font-size:10px;color:#64748b">Resi</div><b style="font-size:17px">2,1 %</b></div></div>
+ <svg width="440" height="110" viewBox="0 0 440 110" style="margin:0 16px"><polyline fill="none" stroke="#2f6fe0" stroke-width="3" points="0,95 50,80 100,86 150,60 200,66 250,42 300,50 350,24 438,12"/><polyline fill="none" stroke="#cbd5e1" stroke-width="2" points="0,100 438,100"/></svg></div></div>
+<div id="mock" class="sopra" style="width:560px;height:300px"><div class="h">◧ docs · mostra_mockup «Pagina di aiuto» <span class="g">la sessione aspetta la tua scelta</span><span class="x">✕</span></div>
+ <div style="display:flex;gap:10px;padding:10px">
+  <div style="flex:1;background:#f6f7fb;border-radius:7px;padding:10px;color:#1d2433;font:11px -apple-system,sans-serif;height:200px"><b>A · elenco</b><div style="height:8px;background:#dfe4ee;border-radius:4px;margin:10px 0 6px;width:90%"></div><div style="height:8px;background:#dfe4ee;border-radius:4px;margin:6px 0;width:70%"></div><div style="height:8px;background:#dfe4ee;border-radius:4px;margin:6px 0;width:80%"></div><div style="height:8px;background:#dfe4ee;border-radius:4px;margin:6px 0;width:60%"></div></div>
+  <div id="varB" style="flex:1;background:#f6f7fb;border-radius:7px;padding:10px;color:#1d2433;font:11px -apple-system,sans-serif;height:200px;border:3px solid transparent"><b>B · schede</b><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px"><div style="height:62px;background:#c7d7fe;border-radius:6px"></div><div style="height:62px;background:#bbf7d0;border-radius:6px"></div><div style="height:62px;background:#fde68a;border-radius:6px"></div><div style="height:62px;background:#fbcfe8;border-radius:6px"></div></div></div></div>
+ <div style="padding:0 10px;text-align:right"><span class="btn">Chiedi una modifica</span> <span class="btn pri" id="approva">Approva B</span></div></div>
+<div id="editor" class="sopra" style="width:560px;height:290px"><div class="h">✎ api · src/totali.rs:42 <span class="g">⌘S salva</span><span class="x">✕</span></div>
+ <div class="ed"><div class="nr">39<br>40<br>41<br>42<br>43<br>44<br>45<br>46<br>47<br>48<br>49<br>50<br>51<br>52<br>53<br>54</div><div class="tx"><div class="riga" style="top:53px"></div><span class="kw">pub fn</span> <span class="fn">totale</span>(righe: &amp;[Riga]) -&gt; Euro {
     <span class="kw">let</span> imponibile: Euro = righe.iter().map(|r| r.importo).sum();
     <span class="kw">let</span> aliquota = Aliquota::ordinaria();
-    <span class="kw">let</span> iva = (imponibile * aliquota)<span id="arr"></span>;
+    <span class="kw">let</span> iva = (imponibile * aliquota)<span id="arr" class="v"></span>;
     imponibile + iva
 }
 
 <span class="kw">#[test]</span>
-<span class="kw">fn</span> <span class="fn">iva_arrotondata_al_centesimo</span>() {
+<span class="kw">fn</span> <span class="fn">iva_arrotondata</span>() {
     <span class="kw">let</span> r = [Riga::new(<span class="nu">19.99</span>)];
     <span class="kw">assert_eq!</span>(totale(&amp;r), Euro::da(<span class="st2">"24,39"</span>));
-}
-
-<span class="cm">// 48 test verdi</span></div></div></div>
-<div id="mockup" class="sopra" style="left:150px;top:80px;width:980px;height:430px"><div class="h">◧ web · mostra_mockup: «Dashboard vendite» <span class="g">la sessione aspetta la tua scelta</span><span class="x">✕</span></div>
- <div class="mock">
-  <div class="var" id="varA"><h4>Variante A · elenco</h4><div class="riga2" style="width:90%"></div><div class="riga2" style="width:75%"></div><div class="riga2" style="width:82%"></div><div class="riga2" style="width:60%"></div><div class="riga2" style="width:88%"></div><div class="riga2" style="width:70%"></div><div class="bt" style="background:#5b6b8c">Esporta</div></div>
-  <div class="var" id="varB"><h4>Variante B · indicatori</h4><div class="kpi"><div style="background:#c7d7fe"></div><div style="background:#bbf7d0"></div><div style="background:#fde68a"></div></div><div style="height:110px;border-radius:6px;background:linear-gradient(180deg,#e8edff,#f6f7fb);position:relative"><svg width="100%" height="110" viewBox="0 0 300 110" preserveAspectRatio="none"><polyline fill="none" stroke="#3b6fe0" stroke-width="3" points="0,90 40,80 80,84 120,60 160,64 200,40 240,46 300,18"/></svg></div><div class="bt" style="background:#2f6fe0">Esporta</div></div>
- </div>
- <div style="padding:0 14px;font:12px -apple-system,Helvetica,sans-serif;display:flex;gap:8px;justify-content:flex-end"><span class="btn">Chiedi una modifica</span><span class="btn">Rimanda</span><span class="btn pri" id="approva">Approva B</span></div></div>
-<div id="dlgLink" class="dlg"><b>Aprire il link nel browser?</b><p>https://docs.rs/chrono/latest/chrono/</p><div style="text-align:right"><span class="btn">Annulla</span><span class="btn pri" id="apri">Apri</span></div></div>
-<div id="libero" class="sopra" style="left:330px;top:150px;width:620px;height:220px"><div class="h">▶ Terminale libero · infra <span class="g">parte solo con il tuo Invio</span><span class="x">✕</span></div>
- <div style="padding:10px 12px;font-size:12.5px;line-height:19px;white-space:pre"><span class="g">~/progetti/infra</span>
-<span class="v">$</span> docker compose pull &amp;&amp; docker compose up -d<span id="cur" style="background:#c9d3e0;color:#0b0f17">&nbsp;</span>
-
-<span class="g">Il comando è già scritto ma non è partito.
-Le password le scrivi tu: Jarvis CCode non le registra.</span></div></div>
-<div id="t1" class="toast" style="left:560px;top:96px">✓ Salvato src/totali.rs</div>
-<div id="t2" class="toast" style="left:540px;top:96px">✓ Scelta inviata a web: variante B</div>
-<div id="t3" class="toast" style="left:560px;top:96px">↗ Aperto nel browser</div>
+}</div></div></div>
+<div id="t1" class="toast">✓ Salvato src/totali.rs</div>
+<div id="t2" class="toast">✓ Scelta inviata a docs: B</div>
 <svg id="cursore" viewBox="0 0 18 22"><path d="M1 1 L1 17 L5 13 L8 20 L11 19 L8 12 L14 12 Z" fill="#fff" stroke="#000" stroke-width="1.2"/></svg>
-<div id="tasto">⌘ clic</div>
+<div id="tasto"></div>
 <script>
-const T=30; // secondi del ciclo
-const tes=[
- {n:'api',st:['lav','lavora'],l:[
-  '<span class="g">❯</span> correggi l\'IVA nei totali','','<span class="bl">●</span> Read(<span class="u">src/totali.rs:42</span>)','<span class="bl">●</span> Update(src/totali.rs)','  <span class="v">+ .arrotonda_centesimo()</span>','<span class="bl">●</span> Bash(cargo test)','  <span class="v">48 passed</span>; 0 failed','','<span class="v">Fatto:</span> IVA nei totali corretta,','48 test verdi.'],sc:true},
- {n:'web',st:['lav','lavora'],l:['<span class="g">❯</span> nuova dashboard vendite','','<span class="bl">●</span> Write(app/Dashboard.tsx)','<span class="bl">●</span> Write(app/Grafico.tsx)','<span class="bl">●</span> regia · mostra_mockup','  «Dashboard vendite», 2 varianti','  <span class="a">aspetto la tua scelta…</span>']},
- {n:'docs',st:['asp','aspetta un prompt'],l:['<span class="g">❯</span> aggiorna la guida','','<span class="bl">●</span> Update(docs/guida.md)','  + sezione «Esportare i dati»','','Riferimento della libreria date:','<span class="u">https://docs.rs/chrono/latest/chrono/</span>','','<span class="v">Fatto.</span>']},
- {n:'app',st:['lav','lavora'],l:['<span class="g">❯</span> schermata di accesso','','<span class="bl">●</span> Read(src/Accesso.swift)','<span class="bl">●</span> Update(src/Accesso.swift)','<span class="bl">●</span> Bash(swift build)','  Compiling Accesso.swift','  Build complete!','<span class="bl">●</span> Bash(swift test)','  Executed 31 tests, 0 failures'],sc:true},
- {n:'infra',st:['asp','aspetta un prompt'],l:['<span class="g">❯</span> aggiorna le immagini','','<span class="bl">●</span> Update(compose.yml)','  postgres 16.4 → 17.2','','Per applicare esegui:','<span class="v">$</span> docker compose pull &amp;&amp; docker compose up -d']},
- {n:'dati',st:['lav','lavora'],l:['<span class="g">❯</span> importa i CSV di novembre','','<span class="bl">●</span> Bash(python importa.py)','  righe lette: 48.211','  scartate: 12 (data vuota)','<span class="bl">●</span> Write(report/novembre.md)','  totale: 1.204.338 €','<span class="bl">●</span> Bash(pytest -q)','  27 passed'],sc:true},
- {n:'sito',st:['asp','aspetta un prompt'],l:['<span class="g">❯</span> ottimizza le immagini','','<span class="bl">●</span> Bash(npm run immagini)','  142 file, −61 %','','<span class="v">Fatto:</span> pagina iniziale','da 3,1 MB a 1,2 MB.']},
- {n:'mobile',st:['lav','lavora'],l:['<span class="g">❯</span> notifiche push','','<span class="bl">●</span> Read(lib/notifiche.dart)','<span class="bl">●</span> Update(lib/notifiche.dart)','<span class="bl">●</span> Bash(flutter test)','  00:04 +18: All tests passed!','<span class="bl">●</span> Update(CHANGELOG.md)'],sc:true},
- {n:'bot',st:['lav','lavora'],l:['<span class="g">❯</span> riepilogo date nei messaggi','','<span class="bl">●</span> Read(src/riepilogo.ts)','<span class="bl">●</span> Bash(npm test)','  14 passed','','<div id="permesso" style="display:inline-block;opacity:0;border:1px solid #ffb547;border-radius:5px;padding:4px 8px;line-height:15px"><span class="a">Permesso: Bash</span>\n<span>npm install date-fns</span>\n<span id="si" style="background:#243049;padding:0 6px;border-radius:3px">Sì</span>  <span style="background:#243049;padding:0 6px;border-radius:3px">No</span>\n<span class="g">decidi sempre tu</span></div>']},
+const T=24;
+const MASCOT=['<span class="cc"> ▐▛███▜▌</span>   <span class="w">Claude Code</span> <span class="g">v2.1.353</span>','<span class="cc">▝▜█████▛▘</span>  <span class="g">Opus 5.5 · Claude Max</span>','<span class="cc">  ▘▘ ▝▝</span>    <span class="g">~/progetti/</span>'];
+const SPIN='✢✳✶✻✽✻✶✳';const VERBI=['Thinking','Cogitating','Brewing','Pondering','Crafting','Noodling'];
+// le sessioni: posto nella griglia, nome, quando c'è [entra, esce], righe [t, testo], stati [t, stato]
+const S=[
+ {p:0,n:'api',l:[[-9,'<span class="g">&gt;</span> correggi l\'IVA nei totali'],[-6,'⏺ Read(<span class="u" id="file">src/totali.rs:42</span>)'],[-5,'  ⎿  Read 188 lines'],[1.2,'⏺ Update(src/totali.rs)'],[1.8,'  ⎿  Updated with 1 addition'],[3.2,'⏺ Bash(cargo test)'],[4.4,'  ⎿  <span class="v">48 passed</span>; 0 failed'],[6.5,'⏺ Fatto: IVA arrotondata al centesimo.']],st:[[-9,'lav'],[7,'asp'],[11.6,'lav'],[17,'asp']]},
+ {p:1,n:'web',l:[[-9,'<span class="g">&gt;</span> nuova dashboard vendite'],[-5,'⏺ Write(src/Dashboard.tsx)'],[-4,'  ⎿  Wrote 142 lines'],[2.6,'⏺ Bash(npm run dev)'],[3.3,'  ⎿  VITE ready in 412 ms'],[3.6,'     ➜ Local: <span class="u">http://localhost:5173/</span>'],[4.2,'⏺ regia - mostra_anteprima'],[9,'⏺ Fatto: dashboard pronta.']],st:[[-9,'lav'],[9.2,'asp']]},
+ {p:2,n:'docs',l:[[-9,'<span class="g">&gt;</span> pagina di aiuto'],[-5,'⏺ Write(aiuto/a.html)'],[-4,'⏺ Write(aiuto/b.html)'],[15.6,'⏺ regia - mostra_mockup'],[16,'  ⎿  2 varianti, aspetto la scelta'],[20.4,'  ⎿  Scelta: B'],[21,'⏺ Update(aiuto/index.html)']],st:[[-9,'lav'],[16,'asp'],[20.4,'lav']]},
+ {p:3,n:'app',l:[[-9,'<span class="g">&gt;</span> schermata di accesso'],[-6,'⏺ Update(Accesso.swift)'],[-3,'⏺ Bash(swift build)'],[0.8,'  ⎿  Build complete!'],[2.2,'⏺ Bash(swift test)'],[4.8,'  ⎿  Executed 31 tests, 0 failures'],[8,'⏺ Update(Accesso.swift)'],[12,'⏺ Bash(swift test)'],[14.6,'  ⎿  Executed 33 tests, 0 failures'],[21.4,'⏺ Fatto: accesso con Face ID.']],st:[[-9,'lav'],[21.6,'asp']]},
+ {p:4,n:'infra',l:[[-9,'<span class="g">&gt;</span> aggiorna postgres'],[-4,'⏺ Update(compose.yml)'],[-3,'  ⎿  postgres 16.4 → 17.2'],[-2,'⏺ Fatto: pronto da applicare.'],[7.4,'<span class="g">&gt;</span> applica e controlla i log'],[8.2,'⏺ Bash(docker compose up -d)'],[10.5,'  ⎿  Container db  Started'],[12.5,'⏺ Bash(docker compose logs db)'],[13.8,'  ⎿  ready to accept connections']],st:[[-9,'asp'],[7.4,'lav'],[15,'asp']]},
+ {p:5,n:'dati',l:[[-9,'<span class="g">&gt;</span> importa i CSV di novembre'],[-6,'⏺ Bash(python importa.py)'],[-4,'  ⎿  righe lette: 48.211'],[1.5,'⏺ Write(report/novembre.md)'],[3.9,'⏺ Bash(pytest -q)'],[5.4,'  ⎿  27 passed'],[9.8,'⏺ Update(importa.py)'],[13,'⏺ Bash(pytest -q)'],[14.2,'  ⎿  29 passed'],[18.4,'⏺ Fatto: novembre importato.']],st:[[-9,'lav'],[18.6,'asp']]},
+ {p:6,n:'sito',l:[[-9,'<span class="g">&gt;</span> ottimizza le immagini'],[-5,'⏺ Bash(npm run immagini)'],[-4,'  ⎿  142 file, −61 %'],[-3,'⏺ Fatto: da 3,1 a 1,2 MB.']],st:[[-9,'asp']],out:[13.2,23.2]},
+ {p:7,n:'bot',l:[[-9,'<span class="g">&gt;</span> date nei messaggi'],[-6,'⏺ Read(src/riepilogo.ts)'],[-4,'⏺ Bash(npm test)'],[-3,'  ⎿  14 passed'],[10.6,'<span id="permesso" class="a">⏺ Bash(npm install date-fns)</span>'],[10.7,'  <span class="a">Do you want to proceed?</span>'],[10.8,'  <span id="si" class="w">❯ 1. Yes</span>   <span class="g">2. No</span>'],[12.8,'  ⎿  added 1 package'],[13.6,'⏺ Update(src/riepilogo.ts)'],[16,'⏺ Bash(npm test)'],[17.4,'  ⎿  16 passed']],st:[[-9,'lav'],[10.6,'perm'],[12.6,'lav'],[19,'asp']]},
+ {p:8,n:'mobile',l:[[-9,'<span class="g">&gt;</span> notifiche push'],[-5,'⏺ Update(lib/notifiche.dart)'],[-3,'⏺ Bash(flutter test)'],[1,'  ⎿  All tests passed!'],[2,'⏺ Fatto: notifiche pronte.']],st:[[-9,'lav'],[2.2,'asp']]},
+ {p:9,n:'pagamenti',in:[2.0,23.3],l:[[2.6,'<span class="g">&gt;</span> il rimborso parziale sbaglia il totale'],[3.4,'⏺ Grep("rimborso")'],[4,'  ⎿  Found 7 files'],[5.2,'⏺ Read(src/rimborsi.rs)'],[6.6,'⏺ Update(src/rimborsi.rs)'],[8.4,'⏺ Bash(cargo test rimborsi)'],[10.2,'  ⎿  <span class="v">12 passed</span>'],[12.8,'⏺ Fatto: totale corretto.']],st:[[2,'lav'],[13,'asp']]},
+ {p:10,n:'traduzioni',in:[14.2,23.3],l:[[14.8,'<span class="g">&gt;</span> traduci la guida in inglese'],[15.6,'⏺ Read(docs/guida.md)'],[16.6,'⏺ Write(docs/guida.en.md)'],[19,'  ⎿  Wrote 168 lines'],[20.2,'⏺ Bash(markdownlint docs)']],st:[[14.2,'lav']]},
+ {p:11,n:'note',l:[[-9,'<span class="g">&gt;</span> riassumi la riunione'],[-3,'⏺ Fatto: riassunto in note.md.']],st:[[-9,'asp']]},
 ];
-const m=document.getElementById('mosaico');
-tes.forEach((t,i)=>{const d=document.createElement('div');d.className='tes';d.id='tes'+i;
- d.innerHTML=`<div class="h"><b>s0${i+1} ${t.n}</b><span class="st ${t.st[0]}" id="st${i}">${t.st[1]}</span></div><div class="c"><div class="s" id="s${i}">${t.l.join('\n')}</div><div class="fade b"></div></div><div class="alone" id="al${i}"></div>`;m.appendChild(d)});
-// animazioni: chiavi in secondi
-const A=[];
-function an(sel,kf,opt={}){const el=typeof sel==='string'?document.querySelector(sel):sel;
- const ez=opt.easing||'linear';const ks=kf.map(([s,p])=>Object.assign({offset:s/T,easing:ez},p));
- if(ks[0].offset>0) ks.unshift(Object.assign({},ks[0],{offset:0}));
- if(ks[ks.length-1].offset<1) ks.push(Object.assign({},ks[ks.length-1],{offset:1}));
- A.push(el.animate(ks,{duration:T*1000,iterations:Infinity,fill:'both',easing:'linear'}))}
-const E='cubic-bezier(.3,.7,.3,1)';
-// scorrimento delle tessere che lavorano
-[[0,0],[3,1.5],[5,0.7],[7,2.2]].forEach(([i,d])=>an('#s'+i,[[0,{transform:'translateY(0)'}],[6+d,{transform:'translateY(-30px)'}],[14+d,{transform:'translateY(-45px)'}],[24,{transform:'translateY(-45px)'}],[29.5,{transform:'translateY(0)'}]]));
-// cursore e tasto: [t, x, y]
-const P=[[0,1000,600],[2.5,1000,600],[3.6,175,162],[4.0,175,162],[7.6,650,310],[8.6,700,300],[9.6,700,300],[10.4,760,180],[11.4,760,180],[12.6,640,262],[14.6,640,262],[15.8,1050,482],[16.6,1050,482],[18.6,1050,482],[19.4,780,318],[20.2,780,318],[21.6,925,416],[22.2,925,416],[25.4,955,540],[26.6,872,494],[27.4,872,494],[29.5,1000,600]];
-an('#cursore',P.map(([t,x,y])=>[t,{transform:`translate(${x}px,${y}px)`}]),{easing:'ease-in-out'});
-const clicT=[4.0,11.4,16.6,22.2];
-an('#tasto',[[0,{opacity:0,transform:'translate(0,0)'}],...clicT.flatMap(t=>{const p=P.find(q=>q[0]===t);return[[t-0.35,{opacity:0,transform:`translate(${p[1]+16}px,${p[2]-18}px)`}],[t-0.2,{opacity:1,transform:`translate(${p[1]+16}px,${p[2]-18}px)`}],[t+0.6,{opacity:1,transform:`translate(${p[1]+16}px,${p[2]-18}px)`}],[t+0.8,{opacity:0,transform:`translate(${p[1]+16}px,${p[2]-18}px)`}]]})]);
-// 1. editor
-an('#editor',[[0,{opacity:0,transform:'scale(.92)'}],[4.1,{opacity:0,transform:'scale(.92)'}],[4.5,{opacity:1,transform:'scale(1)'}],[8.8,{opacity:1,transform:'scale(1)'}],[9.2,{opacity:0,transform:'scale(.96)'}]],{easing:E});
-const arr=document.getElementById('arr');const testo='.arrotonda_centesimo()';
-an('#t1',[[0,{opacity:0}],[7.9,{opacity:0}],[8.1,{opacity:1}],[9.8,{opacity:1}],[10.2,{opacity:0}]]);
-// 2. mockup
-an('#mockup',[[0,{opacity:0,transform:'scale(.92)'}],[10.2,{opacity:0,transform:'scale(.92)'}],[10.6,{opacity:1,transform:'scale(1)'}],[13.6,{opacity:1,transform:'scale(1)'}],[14.0,{opacity:0,transform:'scale(.96)'}]],{easing:E});
-an('#varB',[[0,{borderColor:'transparent'}],[12.4,{borderColor:'transparent'}],[12.7,{borderColor:'#2f6fe0'}],[14,{borderColor:'#2f6fe0'}],[14.1,{borderColor:'transparent'}]]);
-an('#approva',[[0,{filter:'none'}],[12.5,{filter:'none'}],[12.7,{filter:'brightness(1.5)'}],[13,{filter:'none'}]]);
-an('#t2',[[0,{opacity:0}],[13.6,{opacity:0}],[13.8,{opacity:1}],[15.2,{opacity:1}],[15.5,{opacity:0}]]);
-an('#st1',[[0,{color:'#6fb3ff'}],[9.4,{color:'#6fb3ff'}],[9.5,{color:'#ffb547'}],[13.7,{color:'#ffb547'}],[13.8,{color:'#6fb3ff'}]]);
-// 3. link
-an('#dlgLink',[[0,{opacity:0,transform:'translateY(-10px)'}],[16.7,{opacity:0,transform:'translateY(-10px)'}],[17.0,{opacity:1,transform:'translateY(0)'}],[19.5,{opacity:1,transform:'translateY(0)'}],[19.8,{opacity:0,transform:'translateY(0)'}]],{easing:E});
-an('#apri',[[0,{filter:'none'}],[19.3,{filter:'none'}],[19.45,{filter:'brightness(1.5)'}],[19.7,{filter:'none'}]]);
-an('#t3',[[0,{opacity:0}],[19.8,{opacity:0}],[20.0,{opacity:1}],[21.2,{opacity:1}],[21.5,{opacity:0}]]);
-// 4. terminale libero
-an('#libero',[[0,{opacity:0,transform:'scale(.92)'}],[22.3,{opacity:0,transform:'scale(.92)'}],[22.7,{opacity:1,transform:'scale(1)'}],[25.0,{opacity:1,transform:'scale(1)'}],[25.4,{opacity:0,transform:'scale(.96)'}]],{easing:E});
-an('#cur',[...Array(12)].map((_,k)=>[22.7+k*0.2,{opacity:k%2?0:1}]),{easing:'steps(1)'});
-// 5. permesso in bot
-an('#tes8',[[0,{transform:'none',zIndex:0}],[25.0,{transform:'none',zIndex:0}],[25.4,{transform:'translateY(-8px) scale(1.04)',zIndex:5}],[28.6,{transform:'translateY(-8px) scale(1.04)',zIndex:5}],[29.2,{transform:'none',zIndex:0}]],{easing:E});
-an('#al8',[[0,{opacity:0}],[25.0,{opacity:0}],[25.4,{opacity:1}],[28.6,{opacity:1}],[29.2,{opacity:0}]]);
-an('#permesso',[[0,{opacity:0}],[25.0,{opacity:0}],[25.3,{opacity:1}],[28.8,{opacity:1}],[29.0,{opacity:0}]]);
-document.getElementById('st8').innerHTML='<span id="st8a">lavora</span><span id="st8b" class="perm" style="position:absolute;right:8px;opacity:0">chiede un permesso</span>';an('#st8a',[[0,{opacity:1}],[25,{opacity:1}],[25.1,{opacity:0}],[28.8,{opacity:0}],[28.9,{opacity:1}]]);an('#st8b',[[0,{opacity:0}],[25,{opacity:0}],[25.1,{opacity:1}],[28.8,{opacity:1}],[28.9,{opacity:0}]]);
-an('#si',[[0,{background:'#243049'}],[27.3,{background:'#243049'}],[27.4,{background:'#2f8f4e'}],[28.8,{background:'#2f8f4e'}],[28.9,{background:'#243049'}]]);
-an('#s8',[[0,{transform:'translateY(0)'}],[24.8,{transform:'translateY(0)'}],[25.2,{transform:'translateY(-62px)'}],[29,{transform:'translateY(-62px)'}],[29.4,{transform:'translateY(0)'}]],{easing:E});
-// note del coordinatore
-const NT=[['#n1',0,9.2],['#n3',9.2,10.3],['#n2',10.3,14.2],['#n1',14.2,25.0],['#n4',25.0,30]];
-['#n1','#n2','#n3','#n4'].forEach(id=>{const ks=[[0,{opacity:0}]];NT.filter(n=>n[0]===id).forEach(([_,a,b])=>{ks.push([Math.max(0,a),{opacity:0}],[a+0.25,{opacity:1}],[b-0.15,{opacity:1}],[b,{opacity:0}])});if(id==='#n1'){ks.splice(0,3,[0,{opacity:1}]);}an(id,ks)});
-// testo scritto nell'editor (fuori dalle animazioni: lo guida tempo())
-window.tempo=function(s){A.forEach(a=>{a.pause();a.currentTime=s*1000});
- const k=Math.max(0,Math.min(testo.length,Math.floor((s-5.6)/0.08)));arr.innerHTML=(s>5.6&&s<9.3)?'<span class="v">'+testo.slice(0,k)+'</span>':'';
- document.getElementById('cur').style.visibility='visible'};
-if(location.hash) tempo(parseFloat(location.hash.slice(1)));
+// proposte del coordinatore nell'ingresso di una sessione: [sessione, da, a, testo, invio]
+const PROPOSTE=[[4,5.0,7.4,'applica e controlla i log',7.2],[0,9.6,11.6,'aggiungi un test sui resi',11.4]];
+// il terminale del coordinatore
+const C=[[-9,'<span class="g">&gt;</span> tieni d\'occhio tutto e avvisami'],[0.2,'⏺ regia - elenca_sessioni'],[0.8,'  ⎿  11 sessioni: 7 lavorano, 4 aspettano'],[1.6,'⏺ regia - apri_sessione(<span class="w">pagamenti</span>) <span class="g">bug del rimborso</span>'],[2.1,'  ⎿  aperta s10'],[4.4,'⏺ regia - proponi_prompt(<span class="w">infra</span>)'],[5,'  ⎿  proposta: «applica e controlla i log»'],[9.2,'⏺ regia - proponi_prompt(<span class="w">api</span>)'],[11.0,'⏺ <span class="a">bot chiede un permesso: decidi tu</span>'],[12.8,'⏺ regia - standby(<span class="w">sito</span>) <span class="g">ferma da 2 ore</span>'],[13.3,'  ⎿  sito va nella pila'],[13.9,'⏺ regia - apri_sessione(<span class="w">traduzioni</span>)'],[14.3,'  ⎿  aperta s11'],[16.2,'⏺ <span class="w">docs</span> ti mostra due varianti'],[19.4,'⏺ regia - aggiorna_scheda(<span class="w">bot</span>) <span class="g">16 test verdi</span>'],[21.8,'⏺ Riepilogo: 6 fatte, 5 al lavoro.']];
+const CST=[[-9,'lav'],[22.4,'asp']];
+// gesti: [t, bersaglio, tasto]
+const GESTI=[[0,[1000,640]],[3.6,'#prop4'],[7.0,'#prop4'],[7.25,'#prop4','clic'],[8.0,'#file'],[8.4,'#file','⌘ clic'],[9.2,[500,330]],[10.6,'#prop0'],[11.25,'#prop0','clic'],[11.9,'#si'],[12.5,'#si','clic'],[17.6,'#varB'],[19.2,'#approva'],[19.9,'#approva','clic'],[22.5,[1000,640]],[24,[1000,640]]];
+
+const posto=p=>({x:6+(p%4)*317.5,y:68+Math.floor(p/4)*182});
+const box=document.getElementById('tessere');
+S.forEach((t,i)=>{const d=document.createElement('div');d.className='tes';d.id='q'+i;const q=posto(t.p);d.style.left=q.x+'px';d.style.top=q.y+'px';
+ d.innerHTML=`<div class="h"><b>s${String(i+1).padStart(2,'0')} ${t.n}</b><span class="st" id="st${i}"></span></div><div class="c"><div class="s" id="s${i}"></div></div><div class="in"><div class="sep">${'─'.repeat(60)}</div><div id="in${i}"></div><div class="g">⏵⏵ auto mode on <span class="g">(shift+tab to cycle)</span></div></div><div class="alone" id="al${i}"></div><div class="nuova" id="nu${i}"></div>`;box.appendChild(d)});
+const $=id=>document.getElementById(id);
+const cl=(x,a,b)=>Math.max(a,Math.min(b,x));
+const ease=x=>x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2;
+// finestra «da a» con dissolvenza f
+function vis(s,a,b,f=.3){return cl(Math.min((s-a)/f,(b-s)/f),0,1)}
+function stato(st,s){let v=st[0][1];for(const [t,x] of st) if(s>=t) v=x;return v}
+const NOMI={lav:'lavora',asp:'aspetta un prompt',perm:'chiede un permesso'};
+function tempo(s){
+ // sessioni
+ S.forEach((t,i)=>{const el=$('q'+i);let o=1,sc=1;
+  if(t.in){o=vis(s,t.in[0],t.in[1],.45);sc=.85+.15*o}
+  if(t.out){const k=vis(s,t.out[0],t.out[1],.6);o=1-k;sc=1-.25*k}
+  el.style.opacity=o;el.style.transform=`scale(${sc})`;
+  const stv=stato(t.st,s);const sl=$('st'+i);sl.className='st '+stv;sl.textContent=NOMI[stv];
+  const righe=[...MASCOT.map((m,k)=>k==2?m+t.n:m),''];
+  t.l.forEach(([tt,x])=>{if(s>=tt) righe.push(x)});
+  if(stv=='lav'){const k=Math.floor(s*8);righe.push('');righe.push(`<span class="cc">${SPIN[k%SPIN.length]} ${VERBI[(i+Math.floor(s/4))%VERBI.length]}…</span> <span class="g">(${Math.floor(s+20+i*7)}s · esc to interrupt)</span>`)}
+  $('s'+i).innerHTML=righe.join('\n');
+  let ing='<span class="w">❯</span> ';
+  PROPOSTE.forEach(([j,a,b,txt,inv],n)=>{if(j==i&&s>=a&&s<b) ing+=`<span class="g">${txt}</span><span class="invia" id="prop${i}" style="${s>=inv?'background:#5b8ff0':''}">Invia</span>`});
+  if(stv=='asp'&&!ing.includes('Invia')) ing+=(Math.floor(s*2.5)%2?'<span style="background:#c9d3e0"> </span>':' ');
+  $('in'+i).innerHTML=ing;
+  $('al'+i).style.opacity=stv=='perm'?1:0;
+  el.style.zIndex=stv=='perm'?5:1;if(stv=='perm')el.style.transform='translateY(-6px) scale(1.04)';
+  $('nu'+i).style.opacity=t.in?vis(s,t.in[0]+.1,t.in[0]+1.6,.4):0;
+ });
+ $('pila').textContent='Pila '+(s>=13.4&&s<23.2?1:0);
+ const n=S.filter(t=>(!t.in||(s>=t.in[0]&&s<t.in[1]))&&(!t.out||s<t.out[0]+.3||s>=t.out[1])).length;
+ $('mis').textContent=`Mac 71 % libera · ${n} sessioni`;
+ // coordinatore
+ const cr=[];C.forEach(([t,x])=>{if(s>=t) cr.push(x)});
+ const cv=stato(CST,s);if(cv=='lav') cr.push(`<span class="cc">${SPIN[Math.floor(s*8)%8]} Coordinating…</span>`);
+ $('cs').innerHTML=cr.slice(-6).join('\n');const cs=$('cst');cs.className=cv;cs.textContent=NOMI[cv];
+ // anteprima del browser accanto a web
+ const W=$('web');const ow=vis(s,4.4,8.8,.35);W.style.opacity=ow;W.style.transform=`scale(${.9+.1*ow})`;W.style.left='300px';W.style.top='96px';
+ // editor
+ const E=$('editor');const oe=vis(s,8.6,10.4,.3);E.style.opacity=oe;E.style.transform=`scale(${.92+.08*oe})`;E.style.left='120px';E.style.top='110px';
+ const testo='.arrotonda_centesimo()';$('arr').textContent=(s>8.9&&s<10.4)?testo.slice(0,cl(Math.floor((s-8.9)/0.045),0,testo.length)):'';
+ const t1=$('t1');t1.style.opacity=vis(s,10.0,11.2,.2);t1.style.left='560px';t1.style.top='80px';
+ // mockup di docs
+ const M=$('mock');const om=vis(s,16.4,20.3,.35);M.style.opacity=om;M.style.transform=`scale(${.9+.1*om})`;M.style.left='640px';M.style.top='150px';
+ $('varB').style.borderColor=s>=17.9&&s<20.4?'#2f6fe0':'transparent';
+ $('approva').style.filter=s>=19.9&&s<20.2?'brightness(1.5)':'none';
+ const t2=$('t2');t2.style.opacity=vis(s,20.3,21.5,.2);t2.style.left='760px';t2.style.top='150px';
+ // cursore
+ const pt=g=>{if(Array.isArray(g[1]))return g[1];const e=document.querySelector(g[1]);if(!e)return null;const r=e.getBoundingClientRect();return[r.left+Math.min(r.width/2,24),r.top+r.height/2]};
+ let a=GESTI[0],b=GESTI[0];for(const g of GESTI){if(g[0]<=s)a=g;else{b=g;break}}if(b[0]<=s)b=a;
+ let pa=pt(a)||[1000,640],pb=pt(b)||pa;const k=b===a?1:ease(cl((s-a[0])/(b[0]-a[0]),0,1));
+ const x=pa[0]+(pb[0]-pa[0])*k,y=pa[1]+(pb[1]-pa[1])*k;$('cursore').style.transform=`translate(${x-2}px,${y-2}px)`;
+ const tk=GESTI.find(g=>g[2]&&s>=g[0]-.3&&s<g[0]+.5);const ta=$('tasto');
+ if(tk){const p=pt(tk)||[x,y];ta.style.opacity=1;ta.textContent=tk[2];ta.style.transform=`translate(${p[0]+14}px,${p[1]-22}px)`}else ta.style.opacity=0;
+}
+if(location.hash) tempo(parseFloat(location.hash.slice(1))); else tempo(0);
 </script></body></html>
