@@ -144,8 +144,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             if !crate::server::ferma_senza_compiti(st, &s) {
                 return Err("la sessione non è ferma su un prompt senza compiti (richieste, mockup, domande, sottoagenti o processi appesi, o è in primo piano): niente standby".into());
             }
-            let mb = crate::misure::campione(&crate::misure::albero(s.pid as i32)).1 / (1024 * 1024);
-            crate::server::metti_in_standby(st, &s, mb as u32);
+            crate::server::misura_e_sospendi(st, &s)?;
             Ok(json!({ "id": s.id, "standby": true }))
         }
         "porta_in_primo_piano" => {

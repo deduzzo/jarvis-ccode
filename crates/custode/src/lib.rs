@@ -5,12 +5,14 @@ pub mod hook;
 pub mod locale;
 pub mod profili;
 pub mod server;
+mod server_sviluppo;
 pub mod aperture;
 pub mod appesi;
 pub mod allarmi;
 pub mod avvisi;
 pub mod comandi;
 pub mod coordinatore;
+mod decisioni;
 pub mod discussioni;
 pub mod mcp;
 pub mod misure;
@@ -106,9 +108,18 @@ pub fn radici_predefinite() -> Vec<PathBuf> {
     if dev.is_dir() { vec![dev] } else { vec![] }
 }
 
-/// Ogni 60 secondi rilegge le cartelle dei progetti.
+/// Ogni 60 secondi rilegge i progetti, ogni giorno pulisce le foto e il registro.
 fn indicizza(st: Arc<Condiviso>) {
+    let mut ultima_pulizia = std::time::SystemTime::now();
     while !st.fine.load(Ordering::Acquire) {
+        let ora = std::time::SystemTime::now();
+        if ora.duration_since(ultima_pulizia).is_ok_and(|d| d.as_secs() >= 86_400) {
+            mockup::pulisci_foto(&st.cfg.dati, ora);
+            if let Err(e) = server::blocca(&st.decisioni).pota(decisioni::adesso()) {
+                protocollo::guaio!("pulizia del registro delle decisioni: {e}");
+            }
+            ultima_pulizia = ora;
+        }
         // Si aggiorna una copia: chi cerca intanto trova l'indice di prima, mai uno vuoto.
         // Se le cartelle cambiano durante la lettura, si rilegge subito con quelle nuove.
         loop {
@@ -345,6 +356,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             server::promemoria_sicurezza(&st, ora);
             avvisa_il_coordinatore(&st, ora, tempi.avvisi);
             server::consegna_domande(&st);
+            decisioni::consegna_revisioni(&st);
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
             ultime_risorse = ora;
@@ -532,6 +544,18 @@ impl Custode {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
         }
+        mockup::pulisci_foto(&cfg.dati, std::time::SystemTime::now());
+        // Un registro illeggibile (o un collegamento al suo posto) non deve fermare il custode:
+        // si mette da parte e se ne apre uno nuovo.
+        let decisioni = match decisioni::Registro::apri(&cfg.dati, decisioni::adesso()) {
+            Ok(r) => r,
+            Err(e) => {
+                protocollo::guaio!("registro delle decisioni illeggibile, messo da parte: {e}");
+                let file = cfg.dati.join("decisioni.jsonl");
+                let _ = std::fs::rename(&file, file.with_extension("jsonl.rotto"));
+                decisioni::Registro::apri(&cfg.dati, decisioni::adesso())?
+            }
+        };
         let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
         let mut ascolti = Vec::new();
         for s in &socket {
@@ -579,6 +603,8 @@ impl Custode {
             attese: Default::default(),
             mockup: Default::default(),
             attese_mockup: Default::default(),
+            // Fino al collegamento della finestra non conosciamo la scelta dell'utente.
+            spegni_server_mockup: AtomicBool::new(false),
             pila: Mutex::new(Default::default()),
             con_appesi: Default::default(),
             ultimo_primo_piano: Default::default(),
@@ -603,6 +629,8 @@ impl Custode {
             consegna_coord: Arc::new(AtomicBool::new(false)),
             discussioni: Default::default(),
             attese_domande: Default::default(),
+            decisioni: Mutex::new(decisioni),
+            revisioni_da_consegnare: Default::default(),
             consegne_domande: Default::default(),
             aperte_all_arresto: Default::default(),
         });

@@ -9,6 +9,10 @@ use protocollo::{PESO_STANDBY, Sintesi, TipoRichiesta, peso};
 pub struct PrimoPiano(Option<u64>);
 
 impl PrimoPiano {
+    pub fn contiene(&self, id: u64) -> bool {
+        self.0 == Some(id)
+    }
+
     pub fn alterna(&mut self, id: u64) {
         self.0 = (self.0 != Some(id)).then_some(id);
     }
@@ -17,7 +21,7 @@ impl PrimoPiano {
     pub fn evento(&mut self, evento: &protocollo::Evento) {
         use protocollo::Evento;
         if let Evento::Uscita { id } | Evento::Pila { id, in_pila: true } | Evento::Standby { id, .. } = evento
-            && self.0 == Some(*id)
+            && self.contiene(*id)
         {
             self.0 = None;
         }

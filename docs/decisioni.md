@@ -69,3 +69,15 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 ## Licenza (20 dicembre 2026)
 
 L'utente ha scelto la licenza MIT per tutto il progetto: file `LICENSE`, `license = "MIT"` nel workspace Rust. Il controllo `cargo deny` resta per impedire dipendenze GPL.
+
+## Le cinque idee residue (20 dicembre 2026)
+
+L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-20-cinque-idee-design.md`.
+
+| Data | Decisione | Scelta |
+| --- | --- | --- |
+| 2026-12-20 | Foto del mockup | Sul Mac una foto della variante all'«Approva» e al «Chiedi modifica», mai al «Rimanda». Sta in `<dati>/foto-mockup`, con permessi 0700 per la cartella e 0600 per i file, e una scheda senza il commento. Si tiene 30 giorni. Il pannello non ha un «Rifiuta». |
+| 2026-12-20 | Spegnere il server di sviluppo | Solo all'«Approva», solo per indirizzi `localhost`, solo processi discendenti della sessione, solo se nessun altro mockup aperto usa la stessa porta. Prima SIGTERM, poi SIGKILL dopo 3 s, ricontrollato. Nel dubbio non si fa niente. Impostazione accesa di serie. |
+| 2026-12-20 | Varianti affiancate | La posizione si legge con `evaluateJavaScript` come numero, validato e riportato tra 0 e 1. Niente gestori di messaggi né script permanenti, solo pagine locali. Fuori dal Mac le colonne si aprono nel browser. |
+| 2026-12-20 | «Sospendi ora» | Solo l'utente può chiederlo dalla tessera, dal menu Sessione o con `regia sospendi`. Valgono le regole dello standby automatico, con un'eccezione per la sessione che ha la tastiera. La tessera ingrandita in una finestra resta protetta anche se la tastiera passa altrove. Il coordinatore ha già `standby`. Il comando manuale è escluso dal telefono. |
+| 2026-12-20 | Registro delle decisioni | `decisioni.jsonl` con permessi 0600, si tiene 90 giorni. Per i permessi registra solo il programma o il percorso, con i segreti oscurati. «Rivedi decisione» non concede mai nulla a posteriori: manda alla sessione un messaggio, consegnato solo quando la sessione aspetta un prompt. La coda vive in memoria. Sul telefono il registro non c'è ancora: serve l'interfaccia in Flutter. |

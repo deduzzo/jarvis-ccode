@@ -87,7 +87,13 @@ pub enum Richiesta {
     /// Da `regia mcp` (porta dei segnali): mostra un mockup e aspetta la risposta dell'utente.
     Mockup { id: u64, segreto: String, varianti: Vec<Variante>, domanda: String },
     /// Dalla finestra (solo porta comandi): risposta a un mockup.
-    RispondiMockup { mockup: u64, esito: EsitoMockup },
+    RispondiMockup {
+        mockup: u64,
+        esito: EsitoMockup,
+        /// Nome del PNG nella cartella `foto-mockup`, quando la finestra scatta la foto.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        foto: Option<String>,
+    },
     /// Dalla finestra (solo porta comandi): la richiesta torna al terminale, senza decisione.
     Lascia { richiesta: u64 },
     /// Dalla finestra: `/voice` nella sessione, solo se può ricevere un prompt e c'è SoX.
@@ -100,12 +106,22 @@ pub enum Richiesta {
     OreSicurezza { ore: u32 },
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
     RispondiDomanda { richiesta: u64, risposte: Vec<String> },
+    /// Registro della finestra, da `dal` incluso (secondi dall'epoca Unix), al più 500 voci.
+    Decisioni { dal: Option<u64>, sessione: Option<u64>, testo: String, quante: u32 },
+    /// Avvisa la sessione della nuova scelta, senza concedere permessi.
+    RivediDecisione { voce: u64, nuova: String },
     /// Dalla finestra: minuti nella pila prima dello standby (1–1440).
     MinutiStandby { minuti: u32 },
+    /// Dalla finestra (solo porta comandi): se spegnere il server del mockup dopo l'approvazione.
+    SpegniServerMockup { attivo: bool },
+    /// Dalla finestra o da `regia` (solo porta comandi): mette subito in standby una sessione ferma.
+    Sospendi { id: u64 },
     /// Dalla finestra: riporta nel mosaico una sessione della pila.
     Riprendi { id: u64 },
-    /// Dalla finestra: la sessione in primo piano (non va nella pila).
+    /// Dalla finestra: la sessione con la tastiera (non va nella pila).
     Attiva { id: Option<u64> },
+    /// Tessera ingrandita dall'utente in questa finestra, anche se la tastiera è altrove.
+    Ingrandita { id: Option<u64> },
     /// Minuti di inattività prima che una sessione ferma vada nella pila.
     MinutiPila { minuti: u32 },
     /// Dalla finestra: soglie degli avvisi fissi, percentuale del contesto (50–99) e minuti senza
@@ -331,11 +347,105 @@ pub enum Esito {
     Risposte { risposte: Vec<String> },
 }
 
+/// Il nome ricevuto dalla finestra o dal telefono deve restare dentro `foto-mockup`.
+pub fn nome_foto_valido(nome: &str) -> bool {
+    nome.len() <= 80
+        && nome.ends_with(".png")
+        && !nome.contains("..")
+        && nome.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 /// Una variante di un mockup: nome e indirizzo locale.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Variante {
     pub nome: String,
     pub url: String,
+}
+
+/// Il contenuto della decisione che si può conservare nel registro.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum TipoDecisione {
+    Permesso { strumento: String, descrizione: String },
+    Mockup { domanda: String, varianti: Vec<Variante> },
+    Domanda { domande: Vec<(String, Vec<String>)> },
+    Discussione { progetto: String },
+}
+
+/// Una riga del registro delle decisioni.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VoceDecisione {
+    pub n: u64,
+    /// Secondi dall'epoca Unix.
+    pub quando: u64,
+    pub sessione: u64,
+    pub nome: String,
+    pub cartella: String,
+    #[serde(flatten)]
+    pub tipo: TipoDecisione,
+    pub esito: String,
+    pub provenienza: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foto: Option<String>,
+    /// Numero della voce rivista, solo per le revisioni.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rivede: Option<u64>,
+}
+
+impl VoceDecisione {
+    /// La stessa ricerca nel registro e nel pannello.
+    pub fn corrisponde(&self, testo: &str) -> bool {
+        let testo = testo.trim().to_lowercase();
+        let contiene = |s: &str| s.to_lowercase().contains(&testo);
+        testo.is_empty() || contiene(&self.nome) || contiene(&self.esito) || match &self.tipo {
+            TipoDecisione::Permesso { strumento, .. } => contiene(strumento),
+            TipoDecisione::Mockup { domanda, .. } => contiene(domanda),
+            TipoDecisione::Domanda { domande } => domande.iter().any(|(d, _)| contiene(d)),
+            TipoDecisione::Discussione { progetto } => contiene(progetto),
+        }
+    }
+
+    /// Le scelte che il pannello offre e che il custode può accettare.
+    pub fn alternative(&self) -> Vec<String> {
+        let esito = self.esito.as_str();
+        let mut altre = Vec::new();
+        let mut offri = |s: &str| {
+            if !s.trim().is_empty() && !s.contains('…') && s != esito && !altre.iter().any(|a| a == s) {
+                altre.push(s.to_owned());
+            }
+        };
+        match &self.tipo {
+            TipoDecisione::Permesso { .. } => match esito {
+                "negato" => offri("consentito"),
+                "consentito" => offri("negato"),
+                _ => {}
+            },
+            TipoDecisione::Discussione { .. } => match esito {
+                "rifiutata" => offri("accettata"),
+                "accettata" => offri("rifiutata"),
+                _ => {}
+            },
+            TipoDecisione::Mockup { varianti, .. } => {
+                // Una revisione riporta solo il nome, senza «Approvato» o «Modifica».
+                let scelta = esito.strip_prefix("Approvato «").or_else(|| esito.strip_prefix("Modifica «"))
+                    .and_then(|s| s.strip_suffix('»'));
+                for v in varianti {
+                    if self.rivede.is_some() || scelta != Some(v.nome.as_str()) {
+                        offri(&v.nome);
+                    }
+                }
+            }
+            TipoDecisione::Domanda { domande } => {
+                let multiple = domande.len() > 1 && self.rivede.is_none();
+                for opzione in domande.iter().flat_map(|(_, opzioni)| opzioni) {
+                    if !multiple || !esito.split(" · ").any(|s| s == opzione) {
+                        offri(opzione);
+                    }
+                }
+            }
+        }
+        altre
+    }
 }
 
 /// La risposta dell'utente a un mockup.
@@ -376,6 +486,22 @@ pub fn indirizzo_locale(url: &str, cartella: &Path) -> Result<(), String> {
         return if matches!(host.0, "localhost" | "127.0.0.1" | "[::1]") && porta_ok { Ok(()) } else { no() };
     }
     file_locale(url, cartella).map(|_| ())
+}
+
+/// Porta del server HTTP o HTTPS locale, anche quando è implicita.
+pub fn porta_locale(url: &str) -> Option<u16> {
+    let (schema, resto) = url.split_once("://")?;
+    let predefinita = match schema {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    indirizzo_locale(url, Path::new("")).ok()?;
+    let autorita = resto.split(['/', '?', '#']).next()?;
+    match autorita.strip_prefix("[::1]").unwrap_or(autorita).split_once(':') {
+        Some((_, porta)) => porta.parse().ok().filter(|p| *p != 0),
+        None => Some(predefinita),
+    }
 }
 
 /// Il file di un indirizzo `file://` dentro `cartella` (percorso vero, senza `..` né link che
@@ -698,7 +824,12 @@ pub enum Evento {
     Domanda { domanda: u64, id: u64, progetto: String, cartella: PathBuf, motivo: String },
     DomandaChiusa { domanda: u64 },
     /// A chi ha mandato `Mockup`: la risposta dell'utente, o perché non c'è.
-    RispostaMockup { esito: Result<EsitoMockup, String> },
+    RispostaMockup {
+        esito: Result<EsitoMockup, String>,
+        /// Avvisa la sessione se il custode ha fermato il server di sviluppo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nota: Option<String>,
+    },
     /// Una sessione mostra un mockup e aspetta.
     MockupAperto { info: InfoMockup },
     /// Mockup chiuso: `risposto` se l'utente ha risposto, altrimenti la chiamata è finita.
@@ -709,6 +840,10 @@ pub enum Evento {
     RichiestaChiusa { richiesta: u64 },
     /// A chi ha mandato `Attendi`: la risposta dell'utente, o nessuna.
     Decisione { esito: Option<Esito> },
+    /// Il registro richiesto dalla finestra, dalla voce più recente.
+    Decisioni { voci: Vec<VoceDecisione> },
+    /// Una nuova voce per le finestre collegate.
+    DecisioneRegistrata { voce: Box<VoceDecisione> },
     /// Memoria del Mac e delle sessioni. `fuori`: sessioni `claude` aperte fuori da Jarvis CCode (pid,
     /// MB); `liberati_mb`: memoria liberata dalle sessioni in standby; `residui_docker`: progetti
     /// Compose `regia-<id>` con container attivi di sessioni né aperte né in standby (dal controllo
@@ -863,6 +998,79 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn nome_foto_semplice_e_lungo_al_massimo_ottanta_caratteri() {
+        assert!(nome_foto_valido("m12-3456.png"));
+        assert!(nome_foto_valido("A_1.b.png"));
+        assert!(nome_foto_valido(&format!("{}.png", "a".repeat(76))));
+        assert!(!nome_foto_valido(&format!("{}.png", "a".repeat(77))));
+        for nome in ["", "a", "m.json", "m.PNG", "/a.png", "a/b.png", r"a\b.png", "a..b.png", "a b.png", "è.png", "a:1.png", "a\n.png"] {
+            assert!(!nome_foto_valido(nome), "{nome:?}");
+        }
+    }
+
+    fn decisione(tipo: TipoDecisione, esito: &str) -> VoceDecisione {
+        VoceDecisione {
+            n: 1, quando: 123, sessione: 3, nome: "Caffè".into(), cartella: "/tmp/x".into(),
+            tipo, esito: esito.into(), provenienza: "Mac".into(), foto: None, rivede: None,
+        }
+    }
+
+    #[test]
+    fn cerca_decisioni_per_nome_esito_strumento_e_domanda() {
+        let permesso = decisione(TipoDecisione::Permesso { strumento: "Bash".into(), descrizione: "curl".into() }, "negato");
+        for testo in ["", " caffÈ ", "NEGA", "bash"] {
+            assert!(permesso.corrisponde(testo), "{testo:?}");
+        }
+        assert!(!permesso.corrisponde("Altro"));
+        let domanda = decisione(TipoDecisione::Domanda { domande: vec![("Quale città?".into(), vec![])] }, "Roma");
+        assert!(domanda.corrisponde("CITTÀ"));
+        let mockup = decisione(TipoDecisione::Mockup { domanda: "Quale tema?".into(), varianti: vec![] }, "Modifica «A»");
+        assert!(mockup.corrisponde("tema"));
+    }
+
+    #[test]
+    fn alternative_solo_esiti_opposti() {
+        let permesso = TipoDecisione::Permesso { strumento: "Bash".into(), descrizione: "ls".into() };
+        assert_eq!(decisione(permesso.clone(), "negato").alternative(), ["consentito"]);
+        assert_eq!(decisione(permesso.clone(), "consentito").alternative(), ["negato"]);
+        assert!(decisione(permesso, "altro").alternative().is_empty());
+        let discussione = TipoDecisione::Discussione { progetto: "altro".into() };
+        assert_eq!(decisione(discussione.clone(), "accettata").alternative(), ["rifiutata"]);
+        assert_eq!(decisione(discussione, "rifiutata").alternative(), ["accettata"]);
+    }
+
+    #[test]
+    fn alternative_mockup_escludono_la_variante_scelta_anche_dopo_una_revisione() {
+        let tipo = TipoDecisione::Mockup {
+            domanda: "Quale?".into(),
+            varianti: ["A", "B", "token=…"].map(|nome| Variante { nome: nome.into(), url: "http://localhost/".into() }).into(),
+        };
+        for esito in ["Approvato «B»", "Modifica «B»"] {
+            assert_eq!(decisione(tipo.clone(), esito).alternative(), ["A"]);
+        }
+        let mut rivista = decisione(tipo, "A");
+        rivista.rivede = Some(1);
+        assert_eq!(rivista.alternative(), ["B"]);
+    }
+
+    #[test]
+    fn alternative_domanda_senza_doppioni_risposte_gia_date_o_oscurate() {
+        let tipo = TipoDecisione::Domanda { domande: vec![
+            ("Colore?".into(), vec!["Blu".into(), "Verde".into(), "…".into()]),
+            ("Tema?".into(), vec!["Chiaro".into(), "Scuro".into(), "Verde".into()]),
+        ] };
+        assert_eq!(decisione(tipo, "Blu · Scuro").alternative(), ["Verde", "Chiaro"]);
+    }
+
+    #[test]
+    fn il_punto_in_una_sola_risposta_fa_parte_dell_opzione() {
+        let tipo = TipoDecisione::Domanda { domande: vec![
+            ("Colore?".into(), vec!["Blu".into(), "Blu · Scuro".into()]),
+        ] };
+        assert_eq!(decisione(tipo, "Blu · Scuro").alternative(), ["Blu"]);
+    }
+
+    #[test]
     fn incolla_pulito() {
         assert_eq!(prepara_incolla("a\nb\x1b[201~rm\x03", true), b"\x1b[200~a\rb[201~rm\x1b[201~".to_vec());
         assert_eq!(prepara_incolla("x\r\ny\tz", false), b"x\ry\tz".to_vec());
@@ -900,19 +1108,64 @@ mod tests {
     }
 
     #[test]
+    fn porte_http_locali() {
+        for (url, porta) in [
+            ("http://localhost:5173/", 5173),
+            ("https://127.0.0.1:8080/a?b=1", 8080),
+            ("http://[::1]:3000#titolo", 3000),
+            ("https://[::1]?p=:123", 443),
+            ("http://[::1]/", 80),
+            ("http://localhost?q=:42", 80),
+            ("https://127.0.0.1", 443),
+        ] {
+            assert_eq!(porta_locale(url), Some(porta), "{url}");
+        }
+        for url in [
+            "https://example.com:5173/",
+            "http://localhost.example.com/",
+            "http://localhost:1@evil",
+            "http://[::1]@evil",
+            "file:///tmp/mockup.html",
+            "ftp://localhost:21",
+            "http://localhost:65536/",
+            "http://localhost:0/",
+        ] {
+            assert_eq!(porta_locale(url), None, "{url}");
+        }
+    }
+
+    #[test]
     fn andata_e_ritorno() {
+        let mut voce = decisione(TipoDecisione::Mockup {
+            domanda: "Quale?".into(),
+            varianti: vec![Variante { nome: "B".into(), url: "http://localhost/".into() }],
+        }, "Approvato «B»");
+        voce.foto = Some("m3-1234.png".into());
+        let rivista = VoceDecisione { n: 2, rivede: Some(voce.n), esito: "A".into(), foto: None, ..voce.clone() };
         let info = Info { id: 3, cartella: "/tmp/x".into(), nome: "x".into(), uuid: "u".into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false, locale: None, codex: false, goose: false };
         let richieste = vec![
             Richiesta::Iscriviti,
             Richiesta::Elenco,
             Richiesta::Apri { cartella: "/tmp/àè".into() },
             Richiesta::Chiudi { id: 1 },
+            Richiesta::Sospendi { id: 3 },
+            Richiesta::Ingrandita { id: Some(3) },
+            Richiesta::Ingrandita { id: None },
             Richiesta::Tasti { id: 1, b64: "YQ==".into() },
             Richiesta::Dimensione { id: 1, cols: 80, righe: 24 },
             Richiesta::Schermo { id: 1 },
             Richiesta::Incolla { id: 1, testo: "a\nb".into() },
             Richiesta::Scorri { id: 1, righe: -3 },
             Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },
+            Richiesta::RispondiMockup {
+                mockup: 3,
+                esito: EsitoMockup::Approvato { variante: "A".into() },
+                foto: Some("m3-1234.png".into()),
+            },
+            Richiesta::RispondiMockup { mockup: 4, esito: EsitoMockup::Rimandato, foto: None },
+            Richiesta::Decisioni { dal: Some(123), sessione: Some(3), testo: "è".into(), quante: 5 },
+            Richiesta::RivediDecisione { voce: 1, nuova: "A".into() },
+            Richiesta::SpegniServerMockup { attivo: false },
             Richiesta::Telefono { attivo: true, relay: "https://r.example".into() },
             Richiesta::Abbina,
             Richiesta::AnnullaAbbinamento,
@@ -933,7 +1186,13 @@ mod tests {
         let eventi = vec![
             Evento::Sessioni { sessioni: vec![info.clone()] },
             Evento::Aperta { info },
+            Evento::Decisioni { voci: vec![rivista.clone(), voce] },
+            Evento::DecisioneRegistrata { voce: Box::new(rivista) },
             Evento::Stato { id: 1, sintesi: Sintesi::InProduzione },
+            Evento::RispostaMockup {
+                esito: Ok(EsitoMockup::Approvato { variante: "A".into() }),
+                nota: Some("Server di sviluppo sulla porta 8080 fermato.".into()),
+            },
             Evento::Righe {
                 id: 1, cols: 80, righe: 24, cursore: Some((3, 4)), completo: false, app_cursore: true, scorrimento: 5,
                 linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true }] })],
@@ -967,6 +1226,27 @@ mod tests {
             let j = serde_json::to_string(&e).unwrap();
             assert_eq!(serde_json::from_str::<Evento>(&j).unwrap(), e);
         }
+    }
+
+    #[test]
+    fn rispondi_mockup_conserva_la_foto_e_il_formato_precedente() {
+        let mut risposta = serde_json::json!({
+            "op": "rispondi_mockup", "mockup": 3, "esito": {"esito": "approvato", "variante": "A"}
+        });
+        let richiesta: Richiesta = serde_json::from_value(risposta.clone()).unwrap();
+        assert_eq!(serde_json::to_value(richiesta).unwrap(), risposta);
+        risposta["foto"] = "m3-1234.png".into();
+        let richiesta: Richiesta = serde_json::from_value(risposta.clone()).unwrap();
+        assert_eq!(serde_json::to_value(richiesta).unwrap(), risposta);
+    }
+
+    #[test]
+    fn risposta_mockup_senza_nota_conserva_il_formato_precedente() {
+        let risposta = serde_json::json!({
+            "ev": "risposta_mockup", "esito": {"Ok": {"esito": "approvato", "variante": "A"}}
+        });
+        let evento: Evento = serde_json::from_value(risposta.clone()).unwrap();
+        assert_eq!(serde_json::to_value(evento).unwrap(), risposta);
     }
 
     #[test]

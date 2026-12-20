@@ -41,6 +41,8 @@ pub struct Impostazioni {
     pub carattere: Option<String>,
     /// Il coordinatore chiede alle sessioni di chiudere processi e sottoagenti appesi.
     pub chiedi_appesi: bool,
+    /// Dopo l'approvazione il custode spegne il server del mockup.
+    pub spegni_server_mockup: bool,
     /// Cartelle che contengono i progetti (`~` = la cartella di casa).
     pub cartelle: Vec<String>,
     /// Minuti senza attività prima che una sessione ferma vada nella pila.
@@ -81,6 +83,7 @@ impl Default for Impostazioni {
             riduci_movimento: false,
             carattere: None,
             chiedi_appesi: true,
+            spegni_server_mockup: true,
             cartelle: vec!["~/dev".into()],
             minuti_pila: 30,
             ore_standby: 2,
@@ -407,6 +410,18 @@ mod prove {
         assert_eq!(Impostazioni::carica(&f), imp);
         assert!(!f.with_extension(format!("json.{}.nuovo", std::process::id())).exists());
         std::fs::remove_dir_all(&cartella).unwrap();
+    }
+
+    #[test]
+    fn spegni_server_mockup_di_serie_e_scelta_salvata() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        for (prima, attivo) in [(r#"{"automatica":true}"#, true), (r#"{"spegni_server_mockup":false}"#, false)] {
+            std::fs::write(&f, prima).unwrap();
+            Impostazioni::carica(&f).salva(&f).unwrap();
+            let dopo: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+            assert_eq!(dopo["spegni_server_mockup"], attivo);
+        }
     }
 
     #[test]

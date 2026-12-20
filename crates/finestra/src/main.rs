@@ -1,12 +1,15 @@
 //! Jarvis CCode: la finestra. Disegna le sessioni del custode come mosaico di terminali veri e
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
+mod affianca;
 mod aspetto;
 mod benvenuto;
 mod bersaglio;
 mod collegamento;
 mod coordinatore_vista;
+mod decisioni_vista;
 mod fascia;
+mod foto_mockup;
 mod pulizia_vista;
 mod locali_vista;
 mod editor;
@@ -62,7 +65,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, Guida, Novita, ConfigurazioneIniziale]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, SospendiOra, Decisioni, Guida, Novita, ConfigurazioneIniziale]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -118,6 +121,8 @@ pub struct Finestra {
     collegato: bool,
     attivo: Option<u64>,
     primo_piano: mosaico_vista::PrimoPiano,
+    /// La scelta del primo piano già comunicata al custode su questo collegamento.
+    ingrandita_inviata: Option<u64>,
     /// La tastiera passa subito alla tessera, la disposizione aspetta il secondo clic.
     attesa_doppio_clic: Option<gpui::Task<()>>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
@@ -141,6 +146,9 @@ pub struct Finestra {
     mockup: mockup::MockupVista,
     /// La vista web del pannello del mockup, solo mentre è aperto.
     web: Option<vista_web::VistaWeb>,
+    confronto: Option<affianca::Confronto>,
+    #[cfg(feature = "foto")]
+    prova_affianca: Option<tempfile::TempDir>,
     /// Ultimo indirizzo che la vista web ha rifiutato.
     rifiutato: Option<String>,
     /// La tastiera torna al mosaico al prossimo disegno (la vista web è stata tolta).
@@ -181,6 +189,7 @@ pub struct Finestra {
     pub(crate) uscendo: bool,
     /// Il pannello «Pulizia Docker», se aperto.
     pulizia: Option<pulizia_vista::PuliziaVista>,
+    decisioni: Option<decisioni_vista::DecisioniVista>,
     /// Il pannello «Nuova sessione locale», se aperto.
     locali: Option<locali_vista::LocaliVista>,
     /// La configurazione iniziale, se aperta (primo avvio o menu Aiuto).
@@ -195,7 +204,7 @@ pub struct Finestra {
     telefono_sveglia: bool,
     /// Proposta o installazione di SoX in corso, per la dettatura.
     sox: Option<sox_vista::Sox>,
-    /// La tessera con la scelta di tema ed effetto aperta.
+    /// La tessera con il menu «Questo terminale» aperto.
     aspetto_aperto: Option<u64>,
     /// Revisioni chieste dal coordinatore, per tessera.
     revisioni: revisioni_vista::Revisioni,
@@ -322,6 +331,26 @@ fn riga_stilizzata(
 impl Finestra {
     fn tessera(&self, id: u64) -> Option<&Tessera> {
         self.tessere.iter().find(|t| t.info.id == id)
+    }
+
+    /// I comandi del menu «Sessione» devono avere un destinatario in vista.
+    fn attiva_in_vista(&self) -> Option<u64> {
+        self.attivo.filter(|_| self.attivo_visibile && !self.mosaico_coperto())
+    }
+
+    fn mosaico_coperto(&self) -> bool {
+        self.sopra.is_some()
+            || self.pannello.is_some()
+            || self.ricerca.is_some()
+            || self.pulizia.is_some()
+            || self.decisioni.is_some()
+            || self.locali.is_some()
+            || self.benvenuto.is_some()
+            || self.nuovo.is_some()
+            || self.telefono_aperto.is_some()
+            || !self.telefono.attese.is_empty()
+            || self.mockup.in_vista.is_some()
+            || self.mockup.sospeso.is_some()
     }
 
     /// Icone della barra del titolo: appesi rimasti, Docker, CPU e memoria. In una tessera
@@ -1037,7 +1066,9 @@ impl Finestra {
                 // Il custode non sa niente di questa finestra: impostazioni e fermo da capo.
                 self.ferma_inviata = None;
                 self.attiva_inviata = None;
+                self.ingrandita_inviata = None;
                 self.coll.manda(Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
+                self.coll.manda(Richiesta::SpegniServerMockup { attivo: self.imp.spegni_server_mockup });
                 self.coll.manda(Richiesta::Cartelle { radici: self.imp.radici() });
                 self.coll.manda(Richiesta::MinutiPila { minuti: self.imp.minuti_pila });
                 self.coll.manda(Richiesta::MinutiStandby { minuti: self.imp.ore_standby * 60 });
@@ -1045,6 +1076,7 @@ impl Finestra {
                 self.coll.manda(self.imp.soglie_avvisi());
                 self.coll.manda(self.imp.impostazioni_locali());
                 self.coll.manda(Richiesta::Iscriviti);
+                self.chiedi_decisioni();
             }
             Arrivo::Scollegato => {
                 // Ciò che era a metà (conferme, selezioni, testo composto) non vale più.
@@ -1215,6 +1247,9 @@ impl Finestra {
             Evento::Errore { ref messaggio } => {
                 self.telefono.applica(&e);
                 protocollo::guaio!("custode: {messaggio}");
+                if let Some(p) = self.decisioni.as_mut() {
+                    p.errore(messaggio);
+                }
                 self.avviso = Some((messaggio.clone(), Instant::now()));
             }
             Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
@@ -1252,6 +1287,16 @@ impl Finestra {
             }
             // Solo per `regia attendi` e `regia mcp`.
             Evento::Decisione { .. } | Evento::RispostaMockup { .. } => {}
+            Evento::Decisioni { voci } => {
+                if let Some(p) = self.decisioni.as_mut() {
+                    p.arrivate(voci);
+                }
+            }
+            Evento::DecisioneRegistrata { voce } => {
+                if let Some(p) = self.decisioni.as_mut() {
+                    p.registrata(*voce);
+                }
+            }
             e @ (Evento::MockupAperto { .. } | Evento::MockupChiuso { .. }) => {
                 if self.mockup.evento(&e) {
                     self.togli_web();
@@ -1289,6 +1334,10 @@ impl Finestra {
 
     /// Toglie la vista web del mockup; la tastiera torna al mosaico.
     fn togli_web(&mut self) {
+        if self.confronto.take().is_some() {
+            self.annulla_revisione();
+            self.rifocalizza = true;
+        }
         if self.web.take().is_some() {
             self.rifocalizza = true;
         }
@@ -1423,7 +1472,7 @@ impl Finestra {
     fn chiudi_sessione(&mut self, cx: &mut Context<Self>) {
         let Some(a) = self.attivo else { return };
         // Sotto un pannello la conferma non si vede: niente chiusure.
-        if self.pannello.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() {
+        if self.pannello.is_some() || self.decisioni.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() {
             return;
         }
         if self.da_chiudere == Some(a) {
@@ -1505,6 +1554,10 @@ impl Finestra {
                 return;
             }
             None => {}
+        }
+        // Il campo del registro gestisce la tastiera. Nulla va alla sessione coperta.
+        if self.decisioni.is_some() {
+            return;
         }
         let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
         if scorciatoie::clic(m) && matches!(k.key.as_str(), "+" | "=" | "-") {
@@ -1601,7 +1654,7 @@ impl EntityInputHandler for Finestra {
             return;
         }
         // Il pannello Docker non ha campi: neanche il testo composto va alle sessioni sotto.
-        if self.pulizia.is_some() || self.locali.is_some() || self.telefono_aperto.is_some() || !self.telefono.attese.is_empty() {
+        if self.pulizia.is_some() || self.decisioni.is_some() || self.locali.is_some() || self.telefono_aperto.is_some() || !self.telefono.attese.is_empty() {
             return;
         }
         if self.sopra.is_some() {
@@ -1685,6 +1738,21 @@ impl Render for Suggerimento {
 
 impl Render for Finestra {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "foto")]
+        if self.prova_affianca.is_none() && std::env::var_os("REGIA_PROVA_AFFIANCA").is_some() {
+            self.prova_confronto(window, cx);
+        }
+        // Nel confronto non si disegna la stessa vista web due volte e non si
+        // mandano tasti o azioni ai pannelli coperti.
+        if let Some(confronto) = self.vista_confronto(window, cx) {
+            return div()
+                .size_full()
+                .relative()
+                .track_focus(&self.fuoco)
+                .on_action(cx.listener(|this, _: &Chiudi, window, cx| this.chiudi_confronto(window, cx)))
+                .on_action(cx.listener(|this, _: &Esci, window, cx| this.esci(window, cx)))
+                .child(confronto);
+        }
         let t0 = Instant::now();
         let tema = self.tema.clone();
         let vp = window.viewport_size();
@@ -1762,6 +1830,10 @@ impl Render for Finestra {
             });
         }
         self.sincronizza_ferma();
+        if self.collegato && self.ingrandita_inviata != primo_piano {
+            self.coll.manda(Richiesta::Ingrandita { id: primo_piano });
+            self.ingrandita_inviata = primo_piano;
+        }
         if self.collegato && self.attiva_inviata != Some(self.attivo) {
             self.coll.manda(Richiesta::Attiva { id: self.attivo });
             self.attiva_inviata = Some(self.attivo);
@@ -1841,7 +1913,7 @@ impl Render for Finestra {
             let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
             let segno_revisione = self.segno_revisione(id, cx);
-            let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(chiave_aspetto.clone(), cx));
+            let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             if intera {
@@ -2369,6 +2441,14 @@ impl Render for Finestra {
         if std::env::var("REGIA_PROVA_SOX").is_ok() && self.sox.is_none() {
             self.sox = Some(sox_vista::Sox::Manca { brew: true });
         }
+        // Solo per le foto: legge il registro del custode di prova, dopo il collegamento.
+        #[cfg(feature = "foto")]
+        if self.collegato && std::env::var_os("REGIA_PROVA_DECISIONI").is_some() {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.apri_decisioni(window, cx);
+            }
+        }
         // Solo per le foto: apre la pulizia Docker e sceglie tutto («conferma» chiede anche la conferma).
         #[cfg(feature = "foto")]
         if let Ok(modo) = std::env::var("REGIA_PROVA_PULIZIA") {
@@ -2403,6 +2483,27 @@ impl Render for Finestra {
                     if modo.contains("commento") {
                         v.commento.inserisci("Più aria tra le card, e il prezzo in evidenza");
                         v.scrivendo = true;
+                    }
+                }
+            }
+            // Sul Mac, con REGIA_PROVA_MOCKUP e REGIA_PROVA_FOTO_MOCKUP="$TMPDIR/prova.png",
+            // fotografa la pagina caricata e chiude il pannello senza rispondere alla sessione.
+            #[cfg(target_os = "macos")]
+            if let Some(percorso) = std::env::var_os("REGIA_PROVA_FOTO_MOCKUP")
+                && let (Some(v), Some(web)) = (&self.mockup.in_vista, &self.web)
+            {
+                static SCATTATA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SCATTATA.load(std::sync::atomic::Ordering::Relaxed) {
+                    if v.da.elapsed() >= mockup::RITARDO_CLIC && web.caricata() {
+                        SCATTATA.store(true, std::sync::atomic::Ordering::Relaxed);
+                        web.fotografa(percorso.into(), |ok| {
+                            if !ok {
+                                protocollo::guaio!("foto di prova del mockup non riuscita");
+                            }
+                        });
+                        self.chiudi_mockup(window, cx);
+                    } else if v.da.elapsed() < Duration::from_secs(10) {
+                        window.request_animation_frame();
                     }
                 }
             }
@@ -2445,6 +2546,7 @@ impl Render for Finestra {
         }
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
         let pulizia = self.vista_pulizia(vw, vh, cx);
+        let decisioni = self.vista_decisioni(vw, vh, cx);
         let benvenuto = self.vista_benvenuto(vh, cx);
         self.campi_locali(window, cx);
         let locali = self.vista_locali(vw, vh, cx);
@@ -2499,7 +2601,7 @@ impl Render for Finestra {
         let offerta_sox = self.vista_sox(vw, cx);
         let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
-        let pannello_aperto = self.pannello.is_some();
+        let pannello_aperto = self.pannello.is_some() || self.decisioni.is_some();
         div()
             .size_full()
             .relative()
@@ -2507,16 +2609,18 @@ impl Render for Finestra {
             .font_family(self.carattere.clone())
             .text_color(rgb(tema.testo))
             .on_action(cx.listener(|this, _: &ApriImpostazioni, _, cx| {
-                this.da_chiudere = None;
-                this.apri_impostazioni(cx)
+                if this.decisioni.is_none() {
+                    this.da_chiudere = None;
+                    this.apri_impostazioni(cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &NuovaLocale, _, cx| {
-                if this.sopra.is_none() {
+                if this.sopra.is_none() && this.decisioni.is_none() {
                     this.apri_locali(cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &Nuova, _, cx| {
-                if this.sopra.is_none() {
+                if this.sopra.is_none() && this.decisioni.is_none() {
                     this.nuova(cx)
                 }
             }))
@@ -2528,22 +2632,13 @@ impl Render for Finestra {
                 }
             }))
             .on_action(cx.listener(|this, _: &Salva, _, cx| this.salva_editor(cx)))
+            .on_action(cx.listener(|this, _: &SospendiOra, _, cx| {
+                this.sospendi_ora(this.attiva_in_vista());
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &Dettatura, _, cx| {
                 // Il custode controlla tutto (prompt libero, richieste, bozza, SoX) e spiega se rifiuta.
-                // Solo alla sessione in vista: con editor, terminale libero, ricerca o pannelli aperti
-                // la sessione attiva è coperta e non si sa a chi andrebbe.
-                let coperta = this.sopra.is_some()
-                    || this.pannello.is_some()
-                    || this.ricerca.is_some()
-                    || this.pulizia.is_some()
-                    || this.locali.is_some()
-                    || this.benvenuto.is_some()
-                    || this.nuovo.is_some()
-                    || this.telefono_aperto.is_some()
-                    || !this.telefono.attese.is_empty()
-                    || this.mockup.in_vista.is_some()
-                    || this.mockup.sospeso.is_some();
-                match this.attivo.filter(|_| this.attivo_visibile && !coperta) {
+                match this.attiva_in_vista() {
                     Some(id) => this.coll.manda(Richiesta::Dettatura { id }),
                     None => {
                         this.avviso = Some(("Dettatura: chiudi ciò che copre le sessioni e scegline una.".into(), Instant::now()))
@@ -2566,15 +2661,16 @@ impl Render for Finestra {
             .on_action(cx.listener(|this, _: &Guida, window, cx| this.apri_guida(window, cx)))
             .on_action(cx.listener(|this, _: &Novita, window, cx| this.apri_novita(window, cx)))
             .on_action(cx.listener(|this, _: &ConfigurazioneIniziale, _, cx| {
-                if this.sopra.is_none() {
+                if this.sopra.is_none() && this.decisioni.is_none() {
                     this.apri_benvenuto(cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &Cerca, _, cx| {
-                if this.sopra.is_none() {
+                if this.sopra.is_none() && this.decisioni.is_none() {
                     this.apri_ricerca(cx)
                 }
             }))
+            .on_action(cx.listener(|this, _: &Decisioni, window, cx| this.apri_decisioni(window, cx)))
             .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
                 // La conferma di un abbinamento sta sopra tutto: Esc vale «No».
                 if this.rifiuta_abbinamento(cx) {
@@ -2597,6 +2693,8 @@ impl Render for Finestra {
                     cx.propagate();
                 } else if this.sopra.is_some() {
                     this.chiudi_sopra(false, window, cx);
+                } else if this.decisioni.is_some() {
+                    this.chiudi_decisioni(window, cx);
                 } else if this.mockup.sospeso.is_some() {
                     // Esc dopo una chiusura non voluta: ripresa dei tasti, niente al terminale.
                     this.mockup.riprendi_tasti();
@@ -2682,6 +2780,7 @@ impl Render for Finestra {
             .children(locali)
             .children(nuovo)
             .children(offerta_sox)
+            .children(decisioni)
             .children(sopra)
             .children(telefono)
             // Anche con il pannello del telefono aperto deve vedersi se l'annullamento del QR fallisce.
@@ -2747,6 +2846,7 @@ fn main() {
             KeyBinding::new(scorciatoie::tasto("cmd-k"), Cerca, None),
             KeyBinding::new(scorciatoie::tasto("cmd-s"), Salva, None),
             KeyBinding::new(scorciatoie::tasto("ctrl-alt-d"), Dettatura, None),
+            KeyBinding::new(scorciatoie::tasto("cmd-shift-d"), Decisioni, None),
             KeyBinding::new(scorciatoie::tasto("cmd-?"), Guida, None),
         ]);
         cx.set_menus([
@@ -2760,7 +2860,11 @@ fn main() {
                 MenuItem::separator(),
                 MenuItem::action("Esci da Jarvis CCode", Esci),
             ]),
-            Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
+            Menu::new("Sessione").items([
+                MenuItem::action("Dettatura (/voice)", Dettatura),
+                MenuItem::action("Sospendi ora", SospendiOra),
+                MenuItem::action("Decisioni…", Decisioni),
+            ]),
             Menu::new("Aiuto").items([
                 MenuItem::action("Guida di Jarvis CCode", Guida),
                 MenuItem::action("Novità", Novita),
@@ -2769,10 +2873,15 @@ fn main() {
             ]),
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        // Per la foto automatica non sottrarre la tastiera a chi sta lavorando.
+        let prova_affianca = cfg!(feature = "foto") && std::env::var_os("REGIA_PROVA_AFFIANCA").is_some();
+        let solo_foto = cfg!(feature = "foto") && ["REGIA_PROVA_DECISIONI", "REGIA_PROVA_AFFIANCA"].iter().any(|k| std::env::var(k).as_deref() == Ok("foto"));
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let dati = dati.clone();
         cx.open_window(
             WindowOptions {
+                focus: !solo_foto,
+                show: !solo_foto,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions { title: Some(concat!("Jarvis CCode (Jarvis Coordinated Code) ", env!("CARGO_PKG_VERSION")).into()), ..Default::default() }),
                 ..Default::default()
@@ -2780,8 +2889,10 @@ fn main() {
             move |window, cx| {
                 cx.new(|cx| {
                     let (coll, mut arrivi) = Collegamento::avvia(dati.clone());
-                    Finestra::controlla_aggiornamenti(cx);
-                    Finestra::controlla_versione_claude(cx);
+                    if !prova_affianca {
+                        Finestra::controlla_aggiornamenti(cx);
+                        Finestra::controlla_versione_claude(cx);
+                    }
                     cx.spawn(async move |this, cx| {
                         while let Some(primo) = arrivi.next().await {
                             // Tutto ciò che è già arrivato in un solo aggiornamento, poi al più un
@@ -2848,7 +2959,9 @@ fn main() {
             },
         )
         .detach_and_log_err(cx);
-        cx.activate(true);
+        if !solo_foto {
+            cx.activate(true);
+        }
     });
 }
 
@@ -2881,6 +2994,8 @@ impl Finestra {
         fuoco.focus(window, cx);
         // Primo avvio su questo Mac: la configurazione iniziale, prima di tutto.
         let benvenuto = (!imp.configurata).then(benvenuto::Benvenuto::nuovo);
+        #[cfg(feature = "foto")]
+        let benvenuto = benvenuto.filter(|_| std::env::var_os("REGIA_PROVA_AFFIANCA").is_none() && std::env::var_os("REGIA_PROVA_DECISIONI").is_none());
         if benvenuto.is_some() {
             Finestra::controlla_programmi(cx);
         }
@@ -2890,6 +3005,7 @@ impl Finestra {
             collegato: false,
             attivo: None,
             primo_piano: Default::default(),
+            ingrandita_inviata: None,
             attesa_doppio_clic: None,
             fermo: Fermo::default(),
             ferma_inviata: None,
@@ -2902,6 +3018,9 @@ impl Finestra {
             da_fare_aperto: false,
             mockup: Default::default(),
             web: None,
+            confronto: None,
+            #[cfg(feature = "foto")]
+            prova_affianca: None,
             rifiutato: None,
             rifocalizza: false,
             sopra: None,
@@ -2915,6 +3034,7 @@ impl Finestra {
             discussioni: Default::default(),
             filtro_tag: None,
             pulizia: None,
+            decisioni: None,
             locali: None,
             benvenuto,
             nuovo: None,

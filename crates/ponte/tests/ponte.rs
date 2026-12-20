@@ -1354,7 +1354,7 @@ async fn mockup_dal_telefono_solo_varianti_approvate() {
     let r = http(format!("{}|GET /a.css HTTP/1.1\r\n\r\n", srv.porta)).await;
     assert!(r.starts_with("HTTP/1.1 403"), "senza biscotto: {r}");
     // La risposta dal telefono arriva alla sessione; poi il mockup è chiuso e non serve più pagine.
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } }).await.unwrap();
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None }).await.unwrap();
     let mut riga = String::new();
     let mut l = tokio::io::BufReader::new(&mut hook);
     tokio::time::timeout(S, tokio::io::AsyncBufReadExt::read_line(&mut l, &mut riga)).await.unwrap().unwrap();

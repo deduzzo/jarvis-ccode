@@ -16,6 +16,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Anche su Windows puoi chiedere a Codex di rivedere il progetto in sola lettura, in un ambiente isolato dalle tue chiavi SSH e dagli altri progetti.
 - Con un clic sull’icona ⤢ o un doppio clic sulla barra del titolo porti una tessera in primo piano e puoi scriverci subito. Le altre restano visibili e si colorano quando aspettano te. Fai clic su ⤡ per tornare al mosaico o su ⤢ per ingrandire un’altra tessera.
 - Nel terminale puoi selezionare una parola con un doppio clic.
+- Su macOS e Linux, quando approvi un mockup, Jarvis CCode spegne il server locale avviato dalla sessione se nessun altro mockup usa la stessa porta. Puoi disattivare questa opzione in Impostazioni → Generali.
+- Con «Sospendi ora» nel menu ◐ della tessera o nel menu Sessione puoi liberare subito la memoria di una sessione ferma e riprenderla più tardi con ⌘K.
+- Quando approvi un mockup o chiedi una modifica, Jarvis CCode conserva per 30 giorni la scheda della scelta e, sul Mac, una foto della variante che stai guardando.
+- Con Sessione → Decisioni… (⇧⌘D) puoi cercare le scelte degli ultimi 90 giorni e comunicare alla sessione che hai cambiato idea, senza concedere nuovi permessi.
+- Con «Affianca» puoi confrontare fino a tre varianti di un mockup a tutta finestra e scegliere quella che preferisci. Sul Mac le pagine locali scorrono insieme.
+
+### Miglioramenti
+
+- La tessera che hai ingrandito resta in primo piano anche se scrivi altrove. Per sospenderla, riportala prima al mosaico con ⤡.
 
 ### Correzioni
 

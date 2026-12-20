@@ -13,23 +13,29 @@ use std::path::PathBuf;
 
 use gpui::{AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, Window, div, rgb};
 
-/// Su questi sistemi la vista non rifiuta niente: non carica niente.
-pub fn rifiutato() -> Option<String> {
-    None
-}
-
+#[derive(Clone)]
 pub struct VistaWeb {
     indirizzo: RefCell<Option<String>>,
     cartella: RefCell<PathBuf>,
 }
 
 impl VistaWeb {
+    /// La vista non carica niente e quindi non rifiuta indirizzi.
+    pub fn rifiutato(&self) -> Option<String> {
+        None
+    }
+
     pub fn nuova<V: 'static>(_window: &mut Window, _cx: &mut gpui::Context<V>) -> Self {
         VistaWeb { indirizzo: RefCell::new(None), cartella: RefCell::new(PathBuf::new()) }
     }
 
     /// Nessuna vista nativa che prenda la tastiera: niente da riservare.
     pub fn riserva<A: gpui::Action>(&self) {}
+
+    /// Senza anteprima incorporata resta solo la scheda.
+    pub fn fotografa(&self, _percorso: PathBuf, fatto: impl FnOnce(bool) + 'static) {
+        fatto(false);
+    }
 
     /// L'avviso al posto della pagina.
     pub fn elemento(&self) -> AnyElement {
@@ -109,6 +115,16 @@ pub fn apri_nel_browser(indirizzo: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mockup_senza_anteprima_non_produce_foto() {
+        let d = tempfile::tempdir().unwrap();
+        let web = VistaWeb { indirizzo: RefCell::default(), cartella: RefCell::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        web.fotografa(d.path().join("prova.png"), move |ok| tx.send(ok).unwrap());
+        assert_eq!(rx.try_recv(), Ok(false));
+        assert!(!d.path().join("prova.png").exists());
+    }
 
     #[test]
     fn solo_pagine_della_sessione() {

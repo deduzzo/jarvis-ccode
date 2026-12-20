@@ -1020,6 +1020,7 @@ fn con_una_domanda_non_va_nella_pila() {
         h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
         assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     }
+    sospensione_rifiutata(&mut c, id, "domanda d'apertura");
     assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
     cu.ferma();
 }
@@ -1372,6 +1373,284 @@ fn hook_morto_chiude_la_richiesta() {
     cu.ferma();
 }
 
+// ---- Registro delle decisioni ----
+
+fn decisione_registrata(c: &mut Cliente) -> protocollo::VoceDecisione {
+    match c.aspetta(S, |e| matches!(e, Evento::DecisioneRegistrata { .. } | Evento::Errore { .. })) {
+        Some(Evento::DecisioneRegistrata { voce }) => *voce,
+        altro => panic!("decisione attesa, ricevuto {altro:?}"),
+    }
+}
+
+fn decisioni(c: &mut Cliente) -> Vec<protocollo::VoceDecisione> {
+    c.manda(&Richiesta::Decisioni { dal: None, sessione: None, testo: String::new(), quante: 100 });
+    match c.aspetta(S, |e| matches!(e, Evento::Decisioni { .. } | Evento::Errore { .. })) {
+        Some(Evento::Decisioni { voci }) => voci,
+        altro => panic!("registro atteso, ricevuto {altro:?}"),
+    }
+}
+
+#[test]
+fn decisioni_permesso_negato_senza_il_comando() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let comando = r#"API_KEY=sk-privata curl -H "Authorization: Bearer riservato" https://esempio.invalid/"#;
+    let filo = attendi(d.path(), id, &segreto, permesso_bash(comando));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    let mut comandi = Cliente::nuovo(d.path());
+    comandi.manda(&Richiesta::RispondiPermesso { richiesta, consenti: false });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    assert!(filo.join().unwrap().contains("deny"));
+    let file = std::fs::read_to_string(d.path().join("decisioni.jsonl")).expect("registro delle decisioni");
+    for vietato in ["API_KEY", "sk-privata", "Authorization", "riservato", "esempio.invalid", &segreto] {
+        assert!(!file.contains(vietato), "{vietato} nel registro");
+    }
+    let voce: protocollo::VoceDecisione = serde_json::from_str(&file).unwrap();
+    assert_eq!(voce, decisione_registrata(&mut c));
+    assert_eq!(voce.sessione, id);
+    assert_eq!(voce.esito, "negato");
+    assert_eq!(voce.provenienza, "Mac");
+    assert_eq!(voce.tipo, protocollo::TipoDecisione::Permesso { strumento: "Bash".into(), descrizione: "curl".into() });
+    // La scelta resta nel registro dopo la chiusura, ma non si può più rivedere.
+    c.manda(&Richiesta::Chiudi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    comandi.manda(&Richiesta::RivediDecisione { voce: voce.n, nuova: "consentito".into() });
+    assert!(matches!(comandi.aspetta(S, |_| true), Some(Evento::Errore { messaggio }) if messaggio.to_lowercase().contains("sessione")));
+    assert_eq!(decisioni(&mut comandi), [voce]);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_rivedi_domanda_aspetta_il_prompt_poi_testo_e_invio_distinti() {
+    let d = tempfile::tempdir().unwrap();
+    // Misura sul terminale, senza dipendere dalla frequenza di aggiornamento dello schermo.
+    let cmd = r#"exec python3 -I -u -c '
+import os, time, tty
+tty.setraw(0)
+print("SEGRETO=" + os.environ["REGIA_SEGRETO"])
+testo = os.read(0, 4096)
+inizio = time.monotonic()
+print("TESTO")
+while not testo.endswith(b"\r"):
+    testo += os.read(0, 4096)
+pausa = time.monotonic() - inizio
+with open("ricevuto", "wb") as f:
+    f.write(testo)
+print("INVIO" if pausa >= 0.3 else "TROPPO PRESTO")
+os.read(0, 1)
+'"#;
+    let mut cfg = config(d.path(), cmd);
+    cfg.tempi.giro = Duration::from_millis(100);
+    let cu = Custode::avvia(cfg).unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let evento = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+        {"question": "Colore?\ntoken=rosa", "options": [{"label": "Blu"}, {"label": "Rosso"}, {"label": "password=arancio"}]}
+    ]}});
+    let filo = attendi(d.path(), id, &segreto, evento);
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    c.manda(&Richiesta::RispondiDomanda { richiesta, risposte: vec!["Blu".into()] });
+    assert!(filo.join().unwrap().contains("Blu"));
+    let prima = decisione_registrata(&mut c);
+    assert_eq!(prima.esito, "Blu");
+    assert!(matches!(&prima.tipo, protocollo::TipoDecisione::Domanda { domande } if domande[0].0.contains("Colore?") && domande[0].1[1] == "Rosso"));
+
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: permesso_bash("ls") });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Stato { id: x, sintesi: Sintesi::AspettaTe } if *x == id)).is_some());
+    let mut comandi = Cliente::nuovo(d.path());
+    for (voce, nuova) in [(prima.n, "Blu"), (prima.n, "Verde"), (999, "Rosso")] {
+        comandi.manda(&Richiesta::RivediDecisione { voce, nuova: nuova.into() });
+        assert!(matches!(comandi.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    }
+    comandi.manda(&Richiesta::RivediDecisione { voce: prima.n, nuova: "Rosso".into() });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    let dopo = decisione_registrata(&mut c);
+    assert_eq!(dopo.rivede, Some(prima.n));
+    assert_eq!(dopo.tipo, prima.tipo);
+    assert_eq!(dopo.esito, "Rosso");
+    assert_eq!(decisioni(&mut comandi), [dopo, prima]);
+    let file = std::fs::read_to_string(d.path().join("decisioni.jsonl")).unwrap();
+    assert!(!file.contains("rosa") && !file.contains("arancio"));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, id).contains("TESTO"));
+    ferma(d.path(), id, &segreto);
+    aspetta_testo(&mut c, id, "INVIO");
+    let riga = std::fs::read_to_string(d.path().join("ricevuto")).unwrap();
+    let riga = riga.strip_suffix('\r').unwrap();
+    assert!(!riga.contains(['\n', '\r']) && !riga.contains("rosa"));
+    assert!(riga.contains("Colore?") && riga.contains("prima «Blu», ora sceglie «Rosso»"), "{riga}");
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_rivedere_un_permesso_non_lo_concede() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    let mut hook = segnali(d.path());
+    let permesso = Richiesta::Attendi { id, segreto: segreto.clone(), evento: permesso_bash("ls") };
+    hook.manda(&permesso);
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    c.manda(&Richiesta::RispondiPermesso { richiesta, consenti: false });
+    assert_eq!(hook.aspetta(S, |_| true), Some(Evento::Decisione { esito: Some(protocollo::Esito::Nega) }));
+    let prima = decisione_registrata(&mut c);
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    // Lo stesso comando chiede ancora il permesso. Rivedere il primo no non risponde al secondo.
+    hook.manda(&permesso);
+    let seconda = richiesta_aperta(&mut c).richiesta;
+    c.manda(&Richiesta::RivediDecisione { voce: prima.n, nuova: "consentito".into() });
+    assert_eq!(decisione_registrata(&mut c).rivede, Some(prima.n));
+    assert!(hook.aspetta(Duration::from_millis(600), |_| true).is_none());
+    assert!(!schermo_ora(&mut c, id).contains("rivisto"));
+    c.manda(&Richiesta::Lascia { richiesta: seconda });
+    assert_eq!(hook.aspetta(S, |_| true), Some(Evento::Decisione { esito: None }));
+    aspetta_di_seguito(&mut c, id, "Questa non è un'autorizzazione: se devi rifare l'azione, chiedi di nuovo il permesso come sempre.");
+    assert!(hook.aspetta(Duration::from_millis(600), |_| true).is_none());
+    assert_eq!(decisioni(&mut c).len(), 2);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_consenso_del_telefono_solo_per_il_permesso_letto() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut telefono = Cliente::nuovo(d.path());
+    telefono.manda(&Richiesta::Provenienza { chiave: "chiave-privata".into(), nome: "iPhone".into() });
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    let letto = |comando| Richiesta::ConsentiLetto { richiesta, impronta: protocollo::impronta_permesso(id, "Bash", comando) };
+    telefono.manda(&letto("pwd"));
+    assert!(matches!(telefono.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    assert!(decisioni(&mut c).is_empty());
+    telefono.manda(&letto("ls"));
+    assert_eq!(telefono.aspetta(S, |_| true), Some(Evento::Fatto));
+    assert!(filo.join().unwrap().contains("allow"));
+    let voce = decisione_registrata(&mut c);
+    assert_eq!(voce.esito, "consentito");
+    assert_eq!(voce.provenienza, "telefono «iPhone»");
+    assert_eq!(decisioni(&mut c), [voce]);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_solo_alle_finestre_non_al_ponte_o_alle_sessioni() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut telefono = Cliente::nuovo(d.path());
+    telefono.manda(&Richiesta::Provenienza { chiave: "k-telefono".into(), nome: "iPhone".into() });
+    telefono.manda(&Richiesta::Iscriviti);
+    assert!(telefono.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })).is_some());
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    assert_eq!(richiesta_aperta(&mut telefono).richiesta, richiesta);
+    c.manda(&Richiesta::RispondiPermesso { richiesta, consenti: false });
+    assert!(filo.join().unwrap().contains("deny"));
+    let voce = decisione_registrata(&mut c);
+    // L'iscrizione resta attiva: si vede la chiusura del permesso, senza il registro.
+    let evento = telefono.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { .. } | Evento::DecisioneRegistrata { .. }));
+    assert_eq!(evento, Some(Evento::RichiestaChiusa { richiesta }));
+    let mut hook = segnali(d.path());
+    for cliente in [&mut telefono, &mut hook] {
+        for r in [
+            Richiesta::Decisioni { dal: None, sessione: None, testo: String::new(), quante: 1 },
+            Richiesta::RivediDecisione { voce: voce.n, nuova: "consentito".into() },
+        ] {
+            cliente.manda(&r);
+            let risposta = cliente.aspetta(S, |e| matches!(e, Evento::Fatto | Evento::Errore { .. } | Evento::Decisioni { .. } | Evento::DecisioneRegistrata { .. }));
+            assert!(matches!(risposta, Some(Evento::Errore { .. })), "{r:?}: {risposta:?}");
+        }
+    }
+    assert!(telefono.aspetta(Duration::from_millis(600), |e| matches!(e, Evento::DecisioneRegistrata { .. })).is_none());
+    assert_eq!(decisioni(&mut c), [voce]);
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_mockup_senza_commento_query_o_rinvio() {
+    use protocollo::EsitoMockup::*;
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut comandi = Cliente::nuovo(d.path());
+    comandi.manda(&Richiesta::SpegniServerMockup { attivo: false });
+    for (esito, foto) in [
+        (Rimandato, None),
+        (Modifica { variante: "A".into(), commento: "Appunto riservato".into() }, Some("../fuori.png".into())),
+        (Approvato { variante: "B".into() }, Some("m3-123.png".into())),
+    ] {
+        let a = protocollo::Variante { nome: "A".into(), url: "http://localhost:5173/?prova=privata".into() };
+        let filo = mostra(d.path(), id, &segreto, vec![a, variante("B")]);
+        let mockup = mockup_aperto(&mut c).mockup;
+        comandi.manda(&Richiesta::RispondiMockup { mockup, esito, foto });
+        assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+        assert!(matches!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(_), .. })));
+    }
+    let voci = decisioni(&mut comandi);
+    assert_eq!(voci.len(), 2);
+    assert_eq!(voci[0].esito, "Approvato «B»");
+    assert_eq!(voci[0].foto.as_deref(), Some("m3-123.png"));
+    assert_eq!(voci[1].esito, "Modifica «A»");
+    assert_eq!(voci[1].foto, None);
+    assert!(matches!(&voci[1].tipo, protocollo::TipoDecisione::Mockup { varianti, .. } if varianti == &[variante("A"), variante("B")]));
+    for scelta in ["B", "C"] {
+        comandi.manda(&Richiesta::RivediDecisione { voce: voci[0].n, nuova: scelta.into() });
+        assert!(matches!(comandi.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    }
+    comandi.manda(&Richiesta::RivediDecisione { voce: voci[0].n, nuova: "A".into() });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    let dopo = decisioni(&mut comandi);
+    assert_eq!(dopo.len(), 3);
+    assert_eq!(dopo[0].esito, "A");
+    assert_eq!(dopo[0].rivede, Some(voci[0].n));
+    assert_eq!(dopo[0].foto, None, "la foto era della variante B");
+    let file = std::fs::read_to_string(d.path().join("decisioni.jsonl")).unwrap();
+    assert!(!file.contains("riservato") && !file.contains("privata") && !file.contains("fuori"));
+    cu.ferma();
+}
+
+#[test]
+fn decisioni_discussione_senza_argomento_e_revisione_dopo_lo_standby() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri_sotto(&mut c, d.path(), "web");
+    let segreto = segreto_di(&mut c, id);
+    let altro = apri_sotto(&mut c, d.path(), "servizio");
+    let mut h = segnali(d.path());
+    let argomenti = serde_json::json!({"sessione": altro, "domanda": "L'argomento riservato"});
+    h.manda(&Richiesta::Strumento { id, segreto: segreto.clone(), nome: "chiedi_a_sessione".into(), argomenti });
+    let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else { panic!("nessuna discussione") };
+    c.manda(&Richiesta::ConfermaDiscussione { discussione: info.discussione, si: false });
+    let voce = decisione_registrata(&mut c);
+    assert_eq!(voce.sessione, id);
+    assert_eq!(voce.esito, "rifiutata");
+    assert_eq!(voce.tipo, protocollo::TipoDecisione::Discussione { progetto: "servizio".into() });
+    assert!(!std::fs::read_to_string(d.path().join("decisioni.jsonl")).unwrap().contains("riservato"));
+
+    ferma(d.path(), id, &segreto);
+    c.manda(&Richiesta::Sospendi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    let (coord, segreto_coord) = coordinatore(&mut c);
+    c.manda(&Richiesta::RivediDecisione { voce: voce.n, nuova: "accettata".into() });
+    assert_eq!(decisione_registrata(&mut c).rivede, Some(voce.n));
+    assert!(c.aspetta(Duration::from_millis(600), |e| matches!(e, Evento::Aperta { .. } | Evento::Discussione { .. })).is_none());
+    ferma(d.path(), coord, &segreto_coord);
+    aspetta_di_seguito(&mut c, coord, "l'utente ha rivisto una decisione: prima rifiutata, ora accettata");
+    c.manda(&Richiesta::Riprendi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == id)).is_some());
+    let nuovo = segreto_di(&mut c, id);
+    ferma(d.path(), id, &nuovo);
+    aspetta_di_seguito(&mut c, id, "discussione con servizio");
+    aspetta_di_seguito(&mut c, id, "Questa non è un'autorizzazione");
+    cu.ferma();
+}
+
 // ---- Standby e ripresa ----
 
 /// Programma di prova: stampa gli argomenti ricevuti (per vedere `--resume`) e il segreto.
@@ -1422,6 +1701,129 @@ fn uuid_di(c: &mut Cliente, id: u64) -> String {
         Some(Evento::Sessioni { sessioni }) => sessioni.into_iter().find(|s| s.id == id).unwrap().uuid,
         altro => panic!("{altro:?}"),
     }
+}
+
+fn sospensione_rifiutata(c: &mut Cliente, id: u64, motivo: &str) {
+    c.manda(&Richiesta::Sospendi { id });
+    match c.aspetta(S, |e| matches!(e, Evento::Fatto | Evento::Errore { .. })) {
+        Some(Evento::Errore { messaggio }) => assert!(messaggio.starts_with("Non sospesa: ") && messaggio.contains(motivo), "{messaggio}"),
+        altro => panic!("sospensione di {id}: atteso «{motivo}», ricevuto {altro:?}"),
+    }
+}
+
+#[test]
+fn sospendi_la_sessione_attiva_e_riprendi_con_lo_stesso_id() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let mut comandi = Cliente::nuovo(d.path());
+    comandi.manda(&Richiesta::Attiva { id: Some(id) });
+    comandi.manda(&Richiesta::Ferma { id, ferma: true });
+    sospensione_rifiutata(&mut comandi, id, "occupata");
+    comandi.manda(&Richiesta::Ferma { id, ferma: false });
+    comandi.manda(&Richiesta::Sospendi { id });
+    assert_eq!(comandi.aspetta(S, |_| true), Some(Evento::Fatto));
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Standby { id: x, liberati_mb: Some(_), .. } if *x == id)).is_some());
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: x } if *x == id)).is_some());
+    sospensione_rifiutata(&mut comandi, id, "già in standby");
+    c.manda(&Richiesta::Riprendi { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == id)).is_some());
+    cu.ferma();
+}
+
+#[test]
+fn sospendi_rispetta_il_primo_piano_di_un_altra_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut finestra, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let mut comandi = Cliente::nuovo(d.path());
+    finestra.manda(&Richiesta::Ingrandita { id: Some(id) });
+    finestra.manda(&Richiesta::Attiva { id: None });
+    // L'elenco fa da barriera prima della richiesta sull'altro collegamento.
+    finestra.manda(&Richiesta::Elenco);
+    assert!(finestra.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })).is_some());
+    comandi.manda(&Richiesta::Ingrandita { id: None });
+    sospensione_rifiutata(&mut comandi, id, "in primo piano");
+    finestra.manda(&Richiesta::Ingrandita { id: None });
+    finestra.manda(&Richiesta::Sospendi { id });
+    assert_eq!(finestra.aspetta(S, |e| matches!(e, Evento::Fatto | Evento::Errore { .. })), Some(Evento::Fatto));
+    cu.ferma();
+}
+
+#[test]
+fn sospendi_da_due_finestre_insieme_riesce_una_volta_sola() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, _c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let via = std::sync::Barrier::new(2);
+    let sospendi = || {
+        let mut c = Cliente::nuovo(d.path());
+        via.wait();
+        c.manda(&Richiesta::Sospendi { id });
+        c.aspetta(S, |_| true).unwrap()
+    };
+    let esiti = std::thread::scope(|s| {
+        let altra = s.spawn(sospendi);
+        [sospendi(), altra.join().unwrap()]
+    });
+    assert!(esiti.contains(&Evento::Fatto), "{esiti:?}");
+    assert!(esiti.iter().any(|e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("già in standby"))), "{esiti:?}");
+    cu.ferma();
+}
+
+#[test]
+fn sospendi_rifiuta_sessione_inesistente_coordinatore_e_sessione_al_lavoro() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    sospensione_rifiutata(&mut c, 999, "inesistente");
+    sospensione_rifiutata(&mut c, id, "sconosciuto");
+    let (k, _) = coordinatore(&mut c);
+    sospensione_rifiutata(&mut c, k, "coordinatore");
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name": "UserPromptSubmit"}) });
+    assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
+    sospensione_rifiutata(&mut c, id, "sta lavorando");
+    cu.ferma();
+}
+
+#[test]
+fn sospendi_non_interrompe_un_permesso_o_un_mockup() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let richiesta = richiesta_aperta(&mut c).richiesta;
+    sospensione_rifiutata(&mut c, id, "richiesta aperta");
+    c.manda(&Richiesta::Lascia { richiesta });
+    assert!(filo.join().unwrap().is_empty());
+    ferma(d.path(), id, &segreto);
+    let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
+    let mockup = mockup_aperto(&mut c).mockup;
+    sospensione_rifiutata(&mut c, id, "mockup");
+    c.manda(&Richiesta::RispondiMockup { mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
+    assert!(matches!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), .. })));
+    cu.ferma();
+}
+
+#[test]
+fn regia_sospendi_solo_dalla_porta_dei_comandi() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    ferma(d.path(), id, &segreto);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Sospendi { id });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { messaggio }) if messaggio.contains("solo segnali")));
+    let esito = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+        .args(["sospendi", &id.to_string()])
+        .env("REGIA_DATI", d.path())
+        .env("REGIA_DIARI", d.path().join("diari"))
+        .env("REGIA_IMPOSTAZIONI", d.path().join("imp.json"))
+        .output()
+        .unwrap();
+    assert!(esito.status.success(), "{esito:?}");
+    assert_eq!(serde_json::from_slice::<Evento>(&esito.stdout).unwrap(), Evento::Fatto);
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
+    cu.ferma();
 }
 
 #[test]
@@ -1543,7 +1945,7 @@ fn domande_e_mockup_sopravvivono_al_riavvio() {
     h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}) });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     ferma_su_prompt(d.path(), &mut c, id, &segreto);
-    c.manda(&Richiesta::RispondiMockup { mockup: m.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: m.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() }, foto: None });
     assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { mockup, risposto: true } if *mockup == m.mockup)).is_some());
     let fine = std::time::Instant::now() + Duration::from_secs(8);
     while !schermo_ora(&mut c, id).contains("approvo la variante «B»") {
@@ -1653,6 +2055,207 @@ fn mockup_aperto(c: &mut Cliente) -> protocollo::InfoMockup {
     }
 }
 
+/// La porta la sceglie il sistema. Il server la comunica solo quando è in ascolto.
+const SERVER_MOCKUP: &str = r#"
+import os, signal, socket, time
+if os.path.exists("ignora-term"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def ascolta(nome):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    with open(nome, "w") as f:
+        print(s.getsockname()[1], file=f)
+    return s
+altra = ascolta("altra-porta")
+principale = ascolta("porta")
+time.sleep(60)
+"#;
+
+fn altra_variante(d: &Path) -> protocollo::Variante {
+    let porta: u16 = std::fs::read_to_string(d.join("altra-porta")).unwrap().trim().parse().unwrap();
+    protocollo::Variante { nome: "C".into(), url: format!("http://localhost:{porta}/") }
+}
+
+fn porta_server(d: &Path) -> u16 {
+    let fine = Instant::now() + S;
+    loop {
+        if let Some(porta) = std::fs::read_to_string(d.join("porta")).ok().and_then(|s| s.trim().parse().ok()) {
+            return porta;
+        }
+        assert!(Instant::now() < fine, "il server del mockup non è partito");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn decidi_server(d: &Path, c: &mut Cliente, id: u64, segreto: &str, porta: u16, esito: protocollo::EsitoMockup) -> Option<String> {
+    let b = protocollo::Variante { nome: "B".into(), url: format!("http://127.0.0.1:{porta}/") };
+    let filo = mostra(d, id, segreto, vec![variante("A"), b]);
+    let info = mockup_aperto(c);
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: esito.clone(), foto: None });
+    match filo.join().unwrap() {
+        Some(Evento::RispostaMockup { esito: Ok(e), nota }) if e == esito => nota,
+        altro => panic!("risposta al mockup: {altro:?}"),
+    }
+}
+
+fn avvia_server_del_mockup(d: &Path) -> (Custode, Cliente, u64, String, u16) {
+    std::fs::write(d.join("server.py"), SERVER_MOCKUP).unwrap();
+    // Il custode chiude tutto il gruppo della shell anche se la prova fallisce.
+    let cu = avvia(d, "echo SEGRETO=$REGIA_SEGRETO; if test -f server.py; then python3 -I server.py; echo SERVER_USCITO; fi; exec cat");
+    let mut c = Cliente::nuovo(d);
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d);
+    let segreto = segreto_di(&mut c, id);
+    (cu, c, id, segreto, porta_server(d))
+}
+
+fn con_server_del_mockup(d: &Path) -> (Custode, Cliente, u64, String, u16) {
+    let (cu, mut c, id, segreto, porta) = avvia_server_del_mockup(d);
+    c.manda(&Richiesta::SpegniServerMockup { attivo: true });
+    (cu, c, id, segreto, porta)
+}
+
+#[test]
+fn mockup_non_spegne_prima_dell_impostazione_della_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = avvia_server_del_mockup(d.path());
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("manca l'impostazione della finestra");
+    cu.ferma();
+}
+
+#[test]
+fn mockup_spegne_il_server_figlio_solo_all_approvazione() {
+    use protocollo::EsitoMockup::*;
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    for esito in [Modifica { variante: "B".into(), commento: "Più aria".into() }, Rimandato] {
+        assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+        std::net::TcpStream::connect(("127.0.0.1", porta)).expect("il server serve ancora");
+    }
+    let nota = decidi_server(d.path(), &mut c, id, &segreto, porta, Approvato { variante: "B".into() });
+    assert_eq!(nota, Some(format!("Server di sviluppo sulla porta {porta} fermato.")));
+    // La shell riprende dopo aver raccolto il figlio: non deve morire con lui.
+    aspetta_testo(&mut c, id, "SERVER_USCITO");
+    cu.ferma();
+}
+
+#[test]
+fn mockup_termina_il_figlio_che_ignora_sigterm_senza_ritardare_la_risposta() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("ignora-term"), "").unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    let inizio = Instant::now();
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_some());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("risposta prima di SIGKILL");
+    assert!(c.aspetta(Duration::from_secs(6), |e| testo(e).contains("SERVER_USCITO")).is_some());
+    assert!(inizio.elapsed() >= Duration::from_secs(3), "SIGKILL prematuro");
+    cu.ferma();
+}
+
+#[test]
+fn mockup_non_spegne_una_porta_usata_da_un_altra_sessione() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    let altra = apri_sotto(&mut c, d.path(), "altra");
+    let condivisa = protocollo::Variante { nome: "C".into(), url: format!("http://localhost:{porta}/altra") };
+    let altro_segreto = segreto_di(&mut c, altra);
+    for v in [condivisa, altra_variante(d.path())] {
+        let filo = mostra(d.path(), altra, &altro_segreto, vec![variante("A"), v]);
+        let aperto = mockup_aperto(&mut c);
+        let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+        assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+        std::net::TcpStream::connect(("127.0.0.1", porta)).expect("l'altro mockup usa ancora il server");
+        c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
+        filo.join().unwrap();
+    }
+    cu.ferma();
+}
+
+#[test]
+fn mockup_niente_sigkill_se_nel_frattempo_un_altro_mockup_usa_il_server() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("ignora-term"), "").unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_some());
+    let filo = mostra(d.path(), id, &segreto, vec![altra_variante(d.path())]);
+    let aperto = mockup_aperto(&mut c);
+    assert!(c.aspetta(S, |e| testo(e).contains("SERVER_USCITO")).is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("il nuovo mockup usa lo stesso processo");
+    c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
+    filo.join().unwrap();
+    cu.ferma();
+}
+
+#[test]
+fn mockup_non_spegne_il_server_se_disattivato() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    c.manda(&Richiesta::SpegniServerMockup { attivo: false });
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("spegnimento disattivato");
+    cu.ferma();
+}
+
+#[test]
+fn regia_mockup_stampa_la_nota_del_server() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
+    let mut regia = std::process::Command::new(env!("CARGO_BIN_EXE_regia"));
+    regia.args(["mockup", "--domanda", "Va bene?", &format!("A=http://localhost:{porta}/")])
+        .env("REGIA_SESSIONE", id.to_string())
+        .env("REGIA_SEGRETO", segreto)
+        .env("REGIA_SEGNALI", d.path().join("segnali.sock"));
+    let filo = std::thread::spawn(move || regia.output().unwrap());
+    let info = mockup_aperto(&mut c);
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None });
+    let risposta = filo.join().unwrap();
+    assert!(risposta.status.success(), "{risposta:?}");
+    let dati: serde_json::Value = serde_json::from_slice(&risposta.stdout).unwrap();
+    assert_eq!(dati["esito"], "approvato");
+    assert_eq!(dati["nota"], format!("Server di sviluppo sulla porta {porta} fermato."));
+    cu.ferma();
+}
+
+#[test]
+fn mockup_non_spegne_un_server_estraneo() {
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    c.manda(&Richiesta::SpegniServerMockup { attivo: true });
+    let mut server = Server(std::process::Command::new("python3").args(["-I", "-c", SERVER_MOCKUP]).current_dir(d.path()).spawn().unwrap());
+    let porta = porta_server(d.path());
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+    assert!(server.0.try_wait().unwrap().is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("il server estraneo resta in ascolto");
+    cu.ferma();
+}
+
+#[test]
+fn all_avvio_pulisce_le_foto_dei_mockup() {
+    let d = tempfile::tempdir().unwrap();
+    let cartella = d.path().join("foto-mockup");
+    std::fs::create_dir(&cartella).unwrap();
+    let vecchia = cartella.join("m1-1000.png");
+    std::fs::File::create(&vecchia).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    let cu = avvia(d.path(), "cat");
+    assert!(!vecchia.exists());
+    cu.ferma();
+}
+
 #[test]
 fn mockup_approvato() {
     let d = tempfile::tempdir().unwrap();
@@ -1660,10 +2263,10 @@ fn mockup_approvato() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A"), variante("B")]);
     let info = mockup_aperto(&mut c);
     assert_eq!((info.id, info.varianti.len()), (id, 2));
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() }, foto: Some("m1-123.png".into()) });
     assert_eq!(
         filo.join().unwrap(),
-        Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }) })
+        Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }), nota: None })
     );
     assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { risposto: true, .. })).is_some());
     cu.ferma();
@@ -1676,9 +2279,9 @@ fn mockup_con_modifica() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let info = mockup_aperto(&mut c);
     let esito = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria\x1b[2J\ntra i blocchi".into() };
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito, foto: Some("../fuori.png".into()) });
     let atteso = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria[2J\ntra i blocchi".into() };
-    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(atteso) }));
+    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(atteso), nota: None }));
     cu.ferma();
 }
 
@@ -1692,7 +2295,7 @@ fn chiamata_interrotta_niente_consegna() {
     let info = mockup_aperto(&mut c);
     drop(h);
     assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::MockupChiuso { mockup, risposto: false } if *mockup == info.mockup)).is_some());
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
     cu.ferma();
 }
@@ -1704,10 +2307,12 @@ fn mockup_dalla_porta_segnali_non_si_risponde() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let info = mockup_aperto(&mut c);
     let mut h = segnali(d.path());
-    h.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    h.manda(&Richiesta::SpegniServerMockup { attivo: false });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
-    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato) }));
+    h.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None });
+    assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
+    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: None }));
     cu.ferma();
 }
 
@@ -1724,10 +2329,10 @@ fn due_sessioni_due_mockup() {
     let fb = mostra(d.path(), b, &sb, vec![variante("B")]);
     let ib = mockup_aperto(&mut c);
     assert_eq!((ia.id, ib.id), (a, b));
-    c.manda(&Richiesta::RispondiMockup { mockup: ib.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
-    c.manda(&Richiesta::RispondiMockup { mockup: ia.mockup, esito: protocollo::EsitoMockup::Rimandato });
-    assert_eq!(fb.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }) }));
-    assert_eq!(fa.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato) }));
+    c.manda(&Richiesta::RispondiMockup { mockup: ib.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() }, foto: None });
+    c.manda(&Richiesta::RispondiMockup { mockup: ia.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
+    assert_eq!(fb.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }), nota: None }));
+    assert_eq!(fa.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: None }));
     cu.ferma();
 }
 
@@ -1743,7 +2348,7 @@ fn con_un_mockup_non_va_nella_pila() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let info = mockup_aperto(&mut c);
     assert!(c.aspetta(Duration::from_secs(4), |e| matches!(e, Evento::Pila { in_pila: true, .. } | Evento::Standby { .. })).is_none());
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     assert!(filo.join().unwrap().is_some());
     cu.ferma();
 }
@@ -1754,7 +2359,7 @@ fn url_non_ammesso_spiegato() {
     let (cu, _c, id, segreto) = con_una_sessione(d.path());
     let fuori = protocollo::Variante { nome: "A".into(), url: "https://example.com/".into() };
     match mostra(d.path(), id, &segreto, vec![fuori]).join().unwrap() {
-        Some(Evento::RispostaMockup { esito: Err(m) }) => assert!(m.contains("non locale"), "{m}"),
+        Some(Evento::RispostaMockup { esito: Err(m), .. }) => assert!(m.contains("non locale"), "{m}"),
         altro => panic!("{altro:?}"),
     }
     cu.ferma();
@@ -1772,7 +2377,7 @@ fn claude_con_il_server_mcp() {
 fn regia_mcp_dal_vero() {
     use std::io::{BufRead, Write};
     let d = tempfile::tempdir().unwrap();
-    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
     let mut p = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
         .arg("mcp")
         .env("REGIA_SESSIONE", id.to_string())
@@ -1798,7 +2403,7 @@ fn regia_mcp_dal_vero() {
     manda(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     assert_eq!(rx.recv_timeout(S).unwrap()["result"]["tools"][0]["name"], "mostra_mockup");
     manda(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mostra_mockup","_meta":{"progressToken":"t"},
-        "arguments":{"varianti":[{"nome":"A","url":"http://localhost:5173/"}],"domanda":"Va bene?"}}}));
+        "arguments":{"varianti":[{"nome":"A","url":format!("http://localhost:{porta}/")}],"domanda":"Va bene?"}}}));
     let info = mockup_aperto(&mut c);
     // Mentre aspetta, risponde ancora ai ping e manda l'avanzamento.
     manda(serde_json::json!({"jsonrpc":"2.0","id":4,"method":"ping"}));
@@ -1808,7 +2413,7 @@ fn regia_mcp_dal_vero() {
     }
     assert!(visti.iter().any(|v| v["id"] == 4));
     assert!(visti.iter().any(|v| v["method"] == "notifications/progress" && v["params"]["progressToken"] == "t"));
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None });
     let r = loop {
         let v = rx.recv_timeout(S).unwrap();
         if v["id"] == 3 {
@@ -1816,6 +2421,9 @@ fn regia_mcp_dal_vero() {
         }
     };
     assert_eq!(r["result"]["structuredContent"]["esito"], "approvato");
+    let nota = format!("Server di sviluppo sulla porta {porta} fermato.");
+    assert_eq!(r["result"]["structuredContent"]["nota"], nota);
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains(&nota));
     drop(manda);
     // Claude chiude lo stdin: `regia mcp` finisce.
     drop(dentro);
@@ -1975,6 +2583,7 @@ fn terminale_libero_non_salvato_ne_in_pila() {
     c.manda(&Richiesta::Iscriviti);
     let id = apri(&mut c, d.path());
     let info = apri_libero(&mut c, id, "ls");
+    sospensione_rifiutata(&mut c, info.id, "terminale libero");
     c.manda(&Richiesta::MinutiPila { minuti: 0 });
     c.manda(&Richiesta::Chiudi { id });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id: u } if *u == id)).is_some());
@@ -3822,4 +4431,20 @@ fn regia_comandi_dei_profili_dal_vero() {
     assert_eq!(codice, Some(1), "{fuori}");
     assert!(fuori.contains("nome del modello non valido"), "{fuori}");
     cu.ferma();
+}
+
+/// Un registro delle decisioni che non si apre (qui un collegamento al suo posto) non ferma il
+/// custode: lo mette da parte e ne apre uno nuovo, privato.
+#[cfg(unix)]
+#[test]
+fn registro_delle_decisioni_illeggibile_non_ferma_il_custode() {
+    let d = tempfile::tempdir().unwrap();
+    let fuori = tempfile::tempdir().unwrap();
+    std::fs::write(fuori.path().join("altro.jsonl"), "x").unwrap();
+    std::os::unix::fs::symlink(fuori.path().join("altro.jsonl"), d.path().join("decisioni.jsonl")).unwrap();
+    let cu = avvia(d.path(), "cat");
+    assert!(d.path().join("decisioni.jsonl.rotto").is_symlink(), "messo da parte");
+    assert!(!d.path().join("decisioni.jsonl").is_symlink());
+    assert_eq!(std::fs::read_to_string(fuori.path().join("altro.jsonl")).unwrap(), "x", "il file fuori non si tocca");
+    drop(cu);
 }

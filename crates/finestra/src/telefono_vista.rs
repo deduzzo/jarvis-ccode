@@ -203,7 +203,7 @@ pub fn quando(secondi: u64, ora: u64) -> String {
 
 /// Lo scarto del fuso del sistema da UTC, in secondi, all'istante `ora`.
 #[cfg(unix)]
-fn scarto_locale(ora: u64) -> i64 {
+pub(crate) fn scarto_locale(ora: u64) -> i64 {
     let t = ora as libc::time_t;
     // SAFETY: `tm` è una struttura di soli numeri; `localtime_r` la riempie e non tiene puntatori.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -212,7 +212,7 @@ fn scarto_locale(ora: u64) -> i64 {
 }
 
 #[cfg(not(unix))]
-fn scarto_locale(_ora: u64) -> i64 {
+pub(crate) fn scarto_locale(_ora: u64) -> i64 {
     0
 }
 
@@ -233,7 +233,7 @@ fn quando_con(secondi: u64, ora: u64, scarto: i64) -> String {
 }
 
 /// Anno, mese e giorno di un giorno contato dall'epoca Unix (algoritmo di Howard Hinnant).
-fn data_civile(giorni: i64) -> (i64, u32, u32) {
+pub(crate) fn data_civile(giorni: i64) -> (i64, u32, u32) {
     let z = giorni + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -597,7 +597,7 @@ impl Finestra {
         viste
     }
 
-    fn entra(&self, el: gpui::Stateful<gpui::Div>, chiave: (&'static str, usize), cx: &App) -> AnyElement {
+    pub(crate) fn entra(&self, el: gpui::Stateful<gpui::Div>, chiave: (&'static str, usize), cx: &App) -> AnyElement {
         if self.movimento_ridotto(cx) {
             el.into_any_element()
         } else {

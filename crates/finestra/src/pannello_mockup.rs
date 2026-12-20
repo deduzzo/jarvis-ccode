@@ -5,16 +5,28 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
     rgba,
 };
-use protocollo::Richiesta;
-use std::time::{Duration, Instant};
+use protocollo::{EsitoMockup, InfoMockup, Richiesta};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::mockup::{Misura, Scelta};
 use crate::{Chiudi, Finestra, mosaico_vista::CALDO, richieste::accorciato, vista_web};
 
 const TEAL: u32 = 0x5ee0d0;
 
+/// La pagina in vista dev'essere proprio quella scelta nel pannello o nel confronto.
+#[cfg(any(target_os = "macos", test))]
+fn puo_fotografare(info: &InfoMockup, esito: &EsitoMockup, caricata: bool, indirizzo: &str) -> bool {
+    let scelta = match esito {
+        EsitoMockup::Approvato { variante } | EsitoMockup::Modifica { variante, .. } => variante,
+        EsitoMockup::Rimandato => return false,
+    };
+    // WebKit aggiunge la barra finale a un indirizzo senza percorso («http://localhost:5173»).
+    let uguale = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    caricata && info.varianti.iter().any(|v| &v.nome == scelta && uguale(&v.url, indirizzo))
+}
+
 impl Finestra {
-    /// Mostra il mockup `n` nel pannello. La vista web nasce qui e muore alla chiusura.
+    /// Mostra il mockup `n` nel pannello.
     pub(crate) fn apri_mockup(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mockup.apri(n, Instant::now()) {
             return;
@@ -32,10 +44,17 @@ impl Finestra {
 
     fn mostra_variante(&mut self) {
         let Some((m, url)) = self.mockup.pagina() else { return };
-        let cartella = self.tessera(m.id).map(|t| t.info.cartella.clone()).unwrap_or_default();
         if let Some(w) = &self.web {
-            w.mostra(url, cartella);
+            w.mostra(url, self.cartella_mockup(m.id));
         }
+    }
+
+    pub(crate) fn cartella_mockup(&self, id: u64) -> std::path::PathBuf {
+        #[cfg(feature = "foto")]
+        if let Some(d) = &self.prova_affianca {
+            return d.path().to_owned();
+        }
+        self.tessera(id).map(|t| t.info.cartella.clone()).unwrap_or_default()
     }
 
     pub(crate) fn chiudi_mockup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -45,13 +64,53 @@ impl Finestra {
         cx.notify();
     }
 
-    fn rispondi_mockup(&mut self, scelta: Scelta, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((mockup, esito)) = self.mockup.rispondi(scelta, Instant::now()) {
-            self.coll.manda(Richiesta::RispondiMockup { mockup, esito });
+    pub(crate) fn rispondi_mockup(&mut self, scelta: Scelta, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((info, esito)) = self.mockup.rispondi(scelta, Instant::now()) {
+            let web = match scelta {
+                Scelta::ApprovaColonna(i) => self.confronto.as_ref().and_then(|c| c.vista(i)),
+                _ => self.web.as_ref(),
+            };
+            let foto = self.foto_mockup(&info, &esito, web);
+            self.coll.manda(Richiesta::RispondiMockup { mockup: info.mockup, esito, foto });
+            self.confronto = None;
             self.web = None;
             self.fuoco.focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn nome_sessione_mockup(&self, id: u64) -> String {
+        self.tessera(id).map_or_else(|| format!("s{id:02}"), |t| t.info.nome.clone())
+    }
+
+    /// Salva la scheda e chiede la foto prima di togliere la vista web.
+    fn foto_mockup(&self, info: &InfoMockup, esito: &EsitoMockup, web: Option<&vista_web::VistaWeb>) -> Option<String> {
+        let ora = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let nome = self.nome_sessione_mockup(info.id);
+        let mockup = info.mockup;
+        let percorso = match crate::foto_mockup::prepara(&crate::dati(), info, &nome, esito, ora) {
+            Ok(percorso) => percorso?,
+            Err(e) => {
+                protocollo::guaio!("mockup {mockup}: scheda non salvata: {e}");
+                return None;
+            }
+        };
+        let Some(web) = web else {
+            protocollo::guaio!("mockup {mockup}: vista web assente, resta la scheda");
+            return None;
+        };
+        #[cfg(target_os = "macos")]
+        if !puo_fotografare(info, esito, web.caricata(), &web.indirizzo()) {
+            protocollo::guaio!("mockup {mockup}: variante scelta non ancora caricata o pagina diversa, resta la scheda");
+            return None;
+        }
+        let foto = percorso.file_name()?.to_str()?.to_owned();
+        web.fotografa(percorso, move |ok| {
+            if cfg!(target_os = "macos") && !ok {
+                protocollo::guaio!("mockup {mockup}: foto non riuscita, resta la scheda");
+            }
+        });
+        cfg!(target_os = "macos").then_some(foto)
     }
 
     /// Tasti con il pannello aperto: vanno al commento se lo si sta scrivendo, altrimenti a
@@ -103,14 +162,14 @@ impl Finestra {
 
     /// Il pannello, se c'è un mockup in vista.
     pub(crate) fn vista_mockup(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(r) = vista_web::rifiutato() {
+        if let Some(r) = self.web.as_ref().and_then(|web| web.rifiutato()) {
             self.rifiutato = Some(r);
         }
         let v = self.mockup.in_vista.as_ref()?;
         let (info, _) = self.mockup.pagina()?;
         let (n, variante, misura, scrivendo) = (v.mockup, v.variante, v.misura, v.scrivendo);
         let commento = v.commento.clone();
-        let nome = self.tessera(info.id).map_or_else(|| format!("s{:02}", info.id), |t| t.info.nome.clone());
+        let nome = self.nome_sessione_mockup(info.id);
         let domanda = info.domanda.clone();
         let varianti: Vec<String> = info.varianti.iter().map(|x| x.nome.clone()).collect();
         let url = info.varianti.get(variante).map(|x| x.url.clone()).unwrap_or_default();
@@ -131,7 +190,7 @@ impl Finestra {
                 .text_color(rgb(if attiva { 0xe8f0ff } else { 0x9fb0c8 }))
                 .cursor_pointer()
         };
-        let schede = varianti.iter().enumerate().map(|(i, nome)| {
+        let schede: Vec<_> = varianti.iter().enumerate().map(|(i, nome)| {
             pillola(i == variante).child(nome.clone()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -144,6 +203,17 @@ impl Finestra {
                     cx.notify();
                 }),
             )
+        }).collect();
+        let affianca = (varianti.len() >= 2).then(|| {
+            pillola(false)
+                .id("affianca")
+                .role(gpui::Role::Button)
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(TEAL))
+                .hover(|d| d.border_color(rgb(TEAL)))
+                .child("Affianca")
+                .on_click(cx.listener(|this, _, window, cx| this.affianca_mockup(window, cx)))
         });
         let misure = Misura::TUTTE.into_iter().map(|m| {
             pillola(m == misura).child(m.nome()).on_mouse_down(
@@ -263,7 +333,8 @@ impl Finestra {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .children(schede)
+                    .child(div().flex().flex_wrap().gap_2().min_w_0().children(schede))
+                    .children(affianca)
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_color(rgb(0x6f7f99)).child(accorciato(&url, 80)))
                     .children(misure),
             )
@@ -345,5 +416,34 @@ impl Finestra {
                 .child(pannello)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocollo::Variante;
+
+    #[test]
+    fn foto_solo_della_variante_scelta_a_caricamento_finito() {
+        let a = "http://localhost:5173/?tema=chiaro";
+        let b = "http://localhost:5173/?tema=scuro";
+        let info = InfoMockup {
+            mockup: 1,
+            id: 2,
+            domanda: "Quale tema?".into(),
+            varianti: vec![Variante { nome: "A".into(), url: a.into() }, Variante { nome: "B".into(), url: b.into() }],
+        };
+        for esito in [
+            EsitoMockup::Approvato { variante: "B".into() },
+            EsitoMockup::Modifica { variante: "B".into(), commento: "Più contrasto".into() },
+        ] {
+            assert!(!puo_fotografare(&info, &esito, false, b));
+            assert!(!puo_fotografare(&info, &esito, true, a));
+            assert!(puo_fotografare(&info, &esito, true, b));
+        }
+        assert!(!puo_fotografare(&info, &EsitoMockup::Rimandato, true, a));
+        let senza_percorso = InfoMockup { varianti: vec![Variante { nome: "C".into(), url: "http://localhost:5173".into() }], ..info };
+        assert!(puo_fotografare(&senza_percorso, &EsitoMockup::Approvato { variante: "C".into() }, true, "http://localhost:5173/"));
     }
 }

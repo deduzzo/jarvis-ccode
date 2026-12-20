@@ -1,37 +1,25 @@
-//! La vista web dei mockup (WKWebView): archivio dati temporaneo, nessuno script iniettato,
-//! nessun canale verso Jarvis CCode, navigazione solo verso le pagine locali del mockup (la cartella
-//! della sessione per i file). Ciò che viene rifiutato si annota in [`rifiutato`].
+//! Vista web dei mockup (WKWebView) con archivio temporaneo e navigazione solo locale.
+//! La finestra legge e imposta lo scorrimento senza script permanenti né canali verso l'app.
 use std::{
+    cell::{Cell, RefCell},
     ffi::{CStr, c_char},
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::NonNull,
-    sync::{Mutex, OnceLock},
+    rc::Rc,
 };
 
 use block2::{Block, RcBlock};
-use std::{cell::{Cell, RefCell}, rc::Rc};
 use gpui::{AnyElement, IntoElement, NativeView, Window};
 use objc2::{
-    class,
+    AnyThread, DefinedClass, class, define_class,
     encode::{Encode, Encoding},
     msg_send,
-    rc::{Allocated, Retained},
-    runtime::{AnyClass, AnyObject, ClassBuilder, Sel},
-    sel,
+    rc::{Allocated, Retained, Weak},
+    runtime::{AnyObject, NSObject},
 };
 
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
-
-/// Cartella della sessione del mockup in vista: i file fuori non si aprono.
-static CARTELLA: Mutex<Option<PathBuf>> = Mutex::new(None);
-/// Ultimo indirizzo rifiutato.
-static RIFIUTATO: Mutex<Option<String>> = Mutex::new(None);
-
-/// L'ultimo indirizzo rifiutato dalla vista web, una volta sola.
-pub fn rifiutato() -> Option<String> {
-    RIFIUTATO.lock().unwrap().take()
-}
 
 fn ns_string(testo: &CStr) -> Retained<AnyObject> {
     // SAFETY: `testo` è una stringa UTF-8 valida terminata da zero.
@@ -70,54 +58,60 @@ fn testo(oggetto: *mut AnyObject) -> String {
     }
 }
 
-/// Delegato di navigazione: lascia passare solo gli indirizzi ammessi.
-fn delegato() -> Retained<AnyObject> {
-    extern "C" fn decidi(
-        _this: &AnyObject,
-        _: Sel,
-        _vista: *mut AnyObject,
-        azione: *mut AnyObject,
-        risposta: &Block<dyn Fn(isize)>,
-    ) {
-        const ANNULLA: isize = 0;
-        const CONSENTI: isize = 1;
-        // SAFETY: WebKit passa un `WKNavigationAction` vivo.
-        let indirizzo = unsafe {
-            let richiesta: *mut AnyObject = msg_send![azione, request];
-            let url: *mut AnyObject = msg_send![richiesta, URL];
-            if url.is_null() {
-                String::new()
-            } else {
-                let tutto: *mut AnyObject = msg_send![url, absoluteString];
-                testo(tutto)
-            }
-        };
-        let cartella = CARTELLA.lock().unwrap().clone().unwrap_or_default();
-        if crate::mockup::navigazione_ammessa(&indirizzo, &cartella) {
-            risposta.call((CONSENTI,));
-        } else {
-            *RIFIUTATO.lock().unwrap() = Some(indirizzo);
-            risposta.call((ANNULLA,));
+/// L'indirizzo di una richiesta o di una vista web.
+fn indirizzo_di(oggetto: &AnyObject) -> String {
+    // SAFETY: NSURLRequest e WKWebView espongono entrambe URL.
+    unsafe {
+        let url: *mut AnyObject = msg_send![oggetto, URL];
+        if url.is_null() {
+            return String::new();
+        }
+        testo(msg_send![url, absoluteString])
+    }
+}
+
+/// Ogni delegato conserva i dati di una sola vista.
+#[derive(Default)]
+struct Navigazione {
+    cartella: RefCell<PathBuf>,
+    rifiutato: Cell<Option<String>>,
+    pronta: Cell<bool>,
+    in_attesa: Cell<Option<String>>,
+}
+
+define_class!(
+    // SAFETY: NSObject non richiede inizializzazioni speciali.
+    #[unsafe(super(NSObject))]
+    #[name = "RegiaDelegatoNavigazione"]
+    #[ivars = Navigazione]
+    struct Delegato;
+
+    impl Delegato {
+        // SAFETY: WebKit passa un WKNavigationAction vivo e il blocco di risposta.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decidi(&self, _vista: &AnyObject, azione: &AnyObject, risposta: &Block<dyn Fn(isize)>) {
+            const ANNULLA: isize = 0;
+            const CONSENTI: isize = 1;
+            let richiesta: Retained<AnyObject> = unsafe { msg_send![azione, request] };
+            let ammessa = self.consenti(&indirizzo_di(&richiesta));
+            risposta.call((if ammessa { CONSENTI } else { ANNULLA },));
         }
     }
+);
 
-    static CLASSE: OnceLock<&'static AnyClass> = OnceLock::new();
-    let classe = CLASSE.get_or_init(|| {
-        let mut b = ClassBuilder::new(c"RegiaDelegatoNavigazione", class!(NSObject)).expect("registrata una volta sola");
-        // SAFETY: la funzione ha la firma di
-        // `-webView:decidePolicyForNavigationAction:decisionHandler:`.
-        unsafe {
-            b.add_method(
-                sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
-                decidi as extern "C" fn(_, _, _, _, _),
-            );
+impl Delegato {
+    fn nuovo() -> Retained<Self> {
+        let d = Self::alloc().set_ivars(Navigazione::default());
+        // SAFETY: inizializzazione di NSObject.
+        unsafe { msg_send![super(d), init] }
+    }
+
+    fn consenti(&self, indirizzo: &str) -> bool {
+        let ammessa = crate::mockup::navigazione_ammessa(indirizzo, &self.ivars().cartella.borrow());
+        if !ammessa {
+            self.ivars().rifiutato.set(Some(indirizzo.to_owned()));
         }
-        b.register()
-    });
-    // SAFETY: classe derivata da NSObject, creata qui sopra.
-    unsafe {
-        let d: Allocated<AnyObject> = msg_send![*classe, alloc];
-        msg_send![d, init]
+        ammessa
     }
 }
 
@@ -146,14 +140,12 @@ fn regole() -> String {
     format!("[{}]", voci.join(","))
 }
 
+#[derive(Clone)]
 pub struct VistaWeb {
     vista: NativeView,
     oggetto: Retained<AnyObject>,
-    _delegato: Retained<AnyObject>,
-    /// Le regole sono attive: si può caricare.
-    pronta: Rc<Cell<bool>>,
-    /// Indirizzo chiesto prima che le regole fossero pronte.
-    in_attesa: Rc<RefCell<Option<String>>>,
+    delegato: Retained<Delegato>,
+    app: gpui::AsyncApp,
 }
 
 impl VistaWeb {
@@ -169,28 +161,29 @@ impl VistaWeb {
                 initWithFrame: Riquadro { x: 0., y: 0., w: 800., h: 600. },
                 configuration: &*conf
             ];
-            let delegato = delegato();
-            // Il delegato è debole in WebKit: lo teniamo noi in `_delegato`.
+            let delegato = Delegato::nuovo();
+            // Il delegato è debole in WebKit: lo tiene la vista.
             let _: () = msg_send![&*vista, setNavigationDelegate: &*delegato];
             let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
             let _: () = msg_send![&*vista, setValue: &*no, forKey: &*ns_string(c"drawsBackground")];
             let nativa = NativeView::new(NonNull::from(&*vista).cast(), window, cx).expect("le finestre macOS ospitano viste native");
-            let (pronta, in_attesa) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(None::<String>)));
             // Le regole si compilano in sottofondo; fino ad allora non si carica nulla, e se la
             // compilazione fallisce non si caricherà mai.
             let fine = {
-                let (vista, pronta, in_attesa) = (vista.clone(), pronta.clone(), in_attesa.clone());
+                let (vista, delegato) = (vista.clone(), Weak::from_retained(&delegato));
                 RcBlock::new(move |lista: *mut AnyObject, _errore: *mut AnyObject| {
+                    let Some(delegato) = delegato.load() else { return };
+                    let dati = delegato.ivars();
                     if lista.is_null() {
-                        *RIFIUTATO.lock().unwrap() = Some("regole della vista web non compilate: pagina non caricata".into());
+                        dati.rifiutato.set(Some("regole della vista web non compilate: pagina non caricata".into()));
                         return;
                     }
                     let conf: *mut AnyObject = msg_send![&*vista, configuration];
                     let utente: *mut AnyObject = msg_send![conf, userContentController];
                     let _: () = msg_send![utente, addContentRuleList: lista];
-                    pronta.set(true);
-                    if let Some(u) = in_attesa.borrow_mut().take() {
-                        carica(&vista, &u);
+                    dati.pronta.set(true);
+                    if let Some(u) = dati.in_attesa.take() {
+                        carica(&vista, &u, dati);
                     }
                 })
             };
@@ -201,8 +194,13 @@ impl VistaWeb {
                 encodedContentRuleList: &*ns_string(&std::ffi::CString::new(regole()).expect("senza zeri")),
                 completionHandler: &*fine
             ];
-            VistaWeb { vista: nativa, oggetto: vista, _delegato: delegato, pronta, in_attesa }
+            VistaWeb { vista: nativa, oggetto: vista, delegato, app: cx.to_async() }
         }
+    }
+
+    /// L'ultimo indirizzo rifiutato dalla vista web, una volta sola.
+    pub fn rifiutato(&self) -> Option<String> {
+        self.delegato.ivars().rifiutato.take()
     }
 
     /// L'azione resta di Jarvis CCode anche quando la tastiera è nella pagina.
@@ -215,14 +213,115 @@ impl VistaWeb {
         self.vista.clone().into_any_element()
     }
 
+    /// Le regole sono attive e la pagina ha finito di caricarsi.
+    pub fn caricata(&self) -> bool {
+        // SAFETY: WKWebView viva sul thread principale.
+        unsafe {
+            let url: *mut AnyObject = msg_send![&*self.oggetto, URL];
+            let caricando: bool = msg_send![&*self.oggetto, isLoading];
+            self.delegato.ivars().pronta.get() && !url.is_null() && !caricando
+        }
+    }
+
+    /// L'indirizzo effettivo, anche dopo una navigazione interna.
+    pub fn indirizzo(&self) -> String {
+        indirizzo_di(&self.oggetto)
+    }
+
+    /// Controlla la pagina corrente, anche dopo una navigazione interna.
+    pub fn sincronizzabile(&self) -> bool {
+        self.caricata() && crate::mockup::sincronizzabile(&self.indirizzo(), &self.delegato.ivars().cartella.borrow())
+    }
+
+    /// La posizione proporzionale, solo se la pagina può scorrere.
+    pub fn posizione(&self) -> futures::channel::oneshot::Receiver<Option<f64>> {
+        let (manda, ricevi) = futures::channel::oneshot::channel();
+        let manda = Cell::new(Some(manda));
+        let fine = RcBlock::new(move |risultato: *mut AnyObject, errore: *mut AnyObject| {
+            let Some(manda) = manda.take() else { return };
+            // SAFETY: WebKit tiene vivo il risultato, se c'è, fino al ritorno.
+            let valore = unsafe { risultato.as_ref() }.filter(|_| errore.is_null()).and_then(posizione_valida);
+            let _ = manda.send(valore);
+        });
+        self.valuta(
+            c"document.documentElement.scrollHeight <= innerHeight ? null : scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight)",
+            Some(&fine),
+        );
+        ricevi
+    }
+
+    /// Nello script entra soltanto un numero formattato dalla finestra.
+    pub fn scorri(&self, p: f64) {
+        if !p.is_finite() {
+            return;
+        }
+        let p = p.clamp(0., 1.);
+        let script = format!("window.scrollTo(0, {p} * Math.max(0, document.documentElement.scrollHeight - innerHeight))");
+        self.valuta(&std::ffi::CString::new(script).expect("senza zeri"), None);
+    }
+
+    fn valuta(&self, script: &CStr, fine: Option<&Block<dyn Fn(*mut AnyObject, *mut AnyObject)>>) {
+        if self.sincronizzabile() {
+            // SAFETY: WebKit copia il blocco facoltativo sul thread principale.
+            unsafe {
+                let _: () = msg_send![&*self.oggetto, evaluateJavaScript: &*ns_string(script), completionHandler: fine];
+            }
+        }
+    }
+
+    /// Fotografa la pagina in vista, anche se il pannello si chiude subito.
+    pub fn fotografa(&self, percorso: PathBuf, fatto: impl FnOnce(bool) + 'static) {
+        // Ogni scatto tiene la sua copia della WKWebView e del delegato. Solo il primo
+        // fra WebKit e il timer la rilascia e chiama `fatto`, sul thread principale.
+        let attesa = Rc::new(Cell::new(Some((self.clone(), fatto))));
+        let scadenza = attesa.clone();
+        let limite = self.app.background_executor().timer(std::time::Duration::from_secs(3));
+        self.app.spawn(async move |_| {
+            limite.await;
+            if let Some((_vista, fatto)) = scadenza.take() {
+                fatto(false);
+            }
+        })
+        .detach();
+        let fine = RcBlock::new(move |immagine: *mut AnyObject, errore: *mut AnyObject| {
+            let Some((_vista, fatto)) = attesa.take() else { return };
+            // SAFETY: WebKit passa una NSImage viva per tutta la chiamata oppure nil.
+            let immagine = unsafe { immagine.as_ref() };
+            fatto(errore.is_null() && immagine.and_then(|i| salva_png(i, &percorso)).is_some());
+        });
+        // SAFETY: configurazione nil per fotografare la parte visibile, blocco copiato da WebKit.
+        unsafe {
+            let _: () = msg_send![
+                &*self.oggetto,
+                takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(),
+                completionHandler: &*fine
+            ];
+        }
+    }
+
     /// Apre la variante di un mockup della sessione in `cartella`.
     pub fn mostra(&self, indirizzo: &str, cartella: PathBuf) {
-        *CARTELLA.lock().unwrap() = Some(cartella);
-        if self.pronta.get() {
-            carica(&self.oggetto, indirizzo);
+        let dati = self.delegato.ivars();
+        dati.cartella.replace(cartella);
+        if dati.pronta.get() {
+            carica(&self.oggetto, indirizzo, dati);
         } else {
-            *self.in_attesa.borrow_mut() = Some(indirizzo.to_string());
+            dati.in_attesa.set(Some(indirizzo.to_owned()));
         }
+    }
+}
+
+/// Anche i booleani arrivano come NSNumber, ma non sono posizioni.
+fn posizione_valida(valore: &AnyObject) -> Option<f64> {
+    // SAFETY: si legge doubleValue solo da un NSNumber.
+    unsafe {
+        let numero: bool = msg_send![valore, isKindOfClass: class!(NSNumber)];
+        let booleano: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        if !numero || valore.class() == booleano.class() {
+            return None;
+        }
+        let p: f64 = msg_send![valore, doubleValue];
+        p.is_finite().then(|| p.clamp(0., 1.))
     }
 }
 
@@ -235,17 +334,17 @@ pub fn apri_nel_browser(indirizzo: &str) {
 
 /// Carica un indirizzo passando dal delegato. I file si aprono con accesso in lettura alla sola
 /// cartella della sessione.
-fn carica(vista: &AnyObject, indirizzo: &str) {
+fn carica(vista: &AnyObject, indirizzo: &str, dati: &Navigazione) {
     let Ok(c) = std::ffi::CString::new(indirizzo) else { return };
     // SAFETY: classi di Foundation e WebKit, sul thread principale.
     unsafe {
         let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*ns_string(&c)];
         if url.is_null() {
-            *RIFIUTATO.lock().unwrap() = Some(indirizzo.to_string());
+            dati.rifiutato.set(Some(indirizzo.to_owned()));
             return;
         }
         if indirizzo.starts_with("file://") {
-            let cartella = CARTELLA.lock().unwrap().clone().unwrap_or_default();
+            let cartella = dati.cartella.borrow();
             let Ok(cc) = std::ffi::CString::new(cartella.to_string_lossy().into_owned()) else { return };
             let radice: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_string(&cc), isDirectory: true];
             let _: *mut AnyObject = msg_send![vista, loadFileURL: url, allowingReadAccessToURL: radice];
@@ -256,8 +355,85 @@ fn carica(vista: &AnyObject, indirizzo: &str) {
     }
 }
 
+/// Da NSImage a PNG. Ogni passaggio può restituire nil.
+fn salva_png(immagine: &AnyObject, percorso: &Path) -> Option<()> {
+    const PNG: usize = 4;
+    // SAFETY: AppKit riceve una NSImage. Il NSData finale resta vivo finché si usano i byte.
+    unsafe {
+        let tiff: Option<Retained<AnyObject>> = msg_send![immagine, TIFFRepresentation];
+        let bitmap: Option<Retained<AnyObject>> = msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
+        let proprieta: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+        let png: Option<Retained<AnyObject>> = msg_send![&*bitmap?, representationUsingType: PNG, properties: &*proprieta];
+        let png = png?;
+        let n: usize = msg_send![&*png, length];
+        let dati: *const std::ffi::c_void = msg_send![&*png, bytes];
+        if n == 0 || dati.is_null() {
+            return None;
+        }
+        crate::foto_mockup::scrivi(percorso, std::slice::from_raw_parts(dati.cast(), n)).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn ogni_delegato_tiene_la_sua_cartella_e_i_suoi_rifiuti() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let file = a.path().join("pagina.html");
+        std::fs::write(&file, "prova").unwrap();
+        let url = format!("file://{}", file.display());
+        let primo = Delegato::nuovo();
+        let secondo = Delegato::nuovo();
+        primo.ivars().cartella.replace(a.path().to_owned());
+        secondo.ivars().cartella.replace(b.path().to_owned());
+        assert!(primo.consenti(&url));
+        assert!(!secondo.consenti(&url));
+        assert_eq!(primo.ivars().rifiutato.take(), None);
+        assert_eq!(secondo.ivars().rifiutato.take(), Some(url));
+    }
+
+    #[test]
+    fn posizione_solo_numeri_finiti_fra_zero_e_uno() {
+        // SAFETY: Foundation mantiene vivi i valori per la durata della prova.
+        objc2::rc::autoreleasepool(|_| unsafe {
+            for (p, atteso) in [
+                (0.25, Some(0.25)), (-0.1, Some(0.)), (1.1, Some(1.)),
+                (f64::NAN, None), (f64::INFINITY, None), (f64::NEG_INFINITY, None),
+            ] {
+                let n: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithDouble: p];
+                assert_eq!(posizione_valida(&n), atteso);
+            }
+            let si: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
+            assert_eq!(posizione_valida(&si), None);
+            assert_eq!(posizione_valida(&ns_string(c"0.25")), None);
+        });
+    }
+
+    #[test]
+    fn immagine_del_mockup_in_png() {
+        use base64::Engine as _;
+        let d = tempfile::tempdir().unwrap();
+        let foto = d.path().join("prova.png");
+        // Un pixel per provare la conversione di AppKit senza aprire una finestra.
+        let pixel = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            .unwrap();
+        // SAFETY: NSData copia i byte, l'immagine resta viva per tutta la conversione.
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let dati: Retained<AnyObject> = msg_send![
+                class!(NSData), dataWithBytes: pixel.as_ptr().cast::<std::ffi::c_void>(), length: pixel.len()
+            ];
+            let immagine: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+            let immagine: Retained<AnyObject> = msg_send![immagine, initWithData: &*dati];
+            assert!(salva_png(&immagine, &foto).is_some());
+        });
+        assert!(std::fs::read(&foto).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(sistema::file::bit(&foto), 0o600);
+    }
+
     #[test]
     fn regole_ancorate() {
         let v: serde_json::Value = serde_json::from_str(&super::regole()).unwrap();

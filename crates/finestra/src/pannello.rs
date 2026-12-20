@@ -20,6 +20,7 @@ pub enum Voce {
     Movimento,
     Carattere,
     Appesi,
+    SpegniServerMockup,
     Pila,
     Standby,
     Sicurezza,
@@ -36,9 +37,9 @@ pub enum Voce {
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     } else {
-        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
+        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     }
 }
 
@@ -152,6 +153,7 @@ impl Finestra {
             Voce::Fissa => self.imp.fissa += v,
             Voce::Movimento => self.imp.riduci_movimento = !self.imp.riduci_movimento,
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
+            Voce::SpegniServerMockup => self.imp.spegni_server_mockup = !self.imp.spegni_server_mockup,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
             Voce::ContestoAlto => self.imp.contesto_alto = (self.imp.contesto_alto as i32 + 5 * verso).clamp(0, 255) as u8,
@@ -198,6 +200,9 @@ impl Finestra {
         if self.imp.chiedi_appesi != prima.chiedi_appesi {
             self.coll.manda(protocollo::Richiesta::Coordinatore { attivo: self.imp.chiedi_appesi });
         }
+        if self.imp.spegni_server_mockup != prima.spegni_server_mockup {
+            self.coll.manda(protocollo::Richiesta::SpegniServerMockup { attivo: self.imp.spegni_server_mockup });
+        }
         if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
             protocollo::guaio!("impostazioni non salvate: {e}");
         }
@@ -216,6 +221,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Movimento => "Riduci il movimento",
         Voce::Carattere => "Carattere dei terminali",
         Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
+        Voce::SpegniServerMockup => "Spegni il server del mockup dopo la decisione",
         Voce::Pila => "Minuti prima della pila",
         Voce::Standby => "Ore nella pila prima dello standby",
         Voce::Sicurezza => "Revisioni di sicurezza",
@@ -422,6 +428,11 @@ impl Finestra {
                     "Processi e sottoagenti dimenticati: Jarvis CCode lo chiede alla sessione, che decide".into(),
                     self.interruttore(voce, imp.chiedi_appesi, cx),
                 ),
+                Voce::SpegniServerMockup => (
+                    etichetta(voce),
+                    "Su macOS e Linux, solo se approvi e nessun altro mockup usa il server della sessione".into(),
+                    self.interruttore(voce, imp.spegni_server_mockup, cx),
+                ),
                 Voce::Carattere => (
                     etichetta(voce),
                     "Meglio uno con le icone (Nerd Font)".into(),
@@ -591,3 +602,18 @@ impl Finestra {
     }
 }
 
+#[cfg(test)]
+mod prove {
+    use super::*;
+
+    #[test]
+    fn spegni_server_mockup_tra_le_generali_con_entrambe_le_dimensioni() {
+        for automatica in [true, false] {
+            let imp = Impostazioni { automatica, ..Default::default() };
+            let generali = voci(&imp).iter().copied()
+                .skip_while(|v| *v != Voce::Carattere)
+                .take_while(|v| *v != Voce::Coordinatore);
+            assert!(generali.map(etichetta).any(|s| s == "Spegni il server del mockup dopo la decisione"));
+        }
+    }
+}

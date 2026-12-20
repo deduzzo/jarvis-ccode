@@ -20,6 +20,7 @@ use protocollo::telefono::ComandoPonte;
 use protocollo::{Evento, Info, Linea, Richiesta, Sintesi, leggi_riga};
 
 use crate::Config;
+use crate::decisioni;
 use crate::hook;
 use crate::sessione::{Avvio, Ruolo, Schermo, Sessione};
 
@@ -50,11 +51,20 @@ pub struct Cliente {
     iscritto: AtomicBool,
     /// Sessioni che questo cliente tiene ferme: si liberano quando se ne va.
     ferme: Mutex<HashSet<u64>>,
+    /// La tessera in primo piano in questa finestra (0 se nessuna).
+    ingrandita: AtomicU64,
     /// Il telefono dall'altra parte (chiave e nome), se è una connessione del ponte; `None`: il Mac.
     provenienza: Mutex<Option<(String, String)>>,
 }
 
 impl Cliente {
+    fn origine_decisione(&self) -> String {
+        match blocca(&self.provenienza).as_ref() {
+            Some((_, nome)) => format!("telefono «{nome}»"),
+            None => "Mac".into(),
+        }
+    }
+
     /// Mette in coda un evento. Coda piena: il cliente resta indietro e viene chiuso.
     pub fn manda(&self, e: &Evento) -> bool {
         if self.morto.load(Ordering::Acquire) {
@@ -275,12 +285,14 @@ pub struct Condiviso {
     /// Mockup aperti e chi aspetta la loro risposta.
     pub mockup: Mutex<crate::mockup::Registro>,
     pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
+    /// Dopo l'approvazione, ferma il server locale della variante scelta.
+    pub spegni_server_mockup: AtomicBool,
     pub pila: Mutex<crate::pila::Pila>,
     /// L'ultima richiesta di primo piano del coordinatore (al più una ogni `strumenti::PRIMO_PIANO_OGNI`).
     pub ultimo_primo_piano: Mutex<Option<Instant>>,
     /// Sessioni con processi o sottoagenti appesi all'ultimo giro del regista.
     pub con_appesi: Mutex<std::collections::HashSet<u64>>,
-    /// La sessione in primo piano nella finestra (0: nessuna).
+    /// La sessione con la tastiera nella finestra (0 se nessuna).
     pub attiva: AtomicU64,
     pub attesa_pila_s: AtomicU64,
     /// Secondi nella pila prima dello standby.
@@ -318,7 +330,10 @@ pub struct Condiviso {
     pub discussioni: Mutex<crate::discussioni::Discussioni>,
     /// Chi aspetta la risposta alla domanda n.
     pub attese_domande: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<String, String>>>>,
-    /// Sessioni a cui si sta scrivendo una domanda.
+    pub(crate) decisioni: Mutex<decisioni::Registro>,
+    /// Solo in memoria, anche durante lo standby della sessione.
+    pub(crate) revisioni_da_consegnare: Mutex<Vec<decisioni::Consegna>>,
+    /// Sessioni a cui si sta scrivendo una domanda o la revisione di una decisione.
     pub consegne_domande: Mutex<std::collections::HashSet<u64>>,
     /// Richieste e mockup aperti fotografati all'inizio dell'arresto: le chiusure dovute
     /// all'arresto non devono cancellarli dal file.
@@ -370,7 +385,7 @@ impl Coord {
 }
 
 /// Un panico su un altro filo non deve interrompere anche la distribuzione degli eventi.
-fn blocca<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn blocca<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -408,7 +423,7 @@ impl Condiviso {
         blocca(&self.sessioni).clone()
     }
 
-    fn trova(&self, id: u64) -> Option<Arc<Sessione>> {
+    pub(crate) fn trova(&self, id: u64) -> Option<Arc<Sessione>> {
         blocca(&self.sessioni).iter().find(|s| s.id == id).cloned()
     }
 
@@ -1534,34 +1549,108 @@ fn segreto_giusto(st: &Condiviso, id: u64, segreto: &str) -> Option<Arc<Sessione
     uguale.then_some(s)
 }
 
-/// La sessione può andare in standby: ferma su un prompt, senza sottoagenti né processi appesi,
-/// senza richieste, mockup o domande d'apertura, e non in primo piano. La stessa regola per lo
-/// standby automatico e per quello chiesto dal coordinatore. Un lucchetto alla volta.
-pub fn ferma_senza_compiti(st: &Condiviso, s: &Sessione) -> bool {
-    !st.con_appesi.lock().unwrap().contains(&s.id)
-        && !s.occupata()
-        && st.attiva.load(Ordering::Acquire) != s.id
-        && !st.domande.lock().unwrap().values().any(|d| d.chi == s.id)
-        && !st.richieste.lock().unwrap().ha_aperte(s.id)
-        && !st.mockup.lock().unwrap().di_sessione(s.id)
-        && {
-            let stato = s.stato.lock().unwrap();
-            stato.sintesi() == protocollo::Sintesi::AspettaPrompt && stato.agenti() == 0
-        }
+/// Che cosa impedisce lo standby secondo lo stato del terminale e dei suoi processi.
+fn impedimento_standby(sintesi: Sintesi, occupata: bool, agenti: usize, appesi: bool) -> Option<&'static str> {
+    match sintesi {
+        Sintesi::AspettaTe => Some("la sessione ha una richiesta aperta nel terminale"),
+        Sintesi::Sconosciuto => Some("lo stato della sessione è sconosciuto"),
+        Sintesi::InProduzione => Some("la sessione sta lavorando"),
+        Sintesi::AspettaPrompt if occupata => Some("la sessione è occupata o ha una bozza non inviata"),
+        Sintesi::AspettaPrompt if agenti > 0 => Some("la sessione ha ancora sottoagenti attivi"),
+        Sintesi::AspettaPrompt if appesi => Some("la sessione ha processi o sottoagenti appesi"),
+        Sintesi::AspettaPrompt => None,
+    }
 }
 
-/// Chiude la sessione per liberare memoria e la ricorda per riprenderla con lo stesso id.
-pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) {
-    let g = st.goose.lock().unwrap().get(&s.id).cloned();
+/// Solo l'utente può sospendere la sessione con la tastiera. Il primo piano
+/// scelto in una finestra protegge la tessera anche da `regia sospendi`.
+fn perche_non_in_standby(st: &Condiviso, s: &Sessione, conta_attiva: bool) -> Option<&'static str> {
+    if s.coordinatore {
+        return Some("il coordinatore non va in standby");
+    }
+    if s.libera {
+        return Some("è un terminale libero");
+    }
+    if blocca(&st.clienti).iter().any(|c| c.ingrandita.load(Ordering::Acquire) == s.id) {
+        return Some("la tessera è in primo piano");
+    }
+    if conta_attiva && st.attiva.load(Ordering::Acquire) == s.id {
+        return Some("la sessione è attiva");
+    }
+    if blocca(&st.richieste).ha_aperte(s.id) {
+        return Some("la sessione ha una richiesta aperta (permesso o domanda)");
+    }
+    if blocca(&st.mockup).di_sessione(s.id) {
+        return Some("la sessione ha un mockup aperto");
+    }
+    if blocca(&st.domande).values().any(|d| d.chi == s.id) {
+        return Some("la sessione ha una domanda d'apertura in attesa");
+    }
+    let appesi = blocca(&st.con_appesi).contains(&s.id);
+    let (sintesi, agenti) = {
+        let stato = blocca(&s.stato);
+        (stato.sintesi(), stato.agenti())
+    };
+    impedimento_standby(sintesi, s.occupata(), agenti, appesi)
+}
+
+/// Per la pila, lo standby automatico e quello chiesto dal coordinatore.
+pub fn ferma_senza_compiti(st: &Condiviso, s: &Sessione) -> bool {
+    perche_non_in_standby(st, s, true).is_none()
+}
+
+const GIA_IN_STANDBY: &str = "la sessione è già in standby";
+
+/// Sospende su richiesta dell'utente e restituisce i MB liberati.
+fn sospendi_a_mano(st: &Condiviso, id: u64) -> Result<u32, String> {
+    let s = st.trova(id).filter(|s| !s.uscita());
+    if in_standby(st, id) {
+        return Err(GIA_IN_STANDBY.into());
+    }
+    let s = s.ok_or_else(|| format!("sessione {id} inesistente"))?;
+    if let Some(motivo) = perche_non_in_standby(st, &s, false) {
+        return Err(motivo.into());
+    }
+    sospendi_dopo_misura(st, &s, memoria_mb(&s), false)
+}
+
+/// Fuori dal giro delle misure, calcola l'impronta appena prima dello standby.
+fn memoria_mb(s: &Sessione) -> u32 {
+    let albero = crate::misure::albero(s.pid as i32);
+    (crate::misure::campione(&albero).1 / (1 << 20)) as u32
+}
+
+/// Standby chiesto dal coordinatore.
+pub fn misura_e_sospendi(st: &Condiviso, s: &Sessione) -> Result<u32, String> {
+    sospendi_dopo_misura(st, s, memoria_mb(s), true)
+}
+
+/// Nel giro automatico l'impronta è già disponibile.
+pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) -> bool {
+    sospendi_dopo_misura(st, s, memoria_mb, true).is_ok()
+}
+
+/// Durante la misura la sessione può essere ripartita.
+fn sospendi_dopo_misura(st: &Condiviso, s: &Sessione, memoria_mb: u32, conta_attiva: bool) -> Result<u32, String> {
+    if let Some(motivo) = perche_non_in_standby(st, s, conta_attiva) {
+        return Err(motivo.into());
+    }
+    let g = blocca(&st.goose).get(&s.id).cloned();
     let voce = crate::stato_file::InStandby {
-        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: st.memorie.lock().unwrap().get(&s.id).cloned() },
+        sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: blocca(&st.memorie).get(&s.id).cloned() },
         liberati_mb: Some(memoria_mb),
         riprendi: false,
     };
-    blocca(&st.standby).insert(s.id, voce);
+    {
+        // Due sospensioni insieme non devono duplicare l'evento né cancellare una ripresa.
+        let mut standby = blocca(&st.standby);
+        let std::collections::btree_map::Entry::Vacant(posto) = standby.entry(s.id) else { return Err(GIA_IN_STANDBY.into()) };
+        posto.insert(voce);
+    }
     st.salva();
     st.ordina(Ordine::Tutti(Evento::Standby { id: s.id, cartella: s.cartella.clone(), liberati_mb: Some(memoria_mb) }));
     s.chiudi();
+    Ok(memoria_mb)
 }
 
 pub fn in_standby(st: &Condiviso, id: u64) -> bool {
@@ -1795,11 +1884,11 @@ fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Vec<Evento> {
         .collect()
 }
 
-/// Il processo `pid` discende da uno dei `figli`? Se il mittente stesso non si legge, sì.
-fn stessa_cartella(a: &Path, b: &Path) -> bool {
+pub(crate) fn stessa_cartella(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
 }
 
+/// Il processo `pid` discende da uno dei `figli`? Se il mittente stesso non si legge, sì.
 fn discende_da(pid: i32, figli: &std::collections::HashSet<u32>) -> bool {
     let mut p = pid;
     for _ in 0..64 {
@@ -1862,6 +1951,7 @@ fn descrivi_azione(st: &Condiviso, r: &Richiesta) -> Option<(String, bool)> {
         Richiesta::ConfermaRevisione { revisione, si } => format!("ha {} la revisione {revisione}", if *si { "consentito" } else { "rifiutato" }),
         Richiesta::ConfermaDiscussione { discussione, si } => format!("ha {} la discussione {discussione}", if *si { "accettato" } else { "rifiutato" }),
         Richiesta::RispondiMockup { mockup, .. } => format!("ha risposto al mockup {mockup}"),
+        Richiesta::Sospendi { id } => format!("ha sospeso {}", nome(*id)),
         // Solo dai telefoni: dal Mac sono il lavoro di ogni momento.
         Richiesta::Incolla { id, testo } => return Some((format!("ha scritto {} caratteri in {}", testo.chars().count(), nome(*id)), false)),
         Richiesta::Chiudi { id } => return Some((format!("ha chiuso {}", nome(*id)), false)),
@@ -1927,7 +2017,16 @@ fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r: Richie
     }
     // Che cosa fa, letto prima della risposta (dopo la richiesta è chiusa).
     let azione = if porta == Porta::Comandi { descrivi_azione(st, &r) } else { None };
+    let decisione = if porta == Porta::Comandi { decisioni::prepara(st, &r) } else { None };
     let risposta = rispondi_dentro(st, cliente, porta, r);
+    if let Some(mut voce) = decisione
+        && matches!(risposta, Some(Evento::Fatto))
+    {
+        voce.provenienza = cliente.origine_decisione();
+        if let Err(e) = decisioni::registra(st, voce) {
+            protocollo::guaio!("decisione non registrata: {e}");
+        }
+    }
     if let Some((testo, sempre)) = azione
         && !matches!(risposta, Some(Evento::Errore { .. }))
     {
@@ -1965,6 +2064,17 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             None
         }
         Richiesta::Elenco => Some(Evento::Sessioni { sessioni: st.elenco() }),
+        Richiesta::Decisioni { .. } | Richiesta::RivediDecisione { .. } if blocca(&cliente.provenienza).is_some() => {
+            Some(errore("Il registro delle decisioni è disponibile solo nella finestra."))
+        }
+        Richiesta::Decisioni { dal, sessione, testo, quante } => {
+            let voci = blocca(&st.decisioni).elenco(dal, sessione, &testo, quante);
+            Some(Evento::Decisioni { voci })
+        }
+        Richiesta::RivediDecisione { voce, nuova } => Some(match decisioni::rivedi(st, voce, nuova, cliente.origine_decisione()) {
+            Ok(()) => Evento::Fatto,
+            Err(m) => errore(m),
+        }),
         // Dal ponte, una volta per connessione: la prima vale, chi viene dopo non la cambia.
         Richiesta::Provenienza { chiave, nome } => {
             let mut p = cliente.provenienza.lock().unwrap();
@@ -2136,10 +2246,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             Some(Evento::Apertura { esito: chiedi_apertura(st, id, &progetto, &motivo) })
         }
         Richiesta::Attendi { id, segreto, evento } => {
-            if segreto_giusto(st, id, &segreto).is_none() {
-                return Some(errore("richiesta rifiutata"));
-            }
-            Some(Evento::Decisione { esito: attendi_risposta(st, cliente, id, &evento) })
+            let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
+            Some(Evento::Decisione { esito: attendi_risposta(st, cliente, &s, &evento) })
         }
         Richiesta::RispondiPermesso { richiesta, consenti } => {
             let esito = if consenti { protocollo::Esito::Consenti } else { protocollo::Esito::Nega };
@@ -2163,9 +2271,12 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         }
         Richiesta::Mockup { id, segreto, varianti, domanda } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
-            Some(Evento::RispostaMockup { esito: attendi_mockup(st, cliente, &s, &varianti, &domanda) })
+            Some(match attendi_mockup(st, cliente, &s, &varianti, &domanda) {
+                Ok((esito, nota)) => Evento::RispostaMockup { esito: Ok(esito), nota },
+                Err(m) => Evento::RispostaMockup { esito: Err(m), nota: None },
+            })
         }
-        Richiesta::RispondiMockup { mockup, esito } => {
+        Richiesta::RispondiMockup { mockup, esito, .. } => {
             let esito = crate::mockup::commento(esito);
             let ripristinato = st.mockup.lock().unwrap().ripristinato(mockup);
             if let Some(info) = ripristinato {
@@ -2206,10 +2317,18 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             let risposte = risposte.iter().map(|r| crate::richieste::pulito(r)).collect();
             Some(risposta_dell_utente(st, richiesta, protocollo::Esito::Risposte { risposte }))
         }
+        Richiesta::SpegniServerMockup { attivo } => {
+            st.spegni_server_mockup.store(attivo, Ordering::Release);
+            None
+        }
         Richiesta::MinutiStandby { minuti } => {
             st.standby_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
             None
         }
+        Richiesta::Sospendi { id } => Some(match sospendi_a_mano(st, id) {
+            Ok(_) => Evento::Fatto,
+            Err(motivo) => errore(format!("Non sospesa: {motivo}.")),
+        }),
         Richiesta::Riprendi { id } => {
             if let Some(r) = riprendi_standby(st, id, Some(cliente.clone())) {
                 return r.err().map(errore);
@@ -2217,6 +2336,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             if let Some(c) = st.pila.lock().unwrap().riprendi(id, Instant::now()) {
                 st.ordina(Ordine::Pila(id, c));
             }
+            None
+        }
+        Richiesta::Ingrandita { id } => {
+            cliente.ingrandita.store(id.unwrap_or(0), Ordering::Release);
             None
         }
         Richiesta::Attiva { id } => {
@@ -2483,8 +2606,11 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
 
 /// Apre la richiesta, la annuncia e aspetta la risposta dell'utente fino alla scadenza. Tiene
 /// occupato solo il filo della connessione dell'hook.
-fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_json::Value) -> Option<protocollo::Esito> {
+fn attendi_risposta(st: &Condiviso, cliente: &Cliente, s: &Sessione, evento: &serde_json::Value) -> Option<protocollo::Esito> {
+    let id = s.id;
     let tipo = crate::richieste::da_evento(evento)?;
+    // Per il registro delle decisioni: mai un motivo per non aprire la richiesta.
+    let descrizione = decisioni::descrizione_hook(evento["tool_name"].as_str().unwrap_or_default(), &evento["tool_input"], &s.cartella);
     let cosa = match &tipo {
         protocollo::TipoRichiesta::Permesso { .. } => format!("aspetta te (permesso per {})", evento.get("tool_name").and_then(|v| v.as_str()).unwrap_or("uno strumento")),
         _ => "aspetta te (ha una domanda)".to_string(),
@@ -2497,7 +2623,7 @@ fn attendi_risposta(st: &Condiviso, cliente: &Cliente, id: u64, evento: &serde_j
     chiudi_richieste(st, &vecchie);
     let n = {
         let mut reg = st.richieste.lock().unwrap();
-        let n = reg.apri(id, tipo.clone(), ora)?;
+        let n = reg.apri_con_descrizione(id, tipo.clone(), ora, descrizione)?;
         st.attese.lock().unwrap().insert(n, tx);
         st.ordina(Ordine::Tutti(Evento::RichiestaAperta {
             info: protocollo::InfoRichiesta { richiesta: n, id, aperta_da_s: 0, tipo },
@@ -2534,12 +2660,12 @@ fn chiusa_dall_altra_parte(f: &Flusso) -> bool {
 /// Mostra il mockup e aspetta l'utente, senza scadenza: finisce con la risposta, l'uscita della
 /// sessione o la chiamata interrotta (connessione chiusa). Mai una consegna senza risposta.
 fn attendi_mockup(
-    st: &Condiviso,
+    st: &Arc<Condiviso>,
     cliente: &Cliente,
     s: &Sessione,
     varianti: &[protocollo::Variante],
     domanda: &str,
-) -> Result<protocollo::EsitoMockup, String> {
+) -> Result<(protocollo::EsitoMockup, Option<String>), String> {
     let varianti = crate::mockup::controlla(varianti, &s.cartella)?;
     let (tx, rx) = std::sync::mpsc::channel();
     let n = {
@@ -2556,7 +2682,7 @@ fn attendi_mockup(
         if reg.di_sessione(s.id) {
             return Err("c'è già un mockup aperto per questa sessione".into());
         }
-        let info = reg.apri(s.id, domanda, varianti);
+        let info = reg.apri(s.id, domanda, varianti.clone());
         st.attese_mockup.lock().unwrap().insert(info.mockup, tx);
         let n = info.mockup;
         fatto(st, s.id, &format!("ha un mockup da vedere ({})", info.domanda));
@@ -2566,9 +2692,9 @@ fn attendi_mockup(
     let esito = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(e) => break Ok(e),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("la sessione è uscita".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("la sessione è uscita"),
             Err(_) if chiusa_dall_altra_parte(&cliente.flusso) || st.fine.load(Ordering::Acquire) => {
-                break Err("chiamata interrotta".into());
+                break Err("chiamata interrotta");
             }
             Err(_) => {}
         }
@@ -2577,7 +2703,14 @@ fn attendi_mockup(
     if st.mockup.lock().unwrap().chiudi(n) {
         st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
     }
-    esito
+    let esito = esito?;
+    let nota = match &esito {
+        protocollo::EsitoMockup::Approvato { variante } if st.spegni_server_mockup.load(Ordering::Acquire) => {
+            varianti.iter().find(|v| v.nome == *variante).and_then(|v| crate::server_sviluppo::spegni(st, s, &v.url))
+        }
+        _ => None,
+    };
+    Ok((esito, nota))
 }
 
 /// Risposta dalla finestra: vale la prima, entro la scadenza, del tipo giusto, finché qualcuno la
@@ -2696,6 +2829,7 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
         morto: morto.clone(),
         iscritto: AtomicBool::new(false),
         ferme: Mutex::new(HashSet::new()),
+        ingrandita: AtomicU64::new(0),
         provenienza: Mutex::new(None),
     });
     // Scrittore dedicato. Non tiene il cliente: quando il cliente sparisce, sparisce anche il
@@ -2768,6 +2902,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             protocollo::traccia!("⇉ {b} ({} iscritti)", iscritti.len());
         }
         for c in iscritti {
+            if matches!(e, Evento::DecisioneRegistrata { .. }) && blocca(&c.provenienza).is_some() {
+                continue;
+            }
             c.manda(e);
         }
     };
@@ -3087,8 +3224,78 @@ mod prove_regista {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn custode_di_prova(dati: &Path) -> crate::Custode {
+    crate::Custode::avvia(crate::Config {
+        dati: dati.to_path_buf(),
+        comando: crate::Comando::Shell("exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: Default::default(),
+        radici: vec![],
+        libera: Default::default(),
+        ponte: Default::default(),
+    }).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    fn con_sessione_ferma(prova: impl FnOnce(&super::Condiviso, &super::Sessione)) {
+        let d = tempfile::tempdir().unwrap();
+        let cu = super::custode_di_prova(d.path());
+        let st = &cu.st;
+        let s = st.apri(1, d.path(), &uuid::Uuid::new_v4().to_string(), false).unwrap();
+        super::blocca(&st.sessioni).push(s.clone());
+        super::blocca(&s.stato).applica(&serde_json::json!({"hook_event_name": "Stop"}));
+        assert!(super::ferma_senza_compiti(st, &s));
+        prova(st, &s);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standby_ricontrolla_la_sessione_dopo_la_misura() {
+        con_sessione_ferma(|st, s| {
+            super::blocca(&s.stato).applica(&serde_json::json!({"hook_event_name": "UserPromptSubmit"}));
+            assert_eq!(super::misura_e_sospendi(st, s), Err("la sessione sta lavorando".into()));
+            assert_eq!(super::sospendi_dopo_misura(st, s, 12, false), Err("la sessione sta lavorando".into()));
+            assert!(!super::in_standby(st, s.id));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standby_ricontrolla_la_sessione_attiva_nel_giro_automatico() {
+        con_sessione_ferma(|st, s| {
+            st.attiva.store(s.id, super::Ordering::Release);
+            assert!(!super::metti_in_standby(st, s, 12));
+            assert!(!super::in_standby(st, s.id));
+        });
+    }
+
+    #[test]
+    fn standby_solo_al_prompt_senza_compiti() {
+        use super::impedimento_standby;
+        use protocollo::Sintesi::*;
+        assert_eq!(impedimento_standby(AspettaPrompt, false, 0, false), None);
+        for (sintesi, occupata, agenti, appesi, motivo) in [
+            (Sconosciuto, false, 0, false, "sconosciuto"),
+            (InProduzione, false, 0, false, "sta lavorando"),
+            (AspettaTe, false, 0, false, "richiesta aperta"),
+            (AspettaPrompt, true, 0, false, "occupata"),
+            (AspettaPrompt, false, 1, false, "sottoagenti"),
+            (AspettaPrompt, false, 0, true, "appesi"),
+        ] {
+            let r = impedimento_standby(sintesi, occupata, agenti, appesi);
+            assert!(r.is_some_and(|m| m.contains(motivo)), "atteso «{motivo}», ricevuto {r:?}");
+        }
+    }
+
     #[test]
     fn istruzioni_solo_con_percorso_scrivibile() {
         use std::path::Path;
