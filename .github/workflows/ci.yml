@@ -1,0 +1,68 @@
+# Compila e prova Jarvis CCode su macOS, Linux e Windows a ogni push e pull request.
+# Le tre versioni restano allineate: un commit che rompe uno dei tre sistemi si vede subito.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compila
+        run: cargo build --workspace --all-targets
+      - name: Prove
+        run: cargo test --workspace
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    env:
+      # La prova della gabbia dei revisori fallisce se bubblewrap non funziona, invece di saltarla.
+      REGIA_BWRAP_OBBLIGATORIO: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dipendenze di sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev \
+            pkg-config cmake clang bubblewrap zsh sox
+          # Ubuntu 24.04 limita gli spazi dei nomi utente con AppArmor: bubblewrap ne ha bisogno.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compila
+        run: cargo build --workspace --all-targets
+      - name: Prove
+        run: cargo test --workspace
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Tutto il workspace deve compilare, prove comprese. Le prove d'insieme del custode usano
+      # script di shell e segnali Unix e sono escluse con cfg(unix).
+      - name: Controlla
+        run: cargo check --workspace --all-targets
+      # Le prove dei crate già portati: sistema (canale, processi, link, cartelle) e protocollo.
+      - name: Prove
+        run: cargo test -p sistema -p protocollo -p mosaico

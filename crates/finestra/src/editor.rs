@@ -70,8 +70,11 @@ pub fn linguaggio(p: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    // Controlla anche i permessi Unix del file.
+    #[cfg(unix)]
     #[test]
     fn salva_se_non_cambiato() {
         let d = tempfile::tempdir().unwrap();

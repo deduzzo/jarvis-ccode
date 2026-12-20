@@ -16,6 +16,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Primo passo verso Windows e Linux: tutto ciò che dipende dal sistema (il collegamento tra la finestra e il custode, le misure di memoria e processore delle sessioni, la chiusura delle sessioni, l'apertura dei link nel browser) passa da un modulo unico. Sul Mac non cambia niente.
 - Jarvis CCode si compila e supera tutte le prove anche su Linux. Lì i revisori girano nella gabbia di bubblewrap (`bwrap`), che non lascia leggere chiavi e credenziali della casa; senza bubblewrap il revisore non parte e Jarvis CCode dice di installarlo. L'anteprima dei mockup dentro la finestra per ora c'è solo sul Mac: altrove il pannello mostra dove si trova la pagina, e scelta e risposta funzionano come sempre.
 - Su Linux la gabbia dei revisori è più stretta: il revisore non vede né tocca gli altri tuoi programmi, non raggiunge D-Bus e il portachiavi della sessione, e Jarvis CCode usa solo il bubblewrap di sistema (`/usr/bin/bwrap`, di root), mai uno trovato nel PATH.
+- A ogni modifica Jarvis CCode si compila e si prova da solo su macOS, Linux e Windows, così le tre versioni restano allineate.
 
 ## [v0.4.0] - 2026-12-20 09:09
 

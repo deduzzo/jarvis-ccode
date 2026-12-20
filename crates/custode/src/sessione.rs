@@ -401,9 +401,20 @@ impl Sessione {
             Comando::Shell(c) => tty::Shell::new("/bin/sh".into(), vec!["-c".into(), c.clone()]),
             Comando::Programma(p) => tty::Shell::new(p.display().to_string(), argomenti),
         } };
-        let opts = tty::Options { shell: Some(shell), working_directory: Some(a.cartella.to_path_buf()), drain_on_exit: true, env };
+        let opts = tty::Options {
+            shell: Some(shell),
+            working_directory: Some(a.cartella.to_path_buf()),
+            drain_on_exit: true,
+            env,
+            // Su Windows gli argomenti passano alla riga di comando con le virgolette giuste.
+            #[cfg(windows)]
+            escape_args: true,
+        };
         let pty = tty::new(&opts, ws, a.id)?;
+        #[cfg(unix)]
         let pid = pty.child().id();
+        #[cfg(windows)]
+        let pid = pty.child_watcher().pid().map_or(0, |p| p.get());
         let el = EventLoop::new(term.clone(), proxy.clone(), pty, true, false)?;
         let tx = el.channel();
         let _ = proxy.tx.set(tx.clone());
