@@ -1,6 +1,9 @@
 //! Il pannello «Nuova sessione»: i profili (Claude, Codex, quelli salvati dal coordinatore) e i
-//! modelli di Unsloth Studio, i caricati per primi. Si sceglie, poi la cartella, e la sessione
-//! parte. La stella sceglie il profilo delle sessioni nuove (⌘N).
+//! modelli di Unsloth Studio, i caricati per primi. Si sceglie, poi la cartella (se non è già
+//! decisa, come per un progetto nuovo), e la sessione parte. La stella sceglie il profilo delle
+//! sessioni nuove (⌘N).
+
+use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px, rgb};
 use protocollo::{ModelloLocale, ProfiloInfo, Richiesta};
@@ -17,11 +20,18 @@ pub struct LocaliVista {
     pub modelli: Vec<ModelloLocale>,
     pub errore: Option<String>,
     pub caricando: bool,
+    /// La cartella già decisa (un progetto appena creato): non si chiede.
+    pub cartella: Option<PathBuf>,
 }
 
 impl Finestra {
     pub(crate) fn apri_locali(&mut self, cx: &mut Context<Self>) {
-        self.locali = Some(LocaliVista { caricando: true, ..Default::default() });
+        self.apri_locali_in(None, cx);
+    }
+
+    /// Il pannello con la cartella già decisa: scelto il profilo, la sessione parte lì.
+    pub(crate) fn apri_locali_in(&mut self, cartella: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.locali = Some(LocaliVista { caricando: true, cartella, ..Default::default() });
         self.coll.manda(Richiesta::ModelliLocali);
         cx.notify();
     }
@@ -34,7 +44,11 @@ impl Finestra {
 
     /// Scelto il profilo: la cartella, poi `ApriProfilo` al custode.
     fn avvia_profilo(&mut self, profilo: String, cx: &mut Context<Self>) {
-        self.locali = None;
+        if let Some(cartella) = self.locali.take().and_then(|p| p.cartella) {
+            self.coll.manda(Richiesta::ApriProfilo { cartella, profilo });
+            cx.notify();
+            return;
+        }
         let scelta = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -57,7 +71,12 @@ impl Finestra {
 
     /// Scelto il modello: la cartella, poi `ApriLocale` al custode.
     fn avvia_locale(&mut self, modello: String, cx: &mut Context<Self>) {
-        self.locali = None;
+        if let Some(cartella) = self.locali.take().and_then(|p| p.cartella) {
+            self.coll.manda(Richiesta::ApriLocale { cartella, modello, compito: None });
+            self.avviso = Some(("Carico il modello ottimizzato e apro la sessione locale: la prima volta ci vuole un po'.".into(), std::time::Instant::now()));
+            cx.notify();
+            return;
+        }
         let scelta = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -81,6 +100,8 @@ impl Finestra {
 
     pub(crate) fn vista_locali(&self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.locali.as_ref()?;
+        // Con la cartella già decisa si parte subito: niente puntini.
+        let avvia = if p.cartella.is_some() { "Avvia" } else { "Avvia…" };
         let w = (vw * 0.55).clamp(420., 760.);
         let titolo = |t: &'static str| div().px_3().pt_2().pb_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x9fb3d1)).child(t).into_any_element();
         let mut profili: Vec<AnyElement> = vec![titolo("Profili")];
@@ -126,7 +147,7 @@ impl Finestra {
                     .child(div().flex_none().child(pr.nome.clone()))
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_color(rgb(0x7f8ea8)).child(pr.descrizione.clone()))
                     .child(
-                        div().flex_none().px_2().py(px(2.)).rounded_md().bg(rgb(0x3b2f6e)).text_color(rgb(0xe8e0ff)).cursor_pointer().child("Avvia…").on_mouse_down(
+                        div().flex_none().px_2().py(px(2.)).rounded_md().bg(rgb(0x3b2f6e)).text_color(rgb(0xe8e0ff)).cursor_pointer().child(avvia).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -158,7 +179,7 @@ impl Finestra {
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(m.nome.clone()))
                     .child(div().flex_none().text_color(rgb(0x7f8ea8)).child(dettagli))
                     .child(div().flex_none().w(px(76.)).text_color(rgb(if m.caricato { 0x7fd8a8 } else { 0x9fb3d1 })).child(if m.caricato { "caricato" } else { "scaricato" }))
-                    .child(div().flex_none().px_2().py(px(2.)).rounded_md().bg(rgb(0x3b2f6e)).text_color(rgb(0xe8e0ff)).child("Avvia…"))
+                    .child(div().flex_none().px_2().py(px(2.)).rounded_md().bg(rgb(0x3b2f6e)).text_color(rgb(0xe8e0ff)).child(avvia))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -202,7 +223,10 @@ impl Finestra {
                         .py_2()
                         .flex()
                         .justify_between()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Nuova sessione"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(match &p.cartella {
+                            Some(c) => format!("Nuova sessione in {}", c.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                            None => "Nuova sessione".to_string(),
+                        }))
                         .child(div().text_color(rgb(0x9fb0c8)).cursor_pointer().child("✕").on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -212,6 +236,12 @@ impl Finestra {
                             }),
                         )),
                 )
+                .children(p.cartella.as_ref().map(|c| {
+                    div().px_3().pb_1().text_size(px(12.)).text_color(rgb(0x7fd8a8)).child(format!(
+                        "Cartella creata: {}. Scegli il terminale: la sessione si apre lì e ci scrivi per inizializzare il progetto.",
+                        c.display()
+                    ))
+                }))
                 .child(div().px_3().pb_1().text_size(px(12.)).text_color(rgb(0x9fb3d1)).child(
                     "Con che cosa parte la sessione. ★ sceglie il profilo di ⌘N. I profili per un server (per esempio un'IA aziendale) li aggiunge il coordinatore: dagli indirizzo e modello. I modelli locali valgono solo per quella sessione e il coordinatore ne verifica ogni turno.",
                 ))

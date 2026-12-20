@@ -2,6 +2,7 @@
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
 mod aspetto;
+mod benvenuto;
 mod bersaglio;
 mod collegamento;
 mod coordinatore_vista;
@@ -15,6 +16,7 @@ mod mockup;
 mod mosaico_vista;
 mod pannello;
 mod pannello_mockup;
+mod progetto_nuovo;
 mod ricerca;
 mod sovrapposta;
 mod sox_vista;
@@ -58,7 +60,7 @@ use impostazioni::{Impostazioni, dimensioni};
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, Guida, Novita]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, Guida, Novita, ConfigurazioneIniziale]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -170,6 +172,10 @@ pub struct Finestra {
     pulizia: Option<pulizia_vista::PuliziaVista>,
     /// Il pannello «Nuova sessione locale», se aperto.
     locali: Option<locali_vista::LocaliVista>,
+    /// La configurazione iniziale, se aperta (primo avvio o menu Aiuto).
+    benvenuto: Option<benvenuto::Benvenuto>,
+    /// Il nome del progetto nuovo («+» in alto), se lo si sta scrivendo.
+    nuovo: Option<benvenuto::NuovoProgetto>,
     /// Il telefono: ponte, QR, abbinamenti da confermare, dispositivi.
     telefono: telefono_vista::StatoTelefono,
     /// Il pannello del telefono, se aperto.
@@ -336,7 +342,7 @@ impl Finestra {
     }
 
     fn apri_ricerca(&mut self, cx: &mut Context<Self>) {
-        if self.pannello.is_none() && self.mockup.in_vista.is_none() {
+        if self.pannello.is_none() && self.mockup.in_vista.is_none() && self.benvenuto.is_none() && self.nuovo.is_none() {
             self.ricerca = Some((ricerca::Campo::default(), 0));
             self.solo_pila = false;
             self.fermo.libera();
@@ -428,12 +434,7 @@ impl Finestra {
             {
                 let _ = this.update(cx, |this, cx| {
                     let casa = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-                    this.imp.cartelle = vec![impostazioni::con_tilde(&cartella, &casa)];
-                    if let Err(e) = this.imp.salva(&impostazioni::percorso()) {
-                        protocollo::guaio!("impostazioni non salvate: {e}");
-                    }
-                    this.coll.manda(Richiesta::Cartelle { radici: this.imp.radici() });
-                    cx.notify();
+                    this.imposta_cartella_progetti(impostazioni::con_tilde(&cartella, &casa), cx);
                 });
             }
         })
@@ -490,6 +491,28 @@ impl Finestra {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.scegli_cartella_progetti(cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            // Il progetto nuovo: una cartella vuota qui dentro, poi la scelta del terminale.
+            .child(
+                div()
+                    .flex_none()
+                    .id("progetto-nuovo")
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(0x5ee0d0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x1d3a63)))
+                    .child("+")
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("Progetto nuovo".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.apri_nuovo_progetto(cx);
                             cx.stop_propagation();
                         }),
                     ),
@@ -1288,6 +1311,17 @@ impl Finestra {
     fn tasto(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        // Il nome del progetto nuovo e la configurazione iniziale stanno sopra tutto: i tasti
+        // non vanno alle sessioni sotto.
+        if self.nuovo.is_some() {
+            self.tasto_nuovo(&k.key, m.platform, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.benvenuto.is_some() {
+            cx.stop_propagation();
+            return;
+        }
         if self.sopra.is_some() {
             // Un tasto tenuto premuto qui non continua in un terminale del mosaico dopo la chiusura.
             self.premuto = None;
@@ -1396,6 +1430,15 @@ impl EntityInputHandler for Finestra {
         self.marcato = None;
     }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(n) = self.nuovo.as_mut() {
+            n.campo.inserisci(testo);
+            n.errore = None;
+            cx.notify();
+            return;
+        }
+        if self.benvenuto.is_some() {
+            return;
+        }
         // Il pannello Docker non ha campi: neanche il testo composto va alle sessioni sotto.
         if self.pulizia.is_some() || self.locali.is_some() || self.telefono_aperto.is_some() || !self.telefono.attese.is_empty() {
             return;
@@ -1435,7 +1478,7 @@ impl EntityInputHandler for Finestra {
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
         // Con la ricerca o il mockup aperti la composizione non è di nessun terminale: il testo
         // finale arriva al campo.
-        if self.ricerca.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() || self.sopra.is_some() {
+        if self.ricerca.is_some() || self.nuovo.is_some() || self.benvenuto.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() || self.sopra.is_some() {
             self.marcato = None;
             return;
         }
@@ -2135,9 +2178,47 @@ impl Render for Finestra {
                 }
             }
         }
+        // Solo per le foto: la configurazione iniziale al passo «2» o «3» («3+» spunta i primi due progetti).
+        #[cfg(feature = "foto")]
+        if let Ok(passo) = std::env::var("REGIA_PROVA_BENVENUTO") {
+            static FATTO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            match FATTO.load(std::sync::atomic::Ordering::Relaxed) {
+                0 if self.collegato && self.benvenuto.is_some() => {
+                    FATTO.store(1, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(b) = self.benvenuto.as_mut() {
+                        b.passo = if passo.starts_with('3') { benvenuto::Passo::Progetti } else { benvenuto::Passo::Coordinatore };
+                    }
+                    self.coll.manda(Richiesta::Cerca { testo: String::new() });
+                }
+                1 if passo.ends_with('+') && self.trovati.len() >= 2 => {
+                    FATTO.store(2, std::sync::atomic::Ordering::Relaxed);
+                    let primi: Vec<_> = self.trovati.iter().take(2).map(|p| p.cartella.clone()).collect();
+                    if let Some(b) = self.benvenuto.as_mut() {
+                        b.scelti.extend(primi);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Solo per le foto: il nome del progetto nuovo scritto; con «!» in fondo lo crea anche.
+        #[cfg(feature = "foto")]
+        if let Ok(nome) = std::env::var("REGIA_PROVA_NUOVO") {
+            static FATTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.collegato && !FATTO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.apri_nuovo_progetto(cx);
+                if let Some(n) = self.nuovo.as_mut() {
+                    n.campo.inserisci(nome.trim_end_matches('!'));
+                }
+                if nome.ends_with('!') {
+                    self.conferma_nuovo_progetto(cx);
+                }
+            }
+        }
         let pannello_mockup = self.vista_mockup(f32::from(vp.width), f32::from(vp.height), cx);
         let pulizia = self.vista_pulizia(vw, vh, cx);
+        let benvenuto = self.vista_benvenuto(vh, cx);
         let locali = self.vista_locali(vw, vh, cx);
+        let nuovo = self.vista_nuovo_progetto(cx);
         // Solo per le foto: il pannello del telefono con un QR e due telefoni finti, senza ponte
         // («conferma» mostra anche la richiesta di un telefono).
         #[cfg(feature = "foto")]
@@ -2217,6 +2298,8 @@ impl Render for Finestra {
                     || this.ricerca.is_some()
                     || this.pulizia.is_some()
                     || this.locali.is_some()
+                    || this.benvenuto.is_some()
+                    || this.nuovo.is_some()
                     || this.telefono_aperto.is_some()
                     || !this.telefono.attese.is_empty()
                     || this.mockup.in_vista.is_some()
@@ -2243,6 +2326,11 @@ impl Render for Finestra {
             )
             .on_action(cx.listener(|this, _: &Guida, window, cx| this.apri_guida(window, cx)))
             .on_action(cx.listener(|this, _: &Novita, window, cx| this.apri_novita(window, cx)))
+            .on_action(cx.listener(|this, _: &ConfigurazioneIniziale, _, cx| {
+                if this.sopra.is_none() {
+                    this.apri_benvenuto(cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &Cerca, _, cx| {
                 if this.sopra.is_none() {
                     this.apri_ricerca(cx)
@@ -2251,6 +2339,10 @@ impl Render for Finestra {
             .on_action(cx.listener(|this, _: &Chiudi, window, cx| {
                 // La conferma di un abbinamento sta sopra tutto: Esc vale «No».
                 if this.rifiuta_abbinamento(cx) {
+                    return;
+                }
+                if this.nuovo.take().is_some() {
+                    cx.notify();
                     return;
                 }
                 if this.telefono_aperto.is_some() {
@@ -2274,6 +2366,8 @@ impl Render for Finestra {
                     this.chiudi_mockup(window, cx);
                 } else if this.pulizia.take().is_some() || this.locali.take().is_some() {
                     cx.notify();
+                } else if this.benvenuto.is_some() {
+                    // La configurazione iniziale non si salta con Esc: «Fatto» la chiude.
                 } else if this.ricerca.take().is_some() {
                     cx.notify();
                 } else if this.pannello.is_some() {
@@ -2364,7 +2458,9 @@ impl Render for Finestra {
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
             .children(pannello_mockup)
             .children(pulizia)
+            .children(benvenuto)
             .children(locali)
+            .children(nuovo)
             .children(offerta_sox)
             .children(sopra)
             .children(telefono)
@@ -2422,7 +2518,12 @@ fn main() {
                 MenuItem::action("Esci da Jarvis CCode", Esci),
             ]),
             Menu::new("Sessione").items([MenuItem::action("Dettatura (/voice)", Dettatura)]),
-            Menu::new("Aiuto").items([MenuItem::action("Guida di Jarvis CCode", Guida), MenuItem::action("Novità", Novita)]),
+            Menu::new("Aiuto").items([
+                MenuItem::action("Guida di Jarvis CCode", Guida),
+                MenuItem::action("Novità", Novita),
+                MenuItem::separator(),
+                MenuItem::action("Rifai la configurazione iniziale…", ConfigurazioneIniziale),
+            ]),
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -2489,6 +2590,12 @@ fn main() {
                         },
                         None => imp,
                     };
+                    // Solo per le foto: la cartella dei progetti, senza toccare le impostazioni salvate.
+                    #[cfg(feature = "foto")]
+                    let imp = match std::env::var("REGIA_PROVA_CARTELLA") {
+                        Ok(c) => Impostazioni { cartelle: vec![c], ..imp },
+                        Err(_) => imp,
+                    };
                     for e in &errori_temi {
                         eprintln!("{e}");
                     }
@@ -2510,6 +2617,11 @@ fn main() {
                         .unwrap_or_else(|| "Menlo".into());
                     let fuoco = cx.focus_handle();
                     fuoco.focus(window, cx);
+                    // Primo avvio su questo Mac: la configurazione iniziale, prima di tutto.
+                    let benvenuto = (!imp.configurata).then(benvenuto::Benvenuto::nuovo);
+                    if benvenuto.is_some() {
+                        Finestra::controlla_programmi(cx);
+                    }
                     Finestra {
                         tessere: Vec::new(),
                         coll,
@@ -2539,6 +2651,8 @@ fn main() {
                         filtro_tag: None,
                         pulizia: None,
                         locali: None,
+                        benvenuto,
+                        nuovo: None,
                         telefono: Default::default(),
                         telefono_aperto: None,
                         telefono_sveglia: false,

@@ -23,26 +23,7 @@ const SKILL_MAX: usize = 6_000;
 /// Il modello di Codex per le revisioni: il migliore.
 pub const MODELLO_CODEX: &str = "gpt-6.3-astra";
 
-/// Le cartelle dove cercare i programmi: il PATH, più quelle che un'app avviata dal Finder non
-/// ha (Homebrew, `~/.local/bin` di claude, le versioni di node di nvm per codex).
-pub fn cartelle_programmi() -> Vec<PathBuf> {
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let mut c: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-    c.extend([casa.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
-    if let Ok(v) = std::fs::read_dir(casa.join(".nvm/versions/node")) {
-        let mut nodi: Vec<PathBuf> = v.flatten().map(|e| e.path().join("bin")).collect();
-        nodi.sort();
-        c.extend(nodi.into_iter().rev());
-    }
-    let mut viste = HashSet::new();
-    c.retain(|d| viste.insert(d.clone()));
-    c
-}
-
-/// Un programma nelle cartelle dei programmi, senza passare da una shell.
-pub fn cerca(nome: &str) -> Option<PathBuf> {
-    cartelle_programmi().into_iter().map(|d| d.join(nome)).find(|p| p.is_file())
-}
+pub use sistema::programmi::{cartelle_programmi, cerca};
 
 /// Dove sono i revisori su questo Mac.
 #[derive(Clone, Debug, Default)]
