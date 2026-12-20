@@ -1,0 +1,167 @@
+//! Che cosa il telefono può chiedere al custode, per livello del dispositivo.
+
+use protocollo::Richiesta;
+use serde::{Deserialize, Serialize};
+
+/// Quanto può fare un dispositivo abbinato. Ogni livello comprende i precedenti.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Livello {
+    /// Legge sessioni, schermi e richieste.
+    Osserva,
+    /// In più risponde a permessi, domande e proposte.
+    Risponde,
+    /// In più scrive nelle sessioni, le apre e le chiude.
+    Completo,
+}
+
+/// `r` può arrivare al custode da un dispositivo di livello `l`?
+///
+/// Elenco positivo con `match` esaustivo e senza `_`: una richiesta nuova del protocollo non
+/// compila finché qualcuno non decide in quale gruppo sta.
+pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
+    use Richiesta as R;
+    let serve = match r {
+        R::Iscriviti | R::Elenco | R::Schermo { .. } | R::Scorri { .. } | R::Cerca { .. } | R::ModelliLocali => Livello::Osserva,
+        R::RispondiPermesso { .. }
+        | R::RispondiDomanda { .. }
+        | R::Rispondi { .. }
+        | R::Lascia { .. }
+        | R::InviaProposta { .. }
+        | R::ScartaProposta { .. }
+        | R::ConfermaDiscussione { .. }
+        | R::ChiudiDiscussione { .. }
+        | R::ConfermaRevisione { .. }
+        | R::Riprendi { .. } => Livello::Risponde,
+        R::Tasti { .. }
+        | R::Incolla { .. }
+        | R::Ferma { .. }
+        | R::Apri { .. }
+        | R::ApriProfilo { .. }
+        | R::ApriLocale { .. }
+        | R::Chiudi { .. }
+        | R::ScegliCoordinatore { .. } => Livello::Completo,
+        // Mai, a nessun livello: porta dei segnali, terminale libero, impostazioni, Docker e
+        // ciò che la spec non ha ancora assegnato.
+        R::Segnale { .. }
+        | R::Strumento { .. }
+        | R::Attendi { .. }
+        | R::Mockup { .. }
+        | R::CercaDa { .. }
+        | R::ChiediApertura { .. }
+        | R::Dimensione { .. }
+        | R::ApriLibero { .. }
+        | R::InstallaSox
+        | R::RimuoviDocker { .. }
+        | R::ProfiloPredefinito { .. }
+        | R::MinutiPila { .. }
+        | R::MinutiStandby { .. }
+        | R::OreSicurezza { .. }
+        | R::Cartelle { .. }
+        | R::Coordinatore { .. }
+        | R::FileSalvato { .. }
+        | R::Dettatura { .. }
+        | R::Attiva { .. }
+        | R::RispondiMockup { .. }
+        | R::ResiduiDocker => return false,
+    };
+    l >= serve
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocollo::{EsitoMockup, ModoCoordinatore, Richiesta as R};
+
+    fn osserva() -> Vec<R> {
+        vec![R::Iscriviti, R::Elenco, R::Schermo { id: 1 }, R::Scorri { id: 1, righe: 3 }, R::Cerca { testo: "x".into() }, R::ModelliLocali]
+    }
+    fn risponde() -> Vec<R> {
+        vec![
+            R::RispondiPermesso { richiesta: 1, consenti: true },
+            R::RispondiDomanda { richiesta: 1, risposte: vec![] },
+            R::Rispondi { domanda: 1, si: true },
+            R::Lascia { richiesta: 1 },
+            R::InviaProposta { proposta: 1 },
+            R::ScartaProposta { proposta: 1 },
+            R::ConfermaDiscussione { discussione: 1, si: true },
+            R::ChiudiDiscussione { discussione: 1 },
+            R::ConfermaRevisione { revisione: 1, si: true },
+            R::Riprendi { id: 1 },
+        ]
+    }
+    fn completo() -> Vec<R> {
+        vec![
+            R::Tasti { id: 1, b64: "YQ==".into() },
+            R::Incolla { id: 1, testo: "a".into() },
+            R::Ferma { id: 1, ferma: true },
+            R::Apri { cartella: "/tmp".into() },
+            R::ApriProfilo { cartella: "/tmp".into(), profilo: "p".into() },
+            R::ApriLocale { cartella: "/tmp".into(), modello: "m".into(), compito: None },
+            R::Chiudi { id: 1 },
+            R::ScegliCoordinatore { modo: ModoCoordinatore::Claude, voce: false },
+        ]
+    }
+    fn mai() -> Vec<R> {
+        let s = || "s".to_string();
+        vec![
+            R::Segnale { id: 1, segreto: s(), evento: serde_json::json!({}) },
+            R::Strumento { id: 1, segreto: s(), nome: s(), argomenti: serde_json::json!({}) },
+            R::Attendi { id: 1, segreto: s(), evento: serde_json::json!({}) },
+            R::Mockup { id: 1, segreto: s(), varianti: vec![], domanda: s() },
+            R::CercaDa { id: 1, segreto: s(), testo: s() },
+            R::ChiediApertura { id: 1, segreto: s(), progetto: s(), motivo: s() },
+            R::Dimensione { id: 1, cols: 80, righe: 24 },
+            R::ApriLibero { da: 1, comando: s() },
+            R::InstallaSox,
+            R::RimuoviDocker { voci: vec![] },
+            R::ProfiloPredefinito { nome: s() },
+            R::MinutiPila { minuti: 5 },
+            R::MinutiStandby { minuti: 5 },
+            R::OreSicurezza { ore: 1 },
+            R::Cartelle { radici: vec![] },
+            R::Coordinatore { attivo: true },
+            // Non elencate nella spec: «mai» finché non si decide altrimenti.
+            R::FileSalvato { id: 1, percorso: "/x".into() },
+            R::Dettatura { id: 1 },
+            R::Attiva { id: Some(1) },
+            R::RispondiMockup { mockup: 1, esito: EsitoMockup::Rimandato },
+            R::ResiduiDocker,
+        ]
+    }
+
+    #[test]
+    fn osserva_ammette_solo_la_lettura() {
+        for r in osserva() {
+            assert!(ammessa(&r, Livello::Osserva), "{r:?}");
+        }
+        assert!(!ammessa(&R::Tasti { id: 1, b64: "YQ==".into() }, Livello::Osserva));
+    }
+
+    #[test]
+    fn risponde_da_risponde_in_su() {
+        for r in risponde() {
+            assert!(!ammessa(&r, Livello::Osserva), "{r:?}");
+            assert!(ammessa(&r, Livello::Risponde), "{r:?}");
+            assert!(ammessa(&r, Livello::Completo), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn completo_solo_con_completo() {
+        for r in completo() {
+            assert!(!ammessa(&r, Livello::Osserva), "{r:?}");
+            assert!(!ammessa(&r, Livello::Risponde), "{r:?}");
+            assert!(ammessa(&r, Livello::Completo), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn mai_a_nessun_livello() {
+        for r in mai() {
+            for l in [Livello::Osserva, Livello::Risponde, Livello::Completo] {
+                assert!(!ammessa(&r, l), "{r:?} con {l:?}");
+            }
+        }
+    }
+}

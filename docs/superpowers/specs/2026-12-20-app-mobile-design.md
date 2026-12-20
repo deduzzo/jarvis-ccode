@@ -326,6 +326,43 @@ introduce una via nuova verso quella porta, quindi:
 - l'abbinamento si conferma solo dalla finestra (azione dell'utente), mai da `regia` o dagli
   strumenti MCP del coordinatore.
 
+### Che cosa protegge il portachiavi, e che cosa no (Fase 0)
+
+Come è fatto oggi (`crates/ponte/src/archivio.rs`). Regola generale: si fallisce in modo chiuso.
+
+- **Uso reale: solo il portachiavi a protezione dati** (`kSecUseDataProtectionKeychain`), gruppo
+  di accesso `J9B2J29CRS.it.deduzzo.jarvis-ccode`, non sincronizzato. Lo leggono e lo scrivono
+  solo i programmi firmati dal team J9B2J29CRS con quel diritto (`keychain-access-groups`).
+  Se il diritto manca, `jarvis-ponte` **non parte** e lo scrive nel diario. Nessuna ricaduta
+  silenziosa sul portachiavi di login.
+- **Sviluppo: `--portachiavi-di-sviluppo`**. Usa il portachiavi di login, dove un processo dello
+  stesso utente può preparare voci sue; per questo all'avvio chiave ed elenco si **cancellano e
+  si ricreano** (nessuna voce esistente vale) e ogni avvio richiede un nuovo abbinamento. Il
+  diario lo segnala con un avviso in grande.
+- **Prove**: archivio in memoria (`Memoria`), mai il portachiavi.
+- Ogni voce si crea **solo con SecItemAdd**, mai con SecItemUpdate (che lascerebbe in piedi
+  l'ACL di chi ha creato la voce). Se dopo la cancellazione la voce c'è di nuovo
+  (`errSecDuplicateItem`) è manomissione: errore e stop.
+- L'elenco dei dispositivi è **sigillato con un HMAC-SHA256** la cui chiave deriva dalla chiave del
+  ponte (etichetta `jarvis-ccode/dispositivi`). Sigillo assente o sbagliato: l'elenco vale come
+  vuoto, il diario scrive «elenco dei dispositivi manomesso: ignorato», nessun `Ciao` passa.
+
+Che cosa **non** protegge:
+- nel modo di sviluppo, un processo dello stesso utente che legge la voce `chiave` dopo l'avvio
+  del ponte (macOS chiede il permesso all'utente, ma un «Consenti sempre» lo apre) può
+  falsificare il sigillo e aggiungere la propria chiave fino al riavvio successivo;
+- il sigillo da solo ferma chi scrive nell'elenco senza conoscere la chiave, non chi la conosce.
+  Contro questo vale solo la protezione dati dell'app firmata.
+
+**Da fare in Fase 1 (app firmata)**: mettere `jarvis-ponte` dentro il pacchetto dell'app, firmato
+dal team J9B2J29CRS con il diritto `keychain-access-groups = [J9B2J29CRS.it.deduzzo.jarvis-ccode]`
+(e il profilo di provisioning che lo autorizza); provare che il ponte firmato parte e scrive lì,
+che un binario non firmato riceve `errSecMissingEntitlement` (-34018) e non parte, e che
+`security find-generic-password -s it.deduzzo.jarvis-ccode.ponte` non vede le voci. Le voci si creano con
+`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (leggibili a Mac bloccato dopo il primo sblocco,
+mai nei backup): provare anche il ponte firmato **a Mac bloccato**, con un telefono che si ricollega. In Fase 0
+questo ramo del codice non è provato: il binario di sviluppo non è firmato.
+
 ### Registro delle azioni
 
 - Il diario del ponte registra collegamenti, scollegamenti, rifiuti e ogni richiesta con
@@ -470,6 +507,50 @@ dettatura, pila e standby, livelli dei dispositivi.
 trascrizione, revisioni e rapporti, risorse e misure, mockup (il ponte inoltra solo gli
 indirizzi locali approvati del mockup attraverso iroh), relay proprio dalle impostazioni, più Mac
 nello stesso telefono, widget e Live Activity («3 sessioni ti aspettano»).
+
+## Misure della Fase 0 (20 dicembre 2026)
+
+Prova sullo stesso Mac (MacBook Air, Wi‑Fi di casa), build di debug, custode di prova in una
+cartella temporanea (`regia-custode --dati <tmp> --comando-prova "bash --norc"`), ponte con
+`--relay pubblico --archivio-di-prova`, relay n0 `euc1-1.relay.n0.iroh.link`. Tre giri per caso.
+
+| Caso | Collegamento | Percorso | Andata e ritorno di `Elenco` (20 prove) | Schermo completo |
+| --- | --- | --- | --- | --- |
+| QR completo (indirizzi diretti + relay) | 34–49 ms | diretto da subito | mediana 0,9–1,3 ms, massimo 4,7–7,7 ms | 2535 byte (shell 80×24) |
+| QR senza indirizzi diretti (solo relay) | 407–433 ms | relay al collegamento, diretto dopo le prove (hole punching) | mediana 0,9–2,5 ms, massimo 3,5–43,9 ms | 2535 byte |
+
+Visti anche: codice di conferma uguale ai due lati (772907), conferma dal terminale del Mac,
+`sessioni`, `schermo 1`, `consenti 4242` → il custode risponde «richiesta già chiusa» (passa il
+filtro, decide il custode). Il diario del ponte registra solo tipo, sessione e lunghezza.
+
+Che cosa queste misure **non** dicono: sullo stesso Mac il percorso diretto è la rete locale.
+Restano da misurare il tempo di collegamento e la quota diretto/relay **da un'altra rete fisica**
+(per esempio un portatile sull'hotspot del telefono, o un VPS), e la latenza di un tasto.
+
+### Prova da un'altra rete (da fare a mano)
+
+Sul Mac (custode di prova, non quello di tutti i giorni):
+
+```sh
+cargo build -p custode --bin regia-custode -p ponte -p telefono
+T=$(mktemp -d); mkdir -p $T/dati $T/diari $T/progetto
+REGIA_DIARI=$T/diari target/debug/regia-custode --dati $T/dati --comando-prova "bash --norc" &
+REGIA_DIARI=$T/diari target/debug/jarvis-ponte --dati $T/dati --relay pubblico --archivio-di-prova abbina
+# copia la riga jarvisccode://… stampata; alla domanda «Abbinare …? Codice …» rispondi s
+```
+
+Sull'altro computer, su un'altra rete (hotspot del telefono o VPS), con lo stesso repository:
+
+```sh
+cargo build -p telefono
+target/debug/telefono-prova --dir /tmp/tel abbina 'jarvisccode://…'   # stesso codice del Mac
+target/debug/telefono-prova --dir /tmp/tel sessioni
+target/debug/telefono-prova --dir /tmp/tel misura                     # ripetere 3 volte
+```
+
+Per una sessione da guardare, sul Mac: `printf '{"op":"apri","cartella":"%s"}\n' $T/progetto | nc -U $T/dati/custode.sock`.
+Annotare qui collegamento, percorso (diretto/relay al collegamento e dopo), mediana e massimo.
+Alla fine fermare ponte e custode di prova (Ctrl-C, `kill %1`) e cancellare `$T` e `/tmp/tel`.
 
 ## Rischi
 
