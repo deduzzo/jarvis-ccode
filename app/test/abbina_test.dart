@@ -124,4 +124,25 @@ void main() {
     await t.pumpAndSettle();
     expect(nuc.chiamate.where((c) => c.startsWith('abbina(')), hasLength(1));
   });
+
+  testWidgets('indirizzo cambiato durante la conferma: mai il nuovo', (t) async {
+    final nuc = NucleoFinto();
+    final link = StreamController<String>();
+    await avvia(t, bio: BiometriaFinta(), cus: CustodiaFinta(macSalvato: macProva), nuc: nuc, link: link.stream);
+    link.add(urlProva);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Abbina'));
+    await t.pumpAndSettle();
+    expect(find.text('Sostituire il Mac abbinato?'), findsOneWidget);
+    // Durante la conferma il campo è bloccato.
+    final campo = t.widget<TextField>(find.widgetWithText(TextField, 'Indirizzo di abbinamento'));
+    expect(campo.enabled, isFalse);
+    // Qualcosa cambia l'indirizzo mentre il dialogo è aperto.
+    campo.controller!.text = urlAltro;
+    await t.tap(find.text('Sostituisci'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((c) => c.startsWith('abbina(') && c.contains('Estraneo')), isEmpty);
+    expect(nuc.chiamate.where((c) => c.startsWith('abbina(')), anyOf(isEmpty, everyElement(contains(urlProva))));
+    expect(find.textContaining('cambiato'), findsOneWidget);
+  });
 }

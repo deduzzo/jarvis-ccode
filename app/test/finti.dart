@@ -7,6 +7,8 @@ import 'package:jarvis_ccode/sblocco.dart';
 
 const macProva = '{"v":1,"nodo":"0123456789abcdef","relay":null,"ind":[],"invito":"","nome":"Mac di casa","n0":false}';
 
+const urlAltro = 'jarvisccode://abbina?v=1&nodo=fff&invito=zzz&nome=Estraneo';
+
 const urlProva = 'jarvisccode://abbina?v=1&nodo=abc&invito=xyz&nome=Mac%20di%20prova';
 
 class BiometriaFinta implements Biometria {

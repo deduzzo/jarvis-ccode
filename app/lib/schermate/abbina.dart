@@ -12,7 +12,8 @@ import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
 
-enum _Fase { pronto, inAttesa, codice, fatto }
+/// `conferma`: avviso e biometria per sostituire il Mac; scanner fermo e campo bloccato.
+enum _Fase { pronto, conferma, inAttesa, codice, fatto }
 
 /// Abbina il telefono al Mac: QR con la fotocamera o indirizzo incollato, poi il codice da
 /// confermare sul Mac.
@@ -124,9 +125,8 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
   }
 
   /// Con un Mac già abbinato: avviso con i due Mac (nome e chiave), poi la biometria.
-  Future<bool> _confermaSostituzione() async {
+  Future<bool> _confermaSostituzione(InvitoApp nuovo) async {
     final attuale = macSalvato(widget.macAttuale!);
-    final nuovo = _invito!;
     final si = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -152,18 +152,39 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
   }
 
   Future<void> _abbina() async {
-    if (widget.macAttuale != null && !await _confermaSostituzione()) {
-      if (mounted) setState(() => _errore = 'Sostituzione non confermata: resta il Mac di prima');
-      return;
+    // L'indirizzo approvato è questo: non quello che il campo avrà dopo la conferma.
+    final url = _indirizzo.text.trim();
+    final invito = _invito;
+    if (invito == null) return;
+    if (widget.macAttuale != null) {
+      setState(() {
+        _fase = _Fase.conferma;
+        _errore = null;
+      });
+      final si = await _confermaSostituzione(invito);
+      if (!mounted) return;
+      if (!si) {
+        setState(() {
+          _fase = _Fase.pronto;
+          _errore = 'Sostituzione non confermata: resta il Mac di prima';
+        });
+        return;
+      }
+      if (_indirizzo.text.trim() != url) {
+        setState(() {
+          _fase = _Fase.pronto;
+          _errore = 'L\'indirizzo è cambiato durante la conferma: riprova';
+        });
+        return;
+      }
     }
-    if (!mounted) return;
     final nome = _nome.text.trim().isEmpty ? nomeTelefonoPredefinito() : _nome.text.trim();
     setState(() {
       _fase = _Fase.inAttesa;
       _errore = null;
     });
     _passi?.cancel();
-    _passi = widget.nucleo.abbina(widget.segreto, _indirizzo.text.trim(), nome).listen((p) async {
+    _passi = widget.nucleo.abbina(widget.segreto, url, nome).listen((p) async {
       switch (p) {
         case PassoAbbinamento_Codice(:final codice):
           setState(() {
@@ -283,6 +304,12 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
     switch (_fase) {
       case _Fase.pronto:
         return PulsanteNeon(key: const ValueKey('abbina'), testo: 'Abbina', icona: Icons.link_rounded, onPressed: _invito == null ? null : _abbina);
+      case _Fase.conferma:
+        return const Row(key: ValueKey('conferma'), mainAxisAlignment: MainAxisAlignment.center, children: [
+          Icon(Icons.verified_user_outlined, color: Colori.ambra),
+          SizedBox(width: 8),
+          Text('Conferma la sostituzione…', style: TextStyle(color: Colori.ambra)),
+        ]);
       case _Fase.inAttesa:
         return const Row(key: ValueKey('attesa'), mainAxisAlignment: MainAxisAlignment.center, children: [
           Icon(Icons.hourglass_top_rounded, color: Colori.tenue),
