@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.7] - 2026-12-20 20:13
+
 ### Novità
 
 - Il comando `regia` ha le stesse operazioni che il coordinatore usa dentro Jarvis CCode: `regia sessioni`, `schermo`, `scheda`, `proponi`, `standby`, `riprendi`, `primo-piano`, `apri-sessione`, `revisione`, `direttiva`, le domande fra sessioni e i mockup (`regia aiuto` le elenca). Funzionano solo dentro una sessione di Jarvis CCode e con gli stessi limiti: nessuna approva un permesso, e quelle del coordinatore valgono solo dal coordinatore.
