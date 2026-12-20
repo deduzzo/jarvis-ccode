@@ -10,6 +10,10 @@ pub const ALPN: &[u8] = b"jarvis-ccode/1";
 /// Quanto vale un invito del QR.
 pub const INVITO_VALIDITA: Duration = Duration::from_secs(5 * 60);
 
+/// Prefisso di `Evento::Errore` quando `Abbina` non entra in coda. La finestra
+/// deve poter distinguere questa risposta dagli errori di altri comandi.
+pub const RICHIESTA_QR_RIFIUTATA: &str = "Impossibile richiedere il QR";
+
 /// Versione dell'indirizzo del QR.
 const VERSIONE: u32 = 1;
 const INIZIO: &str = "jarvisccode://abbina?";

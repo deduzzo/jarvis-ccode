@@ -60,7 +60,13 @@ impl Cliente {
         if self.morto.load(Ordering::Acquire) {
             return false;
         }
-        let mut riga = serde_json::to_string(e).expect("evento serializzabile");
+        let mut riga = match serde_json::to_string(e) {
+            Ok(riga) => riga,
+            Err(err) => {
+                protocollo::guaio!("evento non serializzabile, lo salto ({err})");
+                return true;
+            }
+        };
         riga.push('\n');
         match self.coda.try_send(riga) {
             Ok(()) => true,
@@ -1562,54 +1568,36 @@ pub fn in_standby(st: &Condiviso, id: u64) -> bool {
 /// Riprende una sessione in standby: `None` se non lo è. Se si sta ancora chiudendo, riparte
 /// appena è uscita (mai due processi con lo stesso id).
 pub fn riprendi_standby(st: &Condiviso, id: u64, chi: Option<Arc<Cliente>>) -> Option<Result<u64, String>> {
-    // Prenota la ripresa. Durante il caricamento del modello la voce resta visibile
-    // a chi si iscrive e alla pulizia Docker, senza trattenere lo standby.
+    // Il lucchetto resta preso fino alla pubblicazione: due riprese insieme non aprono due volte.
     let mut mappa = blocca(&st.standby);
     let voce = mappa.get_mut(&id)?;
-    if voce.riprendi {
-        return Some(Ok(id));
-    }
-    voce.riprendi = true;
     if st.trova(id).is_some() || blocca(&st.nascenti).iter().any(|s| s.id == id) {
+        voce.riprendi = true;
         return Some(Ok(id));
     }
-    let ss = voce.sessione.clone();
-    drop(mappa);
-    Some(riapri_prenotata(st, &ss, chi))
-}
-
-fn riapri_prenotata(st: &Condiviso, ss: &crate::stato_file::SessioneSalvata, chi: Option<Arc<Cliente>>) -> Result<u64, String> {
-    let id = ss.id;
+    let voce = mappa.remove(&id).expect("appena letta");
+    let ss = &voce.sessione;
     let riprendi = if ss.codex { !ss.uuid.is_empty() } else if ss.goose.is_some() { true } else { crate::conversazione_salvata(&st.cfg.conversazioni, &ss.uuid) };
     // Il ruolo resta quello di prima: una sessione in sola lettura non torna in scrittura.
     let ruolo = if ss.sola_lettura { Ruolo::SolaLettura } else { Ruolo::Normale };
-    let errore = match st.apri_con(id, &ss.cartella, &ss.uuid, riprendi, ruolo) {
+    Some(match st.apri_con(id, &ss.cartella, &ss.uuid, riprendi, ruolo) {
         Ok(s) if st.fine.load(Ordering::Acquire) => {
             s.chiudi();
-            "il custode si sta fermando".to_string()
+            mappa.insert(id, voce);
+            Err("il custode si sta fermando".into())
         }
         Ok(s) => {
             blocca(&st.nascenti).push(s.clone());
-            blocca(&st.standby).remove(&id);
             st.ordina(Ordine::Tutti(Evento::FuoriStandby { id }));
             st.ordina(Ordine::Aperta(s, chi));
-            return Ok(id);
+            Ok(id)
         }
-        Err(e) => format!("ripresa di {}: {e}", ss.cartella.display()),
-    };
-    if let Some(voce) = blocca(&st.standby).get_mut(&id) {
-        voce.riprendi = false;
-    }
-    Err(errore)
-}
-
-fn dimentica_standby(st: &Condiviso, id: u64) -> bool {
-    let mut mappa = blocca(&st.standby);
-    if mappa.get(&id).is_some_and(|v| !v.riprendi) && st.trova(id).is_none() {
-        mappa.remove(&id);
-        return true;
-    }
-    false
+        Err(e) => {
+            let m = format!("ripresa di {}: {e}", ss.cartella.display());
+            mappa.insert(id, voce);
+            Err(m)
+        }
+    })
 }
 
 /// La sessione che scrive già in `cartella`: né in sola lettura, né terminale libero, né
@@ -2258,8 +2246,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
         }
         // Il telefono, solo dalla finestra: il ponte non le inoltra mai dai telefoni.
         Richiesta::Telefono { attivo, relay } => st.telefono.imposta(attivo, relay).err().map(errore),
-        Richiesta::Abbina => st.telefono.comanda(ComandoPonte::Invito).err().map(errore),
-        Richiesta::AnnullaAbbinamento => st.telefono.comanda(ComandoPonte::AnnullaInvito).err().map(errore),
+        Richiesta::Abbina => st.telefono.comanda(ComandoPonte::Invito).err()
+            .map(|e| errore(format!("{} ({e})", protocollo::telefono::RICHIESTA_QR_RIFIUTATA))),
+        Richiesta::AnnullaAbbinamento => st.telefono.comanda(ComandoPonte::AnnullaInvito).err()
+            .map(|e| errore(format!("Impossibile annullare il QR ({e}). L'invito potrebbe essere ancora valido."))),
         Richiesta::ConfermaAbbinamento { abbinamento, si } => st.telefono.comanda(ComandoPonte::Conferma { abbinamento, si }).err().map(errore),
         Richiesta::Dispositivi => st.telefono.comanda(ComandoPonte::Dispositivi).err().map(errore),
         Richiesta::RevocaDispositivo { chiave } => st.telefono.comanda(ComandoPonte::Revoca { chiave }).err().map(errore),
@@ -2302,7 +2292,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             apri_in(st, &d.cartella, None).err().map(errore)
         }
         // In standby: la si dimentica (la conversazione resta di Claude).
-        Richiesta::Chiudi { id } if dimentica_standby(st, id) => {
+        Richiesta::Chiudi { id } if blocca(&st.standby).get(&id).is_some_and(|v| !v.riprendi) && st.trova(id).is_none() => {
+            blocca(&st.standby).remove(&id);
             st.salva();
             st.ordina(Ordine::Tutti(Evento::FuoriStandby { id }));
             Some(Evento::Fatto)
@@ -2970,25 +2961,15 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     schede.togli(id);
                 }
             }
-            // Come in riprendi_standby: prima standby, poi sessioni. Fino alla
-            // rimozione le riprese sono prenotate per noi, dopo le avvia chi le chiede.
-            let riprese: Vec<_> = {
-                let standby = blocca(&st.standby);
-                blocca(&st.sessioni).retain(|s| !uscite.contains(&s.id));
-                uscite.iter()
-                    .filter_map(|id| standby.get(id))
-                    .filter(|v| v.riprendi)
-                    .map(|v| v.sessione.clone())
-                    .collect()
-            };
+            blocca(&st.sessioni).retain(|s| !uscite.contains(&s.id));
             st.salva();
-            for ss in riprese {
-                let st = st.clone();
-                thread::spawn(move || {
-                    if let Err(e) = riapri_prenotata(&st, &ss, None) {
-                        protocollo::guaio!("sessione {}: {e}", ss.id);
-                    }
-                });
+            // Ripresa chiesta mentre si chiudeva: ora può ripartire.
+            for id in &uscite {
+                if blocca(&st.standby).get(id).is_some_and(|v| v.riprendi)
+                    && let Some(Err(e)) = riprendi_standby(&st, *id, None)
+                {
+                    protocollo::guaio!("sessione {id}: {e}");
+                }
             }
             for (id, codice) in con_errore {
                 a_tutti(&iscritti, &Evento::UscitaConErrore { id, codice });
@@ -3058,47 +3039,34 @@ mod prove_regista {
     }
 
     #[test]
-    fn il_regista_non_aspetta_la_ripresa_di_una_sessione() {
-        let d = tempfile::tempdir().unwrap();
-        let cu = avvia(d.path());
-        let mut voce = crate::stato_file::InStandby::default();
-        voce.sessione.id = 1;
-        voce.sessione.cartella = d.path().to_owned();
-        blocca(&cu.st.standby).insert(1, voce);
-
-        // Teniamo ferma apri_con dopo la scrittura delle impostazioni, prima del lancio.
-        let fermo = blocca(&cu.st.codex);
-        let st = cu.st.clone();
-        let avvio = thread::spawn(move || riprendi_standby(&st, 1, None));
-        let fine = Instant::now() + Duration::from_secs(3);
-        while !d.path().join("sessioni/1/impostazioni.json").exists() {
-            assert!(Instant::now() < fine, "ripresa non iniziata");
-            thread::sleep(Duration::from_millis(10));
-        }
-        let mut c = iscriviti(d.path());
-        assert!(vive_per_docker(&cu.st).contains(&1));
-        drop(fermo);
-        assert_eq!(avvio.join().unwrap(), Some(Ok(1)));
-        ricevi(&mut c, |e| matches!(e, Evento::Aperta { info } if info.id == 1));
-        cu.ferma();
-    }
-
-    #[test]
-    fn il_regista_supera_un_panico_e_un_mutex_avvelenato() {
+    fn un_evento_non_serializzabile_non_interrompe_l_iscrizione() {
         use std::os::unix::ffi::OsStringExt;
 
         let d = tempfile::tempdir().unwrap();
         protocollo::diario::avvia_in(d.path(), "regista", false);
         let cu = avvia(d.path());
-        let mut prima = iscriviti(d.path());
-        // Un percorso Unix non UTF-8 fa fallire la serializzazione in Cliente::manda.
-        let cartella = std::ffi::OsString::from_vec(vec![0xff]).into();
-        cu.st.ordina(Ordine::Tutti(Evento::Standby { id: 1, cartella, liberati_mb: None }));
+        // Lo standby contiene un percorso Unix non UTF-8. Devono arrivare anche
+        // l'ultimo registro (StatoCoordinatore) e gli eventi successivi all'iscrizione.
+        let cartella = PathBuf::from(std::ffi::OsString::from_vec(vec![0xff]));
+        let mut voce = crate::stato_file::InStandby::default();
+        voce.sessione.id = 1;
+        voce.sessione.cartella = cartella.clone();
+        blocca(&cu.st.standby).insert(1, voce);
+        let mut c = iscriviti(d.path());
+        let cliente = blocca(&cu.st.clienti)[0].clone();
+        assert!(cliente.manda(&Evento::Standby { id: 1, cartella, liberati_mb: None }));
         cu.st.ordina(Ordine::Tutti(Evento::Fatto));
-        ricevi(&mut prima, |e| matches!(e, Evento::Fatto));
+        ricevi(&mut c, |e| matches!(e, Evento::Fatto));
         let diario = std::fs::read_to_string(d.path().join("regista.log")).unwrap();
-        assert!(diario.lines().any(|r| r.contains("ERRORE") && r.contains("regista")), "{diario}");
+        assert!(diario.lines().any(|r| r.contains("ERRORE") && r.contains("evento non serializzabile")), "{diario}");
+        cu.ferma();
+    }
 
+    #[test]
+    fn il_regista_supera_un_mutex_avvelenato() {
+        let d = tempfile::tempdir().unwrap();
+        let cu = avvia(d.path());
+        let mut prima = iscriviti(d.path());
         // Il panico di un altro filo non deve far saltare la prossima iscrizione.
         let st = cu.st.clone();
         let _ = thread::spawn(move || {

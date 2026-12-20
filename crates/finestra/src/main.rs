@@ -1198,9 +1198,10 @@ impl Finestra {
                 }
                 Some(m) => self.sox = Some(sox_vista::Sox::Fallita(m)),
             },
-            Evento::Errore { messaggio } => {
+            Evento::Errore { ref messaggio } => {
+                self.telefono.applica(&e);
                 protocollo::guaio!("custode: {messaggio}");
-                self.avviso = Some((messaggio, Instant::now()));
+                self.avviso = Some((messaggio.clone(), Instant::now()));
             }
             Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
                 if let Some(t) = self.tessera_mut(id) {
@@ -2373,6 +2374,7 @@ impl Render for Finestra {
                 if modo.contains("conferma") {
                     eventi.push(Evento::DaConfermare { abbinamento: 3, nome: "iPad".into(), codice: "482913".into() });
                 }
+                self.telefono.chiedi_qr(Instant::now());
                 for e in &eventi {
                     self.telefono.applica(e);
                 }
@@ -2558,6 +2560,17 @@ impl Render for Finestra {
                             .child("Custode non raggiungibile: le sessioni restano vive, riprovo a collegarmi."),
                     )
             }))
+            .child(self.barra(vw, cx))
+            .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
+            .children(pannello_mockup)
+            .children(pulizia)
+            .children(benvenuto)
+            .children(locali)
+            .children(nuovo)
+            .children(offerta_sox)
+            .children(sopra)
+            .children(telefono)
+            // Anche con il pannello del telefono aperto deve vedersi se l'annullamento del QR fallisce.
             .children(avviso.map(|m| {
                 div()
                     .absolute()
@@ -2579,16 +2592,6 @@ impl Render for Finestra {
                             .child(m),
                     )
             }))
-            .child(self.barra(vw, cx))
-            .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
-            .children(pannello_mockup)
-            .children(pulizia)
-            .children(benvenuto)
-            .children(locali)
-            .children(nuovo)
-            .children(offerta_sox)
-            .children(sopra)
-            .children(telefono)
     }
 }
 

@@ -42,8 +42,12 @@ pub struct StatoTelefono {
     pub relay: String,
     pub acceso: bool,
     pub errore: Option<String>,
-    /// Da quando la finestra aspetta il QR del ponte.
+    /// Da quando la finestra aspetta il QR dell'ultimo tentativo.
     chiesto: Option<Instant>,
+    /// Il ponte risponde in ordine, anche alle richieste superate da «Riprova».
+    qr_in_volo: usize,
+    /// Risposte ancora attese dal ponte per richieste annullate.
+    qr_annullati: usize,
     pub qr: Option<Qr>,
     pub attese: Vec<Attesa>,
     pub esito: Option<Esito>,
@@ -61,17 +65,37 @@ pub struct Push {
 }
 
 impl StatoTelefono {
-    fn chiedi_qr(&mut self, ora: Instant) {
+    pub(crate) fn chiedi_qr(&mut self, ora: Instant) {
         self.qr = None;
         self.chiesto = Some(ora);
+        self.qr_in_volo += 1;
     }
 
     fn attesa_qr_scaduta(&self, ora: Instant) -> bool {
         self.chiesto.is_some_and(|da| ora.saturating_duration_since(da) >= ATTESA_QR)
     }
 
-    /// Dimentica l'invito e l'eventuale richiesta in corso. `true` se c'era qualcosa da annullare.
-    pub(crate) fn togli_qr(&mut self) -> bool {
+    /// Il ponte risponde in ordine. Il rifiuto del custode, invece, può precedere
+    /// la risposta del ponte a una richiesta già annullata.
+    fn risposta_qr(&mut self, rifiuto: bool) -> bool {
+        if self.qr_annullati > 0 && (!rifiuto || self.qr_in_volo == 0) {
+            self.qr_annullati -= 1;
+            return false;
+        }
+        self.qr_in_volo = self.qr_in_volo.saturating_sub(1);
+        self.qr_in_volo == 0 && self.chiesto.take().is_some()
+    }
+
+    /// A collegamento o ponte chiuso non arriveranno più risposte ai vecchi tentativi.
+    pub(crate) fn togli_qr(&mut self) {
+        self.annulla_qr();
+        self.qr_annullati = 0;
+    }
+
+    /// Il ponte può ancora rispondere prima di leggere l'annullamento. Teniamo il conto
+    /// di quelle risposte anche se nel frattempo l'utente chiede un nuovo QR.
+    fn annulla_qr(&mut self) -> bool {
+        self.qr_annullati += std::mem::take(&mut self.qr_in_volo);
         let chiesto = self.chiesto.take().is_some();
         self.qr.take().is_some() || chiesto
     }
@@ -89,8 +113,11 @@ impl StatoTelefono {
                 }
                 false
             }
-            Evento::QrAbbinamento { url, scade_s } => {
-                self.chiesto = None;
+            Evento::Errore { messaggio } if messaggio.starts_with(protocollo::telefono::RICHIESTA_QR_RIFIUTATA) => {
+                self.risposta_qr(true);
+                false
+            }
+            Evento::QrAbbinamento { url, scade_s } if self.risposta_qr(false) => {
                 self.qr = Some(Qr {
                     url: url.clone(),
                     moduli: moduli_qr(url),
@@ -378,9 +405,9 @@ impl Finestra {
         .detach();
     }
 
-    /// Chiude il QR: l'invito non vale più.
+    /// Chiude il QR e chiede al custode di annullare l'invito.
     fn chiudi_qr(&mut self, cx: &mut Context<Self>) {
-        if self.telefono.togli_qr() {
+        if self.telefono.annulla_qr() {
             self.coll.manda(Richiesta::AnnullaAbbinamento);
         }
         cx.notify();
@@ -793,6 +820,7 @@ impl Finestra {
                 .child(bottone("riprova-qr", "Riprova", 0x1f5f59).on_click(cx.listener(|this, _, _, cx| this.chiedi_qr(cx))))
                 .into_any_element(),
             (None, _) if t.chiesto.is_some() => div().text_color(rgb(SPIEGA)).child("Preparo il QR…").into_any_element(),
+            (None, _) if !self.collegato => div().text_color(rgb(SPIEGA)).child("Attendo il collegamento al custode…").into_any_element(),
             (None, _) if !t.acceso => div()
                 .text_size(px(12.))
                 .text_color(rgb(SPIEGA))
@@ -1100,6 +1128,7 @@ mod tests {
         assert!(!s.applica(&Evento::StatoTelefono { attivo: true, relay: "https://r.example".into(), acceso: true, errore: None }));
         assert!(s.attivo && s.acceso && s.relay == "https://r.example" && s.errore.is_none());
 
+        s.chiedi_qr(Instant::now());
         s.applica(&Evento::QrAbbinamento { url: "jarvisccode://abbina?v=1&invito=abc".into(), scade_s: 300 });
         let qr = s.qr.as_ref().expect("il QR c'è");
         assert!(qr.moduli.is_some());
@@ -1120,6 +1149,7 @@ mod tests {
         assert_eq!(s.dispositivi.len(), 2);
 
         // Spento il ponte, niente QR né attese; l'errore resta da mostrare.
+        s.chiedi_qr(Instant::now());
         s.applica(&Evento::QrAbbinamento { url: "x".into(), scade_s: 300 });
         s.applica(&Evento::StatoTelefono { attivo: false, relay: String::new(), acceso: false, errore: Some("manca il portachiavi".into()) });
         assert!(s.qr.is_none() && s.attese.is_empty());
@@ -1145,6 +1175,68 @@ mod tests {
     }
 
     #[test]
+    fn dopo_riprova_il_primo_qr_non_annulla_la_scadenza_del_secondo() {
+        let inizio = Instant::now();
+        let riprova = inizio + ATTESA_QR;
+        let mut s = StatoTelefono::default();
+        s.chiedi_qr(inizio);
+        s.chiedi_qr(riprova);
+        s.applica(&Evento::QrAbbinamento { url: "primo".into(), scade_s: 300 });
+        assert!(s.qr.is_none());
+        assert_eq!(s.chiesto, Some(riprova));
+        assert!(s.attesa_qr_scaduta(riprova + ATTESA_QR));
+
+        s.applica(&Evento::QrAbbinamento { url: "secondo".into(), scade_s: 300 });
+        assert_eq!(s.qr.unwrap().url, "secondo");
+        assert!(s.chiesto.is_none());
+        assert_eq!(s.qr_in_volo, 0);
+    }
+
+    #[test]
+    fn una_richiesta_rifiutata_non_fa_scartare_il_qr_successivo() {
+        let mut s = StatoTelefono::default();
+        let ora = Instant::now();
+        s.chiedi_qr(ora);
+        s.applica(&Evento::Errore { messaggio: "altro errore".into() });
+        assert_eq!(s.chiesto, Some(ora));
+        s.applica(&Evento::Errore { messaggio: format!("{} (coda piena)", protocollo::telefono::RICHIESTA_QR_RIFIUTATA) });
+        assert!(s.chiesto.is_none());
+        s.chiedi_qr(ora);
+        s.applica(&Evento::QrAbbinamento { url: "nuovo".into(), scade_s: 300 });
+        assert_eq!(s.qr.unwrap().url, "nuovo");
+    }
+
+    #[test]
+    fn il_rifiuto_di_un_nuovo_qr_non_riattiva_quello_annullato() {
+        let mut s = StatoTelefono::default();
+        let ora = Instant::now();
+        s.chiedi_qr(ora);
+        assert!(s.annulla_qr());
+        s.chiedi_qr(ora);
+        s.applica(&Evento::Errore { messaggio: format!("{} (coda piena)", protocollo::telefono::RICHIESTA_QR_RIFIUTATA) });
+        s.applica(&Evento::QrAbbinamento { url: "annullato".into(), scade_s: 300 });
+        assert!(s.qr.is_none() && s.chiesto.is_none());
+    }
+
+    #[test]
+    fn qr_annullato_non_riappare_neppure_se_ne_ho_chiesto_un_altro() {
+        let ora = Instant::now();
+        let mut s = StatoTelefono::default();
+        for riprova in [false, true] {
+            s.chiedi_qr(ora);
+            assert!(s.annulla_qr());
+            if riprova {
+                s.chiedi_qr(ora);
+            }
+            s.applica(&Evento::QrAbbinamento { url: "annullato".into(), scade_s: 300 });
+            assert!(s.qr.is_none());
+            assert_eq!(s.chiesto.is_some(), riprova);
+        }
+        s.applica(&Evento::QrAbbinamento { url: "nuovo".into(), scade_s: 300 });
+        assert_eq!(s.qr.unwrap().url, "nuovo");
+    }
+
+    #[test]
     fn qr_arrivato_o_ponte_spento_annullano_la_scadenza() {
         let inizio = Instant::now();
         let dopo = inizio + Duration::from_secs(30);
@@ -1156,6 +1248,7 @@ mod tests {
         assert!(s.qr.is_none());
         s.applica(&Evento::StatoTelefono { attivo: false, relay: String::new(), acceso: false, errore: None });
         assert!(!s.attesa_qr_scaduta(dopo));
+        assert_eq!(s.qr_in_volo, 0);
     }
 
     #[test]

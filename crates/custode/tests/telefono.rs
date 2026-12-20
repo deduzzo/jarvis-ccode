@@ -170,6 +170,45 @@ fn il_ponte_che_non_legge_non_blocca_iscrizioni_e_spegnimento() {
     cu.ferma();
 }
 
+#[test]
+fn allo_spegnimento_il_ponte_riceve_la_revoca_gia_in_coda() {
+    let d = tempfile::tempdir().unwrap();
+    let finto = d.path().join("ponte-lento");
+    // Dopo il primo byte il tubo si riempie. Il ponte riprende a leggere solo a telefono spento.
+    std::fs::write(&finto, format!(
+        r#"#!/bin/sh
+cd '{}' || exit 1
+echo '{{"ev":"pronto"}}'
+dd bs=1 count=1 > comandi 2>/dev/null
+echo '{{"ev":"stato_push","apns":false,"fcm":false,"errore":null}}'
+while [ ! -f via ]; do sleep 0.02; done
+cat >> comandi && mv comandi ricevuti
+"#, d.path().display(),
+    )).unwrap();
+    std::fs::set_permissions(&finto, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cu = avvia(d.path(), &finto);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Telefono { attivo: true, relay: String::new() });
+    c.aspetta(S, |e| stato(e) == Some((true, true, None))).expect("acceso");
+    c.manda(&Richiesta::RevocaDispositivo { chiave: "x".repeat(2 * 1024 * 1024) });
+    c.aspetta(S, |e| matches!(e, Evento::StatoPush { .. })).expect("scrittura iniziata");
+    c.manda(&Richiesta::RevocaDispositivo { chiave: "seconda".into() });
+    c.manda(&Richiesta::Telefono { attivo: false, relay: String::new() });
+    c.aspetta(S, |e| stato(e) == Some((false, false, None))).expect("spento");
+    std::fs::write(d.path().join("via"), "").unwrap();
+    let ricevuti = d.path().join("ricevuti");
+    let fine = Instant::now() + S;
+    while !ricevuti.exists() && Instant::now() < fine {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let comandi = std::fs::read_to_string(ricevuti).expect("il ponte non ha visto la fine del tubo");
+    let seconda = comandi.lines().nth(1).expect("revoca in coda persa allo spegnimento");
+    let revoca: protocollo::telefono::ComandoPonte = serde_json::from_str(seconda).unwrap();
+    assert_eq!(revoca, protocollo::telefono::ComandoPonte::Revoca { chiave: "seconda".into() });
+    cu.ferma();
+}
+
 fn stato(e: &Evento) -> Option<(bool, bool, Option<String>)> {
     match e {
         Evento::StatoTelefono { attivo, acceso, errore, .. } => Some((*attivo, *acceso, errore.clone())),
@@ -191,7 +230,10 @@ fn telefono_spento_di_serie() {
     assert_eq!(stato(&e), Some((false, false, None)));
     c.manda(&Richiesta::Abbina);
     let Some(Evento::Errore { messaggio }) = c.aspetta(S, |e| matches!(e, Evento::Errore { .. })) else { panic!("nessun errore") };
-    assert!(messaggio.contains("telefono spento"), "{messaggio}");
+    assert!(messaggio.starts_with(protocollo::telefono::RICHIESTA_QR_RIFIUTATA) && messaggio.contains("telefono spento"), "{messaggio}");
+    c.manda(&Richiesta::AnnullaAbbinamento);
+    let Some(Evento::Errore { messaggio }) = c.aspetta(S, |e| matches!(e, Evento::Errore { .. })) else { panic!("annullamento senza errore") };
+    assert!(messaggio.contains("annullare") && messaggio.contains("telefono spento"), "{messaggio}");
     assert!(!d.path().join("avvii").exists(), "il ponte non deve partire");
     cu.ferma();
 }

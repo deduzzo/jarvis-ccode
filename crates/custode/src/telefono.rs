@@ -53,7 +53,7 @@ const SENZA_DIRITTO: i32 = 3;
 const MSG_SENZA_DIRITTO: &str = "manca il diritto del portachiavi: il ponte parte solo dall'app firmata";
 /// Attesa prima di riaccendere un ponte caduto: raddoppia fino a questo massimo.
 const ATTESA_MAX: Duration = Duration::from_secs(30);
-/// Quanto si aspetta che il ponte si fermi da solo, chiuso il tubo, prima di ucciderlo.
+/// Tempo per consegnare gli ultimi comandi, chiudere il tubo e far uscire il ponte.
 const ATTESA_FINE: Duration = Duration::from_secs(2);
 /// Se il ponte non legge, anche la finestra che gli scrive deve poterlo spegnere.
 const CODA_COMANDI: usize = 16;
@@ -230,26 +230,26 @@ impl Telefono {
 
     /// Un comando per il ponte; errore se il telefono è spento o il ponte non è ancora pronto.
     pub fn comanda(&self, c: ComandoPonte) -> Result<(), String> {
-        if let ComandoPonte::Revoca { chiave } = &c {
-            // Revocato: le sue azioni non servono più.
-            let salva = {
-                let mut s = self.blocca();
-                s.azioni.remove(chiave).and_then(|_| serde_json::to_vec(&s.azioni).ok())
-            };
-            if let Some(j) = salva {
-                let _ = std::fs::write(percorso_azioni(&self.dati), j);
-            }
-        }
         let mut j = serde_json::to_string(&c).map_err(|e| e.to_string())?;
         j.push('\n');
-        let s = self.blocca();
+        let mut s = self.blocca();
         if !s.scelta.attivo {
             return Err("telefono spento: accendilo nelle impostazioni".into());
         }
         let Some(ingresso) = s.ingresso.as_ref().filter(|_| s.acceso) else {
             return Err("il ponte del telefono non è ancora pronto, riprova fra poco".into());
         };
-        ingresso.try_send(j).map_err(|_| "il ponte del telefono non risponde".into())
+        ingresso.try_send(j).map_err(|_| "il ponte del telefono non risponde")?;
+        if let ComandoPonte::Revoca { chiave } = c
+            && s.azioni.remove(&chiave).is_some()
+        {
+            let salva = serde_json::to_vec(&s.azioni);
+            drop(s);
+            if let Ok(j) = salva {
+                let _ = std::fs::write(percorso_azioni(&self.dati), j);
+            }
+        }
+        Ok(())
     }
 
     /// Il custode si ferma: il ponte si spegne, la scelta salvata resta.
@@ -262,7 +262,7 @@ impl Telefono {
         let ev = {
             let mut s = self.blocca();
             s.generazione += 1;
-            // Il tubo si chiude subito o a fine scrittura. Il sorvegliante impone il limite di tempo.
+            // Chiude la coda. Lo scrittore consegna al vecchio ponte i comandi già accettati.
             s.ingresso = None;
             s.acceso = false;
             s.errore = None;
@@ -339,14 +339,12 @@ impl Telefono {
         }
         protocollo::nota!("ponte del telefono avviato (pid {})", figlio.id());
         let pronto = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        // Solo questo filo aspetta il tubo. Alla chiusura della coda si chiude anche stdin.
+        // Ogni ponte ha la sua coda. Esauriti i comandi si chiude stdin, anche se nel
+        // frattempo è partito un altro ponte. Il sorvegliante impone ATTESA_FINE.
         let scrittore = {
             let (t, pronto) = (self.clone(), pronto.clone());
             std::thread::spawn(move || {
                 for riga in rx {
-                    if !t.blocca().vivo(generazione) {
-                        break;
-                    }
                     if ingresso.write_all(riga.as_bytes()).and_then(|_| ingresso.flush()).is_err() {
                         let messaggio = "il ponte del telefono non risponde".into();
                         t.notizia(generazione, NotiziaPonte::Errore { messaggio }, &pronto);
@@ -462,6 +460,37 @@ impl Telefono {
 #[cfg(test)]
 mod prove {
     use super::*;
+
+    #[test]
+    fn solo_la_revoca_accodata_cancella_le_azioni_anche_dal_disco() {
+        let d = tempfile::tempdir().unwrap();
+        let (ordini, _) = std::sync::mpsc::channel();
+        let t = Telefono::nuovo(d.path(), AvvioPonte::default(), ordini.clone());
+        let (tx, rx) = sync_channel(1);
+        {
+            let mut s = t.blocca();
+            s.scelta.attivo = true;
+            s.acceso = true;
+            s.ingresso = Some(tx);
+        }
+        t.azione("a", "ha scritto".into());
+        t.azione("b", "ha letto".into());
+        let prima = t.azioni("a");
+        let ricarica = || Telefono::nuovo(d.path(), AvvioPonte::default(), ordini.clone());
+        let revoca = || ComandoPonte::Revoca { chiave: "a".into() };
+
+        t.comanda(ComandoPonte::Dispositivi).unwrap();
+        assert!(t.comanda(revoca()).is_err(), "coda piena");
+        assert_eq!(t.azioni("a"), prima);
+        assert_eq!(ricarica().azioni("a"), prima);
+
+        rx.try_recv().unwrap();
+        t.comanda(revoca()).unwrap();
+        assert!(t.azioni("a").is_empty());
+        let dopo = ricarica();
+        assert!(dopo.azioni("a").is_empty());
+        assert_eq!(dopo.azioni("b").len(), 1);
+    }
 
     #[test]
     fn il_vecchio_ponte_non_puo_piu_pubblicare_dopo_la_riaccensione() {
