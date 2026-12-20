@@ -32,6 +32,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Su Windows una sessione in sola lettura non può modificare o cancellare le memorie del progetto di Claude, nemmeno quelle create dopo l’avvio.
 - Se sospendi una sessione mentre apri lo stesso progetto, una sola sessione conserva la scrittura.
 - Se l’agente si chiude prima di completare la ripresa, ritrovi la conversazione in standby con la sua scheda e il suo profilo.
 - Il lucchetto e «Sospendi ora» aspettano che l’agente confermi i prompt già inviati.

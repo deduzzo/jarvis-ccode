@@ -30,9 +30,35 @@ impl Scritture {
     pub(crate) fn esclusioni(&self, permesse: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
         let mut escluse = Vec::new();
         for p in &self.escluse {
+            let non_valida = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("cartella da proteggere non valida: {}", p.display()));
+            #[cfg(windows)]
+            let p = {
+                // Il custode normalmente l'ha già preparata. Se manca, crea solo
+                // l'ultimo livello, dopo aver verificato la cartella superiore.
+                let padre = p.parent().ok_or_else(non_valida)?.canonicalize()?;
+                if !permesse.contains(&padre) {
+                    return Err(non_valida());
+                }
+                let p = padre.join(p.file_name().ok_or_else(non_valida)?);
+                if let Err(e) = std::fs::create_dir(&p)
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(e);
+                }
+                p
+            };
+            let info = p.symlink_metadata()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(non_valida());
+                }
+            }
             let vera = p.canonicalize()?;
-            if !p.symlink_metadata()?.is_dir() || !permesse.iter().any(|q| vera.parent() == Some(q.as_path())) {
-                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("cartella da proteggere non valida: {}", p.display())));
+            if !info.is_dir() || !permesse.iter().any(|q| vera.parent() == Some(q.as_path())) {
+                return Err(non_valida());
             }
             escluse.push(vera);
         }
@@ -134,10 +160,10 @@ mod imp {
     };
     use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
-        SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, INHERIT_ONLY_ACE, NO_INHERITANCE,
+        NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     };
-    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_ADD_FILE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
@@ -259,14 +285,49 @@ mod imp {
         0
     }
 
-    /// Concede o nega un accesso oppure toglie le voci del SID. Su una cartella
-    /// la modifica passa a tutto ciò che contiene.
-    fn modifica_acl(p: &Path, file: &std::fs::File, sid: PSID, modo: i32, maschera: u32) -> io::Result<()> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Regola {
+        Concedi(Accesso),
+        Trascrizioni,
+        NegaScrittura,
+        Revoca,
+    }
+
+    fn modifica_acl(p: &Path, file: &std::fs::File, sid: PSID, regola: Regola) -> io::Result<()> {
         // Più sessioni possono condividere il progetto, lo strumento e il socket. Una revoca
         // concorrente non deve ripristinare per errore un'ACL letta prima di un'altra revoca.
         static ACL_IN_CORSO: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _turno = ACL_IN_CORSO.lock().unwrap_or_else(|e| e.into_inner());
-        let eredita = if modo != REVOKE_ACCESS && file.metadata()?.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+        let voce = |modo, maschera, eredita| EXPLICIT_ACCESS_W {
+            grfAccessPermissions: maschera,
+            grfAccessMode: modo,
+            grfInheritance: eredita,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: sid.cast(),
+            },
+        };
+        let lettura = Accesso::Lettura.maschera();
+        let scrittura = Accesso::Scrittura.maschera();
+        let voci = match regola {
+            Regola::Concedi(accesso) => {
+                let eredita = if file.metadata()?.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+                vec![voce(GRANT_ACCESS, accesso.maschera(), eredita)]
+            }
+            // Sul padre si possono creare file, senza FILE_DELETE_CHILD né DELETE.
+            // Solo i file diretti ereditano la scrittura. Senza NO_PROPAGATE anche
+            // le sottocartelle trasmetterebbero la voce ai propri file.
+            Regola::Trascrizioni => vec![
+                voce(GRANT_ACCESS, lettura | FILE_ADD_FILE, NO_INHERITANCE),
+                voce(GRANT_ACCESS, scrittura & !FILE_DELETE_CHILD, OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE | NO_PROPAGATE_INHERIT_ACE),
+            ],
+            // Non negare i diritti condivisi fra FILE_GENERIC_WRITE e FILE_GENERIC_READ.
+            Regola::NegaScrittura => vec![voce(DENY_ACCESS, scrittura & !lettura, SUB_CONTAINERS_AND_OBJECTS_INHERIT)],
+            Regola::Revoca => vec![voce(REVOKE_ACCESS, 0, NO_INHERITANCE)],
+        };
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: handle aperto, DACL e descrittore restano validi fino a LocalFree.
@@ -282,25 +343,13 @@ mod imp {
             unsafe { LocalFree(sd) };
             return Err(io::Error::other(format!("nessuna ACL su {}", p.display())));
         }
-        let voce = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: maschera,
-            grfAccessMode: modo,
-            grfInheritance: eredita,
-            Trustee: TRUSTEE_W {
-                pMultipleTrustee: std::ptr::null_mut(),
-                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_UNKNOWN,
-                ptstrName: sid.cast(),
-            },
-        };
         let mut nuova: *mut ACL = std::ptr::null_mut();
-        // SAFETY: una voce valida, la DACL vecchia letta sopra; la nuova si libera con LocalFree.
-        let e = unsafe { SetEntriesInAclW(1, &voce, dacl, &mut nuova) };
+        // SAFETY: voci valide e DACL letta sopra, la nuova si libera con LocalFree.
+        let e = unsafe { SetEntriesInAclW(voci.len() as u32, voci.as_ptr(), dacl, &mut nuova) };
         let esito = if e != 0 {
             Err(da_win32(e, &format!("permessi di {} non preparati", p.display())))
         } else {
-            let mut e = if modo == REVOKE_ACCESS { togli_negazioni(nuova, sid) } else { 0 };
+            let mut e = if regola == Regola::Revoca { togli_negazioni(nuova, sid) } else { 0 };
             if e == 0 {
                 // SAFETY: handle e DACL validi. Proprietario, gruppo e SACL non si toccano.
                 e = unsafe {
@@ -448,10 +497,10 @@ mod imp {
         /// Concede al container `accesso` su `p` (file o cartella, con tutto ciò che contiene).
         /// Conserva l'handle anche in caso di errore per revocare una concessione parziale.
         pub fn concedi(&mut self, p: &Path, accesso: Accesso) -> io::Result<()> {
-            self.imposta(p, GRANT_ACCESS, accesso.maschera(), accesso == Accesso::Connessione)
+            self.imposta(p, Regola::Concedi(accesso))
         }
 
-        fn imposta(&mut self, p: &Path, modo: i32, maschera: u32, socket: bool) -> io::Result<()> {
+        fn imposta(&mut self, p: &Path, regola: Regola) -> io::Result<()> {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
             use windows_sys::Win32::Storage::FileSystem::{
                 FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
@@ -467,13 +516,18 @@ mod imp {
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(p)
                 .map_err(|e| io::Error::new(e.kind(), format!("permessi di {} non accessibili: {e}", p.display())))?;
-            if socket {
+            if regola == Regola::Concedi(Accesso::Connessione) {
                 let info = file.metadata()?;
                 if info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                     return Err(io::Error::other(format!("{} non è un socket AF_UNIX", p.display())));
                 }
+            } else if matches!(regola, Regola::Trascrizioni | Regola::NegaScrittura) {
+                let info = file.metadata()?;
+                if !info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("cartella di servizio non valida: {}", p.display())));
+                }
             }
-            let esito = modifica_acl(p, &file, self.sid.p, modo, maschera);
+            let esito = modifica_acl(p, &file, self.sid.p, regola);
             self.concesse.push((p.to_path_buf(), file));
             esito
         }
@@ -483,7 +537,7 @@ mod imp {
         pub fn togli_concessioni(&mut self) -> io::Result<()> {
             let mut primo = None;
             while let Some((p, file)) = self.concesse.pop() {
-                if let Err(e) = modifica_acl(&p, &file, self.sid.p, REVOKE_ACCESS, 0) {
+                if let Err(e) = modifica_acl(&p, &file, self.sid.p, Regola::Revoca) {
                     primo.get_or_insert(e);
                 }
             }
@@ -712,25 +766,27 @@ mod imp {
         if !programma.is_absolute() || !programma.is_file() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("eseguibile non trovato per la sola lettura: {}", programma.display())));
         }
+        let escluse = scritture.esclusioni(&permesse)?;
+        let protette = escluse.iter().map(|p| confronto(p)).collect::<io::Result<Vec<_>>>()?;
         let mut g = Gabbia::nuova(true)?;
         g.concedi(&radice, Accesso::Lettura)?;
         if voci_per(&radice, &g.sid())? == 0 {
             return Err(io::Error::other("il volume del progetto non conserva i permessi dell'AppContainer"));
         }
-        let escluse = scritture.esclusioni(&permesse)?;
+        for p in &escluse {
+            g.imposta(p, Regola::NegaScrittura)?;
+        }
         for p in permesse {
-            // FILE_DELETE_CHILD sul padre permetterebbe di cancellare anche una
-            // sottocartella protetta. Gli altri figli ereditano comunque DELETE.
-            if escluse.iter().any(|e| e.parent() == Some(p.as_path())) {
-                g.imposta(&p, GRANT_ACCESS, Accesso::Scrittura.maschera() & !FILE_DELETE_CHILD, false)?;
+            let nome = confronto(&p)?;
+            // Nessun'altra concessione ricorsiva può coprire le memorie.
+            if protette.iter().any(|e| nome.starts_with(e) || (e.starts_with(&nome) && e.parent() != Some(&nome))) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("scrittura sovrapposta alle memorie: {}", p.display())));
+            }
+            if protette.iter().any(|e| e.parent() == Some(&nome)) {
+                g.imposta(&p, Regola::Trascrizioni)?;
             } else {
                 g.concedi(&p, Accesso::Scrittura)?;
             }
-        }
-        for p in &escluse {
-            // Non negare i diritti condivisi fra FILE_GENERIC_WRITE e FILE_GENERIC_READ.
-            let nega = Accesso::Scrittura.maschera() & !Accesso::Lettura.maschera();
-            g.imposta(p, DENY_ACCESS, nega, false)?;
         }
         // Il socket dei comandi e il resto della cartella del custode rimangono esclusi.
         g.concedi(segnali, Accesso::Connessione)?;
@@ -873,8 +929,8 @@ m""#);
         use std::io::{ErrorKind, Write};
         use std::path::{Path, PathBuf};
 
-        /// Il figlio delle prove: fa l'operazione di `REGIA_GABBIA_OP` (`leggi:`, `scrivi:` o
-        /// `elenca:` e un percorso) ed esce con 0 se riesce, 5 se è negata, 2 se il file non
+        /// Il figlio delle prove esegue l'operazione di `REGIA_GABBIA_OP` sul percorso indicato.
+        /// Esce con 0 se riesce, 5 se l'operazione è negata, 2 se il file non
         /// c'è, 3 per altri errori. Lanciato da solo (senza la variabile) non fa nulla.
         #[test]
         fn figlio_nella_gabbia() {
@@ -884,6 +940,10 @@ m""#);
             let r = match cosa {
                 "leggi" => std::fs::read_to_string(p).map(|t| println!("LETTO[{t}]")),
                 "scrivi" => OpenOptions::new().write(true).create_new(true).open(p).and_then(|mut f| f.write_all(b"scritto")),
+                "aggiorna" => OpenOptions::new().write(true).open(p).and_then(|mut f| f.write_all(b"modifica")),
+                "crea_cartella" => std::fs::create_dir(p),
+                "cancella" => std::fs::remove_file(p),
+                "rimuovi_cartella" => std::fs::remove_dir(p),
                 "elenca" => std::fs::read_dir(p).map(|_| ()),
                 _ => panic!("operazione sconosciuta {cosa}"),
             };
@@ -960,6 +1020,7 @@ m""#);
             let trascrizioni = claude.join(r"projects\esempio");
             let memoria = trascrizioni.join("memory");
             std::fs::create_dir_all(&memoria).unwrap();
+            std::fs::write(trascrizioni.join("ripresa.jsonl"), "prima").unwrap();
             std::fs::write(memoria.join("MEMORY.md"), "originale").unwrap();
             let scritture = Scritture { consentite: vec![trascrizioni.clone()], escluse: vec![memoria.clone()] };
             let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &scritture, &[&claude], &segnali).unwrap();
@@ -976,6 +1037,7 @@ m""#);
             };
             assert_eq!(copia("codice.txt", r"..\lavoro\letto.txt"), 0, "dal progetto alla temporanea");
             assert_eq!(copia("prova.txt", r"..\casa\.claude\projects\esempio\sessione.jsonl"), 0, "trascrizione scrivibile");
+            assert_eq!(copia("prova.txt", r"..\casa\.claude\projects\esempio\ripresa.jsonl"), 0, "trascrizione aggiornabile");
             assert_eq!(copia(r"..\casa\.claude\projects\esempio\memory\MEMORY.md", r"..\lavoro\memoria.txt"), 0, "memoria leggibile");
             for vietato in [
                 "nuovo.txt", "codice.txt", r"..\fuori\nuovo.txt",
@@ -987,9 +1049,13 @@ m""#);
             assert_eq!(copia("prova.txt", r"..\lavoro\scritto.txt"), 0, "nella temporanea dopo i rifiuti");
             drop(g);
             assert_eq!(voci_per(&p.progetto, &sid).unwrap(), 0);
+            assert_eq!(voci_per(&trascrizioni, &sid).unwrap(), 0);
+            assert_eq!(voci_per(&trascrizioni.join("sessione.jsonl"), &sid).unwrap(), 0);
+            assert_eq!(voci_per(&trascrizioni.join("ripresa.jsonl"), &sid).unwrap(), 0);
             assert_eq!(voci_per(&memoria, &sid).unwrap(), 0);
             assert_eq!(voci_per(&memoria.join("MEMORY.md"), &sid).unwrap(), 0);
             assert_eq!(std::fs::read_to_string(trascrizioni.join("sessione.jsonl")).unwrap(), "nuovo contenuto");
+            assert_eq!(std::fs::read_to_string(trascrizioni.join("ripresa.jsonl")).unwrap(), "nuovo contenuto");
             assert_eq!(std::fs::read_to_string(p.lavoro.join("memoria.txt")).unwrap(), "originale");
             assert_eq!(std::fs::read_to_string(memoria.join("MEMORY.md")).unwrap(), "originale");
             assert!(assente(&memoria.join("nuovo.md")));
@@ -998,6 +1064,60 @@ m""#);
             assert_eq!(std::fs::read_to_string(p.progetto.join("codice.txt")).unwrap(), "codice del progetto");
             assert!(assente(&p.progetto.join("nuovo.txt")));
             assert!(assente(&p.fuori.join("nuovo.txt")));
+        }
+
+        #[test]
+        fn memoria_assente_all_avvio_e_file_creati_dopo_restano_in_sola_lettura() {
+            let p = prova();
+            let segnali = p.d.path().join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let claude = p.casa_finta.join(".claude");
+            let dir = claude.join(r"projects\esempio");
+            std::fs::create_dir_all(&dir).unwrap();
+            let memoria = dir.join("memory");
+            let scritture = Scritture { consentite: vec![dir.clone()], escluse: vec![memoria.clone()] };
+            let leggibili = [claude.as_path(), p.programma.parent().unwrap()];
+            let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &scritture, &leggibili, &segnali).unwrap();
+            let sid = g.sid();
+            let prova_op = |op: &str, file: &Path, atteso| {
+                let (c, t) = nella_gabbia(&g, &p, &format!("{op}:{}", file.display()));
+                assert_eq!(c, atteso, "{op} su {}: {t}", file.display());
+            };
+            assert!(memoria.is_dir());
+            prova_op("rimuovi_cartella", &memoria, 5);
+            prova_op("crea_cartella", &memoria.join("nuova"), 5);
+            prova_op("scrivi", &memoria.join("nuovo.md"), 5);
+
+            // Una seconda sessione con il permesso di scrivere aggiunge memorie.
+            let sotto = memoria.join("sotto");
+            std::fs::create_dir(&sotto).unwrap();
+            let file = sotto.join("dopo.md");
+            std::fs::write(&file, "dopo").unwrap();
+            prova_op("leggi", &file, 0);
+            prova_op("aggiorna", &file, 5);
+            prova_op("cancella", &file, 5);
+            prova_op("scrivi", &sotto.join("nuovo.md"), 5);
+            drop(g);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "dopo");
+            for f in [&dir, &memoria, &sotto, &file] {
+                assert_eq!(voci_per(f, &sid).unwrap(), 0, "{}", f.display());
+            }
+        }
+
+        #[test]
+        fn rifiuta_una_giunzione_anche_se_punta_a_una_cartella_sorella() {
+            let p = prova();
+            let dir = p.casa_finta.join(r".claude\projects\esempio");
+            std::fs::create_dir_all(dir.join("altra")).unwrap();
+            let esito = std::process::Command::new("cmd.exe")
+                .current_dir(&dir)
+                .args(["/d", "/c", "mklink", "/J", "memory", "altra"])
+                .status()
+                .unwrap();
+            assert!(esito.success());
+            let scritture = Scritture { consentite: vec![dir.clone()], escluse: vec![dir.join("memory")] };
+            let err = scritture.esclusioni(&[dir.canonicalize().unwrap()]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::PermissionDenied);
         }
 
         const ARGOMENTI_FIGLIO: [&str; 4] = ["gabbia::tests::windows::figlio_nella_gabbia", "--exact", "--nocapture", "--test-threads=1"];
