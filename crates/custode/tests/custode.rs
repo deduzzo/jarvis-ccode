@@ -2041,13 +2041,22 @@ const SERVER_MOCKUP: &str = r#"
 import os, signal, socket, time
 if os.path.exists("ignora-term"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-s = socket.socket()
-s.bind(("127.0.0.1", 0))
-s.listen()
-with open("porta", "w") as f:
-    print(s.getsockname()[1], file=f)
+def ascolta(nome):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    with open(nome, "w") as f:
+        print(s.getsockname()[1], file=f)
+    return s
+altra = ascolta("altra-porta")
+principale = ascolta("porta")
 time.sleep(60)
 "#;
+
+fn altra_variante(d: &Path) -> protocollo::Variante {
+    let porta: u16 = std::fs::read_to_string(d.join("altra-porta")).unwrap().trim().parse().unwrap();
+    protocollo::Variante { nome: "C".into(), url: format!("http://localhost:{porta}/") }
+}
 
 fn porta_server(d: &Path) -> u16 {
     let fine = Instant::now() + S;
@@ -2071,7 +2080,7 @@ fn decidi_server(d: &Path, c: &mut Cliente, id: u64, segreto: &str, porta: u16, 
     }
 }
 
-fn con_server_del_mockup(d: &Path) -> (Custode, Cliente, u64, String, u16) {
+fn avvia_server_del_mockup(d: &Path) -> (Custode, Cliente, u64, String, u16) {
     std::fs::write(d.join("server.py"), SERVER_MOCKUP).unwrap();
     // Il custode chiude tutto il gruppo della shell anche se la prova fallisce.
     let cu = avvia(d, "echo SEGRETO=$REGIA_SEGRETO; if test -f server.py; then python3 -I server.py; echo SERVER_USCITO; fi; exec cat");
@@ -2080,6 +2089,22 @@ fn con_server_del_mockup(d: &Path) -> (Custode, Cliente, u64, String, u16) {
     let id = apri(&mut c, d);
     let segreto = segreto_di(&mut c, id);
     (cu, c, id, segreto, porta_server(d))
+}
+
+fn con_server_del_mockup(d: &Path) -> (Custode, Cliente, u64, String, u16) {
+    let (cu, mut c, id, segreto, porta) = avvia_server_del_mockup(d);
+    c.manda(&Richiesta::SpegniServerMockup { attivo: true });
+    (cu, c, id, segreto, porta)
+}
+
+#[test]
+fn mockup_non_spegne_prima_dell_impostazione_della_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto, porta) = avvia_server_del_mockup(d.path());
+    let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("manca l'impostazione della finestra");
+    cu.ferma();
 }
 
 #[test]
@@ -2118,11 +2143,30 @@ fn mockup_non_spegne_una_porta_usata_da_un_altra_sessione() {
     let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
     let altra = apri_sotto(&mut c, d.path(), "altra");
     let condivisa = protocollo::Variante { nome: "C".into(), url: format!("http://localhost:{porta}/altra") };
-    let filo = mostra(d.path(), altra, &segreto_di(&mut c, altra), vec![variante("A"), condivisa]);
-    let aperto = mockup_aperto(&mut c);
+    let altro_segreto = segreto_di(&mut c, altra);
+    for v in [condivisa, altra_variante(d.path())] {
+        let filo = mostra(d.path(), altra, &altro_segreto, vec![variante("A"), v]);
+        let aperto = mockup_aperto(&mut c);
+        let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
+        assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
+        std::net::TcpStream::connect(("127.0.0.1", porta)).expect("l'altro mockup usa ancora il server");
+        c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
+        filo.join().unwrap();
+    }
+    cu.ferma();
+}
+
+#[test]
+fn mockup_niente_sigkill_se_nel_frattempo_un_altro_mockup_usa_il_server() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("ignora-term"), "").unwrap();
+    let (cu, mut c, id, segreto, porta) = con_server_del_mockup(d.path());
     let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
-    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
-    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("l'altro mockup usa ancora la porta");
+    assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_some());
+    let filo = mostra(d.path(), id, &segreto, vec![altra_variante(d.path())]);
+    let aperto = mockup_aperto(&mut c);
+    assert!(c.aspetta(S, |e| testo(e).contains("SERVER_USCITO")).is_none());
+    std::net::TcpStream::connect(("127.0.0.1", porta)).expect("il nuovo mockup usa lo stesso processo");
     c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     filo.join().unwrap();
     cu.ferma();
@@ -2171,6 +2215,7 @@ fn mockup_non_spegne_un_server_estraneo() {
 
     let d = tempfile::tempdir().unwrap();
     let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    c.manda(&Richiesta::SpegniServerMockup { attivo: true });
     let mut server = Server(std::process::Command::new("python3").args(["-I", "-c", SERVER_MOCKUP]).current_dir(d.path()).spawn().unwrap());
     let porta = porta_server(d.path());
     let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };

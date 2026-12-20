@@ -599,7 +599,8 @@ impl Custode {
             attese: Default::default(),
             mockup: Default::default(),
             attese_mockup: Default::default(),
-            spegni_server_mockup: AtomicBool::new(true),
+            // Fino al collegamento della finestra non conosciamo la scelta dell'utente.
+            spegni_server_mockup: AtomicBool::new(false),
             pila: Mutex::new(Default::default()),
             con_appesi: Default::default(),
             ultimo_primo_piano: Default::default(),

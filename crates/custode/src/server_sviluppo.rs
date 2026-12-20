@@ -14,22 +14,35 @@ use std::time::Duration;
 
 /// Una riga illeggibile potrebbe nascondere un processo estraneo.
 #[cfg(unix)]
-fn in_ascolto(porta: u16) -> Vec<i32> {
-    let Some(lsof) = ["/usr/sbin/lsof", "/usr/bin/lsof"].into_iter().find(|p| Path::new(p).is_file()) else {
-        return Vec::new();
-    };
-    let Ok(r) = Command::new(lsof).args(["-nP", &format!("-iTCP:{porta}"), "-sTCP:LISTEN", "-t"]).output() else {
-        return Vec::new();
-    };
-    if !r.status.success() {
-        return Vec::new();
+fn in_ascolto(porta: u16) -> Option<HashSet<i32>> {
+    let lsof = ["/usr/sbin/lsof", "/usr/bin/lsof"].into_iter().find(|p| Path::new(p).is_file())?;
+    let r = Command::new(lsof).args(["-nP", &format!("-iTCP:{porta}"), "-sTCP:LISTEN", "-t"]).output().ok()?;
+    // Senza corrispondenze lsof esce con 1 e non scrive nulla.
+    if r.status.code() == Some(1) && r.stdout.is_empty() && r.stderr.is_empty() {
+        return Some(HashSet::new());
     }
-    String::from_utf8_lossy(&r.stdout).lines().map(str::parse).collect::<Result<_, _>>().unwrap_or_default()
+    if !r.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&r.stdout).ok()?.lines().map(str::parse).collect::<Result<_, _>>().ok()
 }
 
 #[cfg(windows)]
-fn in_ascolto(_: u16) -> Vec<i32> {
-    Vec::new()
+fn in_ascolto(_: u16) -> Option<HashSet<i32>> {
+    None
+}
+
+/// I processi degli altri mockup. Se condividono la porta si rinuncia subito.
+fn protetti(reg: &crate::mockup::Registro, porta: u16) -> Option<HashSet<i32>> {
+    let altre: HashSet<_> = reg.indirizzi().filter_map(porta_locale).collect();
+    if altre.contains(&porta) {
+        return None;
+    }
+    let mut pid = HashSet::new();
+    for altra in altre {
+        pid.extend(in_ascolto(altra)?);
+    }
+    Some(pid)
 }
 
 /// Senza un elenco completo si può segnalare solo il singolo processo.
@@ -90,9 +103,8 @@ impl Processi {
         self.gruppi.iter().filter_map(move |(&pid, &g)| (g == gruppo).then_some(pid))
     }
 
-    /// Un solo estraneo in ascolto esclude la porta intera.
-    fn bersaglio(&self, pid: i32, ascolto: &[i32], porta: u16, altre_porte: &[u16]) -> Option<Bersaglio> {
-        if altre_porte.contains(&porta) || !ascolto.contains(&pid) || !ascolto.iter().all(|&p| self.discendente(p)) {
+    fn bersaglio(&self, pid: i32) -> Option<Bersaglio> {
+        if !self.discendente(pid) {
             return None;
         }
         if let (Some(&gruppo), Some(&proprio)) = (self.gruppi.get(&pid), self.gruppi.get(&self.sessione))
@@ -103,7 +115,26 @@ impl Processi {
         Some(Bersaglio::Processo(pid))
     }
 
-    /// Dopo SIGTERM possono essere usciti alcuni figli, o un pid può essere stato riusato.
+    /// Prima di SIGTERM basta un solo cambiamento o un estraneo per escludere la porta intera.
+    fn bersagli(&self, prima: &Self, ascolto: &HashSet<i32>, adesso: &HashSet<i32>, protetti: &HashSet<i32>) -> Option<HashSet<Bersaglio>> {
+        if ascolto.is_empty() || ascolto != adesso {
+            return None;
+        }
+        let bersagli = ascolto.iter().map(|&pid| {
+            let b = prima.bersaglio(pid)?;
+            (self.bersaglio(pid) == Some(b) && self.ancora_sicuro(prima, b)).then_some(b)
+        }).collect::<Option<HashSet<_>>>()?;
+        (!self.condivisi(&bersagli, protetti)).then_some(bersagli)
+    }
+
+    fn condivisi(&self, bersagli: &HashSet<Bersaglio>, protetti: &HashSet<i32>) -> bool {
+        bersagli.iter().any(|&b| match b {
+            Bersaglio::Processo(pid) => protetti.contains(&pid),
+            Bersaglio::Gruppo(g) => self.membri(g).any(|p| protetti.contains(&p)),
+        })
+    }
+
+    /// Tra le due letture possono essere usciti alcuni figli o un pid può essere stato riusato.
     fn ancora_sicuro(&self, prima: &Self, bersaglio: Bersaglio) -> bool {
         let stesso = |pid| self.albero.get(&pid).is_some_and(|avvio| prima.albero.get(&pid) == Some(avvio));
         if !stesso(self.sessione) {
@@ -132,18 +163,20 @@ fn termina(porta: u16, bersagli: &mut HashSet<Bersaglio>, invia: impl Fn(Bersagl
 pub(crate) fn spegni(st: &Arc<Condiviso>, s: &Sessione, url: &str) -> Option<String> {
     let porta = porta_locale(url)?;
     let sessione = i32::try_from(s.pid).ok().filter(|p| *p > 1)?;
-    let ascolto = in_ascolto(porta);
+    let ascolto = in_ascolto(porta)?;
     if ascolto.is_empty() {
         return None;
     }
     let prima = Processi::leggi(sessione)?;
     let (bersagli, nota) = {
         let reg = st.mockup.lock().unwrap();
+        let altri = protetti(&reg, porta)?;
+        let adesso = in_ascolto(porta)?;
+        let ora = Processi::leggi(sessione)?;
+        let mut bersagli = ora.bersagli(&prima, &ascolto, &adesso, &altri)?;
         if s.uscita() || !st.spegni_server_mockup.load(Ordering::Acquire) {
             return None;
         }
-        let altre: Vec<_> = reg.indirizzi().filter_map(porta_locale).collect();
-        let mut bersagli = ascolto.iter().map(|&pid| prima.bersaglio(pid, &ascolto, porta, &altre)).collect::<Option<HashSet<_>>>()?;
         let nota = termina(porta, &mut bersagli, |b| b.segnala(Segnale::Termina));
         (bersagli, nota)
     };
@@ -154,9 +187,10 @@ pub(crate) fn spegni(st: &Arc<Condiviso>, s: &Sessione, url: &str) -> Option<Str
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(3));
         let Some(st) = st.upgrade() else { return };
-        let Some(ora) = Processi::leggi(sessione) else { return };
         let reg = st.mockup.lock().unwrap();
-        if st.fine.load(Ordering::Acquire) || reg.indirizzi().any(|url| porta_locale(url) == Some(porta)) {
+        let Some(altri) = protetti(&reg, porta) else { return };
+        let Some(ora) = Processi::leggi(sessione) else { return };
+        if st.fine.load(Ordering::Acquire) || ora.condivisi(&bersagli, &altri) {
             return;
         }
         for b in bersagli {
@@ -182,27 +216,50 @@ mod tests {
 
     #[test]
     fn nessun_segnale_con_porta_condivisa_o_estranei_in_ascolto() {
+        let mut reg = crate::mockup::Registro::default();
+        reg.apri(1, "Quale?", vec![protocollo::Variante { nome: "A".into(), url: "http://localhost/".into() }]);
+        assert_eq!(protetti(&reg, 80), None);
         let p = processi();
-        assert_eq!(p.bersaglio(12, &[12], 80, &[443, 80]), None);
-        assert_eq!(p.bersaglio(12, &[], 80, &[]), None);
-        assert_eq!(p.bersaglio(12, &[13], 80, &[]), None);
-        assert_eq!(p.bersaglio(20, &[20], 80, &[]), None);
-        assert_eq!(p.bersaglio(10, &[10], 80, &[]), None);
-        assert_eq!(p.bersaglio(12, &[12, 20], 80, &[]), None);
-        assert_eq!(p.bersaglio(12, &[12, 10], 80, &[]), None);
+        for ascolto in [HashSet::new(), [20].into(), [10].into(), [12, 20].into(), [12, 10].into()] {
+            assert_eq!(p.bersagli(&p, &ascolto, &ascolto, &HashSet::new()), None);
+        }
     }
 
     #[test]
     fn gruppo_solo_se_separato_e_tutto_discendente() {
         let mut p = processi();
-        assert_eq!(p.bersaglio(11, &[11], 80, &[]), Some(Bersaglio::Processo(11)));
-        assert_eq!(p.bersaglio(13, &[13], 80, &[443]), Some(Bersaglio::Gruppo(12)));
+        assert_eq!(p.bersaglio(11), Some(Bersaglio::Processo(11)));
+        assert_eq!(p.bersaglio(13), Some(Bersaglio::Gruppo(12)));
         p.gruppi.insert(20, 12);
         for pid in [12, 13] {
-            assert_eq!(p.bersaglio(pid, &[12, 13], 80, &[]), Some(Bersaglio::Processo(pid)));
+            assert_eq!(p.bersaglio(pid), Some(Bersaglio::Processo(pid)));
         }
         p.gruppi.clear();
-        assert_eq!(p.bersaglio(13, &[13], 80, &[]), Some(Bersaglio::Processo(13)));
+        assert_eq!(p.bersaglio(13), Some(Bersaglio::Processo(13)));
+    }
+
+    #[test]
+    fn un_membro_al_servizio_di_un_altro_mockup_esclude_tutto_il_gruppo() {
+        let p = processi();
+        let ascolto = [11, 12].into();
+        assert_eq!(p.bersagli(&p, &ascolto, &ascolto, &[13].into()), None);
+        assert_eq!(p.bersagli(&p, &ascolto, &ascolto, &[11].into()), None);
+        assert_eq!(p.bersagli(&p, &ascolto, &ascolto, &[20].into()), Some([Bersaglio::Processo(11), Bersaglio::Gruppo(12)].into()));
+    }
+
+    #[test]
+    fn prima_del_term_devono_essere_ancora_in_ascolto_gli_stessi_processi() {
+        let prima = processi();
+        let mut ora = processi();
+        let ascolto = [11, 12].into();
+        let altri = HashSet::new();
+        assert_eq!(ora.bersagli(&prima, &ascolto, &[11].into(), &altri), None);
+        assert_eq!(ora.bersagli(&prima, &ascolto, &[11, 12, 20].into(), &altri), None);
+        for pid in [11, 12, 13] {
+            ora.albero.insert(pid, 999);
+            assert_eq!(ora.bersagli(&prima, &ascolto, &ascolto, &altri), None);
+            ora.albero.insert(pid, prima.albero[&pid]);
+        }
     }
 
     #[test]

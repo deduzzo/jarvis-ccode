@@ -13,6 +13,18 @@ use crate::{Chiudi, Finestra, mosaico_vista::CALDO, richieste::accorciato, vista
 
 const TEAL: u32 = 0x5ee0d0;
 
+/// La pagina in vista dev'essere proprio quella scelta nel pannello o nel confronto.
+#[cfg(any(target_os = "macos", test))]
+fn puo_fotografare(info: &InfoMockup, esito: &EsitoMockup, caricata: bool, indirizzo: &str) -> bool {
+    let scelta = match esito {
+        EsitoMockup::Approvato { variante } | EsitoMockup::Modifica { variante, .. } => variante,
+        EsitoMockup::Rimandato => return false,
+    };
+    // WebKit aggiunge la barra finale a un indirizzo senza percorso («http://localhost:5173»).
+    let uguale = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    caricata && info.varianti.iter().any(|v| &v.nome == scelta && uguale(&v.url, indirizzo))
+}
+
 impl Finestra {
     /// Mostra il mockup `n` nel pannello.
     pub(crate) fn apri_mockup(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -87,6 +99,11 @@ impl Finestra {
             protocollo::guaio!("mockup {mockup}: vista web assente, resta la scheda");
             return None;
         };
+        #[cfg(target_os = "macos")]
+        if !puo_fotografare(info, esito, web.caricata(), &web.indirizzo()) {
+            protocollo::guaio!("mockup {mockup}: variante scelta non ancora caricata o pagina diversa, resta la scheda");
+            return None;
+        }
         let foto = percorso.file_name()?.to_str()?.to_owned();
         web.fotografa(percorso, move |ok| {
             if cfg!(target_os = "macos") && !ok {
@@ -399,5 +416,34 @@ impl Finestra {
                 .child(pannello)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocollo::Variante;
+
+    #[test]
+    fn foto_solo_della_variante_scelta_a_caricamento_finito() {
+        let a = "http://localhost:5173/?tema=chiaro";
+        let b = "http://localhost:5173/?tema=scuro";
+        let info = InfoMockup {
+            mockup: 1,
+            id: 2,
+            domanda: "Quale tema?".into(),
+            varianti: vec![Variante { nome: "A".into(), url: a.into() }, Variante { nome: "B".into(), url: b.into() }],
+        };
+        for esito in [
+            EsitoMockup::Approvato { variante: "B".into() },
+            EsitoMockup::Modifica { variante: "B".into(), commento: "Più contrasto".into() },
+        ] {
+            assert!(!puo_fotografare(&info, &esito, false, b));
+            assert!(!puo_fotografare(&info, &esito, true, a));
+            assert!(puo_fotografare(&info, &esito, true, b));
+        }
+        assert!(!puo_fotografare(&info, &EsitoMockup::Rimandato, true, a));
+        let senza_percorso = InfoMockup { varianti: vec![Variante { nome: "C".into(), url: "http://localhost:5173".into() }], ..info };
+        assert!(puo_fotografare(&senza_percorso, &EsitoMockup::Approvato { variante: "C".into() }, true, "http://localhost:5173/"));
     }
 }

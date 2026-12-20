@@ -223,9 +223,14 @@ impl VistaWeb {
         }
     }
 
+    /// L'indirizzo effettivo, anche dopo una navigazione interna.
+    pub fn indirizzo(&self) -> String {
+        indirizzo_di(&self.oggetto)
+    }
+
     /// Controlla la pagina corrente, anche dopo una navigazione interna.
     pub fn sincronizzabile(&self) -> bool {
-        self.caricata() && crate::mockup::sincronizzabile(&indirizzo_di(&self.oggetto), &self.delegato.ivars().cartella.borrow())
+        self.caricata() && crate::mockup::sincronizzabile(&self.indirizzo(), &self.delegato.ivars().cartella.borrow())
     }
 
     /// La posizione proporzionale, solo se la pagina può scorrere.

@@ -1590,22 +1590,30 @@ fn sospendi_a_mano(st: &Condiviso, id: u64) -> Result<u32, String> {
     if let Some(motivo) = perche_non_in_standby(st, &s, false) {
         return Err(motivo.into());
     }
-    misura_e_sospendi(st, &s)
+    sospendi_dopo_misura(st, &s, memoria_mb(&s), false)
 }
 
 /// Fuori dal giro delle misure, calcola l'impronta appena prima dello standby.
-pub fn misura_e_sospendi(st: &Condiviso, s: &Sessione) -> Result<u32, String> {
+fn memoria_mb(s: &Sessione) -> u32 {
     let albero = crate::misure::albero(s.pid as i32);
-    let mb = (crate::misure::campione(&albero).1 / (1 << 20)) as u32;
-    if metti_in_standby(st, s, mb) {
-        Ok(mb)
-    } else {
-        Err(GIA_IN_STANDBY.into())
-    }
+    (crate::misure::campione(&albero).1 / (1 << 20)) as u32
 }
 
-/// Chiude la sessione e la ricorda con lo stesso id. Restituisce falso se è già in standby.
+/// Standby chiesto dal coordinatore.
+pub fn misura_e_sospendi(st: &Condiviso, s: &Sessione) -> Result<u32, String> {
+    sospendi_dopo_misura(st, s, memoria_mb(s), true)
+}
+
+/// Nel giro automatico l'impronta è già disponibile.
 pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) -> bool {
+    sospendi_dopo_misura(st, s, memoria_mb, true).is_ok()
+}
+
+/// Durante la misura la sessione può essere ripartita.
+fn sospendi_dopo_misura(st: &Condiviso, s: &Sessione, memoria_mb: u32, conta_primo_piano: bool) -> Result<u32, String> {
+    if let Some(motivo) = perche_non_in_standby(st, s, conta_primo_piano) {
+        return Err(motivo.into());
+    }
     let g = st.goose.lock().unwrap().get(&s.id).cloned();
     let voce = crate::stato_file::InStandby {
         sessione: crate::stato_file::SessioneSalvata { id: s.id, cartella: s.cartella.clone(), uuid: s.uuid_ripresa(), sola_lettura: s.sola_lettura, locale: s.locale.clone(), codex: s.codex, goose_impronta: g.as_ref().map(|g| g.1.clone()), goose: g.map(|g| g.0), memorie: st.memorie.lock().unwrap().get(&s.id).cloned() },
@@ -1615,13 +1623,13 @@ pub fn metti_in_standby(st: &Condiviso, s: &Sessione, memoria_mb: u32) -> bool {
     {
         // Due sospensioni insieme non devono duplicare l'evento né cancellare una ripresa.
         let mut standby = st.standby.lock().unwrap();
-        let std::collections::btree_map::Entry::Vacant(posto) = standby.entry(s.id) else { return false };
+        let std::collections::btree_map::Entry::Vacant(posto) = standby.entry(s.id) else { return Err(GIA_IN_STANDBY.into()) };
         posto.insert(voce);
     }
     st.salva();
     st.ordina(Ordine::Tutti(Evento::Standby { id: s.id, cartella: s.cartella.clone(), liberati_mb: Some(memoria_mb) }));
     s.chiudi();
-    true
+    Ok(memoria_mb)
 }
 
 pub fn in_standby(st: &Condiviso, id: u64) -> bool {
@@ -1850,11 +1858,11 @@ fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Vec<Evento> {
         .collect()
 }
 
-/// Il processo `pid` discende da uno dei `figli`? Se il mittente stesso non si legge, sì.
-fn stessa_cartella(a: &Path, b: &Path) -> bool {
+pub(crate) fn stessa_cartella(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
 }
 
+/// Il processo `pid` discende da uno dei `figli`? Se il mittente stesso non si legge, sì.
 fn discende_da(pid: i32, figli: &std::collections::HashSet<u32>) -> bool {
     let mut p = pid;
     for _ in 0..64 {
@@ -3088,8 +3096,60 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn custode_di_prova(dati: &Path) -> crate::Custode {
+    crate::Custode::avvia(crate::Config {
+        dati: dati.to_path_buf(),
+        comando: crate::Comando::Shell("exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: dati.join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: Default::default(),
+        radici: vec![],
+        libera: Default::default(),
+        ponte: Default::default(),
+    }).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    fn con_sessione_ferma(prova: impl FnOnce(&super::Condiviso, &super::Sessione)) {
+        let d = tempfile::tempdir().unwrap();
+        let cu = super::custode_di_prova(d.path());
+        let st = &cu.st;
+        let s = st.apri(1, d.path(), &uuid::Uuid::new_v4().to_string(), false).unwrap();
+        st.sessioni.lock().unwrap().push(s.clone());
+        s.stato.lock().unwrap().applica(&serde_json::json!({"hook_event_name": "Stop"}));
+        assert!(super::ferma_senza_compiti(st, &s));
+        prova(st, &s);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standby_ricontrolla_la_sessione_dopo_la_misura() {
+        con_sessione_ferma(|st, s| {
+            s.stato.lock().unwrap().applica(&serde_json::json!({"hook_event_name": "UserPromptSubmit"}));
+            assert_eq!(super::misura_e_sospendi(st, s), Err("la sessione sta lavorando".into()));
+            assert_eq!(super::sospendi_dopo_misura(st, s, 12, false), Err("la sessione sta lavorando".into()));
+            assert!(!super::in_standby(st, s.id));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standby_ricontrolla_il_primo_piano_nel_giro_automatico() {
+        con_sessione_ferma(|st, s| {
+            st.attiva.store(s.id, super::Ordering::Release);
+            assert!(!super::metti_in_standby(st, s, 12));
+            assert!(!super::in_standby(st, s.id));
+        });
+    }
+
     #[test]
     fn standby_solo_al_prompt_senza_compiti() {
         use super::impedimento_standby;

@@ -1,6 +1,7 @@
 //! Decisioni dell'utente. Il registro conserva solo la parte mostrabile di una risposta.
 
 use crate::server::{self, Condiviso, Ordine};
+use crate::sessione::Sessione;
 use protocollo::{EsitoMockup, Evento, Richiesta, TipoDecisione, TipoRichiesta, VoceDecisione};
 use regex::Regex;
 use std::fs::OpenOptions;
@@ -10,6 +11,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DURATA: u64 = 90 * 86_400;
+const CARTELLA_MAX: usize = 300;
+const SESSIONE_CAMBIATA: &str = "La sessione non è più quella della decisione.";
 
 pub(crate) fn adesso() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -24,6 +27,8 @@ pub(crate) struct Registro {
 
 struct Riga {
     voce: VoceDecisione,
+    /// Il percorso completo resta solo in memoria per la consegna.
+    cartella_originale: Option<String>,
     /// La virgola tra due voci occupa quanto l'a capo del file.
     byte: usize,
 }
@@ -61,15 +66,17 @@ impl Registro {
             da_riscrivere |= senza_a_capo;
             if let Ok(v) = serde_json::from_slice::<VoceDecisione>(&riga) {
                 registro.ultimo = registro.ultimo.max(v.n);
-                registro.righe.push(Riga { voce: v, byte: riga.len() + usize::from(senza_a_capo) });
+                registro.righe.push(Riga { voce: v, cartella_originale: None, byte: riga.len() + usize::from(senza_a_capo) });
             } else {
                 da_riscrivere = true;
             }
             riga.clear();
         }
         drop(lettore);
-        if da_riscrivere || registro.righe.iter().any(|r| ora.saturating_sub(r.voce.quando) > DURATA) {
-            registro.pota(ora)?;
+        if (da_riscrivere || registro.righe.iter().any(|r| ora.saturating_sub(r.voce.quando) > DURATA))
+            && let Err(e) = registro.pota(ora)
+        {
+            protocollo::guaio!("pulizia del registro delle decisioni: {e}");
         }
         Ok(registro)
     }
@@ -96,18 +103,28 @@ impl Registro {
     }
 
     fn aggiungi(&mut self, mut voce: VoceDecisione) -> io::Result<VoceDecisione> {
+        let cartella_originale = Some(voce.cartella.clone());
         ripulisci(&mut voce);
         voce.n = self.ultimo.checked_add(1).ok_or_else(|| io::Error::other("numeri delle decisioni esauriti"))?;
         let mut riga = serde_json::to_vec(&voce)?;
         riga.push(b'\n');
         apri_file(&self.file)?.write_all(&riga)?;
         self.ultimo = voce.n;
-        self.righe.push(Riga { voce: voce.clone(), byte: riga.len() });
+        self.righe.push(Riga { voce: voce.clone(), cartella_originale, byte: riga.len() });
         Ok(voce)
     }
 
-    fn voce(&self, n: u64) -> Option<VoceDecisione> {
-        self.righe.iter().rev().find(|r| r.voce.n == n).map(|r| r.voce.clone())
+    fn da_rivedere(&self, n: u64) -> Result<VoceDecisione, &'static str> {
+        let r = self.righe.iter().rev().find(|r| r.voce.n == n).ok_or("La decisione non è più nel registro.")?;
+        let mut voce = r.voce.clone();
+        if let Some(cartella) = &r.cartella_originale {
+            voce.cartella.clone_from(cartella);
+        } else if voce.cartella.contains('…') || voce.cartella.chars().count() >= CARTELLA_MAX {
+            // Dopo il riavvio il percorso potrebbe essere oscurato o troncato.
+            protocollo::nota!("decisione {n}, revisione rifiutata: cartella incerta");
+            return Err(SESSIONE_CAMBIATA);
+        }
+        Ok(voce)
     }
 
     pub(crate) fn elenco(&self, dal: Option<u64>, sessione: Option<u64>, testo: &str, quante: u32) -> Vec<VoceDecisione> {
@@ -187,7 +204,7 @@ fn ripulisci(v: &mut VoceDecisione) {
         TipoDecisione::Discussione { progetto } => *progetto = breve(progetto, 80),
     }
     v.nome = breve(&v.nome, 100);
-    v.cartella = percorso_breve(&v.cartella, 300);
+    v.cartella = percorso_breve(&v.cartella, CARTELLA_MAX);
     v.esito = breve(&v.esito, 160);
     v.provenienza = breve(&v.provenienza, 100);
     v.foto = v.foto.take().filter(|n| crate::mockup::nome_foto_valido(n) && oscura(n) == *n);
@@ -338,18 +355,36 @@ pub(crate) fn registra(st: &Condiviso, voce: VoceDecisione) -> io::Result<u64> {
 
 pub(crate) struct Consegna {
     id: u64,
+    cartella: PathBuf,
     testo: String,
     voce: u64,
 }
 
+/// Controlla il progetto anche durante la ripresa. In standby la consegna aspetta.
+fn destinataria(st: &Condiviso, id: u64, cartella: &Path) -> Result<Option<Arc<Sessione>>, &'static str> {
+    let standby = st.standby.lock().unwrap();
+    let (attuale, viva) = if let Some(v) = standby.get(&id) {
+        (v.sessione.cartella.clone(), None)
+    } else {
+        let s = st.tutte().into_iter().find(|s| s.id == id && !s.uscita() && !s.libera)
+            .ok_or("La sessione non esiste più. Puoi solo consultare la decisione.")?;
+        (s.cartella.clone(), Some(s))
+    };
+    drop(standby);
+    if !server::stessa_cartella(&attuale, cartella) {
+        return Err(SESSIONE_CAMBIATA);
+    }
+    Ok(viva)
+}
+
 /// Rivedere una scelta accoda solo un messaggio, senza riaprire richieste né dare permessi.
 pub(crate) fn rivedi(st: &Condiviso, voce: u64, nuova: String, provenienza: String) -> Result<(), String> {
-    let v = st.decisioni.lock().unwrap().voce(voce).ok_or("La decisione non è più nel registro.")?;
+    let v = st.decisioni.lock().unwrap().da_rivedere(voce)?;
     let id = v.sessione;
-    let sospesa = server::in_standby(st, id);
-    if !sospesa && !st.tutte().iter().any(|s| s.id == id && !s.uscita() && !s.libera) && !server::in_standby(st, id) {
-        return Err("La sessione non esiste più. Puoi solo consultare la decisione.".into());
-    }
+    let cartella = PathBuf::from(&v.cartella);
+    let sospesa = destinataria(st, id, &cartella)
+        .inspect_err(|e| protocollo::nota!("decisione {voce}, revisione rifiutata per la sessione {id}: {e}"))?
+        .is_none();
     if !v.alternative().contains(&nuova) {
         return Err("Scegli una delle alternative diverse dalla scelta originale.".into());
     }
@@ -360,7 +395,7 @@ pub(crate) fn rivedi(st: &Condiviso, voce: u64, nuova: String, provenienza: Stri
     {
         let mut coda = st.revisioni_da_consegnare.lock().unwrap();
         let n = registra(st, rivista).map_err(|e| format!("Revisione non registrata: {e}"))?;
-        coda.push(Consegna { id, testo, voce: n });
+        coda.push(Consegna { id, cartella, testo, voce: n });
     }
     if sospesa && st.coord.lock().unwrap().id.is_some() {
         st.avvisi.lock().unwrap().aggiungi(format!("s{id:02} «{nome}»: {fatto}"));
@@ -379,24 +414,24 @@ pub(crate) fn consegna_revisioni(st: &Arc<Condiviso>) {
     let mut viste = std::collections::HashSet::new();
     coda.retain(|c| {
         let id = c.id;
-        if !viste.insert(id) || server::in_standby(st, id) {
+        if !viste.insert(id) {
             return true;
         }
-        let Some(s) = st.tutte().into_iter().find(|s| s.id == id && !s.uscita()) else {
-            // Può essersi sospesa fra il primo controllo e la lettura delle sessioni vive.
-            if server::in_standby(st, id) {
-                return true;
+        let s = match destinataria(st, id, &c.cartella) {
+            Ok(Some(s)) => s,
+            Ok(None) => return true,
+            Err(e) => {
+                viste.remove(&id);
+                protocollo::nota!("revisione {} non consegnata alla sessione {id}: {e}", c.voce);
+                return false;
             }
-            viste.remove(&id);
-            protocollo::nota!("revisione {} non consegnata: la sessione {id} è uscita", c.voce);
-            return false;
         };
         if !server::libera_per_prompt(st, &s) || !st.consegne_domande.lock().unwrap().insert(id) {
             return true;
         }
-        let (st, voce, testo) = (st.clone(), c.voce, c.testo.clone());
+        let (st, voce, testo, cartella) = (st.clone(), c.voce, c.testo.clone(), c.cartella.clone());
         std::thread::spawn(move || {
-            let libera = || !server::in_standby(&st, id) && server::libera_per_prompt(&st, &s);
+            let libera = || !server::in_standby(&st, id) && server::stessa_cartella(&s.cartella, &cartella) && server::libera_per_prompt(&st, &s);
             if s.consegna(&testo, libera, Duration::from_millis(400)) {
                 st.revisioni_da_consegnare.lock().unwrap().retain(|c| c.voce != voce);
             }
@@ -460,6 +495,18 @@ mod tests {
         let unica: VoceDecisione = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         assert_eq!(unica.n, 3);
         assert!(r.elenco(None, Some(2), "", 10).is_empty());
+    }
+
+    #[test]
+    fn potatura_fallita_all_avvio_conserva_le_voci_lette() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Registro::apri(d.path(), ORA).unwrap();
+        let prima = r.aggiungi(voce(ORA, 1)).unwrap();
+        // L'ultima voce è scaduta, ma il suo numero non si può scrivere.
+        fs::create_dir(d.path().join("decisioni.ultimo")).unwrap();
+        let mut r = Registro::apri(d.path(), ORA + DURATA + 1).unwrap();
+        assert_eq!(r.elenco(None, None, "", 10), [prima]);
+        assert_eq!(r.aggiungi(voce(ORA + DURATA + 1, 2)).unwrap().n, 2);
     }
 
     #[test]
@@ -596,6 +643,78 @@ mod tests {
         assert_eq!(url_sicuro("https://esempio.com/", cartella), "");
         assert_eq!(url_sicuro("data:text/html,testo", cartella), "");
         assert!(url_sicuro(&format!("http://[::1]/{}", "È".repeat(300)), cartella).chars().count() <= 200);
+    }
+
+    #[cfg(unix)]
+    fn in_standby(st: &Condiviso, cartella: PathBuf) {
+        let sessione = crate::stato_file::SessioneSalvata { id: 1, cartella, ..Default::default() };
+        st.standby.lock().unwrap().insert(1, crate::stato_file::InStandby { sessione, ..Default::default() });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revisione_dopo_il_riavvio_non_scambia_un_percorso_oscurato_o_tagliato_per_quello_vero() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Registro::apri(d.path(), adesso()).unwrap();
+        for cartella in ["/sito/ghp_riservato".into(), "/sito".repeat(65)] {
+            r.aggiungi(VoceDecisione { cartella, ..voce(adesso(), 1) }).unwrap();
+        }
+        let cu = server::custode_di_prova(d.path());
+        let st = &cu.st;
+        let voci = st.decisioni.lock().unwrap().elenco(None, None, "", 10);
+        assert_eq!(voci.len(), 2);
+        assert_eq!(voci[1].cartella, "/sito/…");
+        for v in voci {
+            in_standby(st, v.cartella.into());
+            assert!(rivedi(st, v.n, "consentito".into(), "Mac".into()).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revisione_rifiutata_se_id_di_un_altro_progetto_anche_in_standby() {
+        let d = tempfile::tempdir().unwrap();
+        let cu = server::custode_di_prova(d.path());
+        let st = &cu.st;
+        // Entrambi i nomi si oscurano nello stesso modo nel registro.
+        let prima = d.path().join("a".repeat(24));
+        let altra = d.path().join("b".repeat(24));
+        fs::create_dir(&prima).unwrap();
+        fs::create_dir(&altra).unwrap();
+        let v = VoceDecisione { cartella: prima.to_string_lossy().into_owned(), ..voce(adesso(), 1) };
+        let n = registra(st, v).unwrap();
+        in_standby(st, altra);
+        let prova = || {
+            let errore = rivedi(st, n, "consentito".into(), "Mac".into()).unwrap_err();
+            assert!(errore.contains("La sessione non è più quella della decisione"));
+            assert!(st.revisioni_da_consegnare.lock().unwrap().is_empty());
+            assert_eq!(st.decisioni.lock().unwrap().elenco(None, None, "", 10).len(), 1);
+        };
+        prova();
+        server::riprendi_standby(st, 1, None).unwrap().unwrap();
+        prova();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revisione_in_coda_cade_se_alla_ripresa_la_cartella_e_cambiata() {
+        let d = tempfile::tempdir().unwrap();
+        let cu = server::custode_di_prova(d.path());
+        let st = &cu.st;
+        let alias = d.path().join("a".repeat(24));
+        std::os::unix::fs::symlink(d.path(), &alias).unwrap();
+        let v = VoceDecisione { cartella: alias.to_string_lossy().into_owned(), ..voce(adesso(), 1) };
+        let n = registra(st, v).unwrap();
+        in_standby(st, d.path().into());
+        rivedi(st, n, "consentito".into(), "Mac".into()).unwrap();
+        consegna_revisioni(st);
+        assert_eq!(st.revisioni_da_consegnare.lock().unwrap().len(), 1);
+        let altra = d.path().join("altra");
+        fs::create_dir(&altra).unwrap();
+        in_standby(st, altra);
+        server::riprendi_standby(st, 1, None).unwrap().unwrap();
+        consegna_revisioni(st);
+        assert!(st.revisioni_da_consegnare.lock().unwrap().is_empty());
     }
 
     #[test]

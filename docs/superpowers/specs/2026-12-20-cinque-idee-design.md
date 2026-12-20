@@ -101,8 +101,9 @@ L'utente le ha volute tutte, il 20 dicembre 2026. Un commit per idea, ognuno con
     - per Bash, solo il nome del programma, senza argomenti;
     - per gli strumenti sui file, il percorso relativo alla cartella, accorciato;
     - per gli altri, solo il nome;
-    - in tutto si oscurano le parti che sembrano segreti, cioè `chiave=valore` e le stringhe
-      lunghe in base64 o esadecimale;
+    - in tutti i campi si oscurano i valori delle chiavi che sembrano indicare segreti
+      (`token`, `key`, `secret`, `password`, `auth`, `bearer`, `api` e simili) e le sequenze lunghe
+      in base64 o esadecimale. Le altre coppie `chiave=valore`, come `colore=blu`, restano leggibili;
   - **discussione:** il progetto interpellato, senza la domanda.
 
   Non ci vanno mai il testo dei prompt, il contenuto dei file, i comandi interi o i commenti dei
