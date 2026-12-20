@@ -7,6 +7,7 @@ pub mod profili;
 pub mod server;
 pub mod aperture;
 pub mod appesi;
+pub mod allarmi;
 pub mod avvisi;
 pub mod coordinatore;
 pub mod discussioni;
@@ -139,6 +140,8 @@ pub struct Tempi {
     pub standby: std::time::Duration,
     /// Distanza minima fra due avvisi al coordinatore.
     pub avvisi: std::time::Duration,
+    /// Tempo senza progressi, mentre lavora, dopo cui una sessione è bloccata.
+    pub bloccata: std::time::Duration,
 }
 
 impl Default for Tempi {
@@ -151,6 +154,7 @@ impl Default for Tempi {
             pila: pila::ATTESA,
             standby: pila::STANDBY,
             avvisi: avvisi::INTERVALLO,
+            bloccata: allarmi::BLOCCATA_DOPO,
         }
     }
 }
@@ -303,6 +307,16 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                 memoria_mb: (byte / (1 << 20)) as u32,
                 docker: docker.lock().unwrap().contains(&format!("regia-{}", s.id)),
             };
+            if giro {
+                let lavora = s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::InProduzione;
+                let (mostrato, fatti) = st.allarmi.lock().unwrap().passo(s.id, ora, lavora, tempi.bloccata, s.locale.is_none());
+                if let Some((contesto_pct, bloccata_min)) = mostrato {
+                    st.ordina(server::Ordine::Attenzione(s.id, protocollo::Evento::Attenzione { id: s.id, contesto_pct, bloccata_min }));
+                }
+                for f in fatti {
+                    server::fatto(&st, s.id, &f);
+                }
+            }
             if vai_in_standby {
                 server::metti_in_standby(&st, s, valori.memoria_mb);
             }
@@ -336,6 +350,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         inviate.retain(|id, _| vivi.contains(id));
         cercatori.retain(|id, _| vivi.contains(id));
         st.pila.lock().unwrap().dimentica(&vivi);
+        st.allarmi.lock().unwrap().dimentica(&vivi);
         {
             // Sotto il lucchetto delle aperture: una sessione appena aperta è già tra le tutte.
             let mut aperture = st.aperture.lock().unwrap();
@@ -551,6 +566,7 @@ impl Custode {
             coord: Default::default(),
             proposte: Default::default(),
             avvisi: Default::default(),
+            allarmi: Default::default(),
             revisioni: Mutex::new(revisioni::Revisioni::da(&cfg_dati.join("revisioni"))),
             revisori_vivi: Default::default(),
             consensi: Mutex::new(revisioni::Consensi::carica(&cfg_dati.join("revisioni/consensi.json"))),

@@ -2246,6 +2246,56 @@ fn avviso_arriva_al_coordinatore() {
     cu.ferma();
 }
 
+/// Contesto oltre l'85% e sessione che lavora senza progressi: allarme nella tessera e avviso al
+/// coordinatore; un evento degli hook toglie l'allarme di blocco.
+#[test]
+fn contesto_alto_e_sessione_bloccata() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        dati: d.path().to_path_buf(),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.path().join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: custode::Tempi { giro: Duration::from_millis(200), avvisi: Duration::from_secs(1), bloccata: Duration::from_secs(2), ..Default::default() },
+        radici: vec![],
+        libera: Default::default(),
+        ponte: Default::default(),
+    })
+    .expect("avvio");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k.clone(), evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    let trascrizione = d.path().join("trascrizione.jsonl");
+    let uso = serde_json::json!({"type": "assistant", "message": {"model": "claude-opus", "usage": {"input_tokens": 12, "cache_read_input_tokens": 175_988}}});
+    std::fs::write(&trascrizione, format!("{{\"type\":\"user\"}}\n{uso}\n")).unwrap();
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "rifai il menu", "transcript_path": trascrizione}) });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Attenzione { id, contesto_pct: Some(_), .. } if *id == s));
+    assert!(matches!(e, Some(Evento::Attenzione { contesto_pct: Some(88), bloccata_min: None, .. })), "{e:?}");
+    let t: String = aspetta_testo(&mut c, k, "contesto").split_whitespace().collect();
+    assert!(t.contains("contestoal88%"), "{t}");
+    // Il coordinatore ha letto ed è di nuovo libero.
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k, evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    // Lavora e per 2 s nessun evento: bloccata.
+    let e = c.aspetta(S, |e| matches!(e, Evento::Attenzione { id, bloccata_min: Some(_), .. } if *id == s));
+    assert!(matches!(e, Some(Evento::Attenzione { contesto_pct: Some(88), .. })), "{e:?}");
+    // Un evento degli hook: di nuovo in movimento.
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}) });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Attenzione { id, bloccata_min: None, .. } if *id == s)).is_some());
+    let t: String = aspetta_testo(&mut c, k, "bloccata").split_whitespace().collect();
+    assert!(t.contains("nonfaprogressi"), "{t}");
+    cu.ferma();
+}
+
 #[test]
 fn fine_turno_ordinaria_aspetta_il_riposo() {
     let d = tempfile::tempdir().unwrap();

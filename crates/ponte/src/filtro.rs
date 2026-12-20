@@ -120,6 +120,7 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
         | E::Uscita { .. }
         | E::Misure { .. }
         | E::Appesi { .. }
+        | E::Attenzione { .. }
         | E::Trovati { .. }
         | E::Apertura { .. }
         | E::Domanda { .. }

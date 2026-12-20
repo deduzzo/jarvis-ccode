@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Mosaico: quando una sessione supera l'85% del contesto compare «◔ 87%» nel suo titolo, e quando lavora da 10 minuti senza fare progressi (nessuno strumento, nessun cambio di stato) compare «⏸ 10 min». Il coordinatore riceve l'avviso e può consigliarti di compattare o di guardare la sessione.
 - Telefono: nel terminale si può tornare indietro nello storico trascinando lo schermo verso il basso oltre il bordo; «In fondo» riporta allo schermo dal vivo, e scrivere o premere un tasto ci torna da solo. Funziona anche in «Prova senza Mac».
 - Telefono: sotto lo stato del collegamento si legge quando è arrivato l'ultimo aggiornamento dal Mac («aggiornato 12 s fa»), anche da scollegati: così si capisce se quello che vedi è recente.
 

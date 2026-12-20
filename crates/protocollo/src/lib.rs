@@ -640,6 +640,9 @@ pub enum Evento {
     Misure { id: u64, agenti: u32, cpu: f32, memoria_mb: u32, docker: bool },
     /// Processi e sottoagenti appesi; `chiesto`: Claude è stato avvisato e sono ancora lì.
     Appesi { id: u64, processi: u32, agenti: u32, chiesto: bool },
+    /// Allarmi fissi della sessione: contesto oltre l'85% (`contesto_pct`), nessun progresso da
+    /// `bloccata_min` minuti mentre lavora. `None`: nessun allarme.
+    Attenzione { id: u64, contesto_pct: Option<u8>, bloccata_min: Option<u32> },
     Trovati { progetti: Vec<ProgettoInfo> },
     Apertura { esito: EsitoApertura },
     /// Una sessione chiede di aprire un progetto e il coordinatore ha un dubbio: decide l'utente.

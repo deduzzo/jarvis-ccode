@@ -89,6 +89,7 @@ pub enum Ordine {
     /// Risorse del Mac: a tutti, e a chi si iscrive dopo.
     Risorse(Evento),
     Appesi(u64, Evento),
+    Attenzione(u64, Evento),
     Via(Arc<Cliente>),
 }
 
@@ -281,6 +282,8 @@ pub struct Condiviso {
     pub proposte: Mutex<crate::strumenti::Proposte>,
     /// Fatti importanti da dire al coordinatore.
     pub avvisi: Mutex<crate::avvisi::Avvisi>,
+    /// Contesto alto e sessioni bloccate.
+    pub allarmi: Mutex<crate::allarmi::Allarmi>,
     /// Revisioni chieste dal coordinatore, e i consensi dell'utente a mandare il codice fuori.
     pub revisioni: Mutex<crate::revisioni::Revisioni>,
     pub consensi: Mutex<crate::revisioni::Consensi>,
@@ -2180,6 +2183,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             }
             let prima = stato.sintesi();
             stato.applica(&evento);
+            st.allarmi.lock().unwrap().hook(id, &evento, Instant::now());
             let superate = st.richieste.lock().unwrap().chiudi_per_evento(id, &evento);
             chiudi_richieste(st, &superate);
             if let Some(c) = st.pila.lock().unwrap().attivita(id, Instant::now()) {
@@ -2562,6 +2566,12 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
                     a_tutti(&iscritti, &e);
                     ultime.insert((id, 1), e);
+                }
+            }
+            Ok(Ordine::Attenzione(id, e)) => {
+                if st.trova(id).is_some_and(|s| !s.uscita_annunciata.load(Ordering::Acquire)) {
+                    a_tutti(&iscritti, &e);
+                    ultime.insert((id, 3), e);
                 }
             }
             Ok(Ordine::Via(c)) => {

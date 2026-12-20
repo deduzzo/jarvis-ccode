@@ -92,6 +92,8 @@ pub struct Tessera {
     misure: Option<(u32, f32, u32, bool)>,
     /// Appesi: processi, sottoagenti, già chiesto alla sessione.
     appesi: (u32, u32, bool),
+    /// Allarmi fissi: contesto alto (%) e minuti senza progressi.
+    attenzione: (Option<u8>, Option<u32>),
     /// Il tema con cui sono fatte le righe in cache.
     cache_tema: String,
     /// Persistenza dell'effetto retrò: il testo di prima e quando è cambiato.
@@ -102,7 +104,7 @@ type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
 
 impl Tessera {
     fn nuova(info: Info) -> Self {
-        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None, appesi: (0, 0, false), cache_tema: String::new(), scia: None }
+        Tessera { info, griglia: Griglia::default(), inviate: (0, 0), resto: 0., cache: Vec::new(), misure: None, appesi: (0, 0, false), attenzione: (None, None), cache_tema: String::new(), scia: None }
     }
 }
 
@@ -317,6 +319,13 @@ impl Finestra {
     /// stretta o ridotta al titolo solo ciò che chiede attenzione.
     fn strumenti(t: &Tessera, larga: bool) -> gpui::Div {
         let mut d = div().flex_none().flex().gap_2();
+        // Contesto alto e sessione bloccata: sempre, anche nella tessera più stretta.
+        if let Some(pct) = t.attenzione.0 {
+            d = d.child(div().text_color(rgb(mosaico_vista::CALDO)).child(format!("◔ {pct}%")));
+        }
+        if let Some(min) = t.attenzione.1 {
+            d = d.child(div().text_color(rgb(mosaico_vista::CALDO)).child(format!("⏸\u{FE0E} {min} min")));
+        }
         let (processi, agenti_appesi, chiesto) = t.appesi;
         if chiesto {
             let n = processi + agenti_appesi;
@@ -1150,6 +1159,11 @@ impl Finestra {
             Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
                 if let Some(t) = self.tessera_mut(id) {
                     t.misure = Some((agenti, cpu, memoria_mb, docker));
+                }
+            }
+            Evento::Attenzione { id, contesto_pct, bloccata_min } => {
+                if let Some(t) = self.tessera_mut(id) {
+                    t.attenzione = (contesto_pct, bloccata_min);
                 }
             }
             Evento::Appesi { id, processi, agenti, chiesto } => {
