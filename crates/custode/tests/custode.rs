@@ -1503,7 +1503,7 @@ fn sospendi_non_interrompe_un_permesso_o_un_mockup() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let mockup = mockup_aperto(&mut c).mockup;
     sospensione_rifiutata(&mut c, id, "mockup");
-    c.manda(&Richiesta::RispondiMockup { mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     assert!(matches!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), .. })));
     cu.ferma();
 }
@@ -1648,7 +1648,7 @@ fn domande_e_mockup_sopravvivono_al_riavvio() {
     h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}) });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
     ferma_su_prompt(d.path(), &mut c, id, &segreto);
-    c.manda(&Richiesta::RispondiMockup { mockup: m.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: m.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() }, foto: None });
     assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { mockup, risposto: true } if *mockup == m.mockup)).is_some());
     let fine = std::time::Instant::now() + Duration::from_secs(8);
     while !schermo_ora(&mut c, id).contains("approvo la variante «B»") {
@@ -1786,7 +1786,7 @@ fn decidi_server(d: &Path, c: &mut Cliente, id: u64, segreto: &str, porta: u16, 
     let b = protocollo::Variante { nome: "B".into(), url: format!("http://127.0.0.1:{porta}/") };
     let filo = mostra(d, id, segreto, vec![variante("A"), b]);
     let info = mockup_aperto(c);
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: esito.clone() });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: esito.clone(), foto: None });
     match filo.join().unwrap() {
         Some(Evento::RispostaMockup { esito: Ok(e), nota }) if e == esito => nota,
         altro => panic!("risposta al mockup: {altro:?}"),
@@ -1845,7 +1845,7 @@ fn mockup_non_spegne_una_porta_usata_da_un_altra_sessione() {
     let esito = protocollo::EsitoMockup::Approvato { variante: "B".into() };
     assert!(decidi_server(d.path(), &mut c, id, &segreto, porta, esito).is_none());
     std::net::TcpStream::connect(("127.0.0.1", porta)).expect("l'altro mockup usa ancora la porta");
-    c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     filo.join().unwrap();
     cu.ferma();
 }
@@ -1872,7 +1872,7 @@ fn regia_mockup_stampa_la_nota_del_server() {
         .env("REGIA_SEGNALI", d.path().join("segnali.sock"));
     let filo = std::thread::spawn(move || regia.output().unwrap());
     let info = mockup_aperto(&mut c);
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None });
     let risposta = filo.join().unwrap();
     assert!(risposta.status.success(), "{risposta:?}");
     let dati: serde_json::Value = serde_json::from_slice(&risposta.stdout).unwrap();
@@ -1903,13 +1903,25 @@ fn mockup_non_spegne_un_server_estraneo() {
 }
 
 #[test]
+fn all_avvio_pulisce_le_foto_dei_mockup() {
+    let d = tempfile::tempdir().unwrap();
+    let cartella = d.path().join("foto-mockup");
+    std::fs::create_dir(&cartella).unwrap();
+    let vecchia = cartella.join("m1-1000.png");
+    std::fs::File::create(&vecchia).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    let cu = avvia(d.path(), "cat");
+    assert!(!vecchia.exists());
+    cu.ferma();
+}
+
+#[test]
 fn mockup_approvato() {
     let d = tempfile::tempdir().unwrap();
     let (cu, mut c, id, segreto) = con_una_sessione(d.path());
     let filo = mostra(d.path(), id, &segreto, vec![variante("A"), variante("B")]);
     let info = mockup_aperto(&mut c);
     assert_eq!((info.id, info.varianti.len()), (id, 2));
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() }, foto: Some("m1-123.png".into()) });
     assert_eq!(
         filo.join().unwrap(),
         Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }), nota: None })
@@ -1925,7 +1937,7 @@ fn mockup_con_modifica() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let info = mockup_aperto(&mut c);
     let esito = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria\x1b[2J\ntra i blocchi".into() };
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito, foto: Some("../fuori.png".into()) });
     let atteso = protocollo::EsitoMockup::Modifica { variante: "A".into(), commento: "Più aria[2J\ntra i blocchi".into() };
     assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(atteso), nota: None }));
     cu.ferma();
@@ -1941,7 +1953,7 @@ fn chiamata_interrotta_niente_consegna() {
     let info = mockup_aperto(&mut c);
     drop(h);
     assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::MockupChiuso { mockup, risposto: false } if *mockup == info.mockup)).is_some());
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
     cu.ferma();
 }
@@ -1955,9 +1967,9 @@ fn mockup_dalla_porta_segnali_non_si_risponde() {
     let mut h = segnali(d.path());
     h.manda(&Richiesta::SpegniServerMockup { attivo: false });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
-    h.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    h.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: None }));
     cu.ferma();
 }
@@ -1975,8 +1987,8 @@ fn due_sessioni_due_mockup() {
     let fb = mostra(d.path(), b, &sb, vec![variante("B")]);
     let ib = mockup_aperto(&mut c);
     assert_eq!((ia.id, ib.id), (a, b));
-    c.manda(&Richiesta::RispondiMockup { mockup: ib.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() } });
-    c.manda(&Richiesta::RispondiMockup { mockup: ia.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup: ib.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "B".into() }, foto: None });
+    c.manda(&Richiesta::RispondiMockup { mockup: ia.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     assert_eq!(fb.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Approvato { variante: "B".into() }), nota: None }));
     assert_eq!(fa.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: None }));
     cu.ferma();
@@ -1994,7 +2006,7 @@ fn con_un_mockup_non_va_nella_pila() {
     let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
     let info = mockup_aperto(&mut c);
     assert!(c.aspetta(Duration::from_secs(4), |e| matches!(e, Evento::Pila { in_pila: true, .. } | Evento::Standby { .. })).is_none());
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
     assert!(filo.join().unwrap().is_some());
     cu.ferma();
 }
@@ -2059,7 +2071,7 @@ fn regia_mcp_dal_vero() {
     }
     assert!(visti.iter().any(|v| v["id"] == 4));
     assert!(visti.iter().any(|v| v["method"] == "notifications/progress" && v["params"]["progressToken"] == "t"));
-    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } });
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None });
     let r = loop {
         let v = rx.recv_timeout(S).unwrap();
         if v["id"] == 3 {

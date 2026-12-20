@@ -7,6 +7,7 @@ mod bersaglio;
 mod collegamento;
 mod coordinatore_vista;
 mod fascia;
+mod foto_mockup;
 mod pulizia_vista;
 mod locali_vista;
 mod editor;
@@ -2310,6 +2311,27 @@ impl Render for Finestra {
                     if modo.contains("commento") {
                         v.commento.inserisci("Più aria tra le card, e il prezzo in evidenza");
                         v.scrivendo = true;
+                    }
+                }
+            }
+            // Sul Mac, con REGIA_PROVA_MOCKUP e REGIA_PROVA_FOTO_MOCKUP="$TMPDIR/prova.png",
+            // fotografa la pagina caricata e chiude il pannello senza rispondere alla sessione.
+            #[cfg(target_os = "macos")]
+            if let Some(percorso) = std::env::var_os("REGIA_PROVA_FOTO_MOCKUP")
+                && let (Some(v), Some(web)) = (&self.mockup.in_vista, &self.web)
+            {
+                static SCATTATA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SCATTATA.load(std::sync::atomic::Ordering::Relaxed) {
+                    if v.da.elapsed() >= mockup::RITARDO_CLIC && web.caricata() {
+                        SCATTATA.store(true, std::sync::atomic::Ordering::Relaxed);
+                        web.fotografa(percorso.into(), |ok| {
+                            if !ok {
+                                protocollo::guaio!("foto di prova del mockup non riuscita");
+                            }
+                        });
+                        self.chiudi_mockup(window, cx);
+                    } else if v.da.elapsed() < Duration::from_secs(10) {
+                        window.request_animation_frame();
                     }
                 }
             }

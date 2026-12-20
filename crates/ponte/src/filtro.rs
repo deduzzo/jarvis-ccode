@@ -186,7 +186,12 @@ mod tests {
             R::ConfermaDiscussione { discussione: 1, si: true },
             R::ChiudiDiscussione { discussione: 1 },
             R::ConfermaRevisione { revisione: 1, si: true },
-            R::RispondiMockup { mockup: 1, esito: EsitoMockup::Rimandato },
+            R::RispondiMockup { mockup: 1, esito: EsitoMockup::Rimandato, foto: None },
+            R::RispondiMockup {
+                mockup: 2,
+                esito: EsitoMockup::Approvato { variante: "A".into() },
+                foto: Some("m2-1234.png".into()),
+            },
             R::Riprendi { id: 1 },
         ]
     }

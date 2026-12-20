@@ -145,7 +145,7 @@ impl MockupVista {
 
     /// La risposta del pannello, se vale: non prima di `RITARDO_CLIC`, e «Modifica» solo con un
     /// commento. Data la risposta il mockup sparisce subito, senza aspettare il custode.
-    pub fn rispondi(&mut self, scelta: Scelta, ora: Instant) -> Option<(u64, EsitoMockup)> {
+    pub fn rispondi(&mut self, scelta: Scelta, ora: Instant) -> Option<(InfoMockup, EsitoMockup)> {
         let v = self.in_vista.as_ref()?;
         if ora.saturating_duration_since(v.da) < RITARDO_CLIC {
             return None;
@@ -158,10 +158,9 @@ impl MockupVista {
             Scelta::Modifica => EsitoMockup::Modifica { variante, commento },
             Scelta::Rimanda => EsitoMockup::Rimandato,
         };
-        let n = v.mockup;
-        self.aperti.remove(&n);
+        let info = self.aperti.remove(&v.mockup)?;
         self.in_vista = None;
-        Some((n, esito))
+        Some((info, esito))
     }
 }
 
@@ -291,15 +290,15 @@ mod tests {
         v.commento.inserisci("  più aria  ");
         assert_eq!(
             m.rispondi(Scelta::Modifica, dopo),
-            Some((1, EsitoMockup::Modifica { variante: "B".into(), commento: "più aria".into() }))
+            Some((info(1, 3, &["A", "B"]), EsitoMockup::Modifica { variante: "B".into(), commento: "più aria".into() }))
         );
         assert!(m.in_vista.is_none() && m.quanti() == 0);
         m.evento(&Evento::MockupAperto { info: info(2, 3, &["A"]) });
         m.apri(2, ora);
-        assert_eq!(m.rispondi(Scelta::Approva, dopo), Some((2, EsitoMockup::Approvato { variante: "A".into() })));
+        assert_eq!(m.rispondi(Scelta::Approva, dopo), Some((info(2, 3, &["A"]), EsitoMockup::Approvato { variante: "A".into() })));
         m.evento(&Evento::MockupAperto { info: info(3, 3, &["A"]) });
         m.apri(3, ora);
-        assert_eq!(m.rispondi(Scelta::Rimanda, dopo), Some((3, EsitoMockup::Rimandato)));
+        assert_eq!(m.rispondi(Scelta::Rimanda, dopo), Some((info(3, 3, &["A"]), EsitoMockup::Rimandato)));
         assert_eq!(m.rispondi(Scelta::Rimanda, dopo), None, "niente in vista");
     }
 

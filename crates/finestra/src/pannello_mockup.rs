@@ -5,8 +5,8 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb,
     rgba,
 };
-use protocollo::Richiesta;
-use std::time::{Duration, Instant};
+use protocollo::{EsitoMockup, InfoMockup, Richiesta};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::mockup::{Misura, Scelta};
 use crate::{Chiudi, Finestra, mosaico_vista::CALDO, richieste::accorciato, vista_web};
@@ -14,7 +14,7 @@ use crate::{Chiudi, Finestra, mosaico_vista::CALDO, richieste::accorciato, vista
 const TEAL: u32 = 0x5ee0d0;
 
 impl Finestra {
-    /// Mostra il mockup `n` nel pannello. La vista web nasce qui e muore alla chiusura.
+    /// Mostra il mockup `n` nel pannello.
     pub(crate) fn apri_mockup(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mockup.apri(n, Instant::now()) {
             return;
@@ -46,12 +46,42 @@ impl Finestra {
     }
 
     fn rispondi_mockup(&mut self, scelta: Scelta, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((mockup, esito)) = self.mockup.rispondi(scelta, Instant::now()) {
-            self.coll.manda(Richiesta::RispondiMockup { mockup, esito });
+        if let Some((info, esito)) = self.mockup.rispondi(scelta, Instant::now()) {
+            let foto = self.foto_mockup(&info, &esito);
+            self.coll.manda(Richiesta::RispondiMockup { mockup: info.mockup, esito, foto });
             self.web = None;
             self.fuoco.focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn nome_sessione_mockup(&self, id: u64) -> String {
+        self.tessera(id).map_or_else(|| format!("s{id:02}"), |t| t.info.nome.clone())
+    }
+
+    /// Salva la scheda e chiede la foto prima di togliere la vista web.
+    fn foto_mockup(&self, info: &InfoMockup, esito: &EsitoMockup) -> Option<String> {
+        let ora = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let nome = self.nome_sessione_mockup(info.id);
+        let mockup = info.mockup;
+        let percorso = match crate::foto_mockup::prepara(&crate::dati(), info, &nome, esito, ora) {
+            Ok(percorso) => percorso?,
+            Err(e) => {
+                protocollo::guaio!("mockup {mockup}: scheda non salvata: {e}");
+                return None;
+            }
+        };
+        let Some(web) = &self.web else {
+            protocollo::guaio!("mockup {mockup}: vista web assente, resta la scheda");
+            return None;
+        };
+        let foto = percorso.file_name()?.to_str()?.to_owned();
+        web.fotografa(percorso, move |ok| {
+            if cfg!(target_os = "macos") && !ok {
+                protocollo::guaio!("mockup {mockup}: foto non riuscita, resta la scheda");
+            }
+        });
+        cfg!(target_os = "macos").then_some(foto)
     }
 
     /// Tasti con il pannello aperto: vanno al commento se lo si sta scrivendo, altrimenti a
@@ -110,7 +140,7 @@ impl Finestra {
         let (info, _) = self.mockup.pagina()?;
         let (n, variante, misura, scrivendo) = (v.mockup, v.variante, v.misura, v.scrivendo);
         let commento = v.commento.clone();
-        let nome = self.tessera(info.id).map_or_else(|| format!("s{:02}", info.id), |t| t.info.nome.clone());
+        let nome = self.nome_sessione_mockup(info.id);
         let domanda = info.domanda.clone();
         let varianti: Vec<String> = info.varianti.iter().map(|x| x.nome.clone()).collect();
         let url = info.varianti.get(variante).map(|x| x.url.clone()).unwrap_or_default();

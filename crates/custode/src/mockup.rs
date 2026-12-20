@@ -4,11 +4,40 @@
 use protocollo::{EsitoMockup, InfoMockup, Variante};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 pub const VARIANTI_MAX: usize = 8;
 const NOME_MAX: usize = 60;
 const DOMANDA_MAX: usize = 300;
 const COMMENTO_MAX: usize = 4000;
+
+/// Il nome ricevuto dalla finestra o dal telefono deve restare dentro `foto-mockup`.
+pub(crate) fn nome_foto_valido(nome: &str) -> bool {
+    nome.len() <= 80
+        && nome.ends_with(".png")
+        && !nome.contains("..")
+        && nome.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Toglie foto e schede più vecchie di trenta giorni, senza seguire collegamenti.
+pub(crate) fn pulisci_foto(dati: &Path, ora: SystemTime) {
+    let Some(soglia) = ora.checked_sub(Duration::from_secs(30 * 86_400)) else { return };
+    let cartella = dati.join("foto-mockup");
+    if !cartella.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(voci) = std::fs::read_dir(cartella) else { return };
+    for voce in voci.flatten() {
+        let percorso = voce.path();
+        if !matches!(percorso.extension().and_then(|e| e.to_str()), Some("png" | "json")) {
+            continue;
+        }
+        let Ok(m) = voce.metadata() else { continue };
+        if m.is_file() && m.modified().is_ok_and(|t| t < soglia) && let Err(e) = std::fs::remove_file(percorso) {
+            protocollo::guaio!("pulizia delle foto dei mockup: {e}");
+        }
+    }
+}
 
 /// L'indirizzo è locale? Vedi [`protocollo::indirizzo_locale`].
 pub fn ammesso(url: &str, cartella: &Path) -> Result<(), String> {
@@ -166,6 +195,63 @@ impl Registro {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::{File, create_dir};
+
+    #[test]
+    fn nome_foto_semplice_e_lungo_al_massimo_ottanta_caratteri() {
+        assert!(nome_foto_valido("m12-3456.png"));
+        assert!(nome_foto_valido("A_1.b.png"));
+        assert!(nome_foto_valido(&format!("{}.png", "a".repeat(76))));
+        assert!(!nome_foto_valido(&format!("{}.png", "a".repeat(77))));
+        for nome in ["", "a", "m.json", "m.PNG", "/a.png", "a/b.png", r"a\b.png", "a..b.png", "a b.png", "è.png", "a:1.png", "a\n.png"] {
+            assert!(!nome_foto_valido(nome), "{nome:?}");
+        }
+    }
+
+    #[test]
+    fn pulisci_foto_toglie_solo_png_e_schede_oltre_trenta_giorni() {
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().join("foto-mockup");
+        create_dir(&c).unwrap();
+        create_dir(c.join("cartella.png")).unwrap();
+        let soglia = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let vecchia = soglia - Duration::from_secs(1);
+        for nome in ["m1.png", "m1.json", "altro.txt", "cartella.png/m2.png"] {
+            File::create(c.join(nome)).unwrap().set_modified(vecchia).unwrap();
+        }
+        File::create(c.join("m3.json")).unwrap().set_modified(soglia).unwrap();
+        File::create(c.join("m3.png")).unwrap().set_modified(soglia + Duration::from_secs(1)).unwrap();
+        pulisci_foto(d.path(), soglia + Duration::from_secs(30 * 86_400));
+        assert!(!c.join("m1.png").exists());
+        assert!(!c.join("m1.json").exists());
+        for nome in ["m3.json", "m3.png", "altro.txt", "cartella.png/m2.png"] {
+            assert!(c.join(nome).is_file(), "{nome}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pulisci_foto_non_segue_i_collegamenti() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().join("foto-mockup");
+        create_dir(&c).unwrap();
+        let altra = tempfile::tempdir().unwrap();
+        let fuori = altra.path().join("fuori.png");
+        File::create(&fuori).unwrap();
+        File::create(c.join("normale.png")).unwrap();
+        symlink(&fuori, c.join("foto.png")).unwrap();
+        symlink(altra.path(), c.join("cartella.json")).unwrap();
+        let ora = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        pulisci_foto(d.path(), ora);
+        assert!(!c.join("normale.png").exists());
+        assert!(c.join("foto.png").is_symlink());
+        assert!(c.join("cartella.json").is_symlink());
+        let dati = tempfile::tempdir().unwrap();
+        symlink(altra.path(), dati.path().join("foto-mockup")).unwrap();
+        pulisci_foto(dati.path(), ora);
+        assert!(fuori.is_file());
+    }
 
     #[test]
     fn indirizzi_ammessi() {

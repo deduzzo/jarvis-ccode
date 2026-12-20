@@ -87,7 +87,13 @@ pub enum Richiesta {
     /// Da `regia mcp` (porta dei segnali): mostra un mockup e aspetta la risposta dell'utente.
     Mockup { id: u64, segreto: String, varianti: Vec<Variante>, domanda: String },
     /// Dalla finestra (solo porta comandi): risposta a un mockup.
-    RispondiMockup { mockup: u64, esito: EsitoMockup },
+    RispondiMockup {
+        mockup: u64,
+        esito: EsitoMockup,
+        /// Nome del PNG nella cartella `foto-mockup`, quando la finestra scatta la foto.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        foto: Option<String>,
+    },
     /// Dalla finestra (solo porta comandi): la richiesta torna al terminale, senza decisione.
     Lascia { richiesta: u64 },
     /// Dalla finestra: `/voice` nella sessione, solo se può ricevere un prompt e c'è SoX.
@@ -923,6 +929,12 @@ mod tests {
             Richiesta::Incolla { id: 1, testo: "a\nb".into() },
             Richiesta::Scorri { id: 1, righe: -3 },
             Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },
+            Richiesta::RispondiMockup {
+                mockup: 3,
+                esito: EsitoMockup::Approvato { variante: "A".into() },
+                foto: Some("m3-1234.png".into()),
+            },
+            Richiesta::RispondiMockup { mockup: 4, esito: EsitoMockup::Rimandato, foto: None },
             Richiesta::SpegniServerMockup { attivo: false },
             Richiesta::Telefono { attivo: true, relay: "https://r.example".into() },
             Richiesta::Abbina,
@@ -982,6 +994,18 @@ mod tests {
             let j = serde_json::to_string(&e).unwrap();
             assert_eq!(serde_json::from_str::<Evento>(&j).unwrap(), e);
         }
+    }
+
+    #[test]
+    fn rispondi_mockup_conserva_la_foto_e_il_formato_precedente() {
+        let mut risposta = serde_json::json!({
+            "op": "rispondi_mockup", "mockup": 3, "esito": {"esito": "approvato", "variante": "A"}
+        });
+        let richiesta: Richiesta = serde_json::from_value(risposta.clone()).unwrap();
+        assert_eq!(serde_json::to_value(richiesta).unwrap(), risposta);
+        risposta["foto"] = "m3-1234.png".into();
+        let richiesta: Richiesta = serde_json::from_value(risposta.clone()).unwrap();
+        assert_eq!(serde_json::to_value(richiesta).unwrap(), risposta);
     }
 
     #[test]

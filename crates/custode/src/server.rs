@@ -2213,7 +2213,9 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 Err(m) => Evento::RispostaMockup { esito: Err(m), nota: None },
             })
         }
-        Richiesta::RispondiMockup { mockup, esito } => {
+        Richiesta::RispondiMockup { mockup, esito, foto } => {
+            // Per il registro delle decisioni. Un nome non valido non impedisce la risposta.
+            let _foto = foto.filter(|nome| crate::mockup::nome_foto_valido(nome));
             let esito = crate::mockup::commento(esito);
             let ripristinato = st.mockup.lock().unwrap().ripristinato(mockup);
             if let Some(info) = ripristinato {

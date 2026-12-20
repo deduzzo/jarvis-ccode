@@ -3,7 +3,7 @@
 //! della sessione per i file). Ciò che viene rifiutato si annota in [`rifiutato`].
 use std::{
     ffi::{CStr, c_char},
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::NonNull,
     sync::{Mutex, OnceLock},
 };
@@ -146,10 +146,12 @@ fn regole() -> String {
     format!("[{}]", voci.join(","))
 }
 
+#[derive(Clone)]
 pub struct VistaWeb {
     vista: NativeView,
     oggetto: Retained<AnyObject>,
     _delegato: Retained<AnyObject>,
+    app: gpui::AsyncApp,
     /// Le regole sono attive: si può caricare.
     pronta: Rc<Cell<bool>>,
     /// Indirizzo chiesto prima che le regole fossero pronte.
@@ -201,7 +203,7 @@ impl VistaWeb {
                 encodedContentRuleList: &*ns_string(&std::ffi::CString::new(regole()).expect("senza zeri")),
                 completionHandler: &*fine
             ];
-            VistaWeb { vista: nativa, oggetto: vista, _delegato: delegato, pronta, in_attesa }
+            VistaWeb { vista: nativa, oggetto: vista, _delegato: delegato, app: cx.to_async(), pronta, in_attesa }
         }
     }
 
@@ -213,6 +215,47 @@ impl VistaWeb {
     /// La pagina da mettere nel pannello.
     pub fn elemento(&self) -> AnyElement {
         self.vista.clone().into_any_element()
+    }
+
+    /// Nelle prove aspetta le regole e il caricamento della prima pagina.
+    #[cfg(feature = "foto")]
+    pub fn caricata(&self) -> bool {
+        // SAFETY: WKWebView viva sul thread principale.
+        unsafe {
+            let url: *mut AnyObject = msg_send![&*self.oggetto, URL];
+            let caricando: bool = msg_send![&*self.oggetto, isLoading];
+            self.pronta.get() && !url.is_null() && !caricando
+        }
+    }
+
+    /// Fotografa la pagina in vista, anche se il pannello si chiude subito.
+    pub fn fotografa(&self, percorso: PathBuf, fatto: impl FnOnce(bool) + 'static) {
+        // Ogni scatto tiene la sua copia della WKWebView e del delegato. Solo il primo
+        // fra WebKit e il timer la rilascia e chiama `fatto`, sul thread principale.
+        let attesa = Rc::new(Cell::new(Some((self.clone(), fatto))));
+        let scadenza = attesa.clone();
+        let limite = self.app.background_executor().timer(std::time::Duration::from_secs(3));
+        self.app.spawn(async move |_| {
+            limite.await;
+            if let Some((_vista, fatto)) = scadenza.take() {
+                fatto(false);
+            }
+        })
+        .detach();
+        let fine = RcBlock::new(move |immagine: *mut AnyObject, errore: *mut AnyObject| {
+            let Some((_vista, fatto)) = attesa.take() else { return };
+            // SAFETY: WebKit passa una NSImage viva per tutta la chiamata oppure nil.
+            let immagine = unsafe { immagine.as_ref() };
+            fatto(errore.is_null() && immagine.and_then(|i| salva_png(i, &percorso)).is_some());
+        });
+        // SAFETY: configurazione nil per fotografare la parte visibile, blocco copiato da WebKit.
+        unsafe {
+            let _: () = msg_send![
+                &*self.oggetto,
+                takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(),
+                completionHandler: &*fine
+            ];
+        }
     }
 
     /// Apre la variante di un mockup della sessione in `cartella`.
@@ -256,8 +299,51 @@ fn carica(vista: &AnyObject, indirizzo: &str) {
     }
 }
 
+/// Da NSImage a PNG. Ogni passaggio può restituire nil.
+fn salva_png(immagine: &AnyObject, percorso: &Path) -> Option<()> {
+    const PNG: usize = 4;
+    // SAFETY: AppKit riceve una NSImage. Il NSData finale resta vivo finché si usano i byte.
+    unsafe {
+        let tiff: Option<Retained<AnyObject>> = msg_send![immagine, TIFFRepresentation];
+        let bitmap: Option<Retained<AnyObject>> = msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
+        let proprieta: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+        let png: Option<Retained<AnyObject>> = msg_send![&*bitmap?, representationUsingType: PNG, properties: &*proprieta];
+        let png = png?;
+        let n: usize = msg_send![&*png, length];
+        let dati: *const std::ffi::c_void = msg_send![&*png, bytes];
+        if n == 0 || dati.is_null() {
+            return None;
+        }
+        crate::foto_mockup::scrivi(percorso, std::slice::from_raw_parts(dati.cast(), n)).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn immagine_del_mockup_in_png() {
+        use base64::Engine as _;
+        let d = tempfile::tempdir().unwrap();
+        let foto = d.path().join("prova.png");
+        // Un pixel per provare la conversione di AppKit senza aprire una finestra.
+        let pixel = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            .unwrap();
+        // SAFETY: NSData copia i byte, l'immagine resta viva per tutta la conversione.
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let dati: Retained<AnyObject> = msg_send![
+                class!(NSData), dataWithBytes: pixel.as_ptr().cast::<std::ffi::c_void>(), length: pixel.len()
+            ];
+            let immagine: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
+            let immagine: Retained<AnyObject> = msg_send![immagine, initWithData: &*dati];
+            assert!(salva_png(&immagine, &foto).is_some());
+        });
+        assert!(std::fs::read(&foto).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(sistema::file::bit(&foto), 0o600);
+    }
+
     #[test]
     fn regole_ancorate() {
         let v: serde_json::Value = serde_json::from_str(&super::regole()).unwrap();

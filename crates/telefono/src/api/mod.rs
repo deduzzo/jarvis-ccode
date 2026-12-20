@@ -406,7 +406,7 @@ pub fn rispondi_mockup(mockup: u64, esito: String, variante: String, commento: S
         "modifica" => protocollo::EsitoMockup::Modifica { variante, commento },
         _ => protocollo::EsitoMockup::Rimandato,
     };
-    manda(Richiesta::RispondiMockup { mockup, esito });
+    manda(Richiesta::RispondiMockup { mockup, esito, foto: None });
 }
 
 fn server_mockup() -> &'static Mutex<Option<crate::mockup::ServerMockup>> {

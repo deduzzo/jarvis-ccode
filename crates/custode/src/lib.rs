@@ -107,9 +107,15 @@ pub fn radici_predefinite() -> Vec<PathBuf> {
     if dev.is_dir() { vec![dev] } else { vec![] }
 }
 
-/// Ogni 60 secondi rilegge le cartelle dei progetti.
+/// Ogni 60 secondi rilegge le cartelle dei progetti, ogni giorno pulisce le foto dei mockup.
 fn indicizza(st: Arc<Condiviso>) {
+    let mut ultima_pulizia = std::time::SystemTime::now();
     while !st.fine.load(Ordering::Acquire) {
+        let ora = std::time::SystemTime::now();
+        if ora.duration_since(ultima_pulizia).is_ok_and(|d| d.as_secs() >= 86_400) {
+            mockup::pulisci_foto(&st.cfg.dati, ora);
+            ultima_pulizia = ora;
+        }
         // Si aggiorna una copia: chi cerca intanto trova l'indice di prima, mai uno vuoto.
         // Se le cartelle cambiano durante la lettura, si rilegge subito con quelle nuove.
         loop {
@@ -529,6 +535,7 @@ impl Custode {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
         }
+        mockup::pulisci_foto(&cfg.dati, std::time::SystemTime::now());
         let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
         let mut ascolti = Vec::new();
         for s in &socket {
