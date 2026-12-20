@@ -105,6 +105,57 @@ fn readme(cartella: &Path) -> Option<String> {
     ["README.md", "README", "readme.md", "Readme.md", "README.txt"].iter().find_map(|n| leggi_testo(&cartella.join(n)))
 }
 
+/// Testo piano da una riga di Markdown: via tag HTML, immagini, enfasi e codice; dei link resta il testo.
+fn piana(riga: &str) -> String {
+    let riga = riga.trim_start_matches(['>', ' ']);
+    let mut out = String::new();
+    let c: Vec<char> = riga.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '<' => {
+                // Tag HTML: si salta fino a «>».
+                match c[i..].iter().position(|&x| x == '>') {
+                    Some(f) => i += f + 1,
+                    None => i = c.len(),
+                }
+            }
+            '!' if c.get(i + 1) == Some(&'[') => {
+                // Immagine o badge: si salta tutto, anche il link intorno.
+                let fine = c[i..].iter().position(|&x| x == ')').map_or(c.len(), |f| i + f + 1);
+                i = fine;
+            }
+            '[' if c.get(i + 1) == Some(&'!') => {
+                // Badge con link: «[![alt](img)](link)», si salta tutto.
+                let mut fine = c[i..].iter().position(|&x| x == ')').map_or(c.len(), |f| i + f + 1);
+                if c.get(fine) == Some(&']') {
+                    fine = c[fine..].iter().position(|&x| x == ')').map_or(c.len(), |f| fine + f + 1);
+                }
+                i = fine;
+            }
+            '[' => {
+                let chiusa = c[i..].iter().position(|&x| x == ']').map(|f| i + f);
+                match chiusa {
+                    Some(k) => {
+                        out.extend(&c[i + 1..k]);
+                        i = k + 1;
+                        if c.get(i) == Some(&'(') {
+                            i = c[i..].iter().position(|&x| x == ')').map_or(c.len(), |f| i + f + 1);
+                        }
+                    }
+                    None => i += 1,
+                }
+            }
+            '*' | '_' | '`' => i += 1,
+            x => {
+                out.push(x);
+                i += 1;
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn corta(s: String) -> String {
     let s: String = s.chars().filter(|c| !c.is_control()).collect();
     if s.chars().count() > 200 { s.chars().take(199).chain(['…']).collect() } else { s }
@@ -150,7 +201,7 @@ fn leggi(nome: String, cartella: PathBuf, modificato: Option<SystemTime>) -> Pro
             }
         }
     } else if let Some(r) = &leggimi {
-        let mut corpo: Vec<&str> = Vec::new();
+        let mut corpo: Vec<String> = Vec::new();
         for riga in r.lines().map(str::trim) {
             if riga.is_empty() || riga.starts_with('#') {
                 if corpo.is_empty() {
@@ -158,7 +209,10 @@ fn leggi(nome: String, cartella: PathBuf, modificato: Option<SystemTime>) -> Pro
                 }
                 break;
             }
-            corpo.push(riga);
+            let p = piana(riga);
+            if !p.is_empty() {
+                corpo.push(p);
+            }
         }
         descrizione = corpo.join(" ");
     }
@@ -169,6 +223,18 @@ fn leggi(nome: String, cartella: PathBuf, modificato: Option<SystemTime>) -> Pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descrizione_senza_markdown() {
+        assert_eq!(piana("> **Fork di** [abc/def](https://x.y/z) per `prove`"), "Fork di abc/def per prove");
+        assert_eq!(piana("<p align=\"center\"><img src=\"x.png\"></p>"), "");
+        assert_eq!(piana("[![badge](https://img/b.svg)](https://ci) Gestionale"), "Gestionale");
+        assert_eq!(piana("Automazione **CIE Livello 2** al portale __NAR2__"), "Automazione CIE Livello 2 al portale NAR2");
+        let d = tempfile::tempdir().unwrap();
+        progetto(d.path(), "p", &[("README.md", "<p align=\"center\"><img src=\"l.png\"></p>\n\n# P\n\nUn **gestionale** per [turni](https://t).\n")]);
+        let p = leggi("p".into(), d.path().join("p"), None);
+        assert_eq!(p.descrizione, "Un gestionale per turni.");
+    }
 
     fn progetto(radice: &Path, nome: &str, file: &[(&str, &str)]) {
         let d = radice.join(nome);
