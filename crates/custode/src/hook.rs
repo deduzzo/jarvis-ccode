@@ -88,6 +88,10 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], co
             if confini.sola_lettura {
                 confine.push_str(" --sola-lettura");
             }
+            // Solo lettere, cifre e `-`: niente da proteggere per la shell.
+            for m in memorie_di_claude(cartella) {
+                confine.push_str(&format!(" --memoria {m}"));
+            }
             voci.push(serde_json::json!({ "matcher": STRUMENTI_DI_MODIFICA.join("|"), "hooks": [{ "type": "command", "command": confine, "timeout": 5 }] }));
         }
         hooks.insert(ev.to_string(), serde_json::Value::Array(voci));
@@ -142,30 +146,57 @@ fn nome_progetto_claude(p: &Path) -> String {
     p.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// La radice del repository git della cartella: la memoria automatica di Claude Code è per
-/// repository (sottocartelle e worktree compresi). Per un worktree, `.git` è un file che punta a
-/// `<radice>/.git/worktrees/<nome>`.
+/// La radice del repository git della cartella: la memoria automatica di
+/// Claude Code è per repository, sottocartelle e worktree compresi. Il file `.git` di un worktree
+/// lo può scrivere la sessione stessa, quindi non ci si fida di quello che dice: la cartella a cui
+/// punta deve essere `<radice>/.git/worktrees/<nome>` e il suo file `gitdir` deve puntare di nuovo
+/// a questo `.git`. Altrimenti vale solo la cartella del `.git`.
 fn radice_git(cartella: &Path) -> Option<PathBuf> {
     for d in cartella.ancestors() {
         let g = d.join(".git");
-        if g.is_dir() {
+        let Ok(m) = std::fs::symlink_metadata(&g) else { continue };
+        if m.is_dir() {
             return Some(d.to_path_buf());
         }
-        if g.is_file() {
-            let t = std::fs::read_to_string(&g).ok()?;
-            let dir = PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
-            let dir = if dir.is_absolute() { dir } else { d.join(dir) };
-            // <radice>/.git/worktrees/<nome> → <radice>
-            let git = dir.parent()?.parent()?;
-            return if git.file_name().is_some_and(|n| n == ".git") { git.parent().map(Path::to_path_buf) } else { Some(d.to_path_buf()) };
+        if !m.is_file() {
+            return None;
         }
+        return Some(radice_worktree(d, &g).unwrap_or_else(|| d.to_path_buf()));
     }
     None
 }
 
+fn radice_worktree(d: &Path, g: &Path) -> Option<PathBuf> {
+    let t = std::fs::read_to_string(g).ok()?;
+    let dir = PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
+    let dir = std::fs::canonicalize(if dir.is_absolute() { dir } else { d.join(dir) }).ok()?;
+    let worktrees = dir.parent()?;
+    let git = worktrees.parent()?;
+    if worktrees.file_name()? != "worktrees" || git.file_name()? != ".git" || !std::fs::symlink_metadata(git).ok()?.is_dir() {
+        return None;
+    }
+    let indietro = PathBuf::from(std::fs::read_to_string(dir.join("gitdir")).ok()?.trim());
+    (std::fs::canonicalize(indietro).ok()? == std::fs::canonicalize(g).ok()?).then(|| git.parent().map(Path::to_path_buf))?
+}
+
+/// I nomi delle cartelle di Claude Code (in `~/.claude/projects`) dove la sessione può scrivere la
+/// memoria automatica. Si calcolano una volta, all'apertura della sessione: quello che la sessione
+/// scrive dopo (un `.git` finto, per esempio) non allarga il confine.
+pub fn memorie_di_claude(cartella: &Path) -> Vec<String> {
+    let mut v = vec![nome_progetto_claude(cartella)];
+    v.extend(radice_git(cartella).map(|r| nome_progetto_claude(&r)));
+    if let Ok(vera) = std::fs::canonicalize(cartella) {
+        v.push(nome_progetto_claude(&vera));
+        v.extend(radice_git(&vera).map(|r| nome_progetto_claude(&r)));
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// I file che Claude Code scrive per sé fuori dal progetto: i piani e la memoria automatica di
-/// questo progetto (non quella degli altri).
-fn proprio_di_claude(p: &Path, cartella: &Path, casa: &Path) -> bool {
+/// questo progetto (`memorie`, da `memorie_di_claude`), non quella degli altri.
+fn proprio_di_claude(p: &Path, memorie: &[String], casa: &Path) -> bool {
     let claude = risolvi(&casa.join(".claude")).unwrap_or_else(|| casa.join(".claude"));
     if p.starts_with(claude.join("plans")) {
         return true;
@@ -173,18 +204,12 @@ fn proprio_di_claude(p: &Path, cartella: &Path, casa: &Path) -> bool {
     let Ok(r) = p.strip_prefix(claude.join("projects")) else { return false };
     let mut c = r.components();
     let (Some(nome), Some(memoria)) = (c.next(), c.next()) else { return false };
-    if memoria.as_os_str() != "memory" {
-        return false;
-    }
-    let mut candidati = vec![cartella.to_path_buf()];
-    candidati.extend(risolvi(cartella));
-    candidati.extend(radice_git(cartella));
-    candidati.iter().any(|x| nome.as_os_str() == nome_progetto_claude(x).as_str())
+    memoria.as_os_str() == "memory" && memorie.iter().any(|m| nome.as_os_str() == m.as_str())
 }
 
 /// L'esito di `regia confine` per un evento `PreToolUse`: un JSON che nega, oppure niente.
 /// Mai un consenso: dentro la cartella decide Claude Code come sempre.
-pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: bool, casa: &Path) -> Option<serde_json::Value> {
+pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: bool, memorie: &[String], casa: &Path) -> Option<serde_json::Value> {
     if evento["hook_event_name"] != "PreToolUse" {
         return None;
     }
@@ -214,7 +239,7 @@ pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: 
         return nega(format!("{}: «..» in una cartella che non esiste, Jarvis CCode non sa dove finirebbe: modifica negata.", p.display()));
     };
     let radice = risolvi(cartella).unwrap_or_else(|| cartella.to_path_buf());
-    if vero.starts_with(&radice) || proprio_di_claude(&vero, cartella, casa) {
+    if vero.starts_with(&radice) || proprio_di_claude(&vero, memorie, casa) {
         return None;
     }
     nega(format!(
@@ -366,7 +391,7 @@ mod tests {
         let h = pre.iter().find(|x| x.to_string().contains("confine")).expect("hook del confine");
         assert_eq!(h["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
         let cmd = h["hooks"][0]["command"].as_str().unwrap();
-        assert_eq!(cmd, format!("'/x/regia' confine '{}'", progetto.display()));
+        assert!(cmd.starts_with(&format!("'/x/regia' confine '{}' --memoria ", progetto.display())), "{cmd}");
         // Il coordinatore resta com'era.
         let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &["mcp__regia"], Confini::default()).unwrap());
         assert!(v["permissions"].get("blockWritesOutsideWorkingDirectories").is_none());
@@ -401,25 +426,26 @@ mod tests {
         let altro = d.path().join("progetto-altro");
         std::fs::create_dir_all(p.join("src")).unwrap();
         std::fs::create_dir_all(&altro).unwrap();
-        let e = |s: &str, k: &str, f: &Path| esito_confine(&evento(s, serde_json::json!({ k: f }), &p), &p, false, &casa);
+        let m = memorie_di_claude(&p);
+        let e = |s: &str, k: &str, f: &Path| esito_confine(&evento(s, serde_json::json!({ k: f }), &p), &p, false, &m, &casa);
         // Dentro: nessuna decisione, decide Claude Code.
         assert_eq!(e("Edit", "file_path", &p.join("src/a.rs")), None);
         assert_eq!(e("Write", "file_path", &p.join("nuova/cartella/b.rs")), None);
         assert_eq!(e("NotebookEdit", "notebook_path", &p.join("n.ipynb")), None);
-        assert_eq!(esito_confine(&evento("Write", serde_json::json!({"file_path": "src/rel.rs"}), &p), &p, false, &casa), None);
+        assert_eq!(esito_confine(&evento("Write", serde_json::json!({"file_path": "src/rel.rs"}), &p), &p, false, &m, &casa), None);
         // Fuori: negato, anche con un nome che comincia come la cartella o con `..`.
         assert!(negato(&e("Edit", "file_path", &altro.join("a.rs"))));
         assert!(negato(&e("Write", "file_path", &p.join("../progetto-altro/b.rs"))));
         assert!(negato(&e("MultiEdit", "file_path", Path::new("/etc/hosts"))));
         assert!(negato(&e("NotebookEdit", "notebook_path", &altro.join("n.ipynb"))));
-        assert!(negato(&esito_confine(&evento("Write", serde_json::json!({"file_path": "~/.zshrc"}), &p), &p, false, &casa)));
+        assert!(negato(&esito_confine(&evento("Write", serde_json::json!({"file_path": "~/.zshrc"}), &p), &p, false, &m, &casa)));
         // Senza percorso: negato.
-        assert!(negato(&esito_confine(&evento("Edit", serde_json::json!({}), &p), &p, false, &casa)));
+        assert!(negato(&esito_confine(&evento("Edit", serde_json::json!({}), &p), &p, false, &m, &casa)));
         // Gli altri strumenti e gli altri eventi non si toccano.
         assert_eq!(e("Read", "file_path", Path::new("/etc/hosts")), None);
         let mut post = evento("Edit", serde_json::json!({"file_path": "/etc/hosts"}), &p);
         post["hook_event_name"] = "PostToolUse".into();
-        assert_eq!(esito_confine(&post, &p, false, &casa), None);
+        assert_eq!(esito_confine(&post, &p, false, &m, &casa), None);
         // Piano e memoria di Claude Code restano scrivibili.
         assert_eq!(e("Write", "file_path", &casa.join(".claude/plans/piano.md")), None);
         let mia = nome_progetto_claude(&p);
@@ -434,7 +460,7 @@ mod tests {
         let casa = d.path().join("casa");
         let p = d.path().join("progetto");
         std::fs::create_dir_all(&p).unwrap();
-        let e = |f: PathBuf| esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &p), &p, false, &casa);
+        let e = |f: PathBuf| esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &p), &p, false, &memorie_di_claude(&p), &casa);
         let altro = nome_progetto_claude(&d.path().join("progetto-altro"));
         assert!(negato(&e(casa.join(format!(".claude/projects/{altro}/memory/MEMORY.md")))));
         assert_eq!(e(casa.join(format!(".claude/projects/{}/memory/MEMORY.md", nome_progetto_claude(&p)))), None);
@@ -444,7 +470,34 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(&sotto).unwrap();
         let f = casa.join(format!(".claude/projects/{}/memory/m.md", nome_progetto_claude(&repo)));
-        assert_eq!(esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &sotto), &sotto, false, &casa), None);
+        assert_eq!(esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &sotto), &sotto, false, &memorie_di_claude(&sotto), &casa), None);
+    }
+
+    #[test]
+    fn git_finto_non_allarga_la_memoria() {
+        let d = tempfile::tempdir().unwrap();
+        let d = std::fs::canonicalize(d.path()).unwrap();
+        // Un altro repository vero, con un worktree registrato.
+        let altro = d.join("altro");
+        std::fs::create_dir_all(altro.join(".git/worktrees/wt")).unwrap();
+        // La sessione scrive nella sua cartella un `.git` che punta all'altro repository.
+        let p = d.join("progetto");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join(".git"), format!("gitdir: {}\n", altro.join(".git/worktrees/wt").display())).unwrap();
+        let m = memorie_di_claude(&p);
+        assert!(!m.contains(&nome_progetto_claude(&altro)), "{m:?}");
+        assert!(m.contains(&nome_progetto_claude(&p)));
+        // Il worktree vero: il file `gitdir` del repository punta di nuovo al suo `.git`.
+        let wt = d.join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", altro.join(".git/worktrees/wt").display())).unwrap();
+        std::fs::write(altro.join(".git/worktrees/wt/gitdir"), format!("{}\n", wt.join(".git").display())).unwrap();
+        assert!(memorie_di_claude(&wt).contains(&nome_progetto_claude(&altro)));
+        // Un percorso che non è `<radice>/.git/worktrees/<nome>`: niente.
+        std::fs::create_dir_all(d.join("x/worktrees/wt")).unwrap();
+        std::fs::write(d.join("x/worktrees/wt/gitdir"), format!("{}\n", p.join(".git").display())).unwrap();
+        std::fs::write(p.join(".git"), format!("gitdir: {}\n", d.join("x/worktrees/wt").display())).unwrap();
+        assert!(!memorie_di_claude(&p).contains(&nome_progetto_claude(&d)));
     }
 
     #[test]
@@ -462,7 +515,7 @@ mod tests {
         std::fs::create_dir_all(&p).unwrap();
         std::fs::create_dir_all(&fuori).unwrap();
         std::os::unix::fs::symlink(&fuori, p.join("ponte")).unwrap();
-        let e = |f: PathBuf| esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &p), &p, false, d.path());
+        let e = |f: PathBuf| esito_confine(&evento("Write", serde_json::json!({ "file_path": f }), &p), &p, false, &[], d.path());
         // Per il filesystem `progetto/ponte/..` è `fuori`, non `progetto`.
         assert!(negato(&e(p.join("ponte/../x.rs"))));
         // `..` dopo una cartella che non esiste: negato.
@@ -480,14 +533,14 @@ mod tests {
         std::fs::create_dir_all(&p).unwrap();
         std::fs::create_dir_all(&fuori).unwrap();
         std::os::unix::fs::symlink(&fuori, p.join("ponte")).unwrap();
-        let e = esito_confine(&evento("Write", serde_json::json!({"file_path": p.join("ponte/nuovo.rs")}), &p), &p, false, d.path());
+        let e = esito_confine(&evento("Write", serde_json::json!({"file_path": p.join("ponte/nuovo.rs")}), &p), &p, false, &[], d.path());
         assert!(negato(&e), "{e:?}");
     }
 
     #[test]
     fn sola_lettura_nega_anche_dentro() {
         let d = tempfile::tempdir().unwrap();
-        let e = esito_confine(&evento("Edit", serde_json::json!({"file_path": d.path().join("a.rs")}), d.path()), d.path(), true, d.path());
+        let e = esito_confine(&evento("Edit", serde_json::json!({"file_path": d.path().join("a.rs")}), d.path()), d.path(), true, &[], d.path());
         assert!(negato(&e));
     }
 
