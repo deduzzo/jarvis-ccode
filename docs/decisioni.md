@@ -64,3 +64,7 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-20 | Residui di `spec-regia.md` superati dal mosaico | «Fissare un'istanza sul palco»: il palco non c'è più, tutte le sessioni stanno nel mosaico; la tessera in cui si scrive resta ferma da sola e il primo piano si dà con un clic. |
 | 2026-12-20 | Versione di Claude Code provata | Dichiarata in un punto solo, `sistema::programmi::CLAUDE_CODE_PROVATA` (oggi 2.1.353, quella delle prove in `docs/prove`). Con una versione installata diversa, più nuova o più vecchia, la finestra lo dice una volta nella fascia e il custode lo scrive nel diario e lo manda al coordinatore. Dopo una prova con una versione nuova si aggiorna la costante. |
 | 2026-12-20 | Controllo delle licenze | `cargo deny check licenses` nella CI (job macOS), con le licenze permissive ammesse in `deny.toml`; le dipendenze con licenza doppia passano per la parte permissiva. I crate del progetto sono `publish = false` finché la licenza del progetto non è scelta. Non copre le dipendenze Dart dell'app del telefono. |
+
+## Licenza (20 dicembre 2026)
+
+L'utente ha scelto la licenza MIT per tutto il progetto: file `LICENSE`, `license = "MIT"` nel workspace Rust. Il controllo `cargo deny` resta per impedire dipendenze GPL.

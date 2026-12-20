@@ -99,3 +99,7 @@ Les nouveautés s'écrivent au fil de l'eau dans [CHANGELOG.md](CHANGELOG.md), s
 ## Journal et signalements
 
 Jarvis CCode écrit un journal dans `~/Library/Logs/jarvis-ccode/` : type et nombre des messages, jamais le texte, les frappes ni les secrets. Joignez-le quand vous signalez un problème.
+
+## Licence
+
+MIT : voir [LICENSE](LICENSE).

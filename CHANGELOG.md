@@ -15,6 +15,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Jarvis CCode è software libero con licenza MIT: chiunque può usarlo, modificarlo e ridistribuirlo.
 - Impostazioni → Coordinatore: si sceglie oltre quale parte del contesto una sessione è segnalata (di serie 85%) e dopo quanti minuti senza progressi una sessione che lavora è «bloccata» (di serie 10).
 - Nuova sessione → Unsloth Studio: si sceglie l'indirizzo di Unsloth (di serie 127.0.0.1:8888, solo indirizzi di questo Mac) e si aggiungono variabili d'ambiente per le sessioni locali.
 

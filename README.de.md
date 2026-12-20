@@ -99,3 +99,7 @@ Neuerungen werden laufend in [CHANGELOG.md](CHANGELOG.md) unter `## [Unreleased]
 ## Protokoll und Fehlermeldungen
 
 Jarvis CCode schreibt ein Protokoll in `~/Library/Logs/jarvis-ccode/`: Art und Anzahl der Nachrichten, nie den Text, Tastenanschläge oder Geheimnisse. Häng es an, wenn du ein Problem meldest.
+
+## Lizenz
+
+MIT: siehe [LICENSE](LICENSE).

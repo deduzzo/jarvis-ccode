@@ -99,3 +99,7 @@ Le novità si scrivono man mano in [CHANGELOG.md](CHANGELOG.md), sotto `## [Unre
 ## Diario e segnalazioni
 
 Jarvis CCode scrive un diario in `~/Library/Logs/jarvis-ccode/`: tipo e numero dei messaggi, mai il testo, i tasti o i segreti. Allegalo quando segnali un problema.
+
+## Licenza
+
+MIT: vedi [LICENSE](LICENSE).

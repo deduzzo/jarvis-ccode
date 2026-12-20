@@ -99,3 +99,7 @@ Las novedades se escriben sobre la marcha en [CHANGELOG.md](CHANGELOG.md), bajo 
 ## Registro e informes de errores
 
 Jarvis CCode escribe un registro en `~/Library/Logs/jarvis-ccode/`: tipo y número de los mensajes, nunca el texto, las teclas ni los secretos. Adjúntalo cuando informes de un problema.
+
+## Licencia
+
+MIT: consulta [LICENSE](LICENSE).

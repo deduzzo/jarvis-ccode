@@ -99,3 +99,7 @@ Changes are written as you go in [CHANGELOG.md](CHANGELOG.md), under `## [Unrele
 ## Log and bug reports
 
 Jarvis CCode writes a log in `~/Library/Logs/jarvis-ccode/`: message types and counts, never the text, keystrokes or secrets. Attach it when you report a problem.
+
+## License
+
+MIT: see [LICENSE](LICENSE).
