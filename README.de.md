@@ -20,7 +20,17 @@ Komplett in **Rust** geschrieben (GPUI für das Fenster, alacritty_terminal für
 - **Lässt die Arbeit prüfen** von anderen Modellen: adversariale Reviews mit Codex oder GLM bei heiklen Änderungen, regelmäßige Sicherheitsreviews, Prüfung des Einsatzes von Tools und Skills. Die Prüfer arbeiten in einer Sandbox ohne Zugriff auf Zugangsdaten.
 - **Genehmigt nie eine Erlaubnis**: Mit Absicht kann das weder eine Sitzung noch ein Koordinator. Du entscheidest immer.
 
-- **Lokale Sitzungen und Profile**: Neben Claude Code mit deinem Konto kann eine Sitzung mit einem Modell auf dem Mac aus Unsloth Studio starten (optimiert geladen: 8-Bit-KV-Cache, gekürzter Prompt) oder mit einem Server, der die Anthropic-API spricht, zum Beispiel einer Firmen-KI: Du gibst dem Koordinator die Zugangsdaten, er speichert das Profil. Der Koordinator schlägt lokale Sitzungen vor, sie starten erst mit deinem Ja, und er prüft jeden Zug und gibt die nächste Anweisung.
+### Agenten, lokale Modelle und Firmenserver
+
+Jede Sitzung startet mit dem Programm und dem Modell, das du unter **Jarvis CCode → Nuova sessione con…** (die App ist auf Italienisch) (⇧⌘N) wählst. Der ★ wählt das für ⌘N.
+
+- **Claude Code** mit deinem Anthropic-Konto.
+- **Codex** mit deinem ChatGPT-Konto: dieselben Hooks wie Claude Code, also dieselben Hinweise, Berechtigungen, über die du in der Kachel entscheidest, Fragen zwischen Sitzungen und die Unterhaltung, die nach dem Standby weitergeht.
+- **Goose** (Block, Open Source, in Rust): mit dem Anbieter aus seiner Konfiguration oder deinem Claude-Abo. Die Wahl für Modelle, die Claude Code und Codex nicht nutzen: Ollama, Server kompatibel mit OpenAI oder Anthropic. Riskante Aktionen bestätigt es im eigenen Terminal.
+- **Lokale KI auf dem Mac** mit [Unsloth Studio](https://unsloth.ai): Das Panel listet die heruntergeladenen Modelle, geladene zuerst. Jarvis CCode lädt das Modell optimiert (8-Bit-KV-Cache, ein Slot pro Sitzung, Vision aus, gekürzter System-Prompt: in den Tests sinkt der erste Prompt von 36.620 auf 18.592 Token, spätere Züge lesen nur das Neue) und konfiguriert Claude Code nur für diese Sitzung, ohne die globale Konfiguration anzufassen.
+- **Firmen-KI auf einem Server**: Gib dem Koordinator Adresse, Modell und gegebenenfalls den Schlüssel, er speichert das Profil (für Claude Code oder Goose) samt einer Einstellungsdatei, die auch außerhalb funktioniert. Schlüssel liegen in Dateien, die nur du lesen kannst.
+
+Mit einem lokalen oder Firmenmodell **schreibt die Sitzung den Code und der Koordinator prüft ihn**: Er schlägt die Sitzung mit einer kleinen, prüfbaren ersten Aufgabe vor, die erst mit deinem Ja startet, bekommt jedes Zugende sofort, prüft die Arbeit und gibt die nächste Anweisung.
 
 ### Das Mosaik
 

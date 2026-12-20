@@ -66,7 +66,7 @@ Nessuna sessione e nessun coordinatore può approvare un permesso: serve sempre 
 
 ## Sessioni con Codex, Goose e modelli locali
 
-**Sessione → Nuova sessione con…** (⇧⌘N) elenca con che cosa può partire una sessione:
+**Jarvis CCode → Nuova sessione con…** (⇧⌘N) elenca con che cosa può partire una sessione:
 
 - **Claude**: Claude Code con il tuo account, come sempre.
 - **Codex**: OpenAI Codex con il tuo account ChatGPT. Ha gli stessi avvisi, le stesse domande tra sessioni e i pulsanti dei permessi nella tessera. Dopo lo standby riprende la stessa conversazione. La prima volta in una cartella nuova Codex chiede se ti fidi: rispondi tu nella tessera.

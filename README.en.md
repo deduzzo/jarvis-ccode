@@ -20,7 +20,17 @@ Written entirely in **Rust** (GPUI for the window, alacritty_terminal for the te
 - **Has the work reviewed** by other models: adversarial reviews with Codex or GLM on delicate changes, periodic security reviews, checks on the use of tools and skills. Reviewers work in a sandbox with no access to credentials.
 - **Never approves a permission**: by design, no session and no coordinator can. You always decide.
 
-- **Local sessions and profiles**: besides Claude Code with your account, a session can start with a model on your Mac from Unsloth Studio (loaded optimized: 8-bit KV cache, trimmed prompt) or with a server that speaks the Anthropic API, for example a company AI: give the coordinator its details and it saves the profile. The coordinator proposes local sessions, they start when you say yes, and it checks every turn and gives the next directive.
+### Agents, local models and company servers
+
+Each session starts with the program and model you pick in **Jarvis CCode → Nuova sessione con…** (the app speaks Italian) (⇧⌘N). The ★ picks the one for ⌘N.
+
+- **Claude Code** with your Anthropic account.
+- **Codex** with your ChatGPT account: the same hooks as Claude Code, so the same alerts, permissions decided by you on the tile, questions between sessions, and the conversation resumed after standby.
+- **Goose** (Block, open source, in Rust): with the provider from its own configuration, or your Claude subscription. It is the choice for models Claude Code and Codex don't use: Ollama, servers compatible with OpenAI or Anthropic. It confirms risky actions in its own terminal.
+- **Local AI on your Mac** with [Unsloth Studio](https://unsloth.ai): the panel lists the downloaded models, loaded ones first. Jarvis CCode loads the model optimized (8-bit KV cache, one slot per session, vision off, trimmed system prompt: in tests the first prompt drops from 36,620 to 18,592 tokens and later turns only read what is new) and configures Claude Code for that session only, without touching the global configuration.
+- **Company AI on a server**: give the coordinator the address, model and key if any, and it saves the profile (for Claude Code or Goose) together with a settings file you can also use outside. Keys stay in files only you can read.
+
+With a local or company model **the session writes the code and the coordinator checks it**: it proposes the session with a small, verifiable first task, which starts only when you say yes, gets every turn end right away, checks the work and gives the next directive.
 
 ### The mosaic
 

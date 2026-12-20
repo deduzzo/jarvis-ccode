@@ -217,7 +217,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             Ok(json!({
                 "salvato": profilo.pubblico(),
                 "file": file,
-                "nota": "Salvato. Compare in Sessione → Nuova sessione con…; per farlo diventare il profilo delle sessioni nuove (⌘N) l'utente clicca la ★ accanto: il predefinito lo sceglie solo lui. Il file è usabile anche fuori: claude --settings <file>.",
+                "nota": "Salvato. Compare in Jarvis CCode → Nuova sessione con…; per farlo diventare il profilo delle sessioni nuove (⌘N) l'utente clicca la ★ accanto: il predefinito lo sceglie solo lui. Il file è usabile anche fuori: claude --settings <file>.",
             }))
         }
         "togli_profilo" => {

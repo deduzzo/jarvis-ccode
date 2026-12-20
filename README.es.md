@@ -20,7 +20,17 @@ Escrita íntegramente en **Rust** (GPUI para la ventana, alacritty_terminal para
 - **Hace revisar el trabajo** por otros modelos: revisiones adversariales con Codex o GLM en los cambios delicados, revisiones de seguridad periódicas, control del uso de herramientas y skills. Los revisores trabajan en un sandbox sin acceso a las credenciales.
 - **Nunca aprueba un permiso**: por diseño, ninguna sesión ni ningún coordinador puede hacerlo. Decides siempre tú.
 
-- **Sesiones locales y perfiles**: además de Claude Code con tu cuenta, una sesión puede arrancar con un modelo en el Mac desde Unsloth Studio (cargado optimizado: caché KV de 8 bits, prompt reducido) o con un servidor compatible con la API de Anthropic, por ejemplo una IA de empresa: le das los datos al coordinador y guarda el perfil. El coordinador propone las sesiones locales, arrancan con tu sí, y él verifica cada turno y da la siguiente directiva.
+### Agentes, modelos locales y servidores de empresa
+
+Cada sesión arranca con el programa y el modelo que eliges en **Jarvis CCode → Nuova sessione con…** (la app está en italiano) (⇧⌘N). La ★ elige el de ⌘N.
+
+- **Claude Code** con tu cuenta de Anthropic.
+- **Codex** con tu cuenta de ChatGPT: los mismos hooks que Claude Code, así que los mismos avisos, permisos decididos por ti en el mosaico, preguntas entre sesiones y la conversación retomada tras la espera.
+- **Goose** (Block, código abierto, en Rust): con el proveedor de su configuración o con tu suscripción de Claude. Es la opción para los modelos que Claude Code y Codex no usan: Ollama, servidores compatibles con OpenAI o Anthropic. Las acciones arriesgadas las confirma en su terminal.
+- **IA local en el Mac** con [Unsloth Studio](https://unsloth.ai): el panel lista los modelos descargados, primero los cargados. Jarvis CCode carga el modelo optimizado (caché KV de 8 bits, un slot por sesión, visión apagada, prompt de sistema reducido: en las pruebas el primer prompt baja de 36.620 a 18.592 tokens y los turnos siguientes solo leen lo nuevo) y configura Claude Code solo para esa sesión, sin tocar la configuración global.
+- **IA de empresa en un servidor**: das al coordinador la dirección, el modelo y la clave si la hay, y él guarda el perfil (para Claude Code o Goose) junto con un archivo de ajustes que también sirve fuera. Las claves quedan en archivos que solo tú puedes leer.
+
+Con un modelo local o de empresa **el código lo escribe la sesión y el coordinador lo verifica**: propone la sesión con una primera tarea pequeña y verificable, que arranca solo con tu sí, recibe al momento cada final de turno, revisa el trabajo y da la siguiente directiva.
 
 ### El mosaico
 

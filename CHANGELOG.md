@@ -13,12 +13,12 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
-- Sessioni Goose nel mosaico (Sessione → Nuova sessione con… → Goose): con il fornitore della sua configurazione o con il tuo abbonamento Claude, coordinate come le altre e riprese dopo lo standby. I profili salvati possono usare Goose verso un server compatibile con Anthropic o OpenAI.
+- Sessioni Goose nel mosaico (Jarvis CCode → Nuova sessione con… → Goose): con il fornitore della sua configurazione o con il tuo abbonamento Claude, coordinate come le altre e riprese dopo lo standby. I profili salvati possono usare Goose verso un server compatibile con Anthropic o OpenAI.
 - Il nome si chiarisce: Jarvis CCode sta per *Jarvis Coordinated Code*.
-- Sessioni Codex nel mosaico: si aprono da Sessione → Nuova sessione con… e il coordinatore le segue come quelle di Claude Code, con gli stessi avvisi, le stesse domande tra sessioni e i permessi decisi da te. Dopo lo standby riprendono la stessa conversazione. La tessera è segnata «Codex».
+- Sessioni Codex nel mosaico: si aprono da Jarvis CCode → Nuova sessione con… e il coordinatore le segue come quelle di Claude Code, con gli stessi avvisi, le stesse domande tra sessioni e i permessi decisi da te. Dopo lo standby riprendono la stessa conversazione. La tessera è segnata «Codex».
 - Il pannello «Nuova sessione con…» (⇧⌘N) elenca Claude, Codex, i profili salvati e i modelli di Unsloth Studio; la ★ sceglie il profilo con cui partono le sessioni nuove (⌘N).
 - Il coordinatore salva e toglie i profili dalle coordinate che gli dai (indirizzo, modello, chiave); il profilo predefinito lo scegli solo tu.
-- Sessioni locali: Claude Code con un modello sul Mac, da Unsloth Studio (Sessione → Nuova sessione locale, ⇧⌘N). Il modello si carica ottimizzato (cache KV a 8 bit, uno slot per sessione, prompt ridotto), solo per quella sessione: la configurazione di Claude non cambia. La tessera è segnata «locale».
+- Sessioni locali: Claude Code con un modello sul Mac, da Unsloth Studio (Jarvis CCode → Nuova sessione con…, ⇧⌘N). Il modello si carica ottimizzato (cache KV a 8 bit, uno slot per sessione, prompt ridotto), solo per quella sessione: la configurazione di Claude non cambia. La tessera è segnata «locale».
 - Il coordinatore elenca i modelli locali e propone sessioni locali con un primo compito: si aprono solo con il tuo sì in «Da fare». Poi le guida: ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva.
 - Profili delle sessioni: oltre a Claude e Codex, profili salvati per modelli di Unsloth Studio o per un server con API compatibile con Anthropic (per esempio un'IA aziendale). Ogni profilo server ha anche un file di impostazioni di Claude Code usabile fuori dall'app.
 
