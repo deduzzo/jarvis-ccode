@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 /// Il nome delle cartelle di dati, diari e cache.
 pub const NOME: &str = "jarvis-ccode";
 
-/// La casa dell'utente: `HOME`, o su Windows `USERPROFILE`.
+/// La casa dell'utente, con la funzione del sistema: su Unix `HOME` e, se manca, la voce
+/// dell'utente in passwd; su Windows `USERPROFILE` e, se manca, la cartella del profilo. Vuota se
+/// non si trova (meglio una cartella relativa che un crollo).
 pub fn casa() -> PathBuf {
-    let v = std::env::var_os("HOME").or_else(|| if cfg!(windows) { std::env::var_os("USERPROFILE") } else { None });
-    v.map(PathBuf::from).unwrap_or_default()
+    std::env::home_dir().unwrap_or_default()
 }
 
 /// La cartella dei dati: sessioni, stato, impostazioni.

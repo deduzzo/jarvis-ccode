@@ -136,7 +136,7 @@ impl Impostazioni {
 
     /// Le cartelle dei progetti come percorsi assoluti.
     pub fn radici(&self) -> Vec<PathBuf> {
-        let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let casa = sistema::cartelle::casa();
         self.cartelle
             .iter()
             .map(|c| match c.strip_prefix("~/") {

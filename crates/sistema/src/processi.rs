@@ -71,13 +71,17 @@ pub enum Segnale {
     Uccidi,
 }
 
-/// Manda il segnale al processo. Su Windows ogni segnale chiude subito.
+/// Manda il segnale al processo. Su Windows ogni segnale chiude subito: senza gruppo non c'è un
+/// modo sicuro di chiedere la chiusura a un processo solo.
 pub fn segnala(pid: i32, s: Segnale) -> bool {
     pid > 1 && imp::segnala(pid, s)
 }
 
 /// Manda il segnale al gruppo di processi di cui `capo` è il capo (creato con [`nuovo_gruppo`]).
-/// Su Windows, che non ha gruppi così, chiude `capo` e tutti i suoi discendenti.
+/// Su Windows [`Segnale::Riaggancia`] e [`Segnale::Termina`] mandano Ctrl-Break al gruppo, che
+/// il programma può gestire per chiudere in ordine; se il gruppo non è nella console di chi
+/// chiama (Ctrl-Break non parte) chiude `capo` e tutti i suoi discendenti, come
+/// [`Segnale::Uccidi`].
 pub fn segnala_gruppo(capo: i32, s: Segnale) -> bool {
     capo > 1 && imp::segnala_gruppo(capo, s)
 }
@@ -90,6 +94,13 @@ pub fn nuovo_gruppo(c: &mut Command) -> &mut Command {
 /// Il comando parte staccato da chi lo avvia: sopravvive alla sua chiusura (il custode).
 pub fn staccato(c: &mut Command) -> &mut Command {
     imp::staccato(c)
+}
+
+/// Lega a questo processo tutti i discendenti che avvierà: su Windows un job object che li chiude
+/// quando questo processo finisce, anche se crolla (i figli orfani non restano in giro, come quelli
+/// dei terminali chiusi su macOS e Linux). Su macOS e Linux non fa nulla. Vero se è fatto.
+pub fn lega_i_discendenti() -> bool {
+    imp::lega_i_discendenti()
 }
 
 /// L'arresto ordinato del processo: SIGTERM, SIGINT o SIGHUP su macOS e Linux; Ctrl-C, chiusura
@@ -138,6 +149,10 @@ mod unix {
 
     pub fn staccato(c: &mut Command) -> &mut Command {
         nuovo_gruppo(c)
+    }
+
+    pub fn lega_i_discendenti() -> bool {
+        true
     }
 
     pub struct Arresto(libc::sigset_t);
@@ -400,9 +415,14 @@ mod imp {
     };
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
     use windows_sys::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_TERMINATE, TerminateProcess,
+        CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess, GetProcessTimes, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
     };
 
     /// Un handle che si chiude da solo.
@@ -513,6 +533,13 @@ mod imp {
     }
 
     pub fn segnala_gruppo(capo: i32, s: Segnale) -> bool {
+        // Chiusura ordinata: Ctrl-Break al gruppo (il capo è nato con CREATE_NEW_PROCESS_GROUP,
+        // quindi il suo pid è l'id del gruppo). Parte solo se il gruppo condivide la console di chi
+        // chiama; se no si chiude come con `Uccidi`.
+        // SAFETY: nessuna memoria coinvolta; `capo` è un id di gruppo.
+        if s != Segnale::Uccidi && unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, capo as u32) } != 0 {
+            return true;
+        }
         // Prima i discendenti (dal più lontano), poi il capo: nessuno resta orfano a metà.
         let albero = super::albero(capo);
         for p in albero.iter().rev().filter(|p| **p != capo) {
@@ -527,6 +554,30 @@ mod imp {
 
     pub fn staccato(c: &mut Command) -> &mut Command {
         std::os::windows::process::CommandExt::creation_flags(c, CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
+    }
+
+    pub fn lega_i_discendenti() -> bool {
+        // SAFETY: job senza nome e con la sicurezza predefinita (l'handle non si eredita); la
+        // struttura dei limiti è semplice e ha la dimensione passata esplicitamente. L'handle del
+        // job resta aperto per tutta la vita del processo: chiuso (all'uscita), chiude i figli.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return false;
+            }
+            let mut limiti: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limiti.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let dim = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            if SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limiti).cast(), dim) == 0 {
+                CloseHandle(job);
+                return false;
+            }
+            if AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
+                CloseHandle(job);
+                return false;
+            }
+            true
+        }
     }
 
     pub struct Arresto;
@@ -575,6 +626,101 @@ mod tests {
         assert!(mem > 0);
         let (gb, pct) = memoria();
         assert!(gb > 0 && pct <= 100);
+    }
+
+    /// Su Windows: la cartella dove il figlio di prova scrive, se questo processo è quel figlio.
+    #[cfg(windows)]
+    fn figlio(variabile: &str) -> Option<std::path::PathBuf> {
+        std::env::var_os(variabile).map(std::path::PathBuf::from)
+    }
+
+    /// Lancia questo stesso eseguibile di prova, solo con la prova `nome`, come figlio di prova.
+    #[cfg(windows)]
+    fn lancia_figlio(nome: &str, variabile: &str, cartella: &std::path::Path, gruppo: bool) -> std::process::Child {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args([nome, "--exact", "--nocapture", "--test-threads=1"]).env(variabile, cartella);
+        if gruppo {
+            nuovo_gruppo(&mut c);
+        }
+        c.spawn().unwrap()
+    }
+
+    #[cfg(windows)]
+    fn aspetta_file(p: &std::path::Path) -> bool {
+        let fino = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !p.exists() && std::time::Instant::now() < fino {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        p.exists()
+    }
+
+    /// Il figlio di `chiusura_ordinata_su_windows`: a Ctrl-Break scrive «pulito» ed esce con 0.
+    /// Lanciato da solo (senza la variabile) non fa nulla.
+    #[cfg(windows)]
+    #[test]
+    fn figlio_che_chiude_in_ordine() {
+        let Some(d) = figlio("REGIA_FIGLIO_ORDINATO") else { return };
+        static CARTELLA: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        CARTELLA.set(d.clone()).unwrap();
+        unsafe extern "system" fn gestore(_: u32) -> i32 {
+            let _ = std::fs::write(CARTELLA.get().unwrap().join("pulito"), "sì");
+            std::process::exit(0);
+        }
+        // SAFETY: funzione `extern "system"` valida per tutta la vita del processo.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(gestore), 1) };
+        std::fs::write(d.join("pronto"), "sì").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        std::process::exit(3);
+    }
+
+    /// Termina e Riaggancia chiedono la chiusura con Ctrl-Break: il programma la gestisce ed esce
+    /// da solo, con il suo codice (non 1 di TerminateProcess).
+    #[cfg(windows)]
+    #[test]
+    fn chiusura_ordinata_su_windows() {
+        use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleCP};
+        // Il figlio usa la console di chi lo lancia: senza (come nei server della CI) se ne crea una.
+        // SAFETY: funzioni della console senza memoria nostra.
+        if unsafe { GetConsoleCP() } == 0 {
+            unsafe { AllocConsole() };
+        }
+        let d = tempfile::tempdir().unwrap();
+        let mut c = lancia_figlio("processi::tests::figlio_che_chiude_in_ordine", "REGIA_FIGLIO_ORDINATO", d.path(), true);
+        assert!(aspetta_file(&d.path().join("pronto")), "il figlio non è partito");
+        assert!(segnala_gruppo(c.id() as i32, Segnale::Termina));
+        let esito = c.wait().unwrap();
+        assert_eq!(esito.code(), Some(0), "chiuso senza passare dal gestore");
+        assert!(d.path().join("pulito").exists());
+    }
+
+    /// Il figlio di `figli_legati_su_windows`: si lega i discendenti, avvia un nipote che dura,
+    /// ne scrive il pid ed esce.
+    #[cfg(windows)]
+    #[test]
+    fn figlio_che_lega_i_discendenti() {
+        let Some(d) = figlio("REGIA_FIGLIO_LEGATO") else { return };
+        assert!(lega_i_discendenti());
+        let sistema = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
+        let nipote = Command::new(sistema.join("System32").join("PING.EXE")).args(["-n", "120", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        std::fs::write(d.join("nipote"), nipote.id().to_string()).unwrap();
+        std::process::exit(0);
+    }
+
+    /// Un processo legato con `lega_i_discendenti` si porta via i discendenti quando esce: il
+    /// nipote, rimasto orfano, si chiude.
+    #[cfg(windows)]
+    #[test]
+    fn figli_legati_su_windows() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = lancia_figlio("processi::tests::figlio_che_lega_i_discendenti", "REGIA_FIGLIO_LEGATO", d.path(), false);
+        assert!(aspetta_file(&d.path().join("nipote")), "il figlio non ha avviato il nipote");
+        let nipote: i32 = std::fs::read_to_string(d.path().join("nipote")).unwrap().trim().parse().unwrap();
+        assert_eq!(c.wait().unwrap().code(), Some(0));
+        let fino = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while info(nipote).is_some() && std::time::Instant::now() < fino {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(info(nipote).is_none(), "il nipote {nipote} è rimasto vivo");
     }
 
     #[cfg(unix)]

@@ -1323,7 +1323,7 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
             Some(p) => {
                 let (prog, args, da_se) = crate::revisioni::comando(info.revisore, p, &info.cartella, &testo, &rapporto);
                 // Il revisore non legge le credenziali della casa (chiavi ssh, cloud, portachiavi).
-                let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+                let casa = sistema::cartelle::casa();
                 // Ciò che il revisore deve vedere anche se sta in /tmp (che nella gabbia di Linux è suo).
                 let visibili = [info.cartella.as_path(), cartella_rapporti.as_path(), p.parent().unwrap_or(p)];
                 match crate::revisioni::in_sandbox(&casa, &prog, &args, &visibili) {

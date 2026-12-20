@@ -221,8 +221,8 @@ pub const TEAM_PREDEFINITO: &str = "J9B2J29CRS";
 
 /// Espande `~/` con la cartella di casa.
 fn espandi(percorso: &str) -> std::path::PathBuf {
-    match (percorso.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(resto), Some(casa)) => std::path::Path::new(&casa).join(resto),
+    match (percorso.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(resto), Some(casa)) => casa.join(resto),
         _ => std::path::PathBuf::from(percorso),
     }
 }

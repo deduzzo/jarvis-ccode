@@ -461,7 +461,7 @@ impl Finestra {
                 && let Some(cartella) = scelte.pop()
             {
                 let _ = this.update(cx, |this, cx| {
-                    let casa = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                    let casa = sistema::cartelle::casa();
                     this.imposta_cartella_progetti(impostazioni::con_tilde(&cartella, &casa), cx);
                 });
             }

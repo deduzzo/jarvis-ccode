@@ -94,14 +94,14 @@ impl Default for Libera {
             // Senza $SHELL: la shell di sistema (zsh su macOS, bash su Linux).
             if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into()
         });
-        let zdotdir = std::env::var_os("ZDOTDIR").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+        let zdotdir = std::env::var_os("ZDOTDIR").map(PathBuf::from).or_else(std::env::home_dir);
         Libera { shell, zdotdir }
     }
 }
 
 /// `~/dev`, se c'è.
 pub fn radici_predefinite() -> Vec<PathBuf> {
-    let casa = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let casa = sistema::cartelle::casa();
     let dev = casa.join("dev");
     if dev.is_dir() { vec![dev] } else { vec![] }
 }
@@ -467,7 +467,7 @@ fn dormi(st: &Condiviso, tempo: std::time::Duration) {
 pub fn conversazioni_predefinite() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(d) => PathBuf::from(d).join("projects"),
-        None => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude/projects"),
+        None => sistema::cartelle::casa().join(".claude").join("projects"),
     }
 }
 

@@ -39,6 +39,10 @@ fn main() {
         ponte.argomenti = a.split_whitespace().map(str::to_string).collect();
     }
     let arresto = sistema::processi::prepara_arresto();
+    // Su Windows le sessioni e i loro figli si chiudono con il custode, anche se crolla.
+    if !sistema::processi::lega_i_discendenti() {
+        protocollo::guaio!("regia-custode: i processi figli non sono legati al custode");
+    }
     match Custode::avvia(Config { dati: dati.clone(), comando, regia, conversazioni: custode::conversazioni_predefinite(), docker: custode::docker_predefinito(), rec: custode::rec_predefinito(), brew: custode::brew_predefinito(), sox_necessario: custode::SOX_NECESSARIO, revisori: custode::revisioni::Revisori::trova(), tempi: Default::default(), radici: custode::radici_predefinite(), libera: Default::default(), ponte }) {
         Ok(c) => {
             protocollo::nota!("custode in ascolto in {}", dati.display());
