@@ -1,7 +1,7 @@
 //! Il collegamento dell'app al Mac: si collega, tiene lo stato, e se il collegamento cade riprova
 //! da solo con attese crescenti. Revocato: smette e lo dice.
 
-use crate::stato::{Attesa, CoordinatoreApp, ProfiliApp, ProgettoApp, SchermoApp, SessioneApp, StatoApp};
+use crate::stato::{Attesa, CoordinatoreApp, MockupApp, ProfiliApp, ProgettoApp, RevisioneApp, RisorseApp, SchermoApp, SessioneApp, StatoApp, VoceApp};
 use crate::tasti::{Tasto, byte};
 use crate::{Canale, Identita, collega};
 use base64::Engine as _;
@@ -37,6 +37,13 @@ pub enum Notizia {
     Progetti(Vec<ProgettoApp>),
     Profili(ProfiliApp),
     Coordinatore(CoordinatoreApp),
+    /// Il Mac ha cambiato relay: il Mac salvato aggiornato (JSON), da tenere nel portachiavi.
+    Relay(String),
+    Risorse(RisorseApp),
+    Revisioni(Vec<RevisioneApp>),
+    Mockup(Vec<MockupApp>),
+    Risposte { id: u64, voci: Vec<VoceApp>, errore: Option<String> },
+    Rapporto { revisione: u64, testo: String },
 }
 
 enum Comando {
@@ -54,6 +61,7 @@ enum Comando {
 pub struct Cliente {
     tx: mpsc::UnboundedSender<Comando>,
     compito: tokio::task::JoinHandle<()>,
+    slot: crate::mockup::Slot,
 }
 
 /// Il rifiuto del Mac vuol dire «non sei più abbinato»?
@@ -65,8 +73,14 @@ impl Cliente {
     /// Parte subito, sul runtime `rt`. `uscita` riceve le notizie, da un filo del runtime.
     pub fn avvia(rt: &tokio::runtime::Handle, id: Identita, mac: InvitoQr, uscita: impl Fn(Notizia) + Send + Sync + 'static) -> Cliente {
         let (tx, rx) = mpsc::unbounded_channel();
-        let compito = rt.spawn(ciclo(id, mac, rx, uscita));
-        Cliente { tx, compito }
+        let slot = crate::mockup::Slot::default();
+        let compito = rt.spawn(ciclo(id, mac, rx, uscita, slot.clone()));
+        Cliente { tx, compito, slot }
+    }
+
+    /// La connessione attuale con il Mac, per le pagine dei mockup.
+    pub fn slot(&self) -> crate::mockup::Slot {
+        self.slot.clone()
     }
 
     pub fn manda(&self, r: Richiesta) {
@@ -102,7 +116,12 @@ impl Cliente {
     }
 }
 
-async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Comando>, uscita: impl Fn(Notizia)) {
+async fn ciclo(id: Identita, mac: InvitoQr, rx: mpsc::UnboundedReceiver<Comando>, uscita: impl Fn(Notizia), slot: crate::mockup::Slot) {
+    ciclo_dentro(id, mac, rx, uscita, &slot).await;
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+async fn ciclo_dentro(id: Identita, mut mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Comando>, uscita: impl Fn(Notizia), slot: &crate::mockup::Slot) {
     let mut stato = StatoApp::default();
     let mut tentativo = 0usize;
     let mut primo = true;
@@ -157,22 +176,30 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
             }
         };
         tentativo = 0;
+        // Il relay si cambia sul Mac senza abbinare di nuovo: il telefono segue (solo un relay
+        // detto dal Mac già riconosciuto per la sua chiave, mai «nessun relay»).
+        if let Some((Some(r), n0)) = canale.indirizzo.clone()
+            && (mac.relay.as_deref() != Some(r.as_str()) || mac.n0 != n0)
+            && r.starts_with("https://")
+            && r.parse::<iroh::RelayUrl>().is_ok()
+        {
+            mac.relay = Some(r);
+            mac.n0 = n0;
+            uscita(Notizia::Relay(crate::mac_da_salvare(&mac)));
+        }
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(canale.connessione());
         let mut diretto = canale.diretto();
         uscita(Notizia::Collegamento { stato: StatoCollegamento::Collegato, diretto, messaggio: String::new() });
         stato.azzera();
         // Le attese di prima possono essere chiuse o, con un custode riavviato, avere gli stessi
         // numeri di richieste nuove: l'app le dimentica e aspetta quelle che il custode rimanda.
+        // Lo stesso per mockup e revisioni.
         uscita(Notizia::Attese(stato.attese()));
+        uscita(Notizia::Mockup(stato.mockup()));
+        uscita(Notizia::Revisioni(stato.revisioni()));
+        // Schermo e ferme si rimandano solo all'arrivo di `Sessioni`, alle sessioni rimaste le
+        // stesse (vedi `StatoApp::azzera`).
         let mut ok = canale.manda(&Richiesta::Iscriviti).await.is_ok();
-        if ok && let Some(g) = stato.guardata() {
-            ok = canale.manda(&Richiesta::Schermo { id: g }).await.is_ok();
-        }
-        // Il custode dimentica le ferme di una connessione caduta: si rimandano.
-        for id in stato.ferme() {
-            if ok {
-                ok = canale.manda(&Richiesta::Ferma { id, ferma: true }).await.is_ok();
-            }
-        }
         if ok && let Some(r) = &notifiche {
             ok = canale.manda(r).await.is_ok();
         }
@@ -183,6 +210,11 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
                     None => break,
                     Some(e) => {
                         let c = stato.applica(e);
+                        for r in &c.rimanda {
+                            if canale.manda(r).await.is_err() {
+                                break;
+                            }
+                        }
                         if c.sessioni {
                             uscita(Notizia::Sessioni(stato.sessioni()));
                         }
@@ -204,6 +236,21 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
                         if c.coordinatore {
                             uscita(Notizia::Coordinatore(stato.coordinatore()));
                         }
+                        if c.risorse && let Some(r) = stato.risorse() {
+                            uscita(Notizia::Risorse(r));
+                        }
+                        if c.revisioni {
+                            uscita(Notizia::Revisioni(stato.revisioni()));
+                        }
+                        if c.mockup {
+                            uscita(Notizia::Mockup(stato.mockup()));
+                        }
+                        if let Some((id, voci, errore)) = c.risposte {
+                            uscita(Notizia::Risposte { id, voci, errore });
+                        }
+                        if let Some((revisione, testo)) = c.rapporto {
+                            uscita(Notizia::Rapporto { revisione, testo });
+                        }
                     }
                 },
                 c = rx.recv() => match c {
@@ -222,6 +269,7 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
                 }
             }
         }
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
         messaggio = canale.motivo_chiusura().unwrap_or_else(|| "collegamento con il Mac perso".into());
         if revocato(&messaggio) {
             uscita(Notizia::Collegamento { stato: StatoCollegamento::Revocato, diretto: None, messaggio });

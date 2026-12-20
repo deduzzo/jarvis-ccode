@@ -58,6 +58,15 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "jarvis/riquadro").setMethodCallHandler { chiamata, r ->
+            val n = chiamata.arguments as? Int
+            if (chiamata.method == "attese" && n != null) {
+                WidgetAttese.aggiorna(this, n)
+                r.success(null)
+            } else {
+                r.notImplemented()
+            }
+        }
         val c = MethodChannel(engine.dartExecutor.binaryMessenger, "jarvis/notifiche")
         c.setMethodCallHandler { chiamata, r ->
             when (chiamata.method) {

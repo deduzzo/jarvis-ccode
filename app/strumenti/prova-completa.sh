@@ -231,6 +231,9 @@ case "$decisione" in *'"esito": "consenti"'*) ;; *) esito=1 ;; esac
 decisione2=$(cat "$T/out/decisione2" 2>/dev/null)
 echo "decisione dalla notifica: ${decisione2:-nessuna}"
 case "$decisione2" in *'"esito": "consenti"'*) ;; *) esito=1 ;; esac
+mockup=$(cat "$T/out/mockup" 2>/dev/null)
+echo "risposta al mockup: ${mockup:-nessuna}"
+case "$mockup" in *'"approvato"'*'"Chiara"'*) ;; *) esito=1 ;; esac
 # Il contenuto delle notifiche non è mai in chiaro nei file per Apple/Google.
 if grep -l "build-di-prova" "$T/push"/*.json >/dev/null 2>&1; then echo "contenuto in chiaro nella notifica!"; esito=1; fi
 [ $esito = 0 ] && echo "PROVA RIUSCITA ($piattaforma)" || { echo "PROVA FALLITA ($piattaforma): log in $T"; trap - EXIT; fine; }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'custodia.dart' show nodoDi;
 import 'nucleo.dart';
 
 /// Lo stato del collegamento con il Mac, come lo vede l'interfaccia.
@@ -21,6 +22,20 @@ class Collegamento extends ChangeNotifier {
   List<ProgettoApp>? progetti;
   ProfiliApp? profili;
   CoordinatoreApp? coordinatore;
+  RisorseApp? risorse;
+  List<RevisioneApp> revisioni = const [];
+  List<MockupApp> mockup = const [];
+
+  /// La chat del coordinatore: le ultime voci lette dalla sua conversazione.
+  List<VoceApp> voci = const [];
+  BigInt? vociDi;
+  String? erroreVoci;
+
+  /// I rapporti delle revisioni già chiesti, per numero.
+  final rapporti = <BigInt, String>{};
+
+  /// Il Mac ha cambiato relay: il Mac salvato aggiornato, da rimettere nel portachiavi.
+  void Function(String mac)? suRelay;
 
   /// Il nucleo ha smesso di rispondere (un errore nel flusso): si può riprovare.
   String? errore;
@@ -38,10 +53,14 @@ class Collegamento extends ChangeNotifier {
 
   /// Dove mandare le notifiche: si passa al nucleo a ogni avvio (il nucleo la ripete a ogni
   /// ricollegamento).
-  ({String piattaforma, String token, List<int> chiave})? _notifiche;
+  /// La chiave è di un Mac preciso: si ripete solo a quel Mac, mai a un altro.
+  ({String piattaforma, String token, List<int> chiave, String nodo})? _notifiche;
 
-  void registraNotifiche(String piattaforma, String token, List<int> chiave) {
-    _notifiche = (piattaforma: piattaforma, token: token, chiave: chiave);
+  /// `nodo`: il Mac a cui appartiene la chiave, deciso da chi l'ha preparata. Se non è quello
+  /// collegato adesso non si manda e non si tiene.
+  void registraNotifiche(String piattaforma, String token, List<int> chiave, String nodo) {
+    if (nodo.isEmpty || nodo != nodoDi(_mac ?? '')) return;
+    _notifiche = (piattaforma: piattaforma, token: token, chiave: chiave, nodo: nodo);
     if (_flusso != null) nucleo.registraNotifiche(piattaforma, token, chiave);
   }
 
@@ -77,7 +96,8 @@ class Collegamento extends ChangeNotifier {
         _interrotto('Collegamento chiuso');
       });
       final n = _notifiche;
-      if (n != null) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
+      // Solo nel giro corrente e solo per il Mac di quella chiave.
+      if (n != null && giro == _giro && n.nodo == nodoDi(mac)) nucleo.registraNotifiche(n.piattaforma, n.token, n.chiave);
     });
     notifyListeners();
   }
@@ -107,6 +127,9 @@ class Collegamento extends ChangeNotifier {
     sessioniArrivate = false;
     attese = const [];
     schermo = null;
+    mockup = const [];
+    revisioni = const [];
+    risorse = null;
     notifyListeners();
     _chiusura = _chiusura.then((_) async {
       // Prima il nucleo: in sottofondo il sistema può sospendere l'app da un momento all'altro,
@@ -144,6 +167,24 @@ class Collegamento extends ChangeNotifier {
         this.profili = profili;
       case NotiziaApp_Coordinatore(:final coordinatore):
         this.coordinatore = coordinatore;
+      case NotiziaApp_Relay(:final mac):
+        // Solo per il Mac collegato adesso: una notizia in ritardo del Mac di prima non conta.
+        if (nodoDi(mac) == nodoDi(_mac ?? '')) {
+          _mac = mac;
+          suRelay?.call(mac);
+        }
+      case NotiziaApp_Risorse(:final risorse):
+        this.risorse = risorse;
+      case NotiziaApp_Revisioni(:final revisioni):
+        this.revisioni = revisioni;
+      case NotiziaApp_Mockup(:final mockup):
+        this.mockup = mockup;
+      case NotiziaApp_Risposte(:final id, :final voci, :final errore):
+        vociDi = id;
+        this.voci = voci;
+        erroreVoci = errore;
+      case NotiziaApp_Rapporto(:final revisione, :final testo):
+        rapporti[revisione] = testo;
     }
     notifyListeners();
   }

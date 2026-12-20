@@ -20,6 +20,7 @@ flutter_rust_bridge_codegen generate   # dopo ogni modifica a crates/telefono/sr
 flutter test
 flutter build ios --simulator --debug
 flutter build apk --debug --target-platform android-arm64
+strumenti/crea-icone.sh                # rifà le icone da quella del Mac
 ```
 
 Il simulatore iOS è solo arm64 (`ARCHS[sdk=iphonesimulator*] = arm64`): il `lipo` di Xcode 27
@@ -36,11 +37,26 @@ Dalla Fase 2 la prova porta anche l'app in sottofondo e consegna una notifica ci
 dal ponte (`--push-su-file`): su iOS con `xcrun simctl push`, su Android con il ricevitore di
 debug `ProvaPush`. Dettagli e limiti nella spec, «Prova della Fase 2».
 
+Dalla Fase 3 il banco del Mac apre anche un mockup con due varianti servite da un server su
+`127.0.0.1`: l'app le guarda nella vista web attraverso il ponte e approva la seconda; la prova
+controlla che la risposta arrivi alla sessione. Vedi «Prova della Fase 3».
+
 ## Notifiche vere
 
 - iOS: estensione `ios/Notifiche` (aggiunta al progetto con `strumenti/aggiungi_estensione.rb`),
-  chiave nel portachiavi condiviso `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa`.
+  chiavi (una per Mac, 32 byte ciascuna) nel portachiavi condiviso
+  `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa`.
 - Android: serve `android/app/google-services.json` del progetto Firebase dell'utente (nel
   `.gitignore`); senza, l'app costruisce lo stesso e dice «notifiche Android non configurate».
 - Le credenziali per mandarle (chiave APNs .p8, account di servizio FCM) si inseriscono sul Mac
   in Impostazioni → Telefono → Notifiche push. Passi completi nella spec.
+
+## Riquadro e Live Activity
+
+- iOS: estensione `ios/Riquadro` (widget e Live Activity, aggiunta con
+  `strumenti/aggiungi_riquadro.rb`); il numero delle attese sta nel gruppo del portachiavi
+  `$(AppIdentifierPrefix)it.deduzzo.jarvisccode.riquadro`, separato dalle chiavi delle notifiche.
+  Serve l'identificativo `it.deduzzo.jarvisccode.Riquadro` e il team scelto anche per quel
+  target.
+- Android: `WidgetAttese` (ricevitore nel manifest, `res/xml/widget_attese.xml`).
+- Solo il numero e l'ora: mai nomi o comandi. Si aggiornano ad app aperta e collegata.

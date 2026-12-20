@@ -12,7 +12,7 @@ import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
 
-/// `conferma`: avviso e biometria per sostituire il Mac; scanner fermo e campo bloccato.
+/// `conferma`: avviso e biometria per aggiungere un Mac; scanner fermo e campo bloccato.
 enum _Fase { pronto, conferma, inAttesa, codice, fatto }
 
 /// Abbina il telefono al Mac: QR con la fotocamera o indirizzo incollato, poi il codice da
@@ -35,7 +35,7 @@ class SchermataAbbina extends StatefulWidget {
   final Custodia custodia;
   final Sblocco sblocco;
 
-  /// Il Mac già abbinato (JSON del nucleo): sostituirlo chiede conferma e biometria.
+  /// Il Mac già abbinato (JSON del nucleo): aggiungerne un altro chiede conferma e biometria.
   final String? macAttuale;
   final Uint8List segreto;
   final String? iniziale;
@@ -127,15 +127,16 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
   }
 
   /// Con un Mac già abbinato: avviso con i due Mac (nome e chiave), poi la biometria.
-  Future<bool> _confermaSostituzione(InvitoApp nuovo) async {
+  Future<bool> _confermaAggiunta(InvitoApp nuovo) async {
     final attuale = macSalvato(widget.macAttuale!);
     final si = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF141926),
-        title: const Text('Sostituire il Mac abbinato?'),
+        title: const Text('Abbinare un altro Mac?'),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Il telefono si collegherà solo al Mac nuovo. Controlla la chiave sul Mac.', style: TextStyle(color: Colori.tenue)),
+          const Text('Il telefono resta abbinato anche al Mac di adesso: passi dall\'uno all\'altro dal menu. Controlla la chiave sul Mac.',
+              style: TextStyle(color: Colori.tenue)),
           const SizedBox(height: 16),
           Text('Attuale: ${attuale.nome}'),
           Text('chiave ${attuale.chiave}…', style: const TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Menlo'], color: Colori.tenue)),
@@ -145,12 +146,12 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annulla')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Sostituisci', style: TextStyle(color: Colori.rosso))),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Abbina', style: TextStyle(color: Colori.ambra))),
         ],
       ),
     );
     if (si != true) return false;
-    return widget.sblocco.conferma('Sostituisci il Mac abbinato con ${nuovo.nome}');
+    return widget.sblocco.conferma('Abbina un altro Mac: ${nuovo.nome}');
   }
 
   Future<void> _abbina() async {
@@ -163,12 +164,12 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
         _fase = _Fase.conferma;
         _errore = null;
       });
-      final si = await _confermaSostituzione(invito);
+      final si = await _confermaAggiunta(invito);
       if (!mounted) return;
       if (!si) {
         setState(() {
           _fase = _Fase.pronto;
-          _errore = 'Sostituzione non confermata: resta il Mac di prima';
+          _errore = 'Abbinamento non confermato';
         });
         return;
       }
@@ -233,7 +234,7 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
           if (widget.macAttuale != null) ...[
             const SizedBox(height: 12),
             Text(
-              'Abbinato ora a ${macSalvato(widget.macAttuale!).nome}: un Mac nuovo lo sostituisce.',
+              'Abbinato ora a ${macSalvato(widget.macAttuale!).nome}: un Mac nuovo si aggiunge.',
               style: const TextStyle(color: Colori.ambra, fontSize: 13),
             ),
           ],
@@ -310,7 +311,7 @@ class _SchermataAbbinaState extends State<SchermataAbbina> {
         return const Row(key: ValueKey('conferma'), mainAxisAlignment: MainAxisAlignment.center, children: [
           Icon(Icons.verified_user_outlined, color: Colori.ambra),
           SizedBox(width: 8),
-          Text('Conferma la sostituzione…', style: TextStyle(color: Colori.ambra)),
+          Text('Conferma l\'abbinamento…', style: TextStyle(color: Colori.ambra)),
         ]);
       case _Fase.inAttesa:
         return const Row(key: ValueKey('attesa'), mainAxisAlignment: MainAxisAlignment.center, children: [

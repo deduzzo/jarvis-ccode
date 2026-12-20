@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/dettatura.dart';
+import 'package:jarvis_ccode/lettore.dart';
 import 'package:jarvis_ccode/notifiche.dart';
+import 'package:jarvis_ccode/riquadro.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 
@@ -57,6 +59,12 @@ class CustodiaFinta implements Custodia {
   Future<void> salvaMac(String m) async => macSalvato = m;
   @override
   Future<void> dimentica() async => macSalvato = null;
+
+  List<MacSalvato> elenco = [];
+  @override
+  Future<List<MacSalvato>> macs() async => List.of(elenco);
+  @override
+  Future<void> salvaMacs(List<MacSalvato> m) async => elenco = List.of(m);
 }
 
 /// Un nucleo che registra le chiamate e lascia alle prove i flussi.
@@ -139,18 +147,52 @@ class NucleoFinto implements Nucleo {
   void riprendi(BigInt id) => chiamate.add('riprendi($id)');
   @override
   void scegliCoordinatore(String modo, bool voce) => chiamate.add('coordinatore($modo,$voce)');
+  @override
+  void ultimeRisposte(BigInt id) => chiamate.add('risposte($id)');
+  @override
+  void rapporto(BigInt revisione) => chiamate.add('rapporto($revisione)');
+  @override
+  void rispondiMockup(BigInt mockup, String esito, String variante, String commento) =>
+      chiamate.add('mockup($mockup,$esito,$variante,$commento)');
+  @override
+  Future<String> apriMockup(BigInt mockup, int variante) async {
+    chiamate.add('apriMockup($mockup,$variante)');
+    return 'http://127.0.0.1:1/__jc/prova';
+  }
+
+  @override
+  void chiudiMockup() => chiamate.add('chiudiMockup');
+  @override
+  String impostaRelay(String mac, String relay) {
+    if (relay.isNotEmpty && !relay.startsWith('https://')) throw Exception('il relay deve essere https');
+    chiamate.add('relay($relay)');
+    return mac.replaceFirst('"relay":null', '"relay":"$relay"');
+  }
+
+  @override
+  String relayDelMac(String mac) => RegExp(r'"relay":"([^"]*)"').firstMatch(mac)?.group(1) ?? '';
   int _chiavi = 0;
   @override
   Uint8List nuovaChiaveNotifiche() => Uint8List.fromList(List.filled(32, 7 + _chiavi++));
   @override
-  void registraNotifiche(String piattaforma, String token, List<int> chiave) => chiamate.add('registra($piattaforma,$token)');
+  void registraNotifiche(String piattaforma, String token, List<int> chiave) {
+    chiamate.add('registra($piattaforma,$token)');
+    chiaviRegistrate.add(chiave.first);
+  }
+
+  /// Il primo byte di ogni chiave registrata, in ordine.
+  final chiaviRegistrate = <int>[];
 
   /// Le notifiche «cifrate» delle prove: il blob è una chiave di questa mappa.
   final notificheFinte = <String, NotificaApp>{};
+  /// Se un blob è qui, si apre solo con questa chiave (come la notifica di un Mac preciso).
+  final chiaviFinte = <String, List<int>>{};
+
   @override
   NotificaApp apriNotifica(List<int> chiave, String blob) {
     final n = notificheFinte[blob];
-    if (n == null) throw Exception('notifica illeggibile');
+    final k = chiaviFinte[blob];
+    if (n == null || (k != null && k.join(',') != chiave.join(','))) throw Exception('notifica illeggibile');
     return n;
   }
 }
@@ -170,7 +212,18 @@ SessioneApp sessioneProva(int id, String nome, {String sintesi = 'in_produzione'
       memoriaMb: 120,
       inPila: false,
       inStandby: standby,
+      appesi: 0,
+      docker: false,
     );
+
+/// Una voce finta: ricorda che cosa ha letto.
+class LettoreFinto implements Lettore {
+  final letti = <String>[];
+  @override
+  Future<void> leggi(String testo) async => letti.add(testo);
+  @override
+  Future<void> ferma() async {}
+}
 
 /// Una dettatura comandata dalla prova: `parla` manda il testo riconosciuto.
 class DettaturaFinta implements Dettatura {
@@ -206,7 +259,14 @@ class NotificheFinte implements Notifiche {
   }
 
   @override
-  Future<({String piattaforma, String token})?> token() async => (piattaforma: 'apns', token: 'tok');
+  Future<({String piattaforma, String token})?> token() async {
+    final s = tokenSospeso;
+    if (s != null) await s.future;
+    return (piattaforma: 'apns', token: 'tok');
+  }
+
+  /// Se c'è, il token arriva solo quando la prova lo completa.
+  Completer<void>? tokenSospeso;
   @override
   Future<String?> problema() async => null;
   @override
@@ -219,4 +279,11 @@ class NotificheFinte implements Notifiche {
   Future<RispostaNotifica?> iniziale() async => primo;
   @override
   Future<void> pulisci() async => pulite++;
+}
+
+/// Il riquadro finto: ricorda i numeri ricevuti.
+class RiquadroFinto implements Riquadro {
+  final numeri = <int>[];
+  @override
+  Future<void> attese(int n) async => numeri.add(n);
 }

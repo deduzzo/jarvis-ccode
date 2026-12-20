@@ -86,7 +86,7 @@ void main() {
     expect(find.text('Mac: Mac di prova'), findsNothing);
   });
 
-  testWidgets('sostituire il Mac abbinato chiede avviso e biometria', (t) async {
+  testWidgets('abbinare un altro Mac chiede avviso e biometria', (t) async {
     final nuc = NucleoFinto();
     final bio = BiometriaFinta();
     final cus = CustodiaFinta(macSalvato: macProva);
@@ -96,18 +96,18 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Abbina'));
     await t.pumpAndSettle();
-    expect(find.text('Sostituire il Mac abbinato?'), findsOneWidget);
+    expect(find.text('Abbinare un altro Mac?'), findsOneWidget);
     expect(find.text('Attuale: Mac di casa'), findsOneWidget);
     expect(find.text('chiave 0123456789…'), findsOneWidget);
     expect(find.text('Nuovo: Mac di prova'), findsOneWidget);
     expect(find.text('chiave abc…'), findsOneWidget);
     // Biometria negata: niente abbinamento.
     bio.risposta = false;
-    await t.tap(find.text('Sostituisci'));
+    await t.tap(find.widgetWithText(TextButton, 'Abbina'));
     await t.pumpAndSettle();
-    expect(bio.motivi.last, contains('Sostituisci il Mac'));
+    expect(bio.motivi.last, contains('Abbina un altro Mac'));
     expect(nuc.chiamate.where((c) => c.startsWith('abbina(')), isEmpty);
-    expect(find.textContaining('Sostituzione non confermata'), findsOneWidget);
+    expect(find.textContaining('Abbinamento non confermato'), findsOneWidget);
     // Annulla: niente biometria, niente abbinamento.
     final prima = bio.motivi.length;
     await t.tap(find.text('Abbina'));
@@ -120,7 +120,7 @@ void main() {
     bio.risposta = true;
     await t.tap(find.text('Abbina'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Sostituisci'));
+    await t.tap(find.widgetWithText(TextButton, 'Abbina'));
     await t.pumpAndSettle();
     expect(nuc.chiamate.where((c) => c.startsWith('abbina(')), hasLength(1));
   });
@@ -133,13 +133,13 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Abbina'));
     await t.pumpAndSettle();
-    expect(find.text('Sostituire il Mac abbinato?'), findsOneWidget);
+    expect(find.text('Abbinare un altro Mac?'), findsOneWidget);
     // Durante la conferma il campo è bloccato.
     final campo = t.widget<TextField>(find.widgetWithText(TextField, 'Indirizzo di abbinamento'));
     expect(campo.enabled, isFalse);
     // Qualcosa cambia l'indirizzo mentre il dialogo è aperto.
     campo.controller!.text = urlAltro;
-    await t.tap(find.text('Sostituisci'));
+    await t.tap(find.widgetWithText(TextButton, 'Abbina'));
     await t.pumpAndSettle();
     expect(nuc.chiamate.where((c) => c.startsWith('abbina(') && c.contains('Estraneo')), isEmpty);
     expect(nuc.chiamate.where((c) => c.startsWith('abbina(')), anyOf(isEmpty, everyElement(contains(urlProva))));
@@ -154,7 +154,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Abbina'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Sostituisci'));
+    await t.tap(find.widgetWithText(TextButton, 'Abbina'));
     await t.pumpAndSettle();
     nuc.passi.add(const PassoAbbinamento.codice(codice: '123456'));
     await t.pumpAndSettle();

@@ -16,8 +16,18 @@
 	<string>Jarvis CCode si apre solo con Face ID o con il codice del telefono.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>La fotocamera serve a leggere il QR di abbinamento mostrato dal Mac.</string>
+	<key>GruppoRiquadro</key>
+	<string>$(AppIdentifierPrefix)it.deduzzo.jarvisccode.riquadro</string>
 	<key>GruppoPortachiavi</key>
 	<string>$(AppIdentifierPrefix)it.deduzzo.jarvisccode.condivisa</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Solo il server dei mockup sul telefono stesso (127.0.0.1) può essere http. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Il microfono serve a dettare i messaggi per le sessioni e per il coordinatore.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

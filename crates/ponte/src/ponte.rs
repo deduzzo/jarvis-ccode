@@ -36,6 +36,8 @@ const NON_ABBINATO_SENZA_INVITO: &str = "dispositivo non abbinato (invito scadut
 const NON_VERIFICABILE: &str = "il Mac non può verificare adesso, riprova";
 /// Ogni quanto si riprova il custode caduto.
 const RIPROVA_CUSTODE: Duration = Duration::from_millis(500);
+/// Le credenziali salvate non si leggono più: si chiede di darle di nuovo tutte e due.
+pub const CREDENZIALI_ILLEGGIBILI: &str = "le credenziali salvate nel portachiavi sono illeggibili: inserisci di nuovo sia APNs sia FCM";
 /// Ogni quanto riprovare una notifica ancora aperta con i telefoni che non l'hanno avuta.
 const RICONSEGNA: Duration = Duration::from_secs(15);
 
@@ -125,6 +127,11 @@ struct Condiviso {
     coda_byte: usize,
     /// La chiave pubblica del ponte, come nel QR.
     io: String,
+    /// Per dire al telefono come raggiungere il Mac adesso (relay attuale e scoperta di n0).
+    endpoint: Endpoint,
+    n0: bool,
+    /// Per le pagine dei mockup, solo verso i server locali delle varianti.
+    web: reqwest::Client,
     invio: Arc<dyn Invio>,
     /// L'ultimo errore d'invio delle notifiche (`None`: l'ultima è andata).
     errore_push: Mutex<Option<String>>,
@@ -199,6 +206,9 @@ impl Ponte {
             visti: Mutex::new(HashMap::new()),
             coda_byte: o.coda_byte,
             io: endpoint.id().to_string(),
+            endpoint: endpoint.clone(),
+            n0: o.relay == Relay::Pubblico,
+            web: crate::mockup::client()?,
             invio: o.invio,
             errore_push: Mutex::new(None),
         });
@@ -315,7 +325,12 @@ impl Ponte {
     /// Le credenziali nuove: controllate, salvate nel portachiavi e date al postino.
     pub fn credenziali(&self, apns: Option<protocollo::CredenzialiApns>, fcm: Option<String>) -> Result<(), String> {
         let attuali = match self.c.archivio.credenziali_push()? {
-            Some(b) => serde_json::from_slice::<Credenziali>(&b).unwrap_or_default(),
+            Some(b) => match serde_json::from_slice::<Credenziali>(&b) {
+                Ok(c) => c,
+                // Illeggibili: salvarne una sola cancellerebbe in silenzio l'altra.
+                Err(_) if apns.is_some() && fcm.is_some() => Credenziali::default(),
+                Err(_) => return Err(CREDENZIALI_ILLEGGIBILI.into()),
+            },
             None => Credenziali::default(),
         };
         let nuove = attuali.con(apns, fcm)?;
@@ -455,7 +470,8 @@ async fn servi(c: Arc<Condiviso>, inc: Incoming) {
             }
         },
     };
-    if send.write_all(riga(&Accoglienza::Benvenuto { nome_mac: c.nome_mac.clone() }).as_bytes()).await.is_err() {
+    let relay = c.endpoint.addr().relay_urls().next().map(|u| u.to_string());
+    if send.write_all(riga(&Accoglienza::Benvenuto { nome_mac: c.nome_mac.clone(), relay, n0: c.n0 }).as_bytes()).await.is_err() {
         return;
     }
     lettore.limite(RIGA_MAX);
@@ -511,16 +527,18 @@ async fn notifica(c: &Arc<Condiviso>, cont: &ContenutoNotifica, collasso: &str, 
             }
         };
         let dest = Destinazione { piattaforma: p.piattaforma, token: p.token.clone() };
-        match c.invio.manda(&dest, &blob, collasso).await {
+        // Ad Apple e Google solo un valore opaco: né il tipo né il numero dell'attesa.
+        let opaco = protocollo::notifica::collasso(&k, &c.io, collasso);
+        match c.invio.manda(&dest, &blob, &opaco).await {
             Ok(()) => {
                 serviti.insert(d.chiave.clone());
                 protocollo::nota!("telefono {breve}: notifica {collasso} mandata ({:?})", p.piattaforma);
             }
             Err(ErrorePush::TokenScaduto) => {
-                // Solo se nel frattempo il telefono non ne ha registrato uno nuovo.
-                let ancora = matches!(c.archivio.cerca(&d.chiave), Ok(Some(x)) if x.push.as_ref().map(|q| &q.token) == Some(&p.token));
-                if ancora {
-                    let _ = c.archivio.registra_push(&d.chiave, None);
+                // Solo se nel frattempo il telefono non ne ha registrato uno nuovo: controllo e
+                // cancellazione insieme, sotto il blocco dell'archivio.
+                if let Err(e) = c.archivio.dimentica_push(&d.chiave, &p.token) {
+                    protocollo::guaio!("telefono {breve}: token scaduto non dimenticato ({e})");
                 }
                 serviti.insert(d.chiave.clone());
                 protocollo::nota!("telefono {breve}: token delle notifiche scaduto, dimenticato");
@@ -685,9 +703,23 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     let ricordo = Arc::new(Mutex::new(Ricordo::default()));
     let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone()));
 
+    let pagine = Arc::new(tokio::sync::Semaphore::new(PAGINE_INSIEME));
     let chiusura = loop {
         tokio::select! {
             _ = conn.closed() => break None,
+            s = conn.accept_bi() => match s {
+                // Uno stream in più: una pagina di un mockup aperto.
+                Ok((send, recv)) => match pagine.clone().try_acquire_owned() {
+                    Ok(permesso) => {
+                        tokio::spawn(pagina_mockup(c.clone(), send, recv, ricordo.clone(), breve.clone(), permesso));
+                    }
+                    Err(_) => {
+                        let mut send = send;
+                        let _ = send.reset(7u32.into());
+                    }
+                },
+                Err(_) => break None,
+            },
             _ = lento.notified() => break Some(LENTO),
             r = lettore.riga() => match r {
                 Ok(None) => break None,
@@ -763,13 +795,61 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     protocollo::nota!("telefono {breve}: scollegato");
 }
 
+/// Pagine di mockup servite insieme per telefono: le altre si rifiutano.
+const PAGINE_INSIEME: usize = 8;
+
+/// Una pagina di mockup su uno stream suo: la richiesta (una riga), il controllo contro i mockup
+/// aperti e le varianti approvate, la risposta (una riga e il corpo). Mai il percorso nel diario.
+async fn pagina_mockup(c: Arc<Condiviso>, mut send: SendStream, recv: RecvStream, ricordo: Arc<Mutex<Ricordo>>, breve: String, _permesso: tokio::sync::OwnedSemaphorePermit) {
+    use protocollo::telefono::{ChiestaMockup, MOCKUP_RIGA_MAX};
+    let mut lettore = LettoreRighe::nuovo(recv, MOCKUP_RIGA_MAX);
+    let chiesta = match tokio::time::timeout(ATTESA_SALUTO, lettore.riga()).await {
+        Ok(Ok(Some(r))) => serde_json::from_str::<ChiestaMockup>(&r).ok(),
+        _ => None,
+    };
+    let Some(chiesta) = chiesta else {
+        let _ = send.reset(1u32.into());
+        return;
+    };
+    let trovata = blocca(&ricordo).variante(chiesta.mockup, chiesta.variante);
+    let (testa, corpo) = match trovata {
+        Some((v, cartella)) => crate::mockup::rispondi(&c.web, &v, &cartella, &chiesta).await,
+        None => {
+            let m = "mockup chiuso o variante sconosciuta";
+            (protocollo::telefono::TestaMockup { stato: 404, tipo: "text/plain; charset=utf-8".into(), lunghezza: m.len() as u64, posizione: None }, m.as_bytes().to_vec())
+        }
+    };
+    protocollo::traccia!("telefono {breve}: pagina del mockup {} variante {}: {} ({} byte)", chiesta.mockup, chiesta.variante, testa.stato, corpo.len());
+    if send.write_all(riga(&testa).as_bytes()).await.is_ok() && send.write_all(&corpo).await.is_ok() {
+        let _ = send.finish();
+    }
+}
+
 /// Ciò che il custode lega alla connessione e dimentica quando cade: la sessione aperta sul
-/// telefono (`Schermo`) e quelle tenute ferme (`Ferma`). Dopo una nuova iscrizione si rimandano.
+/// telefono (`Schermo`) e quelle tenute ferme (`Ferma`). Dopo una nuova iscrizione si rimandano,
+/// ma solo alle sessioni che sono ancora le stesse: un custode riavviato riusa gli id, e una
+/// «ferma» non deve finire su un'altra sessione.
 #[derive(Default)]
 struct Ricordo {
     /// La sessione aperta sul telefono: solo i suoi schermi escono verso il telefono.
     guardata: Option<u64>,
     ferme: std::collections::BTreeSet<u64>,
+    /// Chi è ogni sessione nota (uuid e cartella), dagli eventi del custode.
+    chi: HashMap<u64, String>,
+    /// Dopo una nuova iscrizione: che cosa rimandare, con chi era, finché non arriva `Sessioni`.
+    da_verificare: Option<DaVerificare>,
+    /// Le cartelle delle sessioni (per le varianti file dei mockup).
+    cartelle: HashMap<u64, PathBuf>,
+    /// I mockup aperti adesso: sessione e varianti approvate. Solo da qui escono pagine.
+    mockup: HashMap<u64, (u64, Vec<protocollo::Variante>)>,
+}
+
+/// Dopo un ricollegamento: la sessione guardata e quelle ferme, ciascuna con chi era.
+type DaVerificare = (Option<(u64, String)>, Vec<(u64, String)>);
+
+/// Chi è una sessione: lo stesso id con un'altra conversazione o cartella è un'altra sessione.
+fn chi_e(i: &protocollo::Info) -> String {
+    format!("{}|{}", i.uuid, i.cartella.display())
 }
 
 impl Ricordo {
@@ -795,16 +875,67 @@ impl Ricordo {
         self.ferme.remove(&id);
     }
 
-    /// Le richieste da rimandare dopo `Iscriviti`.
-    fn da_rimandare(&self) -> String {
-        let mut s = String::new();
-        for &id in &self.ferme {
-            s.push_str(&riga(&Richiesta::Ferma { id, ferma: true }));
+    /// Una nuova iscrizione: si annota chi erano le sessioni da rimandare. Nulla parte finché il
+    /// custode non dice quali sessioni ha (`Sessioni`).
+    fn iscritto(&mut self) {
+        let chi = |id: u64| self.chi.get(&id).cloned().unwrap_or_default();
+        let guardata = self.guardata.map(|g| (g, chi(g)));
+        let ferme = self.ferme.iter().map(|&f| (f, chi(f))).collect();
+        self.da_verificare = Some((guardata, ferme));
+        self.chi.clear();
+        // Il custode rimanda i mockup ancora aperti: quelli di prima non valgono più.
+        self.mockup.clear();
+    }
+
+    /// Un evento del custode: tiene aggiornato chi è chi e, al primo `Sessioni` dopo
+    /// un'iscrizione, restituisce le richieste da rimandare alle sessioni rimaste le stesse.
+    fn osserva(&mut self, e: &Evento) -> String {
+        match e {
+            Evento::Sessioni { sessioni } => {
+                self.chi = sessioni.iter().map(|i| (i.id, chi_e(i))).collect();
+                self.cartelle = sessioni.iter().map(|i| (i.id, i.cartella.clone())).collect();
+                let Some((guardata, ferme)) = self.da_verificare.take() else { return String::new() };
+                let stessa = |(id, chi): &(u64, String)| !chi.is_empty() && self.chi.get(id) == Some(chi);
+                let mut s = String::new();
+                self.ferme.clear();
+                for f in ferme.iter().filter(|f| stessa(f)) {
+                    self.ferme.insert(f.0);
+                    s.push_str(&riga(&Richiesta::Ferma { id: f.0, ferma: true }));
+                }
+                self.guardata = guardata.filter(|g| stessa(g)).map(|g| g.0);
+                if let Some(id) = self.guardata {
+                    s.push_str(&riga(&Richiesta::Schermo { id }));
+                }
+                s
+            }
+            Evento::Aperta { info } => {
+                self.chi.insert(info.id, chi_e(info));
+                self.cartelle.insert(info.id, info.cartella.clone());
+                String::new()
+            }
+            Evento::MockupAperto { info } => {
+                self.mockup.insert(info.mockup, (info.id, info.varianti.clone()));
+                String::new()
+            }
+            Evento::MockupChiuso { mockup, .. } => {
+                self.mockup.remove(mockup);
+                String::new()
+            }
+            Evento::Uscita { id } => {
+                self.chi.remove(id);
+                self.cartelle.remove(id);
+                self.mockup.retain(|_, (s, _)| s != id);
+                self.dimentica(*id);
+                String::new()
+            }
+            _ => String::new(),
         }
-        if let Some(id) = self.guardata {
-            s.push_str(&riga(&Richiesta::Schermo { id }));
-        }
-        s
+    }
+
+    /// La variante `variante` del mockup aperto `mockup`, con la cartella della sua sessione.
+    fn variante(&self, mockup: u64, variante: u32) -> Option<(protocollo::Variante, PathBuf)> {
+        let (id, varianti) = self.mockup.get(&mockup)?;
+        Some((varianti.get(variante as usize)?.clone(), self.cartelle.get(id)?.clone()))
     }
 
     /// L'evento del custode può andare al telefono? Mai ciò che resta sul Mac, e degli schermi
@@ -836,8 +967,8 @@ async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: Riceven
         avvisato = false;
         let (rd, mut wr) = s.into_split();
         let mut rd = LettoreRighe::nuovo(rd, RIGA_MAX);
-        let iscrizione = riga(&Richiesta::Iscriviti) + &blocca(&ricordo).da_rimandare();
-        if wr.write_all(iscrizione.as_bytes()).await.is_err() {
+        blocca(&ricordo).iscritto();
+        if wr.write_all(riga(&Richiesta::Iscriviti).as_bytes()).await.is_err() {
             tokio::time::sleep(RIPROVA_CUSTODE).await;
             continue;
         }
@@ -848,12 +979,17 @@ async fn collega_custode(sock: PathBuf, intervallo: Duration, mut rx_cu: Riceven
                 r = rd.riga() => match r {
                     Ok(Some(l)) => match serde_json::from_str::<Evento>(&l) {
                         Ok(e) => {
-                            let mut g = blocca(&ricordo);
-                            if let Evento::Uscita { id } = e {
-                                g.dimentica(id);
+                            let (rimanda, passa) = {
+                                let mut g = blocca(&ricordo);
+                                let rimanda = g.osserva(&e);
+                                // `Uscita` passa sempre: svuota anche l'attesa del dosatore.
+                                (rimanda, matches!(e, Evento::Uscita { .. }) || g.esce(&e))
+                            };
+                            let fuori = if passa { dos.metti(e, Instant::now()) } else { Vec::new() };
+                            if !rimanda.is_empty() && wr.write_all(rimanda.as_bytes()).await.is_err() {
+                                break;
                             }
-                            // `Uscita` passa sempre: svuota anche l'attesa del dosatore.
-                            if matches!(e, Evento::Uscita { .. }) || g.esce(&e) { drop(g); dos.metti(e, Instant::now()) } else { Vec::new() }
+                            fuori
                         }
                         // Un evento che questa versione non conosce: si salta.
                         Err(_) => Vec::new(),
@@ -971,4 +1107,43 @@ pub async fn custodito(mut p: Ponte, ingresso: impl AsyncRead + Unpin, mut uscit
     }
     protocollo::nota!("ponte: tubo del custode chiuso, mi fermo");
     p.ferma().await;
+}
+
+#[cfg(test)]
+mod prove_ricordo {
+    use super::*;
+    use protocollo::{Info, Sintesi};
+
+    fn info(id: u64, uuid: &str) -> Info {
+        Info { id, cartella: "/p/x".into(), nome: "x".into(), uuid: uuid.into(), sintesi: Sintesi::AspettaTe, libera: false, coordinatore: false, sola_lettura: false, locale: None, codex: false, goose: false }
+    }
+
+    #[test]
+    fn ferme_solo_alle_stesse_sessioni() {
+        let mut r = Ricordo::default();
+        r.osserva(&Evento::Sessioni { sessioni: vec![info(1, "a"), info(2, "b")] });
+        r.nota(&Richiesta::Ferma { id: 1, ferma: true });
+        r.nota(&Richiesta::Ferma { id: 2, ferma: true });
+        r.nota(&Richiesta::Schermo { id: 2 });
+        // Il custode si riavvia: l'id 1 è la stessa sessione, il 2 è un'altra.
+        r.iscritto();
+        assert_eq!(r.osserva(&Evento::Fatto), "");
+        let s = r.osserva(&Evento::Sessioni { sessioni: vec![info(1, "a"), info(2, "altra")] });
+        assert_eq!(s, riga(&Richiesta::Ferma { id: 1, ferma: true }));
+        assert_eq!(r.guardata, None, "lo schermo di un'altra sessione non si riapre");
+        assert!(!r.ferme.contains(&2));
+        // Un secondo `Sessioni` non rimanda di nuovo.
+        assert_eq!(r.osserva(&Evento::Sessioni { sessioni: vec![info(1, "a")] }), "");
+    }
+
+    #[test]
+    fn stessa_sessione_ritrovata() {
+        let mut r = Ricordo::default();
+        r.osserva(&Evento::Aperta { info: info(3, "c") });
+        r.nota(&Richiesta::Schermo { id: 3 });
+        r.iscritto();
+        let s = r.osserva(&Evento::Sessioni { sessioni: vec![info(3, "c")] });
+        assert_eq!(s, riga(&Richiesta::Schermo { id: 3 }));
+        assert_eq!(r.guardata, Some(3));
+    }
 }

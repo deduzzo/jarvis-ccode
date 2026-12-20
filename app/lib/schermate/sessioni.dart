@@ -5,12 +5,15 @@ import 'package:flutter/services.dart';
 
 import '../collegamento.dart';
 import '../dettatura.dart';
+import '../lettore.dart';
 import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
 import 'attese.dart';
 import 'coordinatore.dart';
+import 'mockup.dart';
 import 'nuova.dart';
+import 'revisioni.dart';
 import 'terminale.dart';
 
 /// Le sessioni del Mac, con in cima ciò che aspetta te.
@@ -22,12 +25,32 @@ class SchermataSessioni extends StatefulWidget {
     required this.sblocco,
     required this.onDimentica,
     required this.onAbbinaAltro,
+    this.onRelay,
+    this.relay = '',
+    this.altri = const [],
+    this.onPassaA,
     this.dettatura,
+    this.lettore,
+    this.vistaWeb = true,
   });
 
   final Nucleo nucleo;
   final Dettatura? dettatura;
+  final Lettore? lettore;
   final Collegamento collegamento;
+
+  /// Cambia il relay del Mac salvato: restituisce l'errore, se c'è.
+  final Future<String?> Function(String relay)? onRelay;
+
+  /// Il relay del Mac salvato (vuoto: quello del Mac).
+  final String relay;
+
+  /// Gli altri Mac abbinati: si passa a uno di loro dal menu.
+  final List<({String nome, String mac})> altri;
+  final Future<void> Function(String mac)? onPassaA;
+
+  /// Le prove la spengono: niente vista web nei test.
+  final bool vistaWeb;
   final Sblocco sblocco;
 
   /// Dimentica il Mac e torna all'abbinamento.
@@ -92,8 +115,52 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
 
   void _apriCoordinatore() {
     Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => SchermataCoordinatore(nucleo: widget.nucleo, collegamento: widget.collegamento, dettatura: widget.dettatura),
+      builder: (_) => SchermataCoordinatore(nucleo: widget.nucleo, collegamento: widget.collegamento, dettatura: widget.dettatura, lettore: widget.lettore),
     ));
+  }
+
+  void _apriRevisioni() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SchermataRevisioni(nucleo: widget.nucleo, collegamento: widget.collegamento),
+    ));
+  }
+
+  void _apriMockup(MockupApp m) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SchermataMockup(nucleo: widget.nucleo, collegamento: widget.collegamento, mockup: m, vista: widget.vistaWeb),
+    ));
+  }
+
+  Future<void> _relay() async {
+    final testo = TextEditingController(text: widget.relay);
+    final nuovo = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141926),
+        title: const Text('Relay'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text(
+              'Il relay del Mac (un iroh-relay tuo, https://…). Il telefono lo segue da solo quando il Mac lo cambia: scrivilo qui solo se il Mac ha cambiato relay mentre il telefono non riusciva a collegarsi.',
+              style: TextStyle(color: Colori.tenue, fontSize: 13)),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('campo-relay'),
+            controller: testo,
+            autocorrect: false,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(hintText: 'https://relay.esempio.it'),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annulla')),
+          TextButton(onPressed: () => Navigator.pop(ctx, testo.text.trim()), child: const Text('Salva')),
+        ],
+      ),
+    );
+    testo.dispose();
+    if (nuovo == null || nuovo == widget.relay) return;
+    final errore = await widget.onRelay?.call(nuovo);
+    if (mounted && errore != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(errore)));
   }
 
   Future<void> _nuovaSessione() async {
@@ -140,20 +207,59 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                     PopupMenuButton<String>(
                       icon: const Icon(Icons.more_vert_rounded),
                       color: const Color(0xFF141926),
-                      onSelected: (v) => v == 'altro' ? widget.onAbbinaAltro() : _dimentica(),
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'altro', child: Text('Abbina un altro Mac')),
-                        PopupMenuItem(value: 'dimentica', child: Text('Dimentica il Mac')),
+                      onSelected: (v) => switch (v) {
+                        'revisioni' => _apriRevisioni(),
+                        'relay' => _relay(),
+                        'altro' => widget.onAbbinaAltro(),
+                        'dimentica' => _dimentica(),
+                        _ => widget.onPassaA?.call(v.substring(4)),
+                      },
+                      itemBuilder: (_) => [
+                        for (final a in widget.altri) PopupMenuItem(value: 'mac:${a.mac}', child: Text('Passa a ${a.nome}')),
+                        const PopupMenuItem(value: 'revisioni', child: Text('Revisioni')),
+                        if (widget.onRelay != null) const PopupMenuItem(value: 'relay', child: Text('Relay')),
+                        const PopupMenuItem(value: 'altro', child: Text('Abbina un altro Mac')),
+                        const PopupMenuItem(value: 'dimentica', child: Text('Dimentica il Mac')),
                       ],
                     ),
                   ]),
                   const SizedBox(height: 12),
                   BarraCollegamento(collegamento: c, onAbbinaDiNuovo: widget.onDimentica),
+                  if (c.risorse != null && c.stato == StatoCollegamento.collegato) ...[
+                    const SizedBox(height: 8),
+                    BarraRisorse(risorse: c.risorse!),
+                  ],
                   AnimatedSize(
                     duration: durata,
                     curve: Curves.easeOutCubic,
                     alignment: Alignment.topCenter,
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      if (c.mockup.isNotEmpty) ...[
+                        const SizedBox(height: 24),
+                        const _Titolo('Mockup da scegliere'),
+                        for (final m in c.mockup)
+                          Padding(
+                            key: ValueKey('mockup-${m.mockup}'),
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: GestureDetector(
+                              onTap: () => _apriMockup(m),
+                              child: Vetro(
+                                bordo: Colori.viola.withValues(alpha: 0.5),
+                                child: Row(children: [
+                                  const Icon(Icons.web_rounded, color: Colori.viola),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                      Text(m.sessione, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                      Text(m.domanda, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colori.tenue)),
+                                    ]),
+                                  ),
+                                  Text('${m.varianti.length} varianti', style: const TextStyle(color: Colori.tenue, fontSize: 12)),
+                                ]),
+                              ),
+                            ),
+                          ),
+                      ],
                       if (c.attese.isNotEmpty) ...[
                         const SizedBox(height: 24),
                         const _Titolo('Aspettano te'),
@@ -328,6 +434,44 @@ class BarraCollegamento extends StatelessWidget {
   }
 }
 
+/// Memoria del Mac: quanta ne usano le sessioni e gli MCP, e quanta ne resta libera.
+class BarraRisorse extends StatelessWidget {
+  const BarraRisorse({super.key, required this.risorse});
+
+  final RisorseApp risorse;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = risorse;
+    final libera = r.liberaPct.clamp(0, 100) / 100;
+    final colore = r.liberaPct < 10 ? Colori.rosso : (r.liberaPct < 25 ? Colori.ambra : Colori.verde);
+    return Vetro(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.memory_rounded, size: 16, color: Colori.tenue),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text('Memoria: ${r.liberaPct}% libera di ${r.memoriaGb} GB',
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          ),
+        ]),
+        const SizedBox(height: 2),
+        Text('Sessioni ${r.sessioniMb} MB · MCP ${r.mcpMb} MB', style: const TextStyle(color: Colori.tenue, fontSize: 12)),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(end: 1 - libera),
+            duration: durata,
+            builder: (_, v, _) => LinearProgressIndicator(value: v, minHeight: 5, color: colore, backgroundColor: Colori.vetro),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
 (Color, String) _sintesi(String s) => switch (s) {
       'aspetta_te' => (Colori.ambra, 'Aspetta te'),
       'aspetta_prompt' => (Colori.azzurro, 'Pronta'),
@@ -383,6 +527,8 @@ class SchedaSessione extends StatelessWidget {
                 if (s.agenti > 0) '${s.agenti} agenti',
                 '${s.cpu.toStringAsFixed(0)}%',
                 '${s.memoriaMb} MB',
+                if (s.appesi > 0) '${s.appesi} appesi',
+                if (s.docker) 'docker',
                 if (s.inPila) 'in pila',
               ].join(' · '),
               style: const TextStyle(color: Colori.tenue, fontSize: 12),

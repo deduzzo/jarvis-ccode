@@ -6,11 +6,14 @@ abbinarsi conferma il codice (come farebbe l'utente sulla finestra); quando nel 
 sessione compare «ciao» apre un permesso di prova come farebbe l'hook di Claude e scrive in
 OUT/decisione la risposta data dal telefono. Quando compare OUT/sfondo (l'app è in sottofondo)
 aspetta che il ponte veda il telefono scollegato e apre un secondo permesso, che arriva al
-telefono come notifica; la risposta va in OUT/decisione2.
+telefono come notifica; la risposta va in OUT/decisione2. Dopo il primo permesso la sessione
+mostra un mockup (come `regia mcp`) con due varianti servite da un piccolo server su
+127.0.0.1: il telefono le guarda attraverso il ponte e risponde; la risposta va in OUT/mockup.
 
 uso: banco_mac.py DATI OUT
 """
 
+import http.server
 import json
 import os
 import socket
@@ -62,9 +65,57 @@ def permesso(id_, comando="touch prova-dal-telefono.txt", file="decisione"):
         if e.get("ev") == "decisione":
             scrivi(file, json.dumps(e.get("esito")))
             print("banco: decisione", e.get("esito"), flush=True)
+            if file == "decisione":
+                threading.Thread(target=mockup, args=(id_,), daemon=True).start()
             return
         if e.get("ev") == "errore":
             scrivi(file, "errore: " + e.get("messaggio", ""))
+            return
+
+
+PAGINE = {
+    "/": "<h1 style='color:#3ee8ff'>Variante scura</h1><p>Servita dal Mac attraverso il ponte.</p>",
+    "/chiara.html": "<h1 style='color:#a66bff'>Variante chiara</h1><p>Seconda variante.</p>",
+}
+
+
+class Pagine(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        corpo = PAGINE.get(self.path.split("?")[0])
+        if corpo is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        html = ("<!doctype html><meta name=viewport content='width=device-width'>"
+                "<body style='background:#0a0d14;color:#eee;font-family:sans-serif;padding:24px'>"
+                + corpo).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html)))
+        self.end_headers()
+        self.wfile.write(html)
+
+    def log_message(self, *a):
+        pass
+
+
+def mockup(id_):
+    """La sessione mostra un mockup: due varianti su un server locale, come un `vite` qualsiasi."""
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pagine)
+    porta = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    s, f = collega("segnali.sock")
+    varianti = [
+        {"nome": "Scura", "url": f"http://localhost:{porta}/"},
+        {"nome": "Chiara", "url": f"http://localhost:{porta}/chiara.html"},
+    ]
+    manda(s, {"op": "mockup", "id": id_, "segreto": segreto_di(id_), "varianti": varianti, "domanda": "Quale home per il sito?"})
+    print("banco: mockup aperto sulla porta", porta, flush=True)
+    for riga in f:
+        e = json.loads(riga)
+        if e.get("ev") in ("risposta_mockup", "errore"):
+            scrivi("mockup", riga)
+            print("banco: risposta al mockup", riga.strip(), flush=True)
             return
 
 

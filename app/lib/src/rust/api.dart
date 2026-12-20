@@ -10,7 +10,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'stato.dart';
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `abbinamento`, `cliente`, `con`, `identita`, `mac_da_salvare`, `manda`, `runtime`
+// These functions are ignored because they are not marked as `pub`: `abbinamento`, `cliente`, `con`, `identita`, `manda`, `runtime`, `server_mockup`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 /// Una coppia di chiavi nuova per il telefono: 32 byte da tenere nel portachiavi.
@@ -160,6 +160,54 @@ void registraNotifiche({
 NotificaApp apriNotifica({required List<int> chiave, required String blob}) =>
     RustLib.instance.api.crateApiApriNotifica(chiave: chiave, blob: blob);
 
+/// Le ultime voci della conversazione del coordinatore `id`: risponde `NotiziaApp::Risposte`.
+void ultimeRisposte({required BigInt id}) =>
+    RustLib.instance.api.crateApiUltimeRisposte(id: id);
+
+/// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
+void rapporto({required BigInt revisione}) =>
+    RustLib.instance.api.crateApiRapporto(revisione: revisione);
+
+/// La risposta dell'utente a un mockup: `approvato` o `modifica` (con `commento`) per una
+/// variante, oppure `rimandato`.
+void rispondiMockup({
+  required BigInt mockup,
+  required String esito,
+  required String variante,
+  required String commento,
+}) => RustLib.instance.api.crateApiRispondiMockup(
+  mockup: mockup,
+  esito: esito,
+  variante: variante,
+  commento: commento,
+);
+
+/// Apre la variante `variante` del mockup `mockup` per la vista web: l'indirizzo da caricare
+/// (un server su 127.0.0.1 con un biscotto casuale; le pagine arrivano dal ponte). Ne resta
+/// aperta una alla volta.
+Future<String> apriMockup({required BigInt mockup, required int variante}) =>
+    RustLib.instance.api.crateApiApriMockup(mockup: mockup, variante: variante);
+
+/// Chiude il server del mockup (la vista web si chiude).
+void chiudiMockup() => RustLib.instance.api.crateApiChiudiMockup();
+
+/// Il Mac salvato con un relay scelto sul telefono (un `iroh-relay` proprio). Vuoto: nessun
+/// cambio. Il relay proprio spegne la scoperta di n0, come sul Mac.
+String impostaRelay({required String mac, required String relay}) =>
+    RustLib.instance.api.crateApiImpostaRelay(mac: mac, relay: relay);
+
+/// Il relay del Mac salvato, da mostrare (vuoto: nessuno).
+String relayDelMac({required String mac}) =>
+    RustLib.instance.api.crateApiRelayDelMac(mac: mac);
+
+/// Il nome e la chiave breve del Mac salvato, per l'elenco dei Mac.
+InvitoApp nomeDelMac({required String mac}) =>
+    RustLib.instance.api.crateApiNomeDelMac(mac: mac);
+
+/// La chiave pubblica completa del Mac salvato: lo identifica nell'elenco dei Mac.
+String nodoDelMac({required String mac}) =>
+    RustLib.instance.api.crateApiNodoDelMac(mac: mac);
+
 void scorri({required BigInt id, required int righe}) =>
     RustLib.instance.api.crateApiScorri(id: id, righe: righe);
 
@@ -269,6 +317,26 @@ sealed class NotiziaApp with _$NotiziaApp {
   const factory NotiziaApp.coordinatore({
     required CoordinatoreApp coordinatore,
   }) = NotiziaApp_Coordinatore;
+
+  /// Il Mac ha cambiato relay: `mac` è il Mac salvato aggiornato, da rimettere nel portachiavi.
+  const factory NotiziaApp.relay({required String mac}) = NotiziaApp_Relay;
+  const factory NotiziaApp.risorse({required RisorseApp risorse}) =
+      NotiziaApp_Risorse;
+  const factory NotiziaApp.revisioni({required List<RevisioneApp> revisioni}) =
+      NotiziaApp_Revisioni;
+  const factory NotiziaApp.mockup({required List<MockupApp> mockup}) =
+      NotiziaApp_Mockup;
+
+  /// Le ultime voci della chat del coordinatore `id`.
+  const factory NotiziaApp.risposte({
+    required BigInt id,
+    required List<VoceApp> voci,
+    String? errore,
+  }) = NotiziaApp_Risposte;
+  const factory NotiziaApp.rapporto({
+    required BigInt revisione,
+    required String testo,
+  }) = NotiziaApp_Rapporto;
 }
 
 @freezed

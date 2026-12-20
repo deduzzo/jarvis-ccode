@@ -55,6 +55,10 @@ impl Archivio for Guastabile {
         self.ok()?;
         self.dentro.registra_push(chiave, p)
     }
+    fn dimentica_push(&self, chiave: &str, token: &str) -> Result<bool, String> {
+        self.ok()?;
+        self.dentro.dimentica_push(chiave, token)
+    }
     fn credenziali_push(&self) -> Result<Option<Vec<u8>>, String> {
         self.ok()?;
         self.dentro.credenziali_push()
@@ -875,10 +879,11 @@ async fn cliente_si_riconnette() {
     assert!(notizia(&mut rx, Duration::from_secs(30), |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some(), "ricollegato");
     // Le attese di prima non valgono più: il telefono riceve un elenco nuovo, qui vuoto.
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Attese(v) if v.is_empty())).await.is_some(), "attese azzerate");
-    // Lo schermo guardato torna da solo, e la ferma si rimanda (in un ordine qualsiasi).
+    // Lo schermo guardato torna da solo (la sessione è la stessa); la ferma di una sessione che
+    // il Mac non ha più non si rimanda (con un custode riavviato potrebbe essere un'altra).
     let (mut schermo, mut ferma) = (false, false);
-    let fine = tokio::time::Instant::now() + S;
-    while !(schermo && ferma) {
+    let fine = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
         let Ok(Some(n)) = tokio::time::timeout_at(fine, rx.recv()).await else { break };
         match n {
             Notizia::Schermo(Some(s)) if s.id == sid => schermo = true,
@@ -887,7 +892,7 @@ async fn cliente_si_riconnette() {
         }
     }
     assert!(schermo, "schermo riaperto");
-    assert!(ferma, "ferma rimandata");
+    assert!(!ferma, "ferma di una sessione sconosciuta non rimandata");
     // Le notifiche si rimandano da sole a ogni collegamento.
     for _ in 0..200 {
         if archivio.dispositivi().iter().any(|d| d.push.is_some()) {
@@ -1010,7 +1015,10 @@ async fn registra_e_notifica_solo_se_scollegato() {
     assert_eq!(v.len(), 2, "{v:?}");
     let (dest, blob, collasso) = &v[1];
     assert_eq!((dest.piattaforma, dest.token.as_str()), (Piattaforma::Apns, "a1b2c3"));
-    assert!(collasso.starts_with('r'));
+    // Ad Apple e Google arriva un valore opaco: né tipo né numero dell'attesa.
+    assert_eq!(collasso.len(), 32, "{collasso}");
+    assert!(collasso.bytes().all(|b| b.is_ascii_hexdigit()), "{collasso}");
+    assert_ne!(collasso, &v[0].2, "attese diverse, raggruppamenti diversi");
     assert!(!blob.contains("touch"));
     let cont = protocollo::notifica::decifra(&chiave, blob).unwrap();
     assert_eq!((cont.dettaglio.as_str(), cont.strumento.as_str(), cont.sessione, cont.consentibile), ("touch prova.txt", "Bash", id, true));
@@ -1091,13 +1099,156 @@ async fn credenziali_dal_custode_nel_portachiavi() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn credenziali_illeggibili_non_si_cancellano_in_silenzio() {
+    let b = banco().await;
+    b.archivio.salva_credenziali_push(b"{rotto").unwrap();
+    use base64::Engine as _;
+    let doc = ring::signature::EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &ring::rand::SystemRandom::new()).unwrap();
+    let p8 = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", base64::engine::general_purpose::STANDARD.encode(doc.as_ref()));
+    let apns = protocollo::CredenzialiApns { team: "T".into(), chiave_id: "K1".into(), p8, sviluppo: true };
+    // Solo APNs: l'FCM salvato (illeggibile) andrebbe perso senza che l'utente lo sappia.
+    let e = b.ponte.credenziali(Some(apns.clone()), None).unwrap_err();
+    assert!(e.contains("illeggibili"), "{e}");
+    assert_eq!(b.archivio.credenziali_push().unwrap().as_deref(), Some(&b"{rotto"[..]), "niente cancellato");
+    // Tutte e due insieme: si riparte da capo.
+    let pem = include_str!("chiave_rsa_di_prova.pem");
+    let fcm = serde_json::json!({ "project_id": "p", "client_email": "e", "private_key": pem }).to_string();
+    b.ponte.credenziali(Some(apns), Some(fcm)).unwrap();
+    assert_eq!(b.ponte.stato_push().0, true);
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn prova_notifica_a_tutti() {
     let mut b = banco().await;
     let (_c, _, chiave, _) = con_notifiche(&mut b).await;
     b.ponte.prova_notifica();
     let v = notifiche(&b, 1).await;
     assert_eq!(v.len(), 1);
-    assert_eq!(v[0].2, "prova");
+    assert_eq!(v[0].2.len(), 32, "raggruppamento opaco anche per la prova");
     assert_eq!(protocollo::notifica::decifra(&chiave, &v[0].1).unwrap().tipo, protocollo::notifica::TipoNotifica::Prova);
+    b.chiudi().await;
+}
+
+/// Un server HTTP minimo su 127.0.0.1: risponde a ogni GET con `corpo` e il percorso chiesto.
+async fn server_locale(corpo: &'static str) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let porta = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut b = vec![0u8; 4096];
+                let n = s.read(&mut b).await.unwrap_or(0);
+                let testa = String::from_utf8_lossy(&b[..n]).into_owned();
+                let percorso = testa.split(' ').nth(1).unwrap_or("").to_string();
+                let host = testa.lines().find_map(|l| l.strip_prefix("host: ").or_else(|| l.strip_prefix("Host: "))).unwrap_or("").to_string();
+                let c = format!("{corpo} percorso={percorso} host={host}");
+                let r = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{c}", c.len());
+                let _ = s.write_all(r.as_bytes()).await;
+            });
+        }
+    });
+    porta
+}
+
+async fn segreto_di(dati: &Path, id: u64) -> String {
+    for _ in 0..100 {
+        if let Ok(t) = std::fs::read_to_string(dati.join("segreti"))
+            && let Some(s) = t.lines().filter_map(|l| l.split_once(' ')).find(|(i, _)| *i == id.to_string()).map(|(_, s)| s.to_string())
+        {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("segreto della sessione {id}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mockup_dal_telefono_solo_varianti_approvate() {
+    use protocollo::telefono::ChiestaMockup;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut b = banco().await;
+    let (_, _, r) = b.abbina("iPhone", true).await;
+    let mut c = r.unwrap();
+    let id = apri_sessione(&mut c, &b.dati, "web").await;
+    let porta = server_locale("Variante A").await;
+    let altra = server_locale("SEGRETO").await;
+    // La sessione mostra un mockup (come `regia mcp`): la chiamata resta aperta fino alla risposta.
+    let segreto = segreto_di(&b.dati, id).await;
+    let varianti = vec![protocollo::Variante { nome: "A".into(), url: format!("http://localhost:{porta}/") }];
+    let r = Richiesta::Mockup { id, segreto, varianti, domanda: "Quale?".into() };
+    let mut hook = tokio::net::UnixStream::connect(b.dati.join("segnali.sock")).await.unwrap();
+    hook.write_all(format!("{}\n", serde_json::to_string(&r).unwrap()).as_bytes()).await.unwrap();
+    let Some(Evento::MockupAperto { info }) = aspetta(&mut c, |e| matches!(e, Evento::MockupAperto { .. })).await else { panic!("mockup non arrivato") };
+    let conn = c.connessione();
+    let chiedi = |variante: u32, percorso: &str| ChiestaMockup { mockup: info.mockup, variante, percorso: percorso.into() };
+    let (t, _) = telefono::mockup::chiedi(&conn, &chiedi(0, "")).await.unwrap();
+    assert_eq!((t.stato, t.posizione.as_deref()), (302, Some("/")));
+    let (t, corpo) = telefono::mockup::chiedi(&conn, &chiedi(0, "/pagina?x=1")).await.unwrap();
+    let corpo = String::from_utf8(corpo).unwrap();
+    assert_eq!(t.stato, 200, "{corpo}");
+    assert!(corpo.contains("Variante A") && corpo.contains("percorso=/pagina?x=1"), "{corpo}");
+    assert!(corpo.contains(&format!("host=localhost:{porta}")), "Host originale: {corpo}");
+    // Fuori dalla variante: altri percorsi, altre varianti, altri mockup, altre porte.
+    assert_eq!(telefono::mockup::chiedi(&conn, &chiedi(0, "/../x")).await.unwrap().0.stato, 403);
+    assert_eq!(telefono::mockup::chiedi(&conn, &chiedi(0, &format!("//127.0.0.1:{altra}/"))).await.unwrap().0.stato, 403);
+    assert_eq!(telefono::mockup::chiedi(&conn, &chiedi(1, "/")).await.unwrap().0.stato, 404);
+    let estraneo = ChiestaMockup { mockup: info.mockup + 100, variante: 0, percorso: "/".into() };
+    assert_eq!(telefono::mockup::chiedi(&conn, &estraneo).await.unwrap().0.stato, 404);
+    // Attraverso il server del telefono, come la vista web: biscotto, poi la pagina.
+    let slot: telefono::mockup::Slot = Arc::new(std::sync::Mutex::new(Some(conn.clone())));
+    let srv = telefono::mockup::ServerMockup::avvia(slot, info.mockup, 0).await.unwrap();
+    let http = |richiesta: String| async move {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", srv_porta(&richiesta))).await.unwrap();
+        s.write_all(richiesta.split_once('|').unwrap().1.as_bytes()).await.unwrap();
+        let mut r = String::new();
+        s.read_to_string(&mut r).await.unwrap();
+        r
+    };
+    fn srv_porta(r: &str) -> u16 {
+        r.split_once('|').unwrap().0.parse().unwrap()
+    }
+    let r = http(format!("{}|GET /__jc/{} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", srv.porta, srv.gettone)).await;
+    assert!(r.starts_with("HTTP/1.1 302") && r.contains("Location: /\r\n") && r.contains(&format!("Set-Cookie: jc={}", srv.gettone)), "{r}");
+    let r = http(format!("{}|GET /a.css HTTP/1.1\r\nCookie: jc={}\r\n\r\n", srv.porta, srv.gettone)).await;
+    assert!(r.starts_with("HTTP/1.1 200") && r.contains("percorso=/a.css"), "{r}");
+    let r = http(format!("{}|GET /a.css HTTP/1.1\r\n\r\n", srv.porta)).await;
+    assert!(r.starts_with("HTTP/1.1 403"), "senza biscotto: {r}");
+    // La risposta dal telefono arriva alla sessione; poi il mockup è chiuso e non serve più pagine.
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() } }).await.unwrap();
+    let mut riga = String::new();
+    let mut l = tokio::io::BufReader::new(&mut hook);
+    tokio::time::timeout(S, tokio::io::AsyncBufReadExt::read_line(&mut l, &mut riga)).await.unwrap().unwrap();
+    assert!(riga.contains("approvato"), "{riga}");
+    assert!(aspetta(&mut c, |e| matches!(e, Evento::MockupChiuso { .. })).await.is_some());
+    assert_eq!(telefono::mockup::chiedi(&conn, &chiedi(0, "/")).await.unwrap().0.stato, 404);
+    drop(srv);
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_e_rapporti_in_sola_lettura() {
+    let mut b = banco().await;
+    let (_, _, r) = b.abbina("iPhone", true).await;
+    let mut c = r.unwrap();
+    let id = apri_sessione(&mut c, &b.dati, "alfa").await;
+    // Passano il filtro e il custode risponde: la chat solo per il coordinatore, i rapporti solo
+    // per revisioni pronte.
+    c.manda(&Richiesta::UltimeRisposte { id }).await.unwrap();
+    let Some(Evento::Risposte { errore: Some(e), voci, .. }) = aspetta(&mut c, |e| matches!(e, Evento::Risposte { .. })).await else { panic!("nessuna risposta") };
+    assert!(voci.is_empty() && e.contains("coordinatore"), "{e}");
+    c.manda(&Richiesta::Rapporto { revisione: 42 }).await.unwrap();
+    let Some(Evento::Errore { messaggio }) = aspetta(&mut c, |e| matches!(e, Evento::Errore { .. })).await else { panic!("nessun errore") };
+    assert!(messaggio.contains("sconosciuta"), "{messaggio}");
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn benvenuto_con_il_relay() {
+    let mut b = banco().await;
+    let (_, _, r) = b.abbina("iPhone", true).await;
+    // Senza relay (prove): il benvenuto dice «nessuno», e il telefono non cambia niente.
+    assert_eq!(r.unwrap().indirizzo, Some((None, false)));
     b.chiudi().await;
 }

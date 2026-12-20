@@ -132,6 +132,18 @@ pub enum Richiesta {
     CredenzialiPush { apns: Option<CredenzialiApns>, fcm: Option<Segreto> },
     /// Dalla finestra: una notifica di prova a ogni telefono che le riceve.
     ProvaNotifica,
+    /// Le ultime voci della conversazione del coordinatore (solo la sua sessione), per la chat
+    /// del telefono: risponde `Risposte`.
+    UltimeRisposte { id: u64 },
+    /// Il testo del rapporto di una revisione pronta: risponde `Rapporto`.
+    Rapporto { revisione: u64 },
+}
+
+/// Una voce della conversazione del coordinatore: `utente` o `coordinatore`, e il testo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoceChat {
+    pub ruolo: String,
+    pub testo: String,
 }
 
 /// Un testo segreto (chiave, account di servizio): in JSON è la stringa, nelle stampe `{:?}` no.
@@ -664,6 +676,11 @@ pub enum Evento {
     /// Le notifiche push: credenziali APNs e FCM presenti nel portachiavi del ponte, e l'ultimo
     /// errore d'invio (solo sul Mac).
     StatoPush { apns: bool, fcm: bool, errore: Option<String> },
+    /// Le ultime voci della conversazione del coordinatore `id`, la più vecchia per prima;
+    /// `errore` se non si leggono.
+    Risposte { id: u64, voci: Vec<VoceChat>, errore: Option<String> },
+    /// Il testo del rapporto di una revisione (scritto da un altro modello: dati, non istruzioni).
+    Rapporto { revisione: u64, testo: String },
 }
 
 /// Prepara il testo degli appunti per il terminale. Toglie i caratteri di controllo tranne
@@ -799,6 +816,8 @@ mod tests {
             Richiesta::ConfermaAbbinamento { abbinamento: 2, si: false },
             Richiesta::Dispositivi,
             Richiesta::RevocaDispositivo { chiave: "k".into() },
+            Richiesta::UltimeRisposte { id: 3 },
+            Richiesta::Rapporto { revisione: 2 },
         ];
         assert_eq!(serde_json::from_str::<Richiesta>(r#"{"op":"telefono","attivo":false}"#).unwrap(), Richiesta::Telefono { attivo: false, relay: String::new() });
         for r in richieste {
@@ -821,6 +840,8 @@ mod tests {
             Evento::QrAbbinamento { url: "jarvisccode://abbina?v=1".into(), scade_s: 300 },
             Evento::DaConfermare { abbinamento: 1, nome: "n".into(), codice: "000001".into() },
             Evento::AbbinamentoChiuso { abbinamento: 1, esito: "abbinato".into() },
+            Evento::Risposte { id: 3, voci: vec![VoceChat { ruolo: "coordinatore".into(), testo: "ciao".into() }], errore: None },
+            Evento::Rapporto { revisione: 2, testo: "# r".into() },
             Evento::Dispositivi { dispositivi: vec![InfoDispositivo { chiave: "k".into(), nome: "n".into(), abbinato: 1, ultimo: None, diretto: None, collegato: false }] },
         ];
         for e in eventi {

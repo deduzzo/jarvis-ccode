@@ -88,8 +88,10 @@ impl Vedetta {
                 self.nomi.insert(info.id, info.nome.clone());
             }
             Evento::Uscita { id } => {
-                self.aperte.retain(|(g, _), (_, c)| !(matches!(g, Genere::Richiesta | Genere::Proposta) && c.sessione == *id));
-                self.uscite.retain(|(g, _), (_, c)| !(matches!(g, Genere::Richiesta | Genere::Proposta) && c.sessione == *id));
+                // Ogni attesa di una sessione chiusa: anche aperture, revisioni e discussioni che
+                // il custode non chiude subito non devono suonare per una sessione che non c'è più.
+                self.aperte.retain(|_, (_, c)| c.sessione != *id);
+                self.uscite.retain(|_, (_, c)| c.sessione != *id);
                 self.nomi.remove(id);
             }
             Evento::RichiestaAperta { info } => {
@@ -287,6 +289,31 @@ mod tests {
         v.applica(&Evento::Proposta { info: protocollo::InfoProposta { proposta: 2, id: 3, testo: "x".into(), motivo: String::new() } }, t);
         v.applica(&Evento::Uscita { id: 3 }, t);
         assert!(v.scadute(t + R).is_empty());
+    }
+
+    #[test]
+    fn uscita_toglie_ogni_attesa() {
+        let (mut v, t) = con_sessione();
+        v.applica(&Evento::Domanda { domanda: 4, id: 3, progetto: "gamma".into(), cartella: "/p/gamma".into(), motivo: "serve".into() }, t);
+        let disc = protocollo::InfoDiscussione { discussione: 6, da: 3, a: 0, progetto: "delta".into(), argomento: "api".into(), confermata: false, attesa: None };
+        v.applica(&Evento::Discussione { info: disc }, t);
+        let rev = protocollo::InfoRevisione {
+            revisione: 5,
+            id: 3,
+            cartella: "/p/beta".into(),
+            revisore: protocollo::Revisore::Codex,
+            tipo: protocollo::TipoRevisione::Sicurezza,
+            focus: "f".into(),
+            motivo: "m".into(),
+            stato: StatoRevisione::DaConfermare,
+        };
+        v.applica(&Evento::Revisione { info: rev }, t);
+        // Una già partita e ancora da riconsegnare.
+        v.applica(&permesso(7, "ls", 30), t);
+        assert_eq!(v.scadute(t).len(), 1);
+        v.applica(&Evento::Uscita { id: 3 }, t);
+        assert!(v.scadute(t + R * 2).is_empty());
+        assert!(v.in_consegna().is_empty());
     }
 
     #[test]

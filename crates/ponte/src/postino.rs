@@ -225,8 +225,30 @@ pub struct Postino {
     fcm_base: String,
     token_url: String,
     credenziali: Mutex<Credenziali>,
-    jwt_apns: Mutex<Option<(String, u64)>>,
-    token_fcm: Mutex<Option<(String, u64)>>,
+    /// JWT, quando è nato e l'impronta delle credenziali con cui è nato.
+    jwt_apns: Mutex<Option<(String, u64, [u8; 32])>>,
+    /// Token d'accesso, quando scade e l'impronta dell'account di servizio che l'ha chiesto.
+    token_fcm: Mutex<Option<(String, u64, [u8; 32])>>,
+}
+
+/// L'impronta di credenziali: una cache nata con altre credenziali non vale (anche se una
+/// richiesta partita prima del cambio la riempie dopo).
+fn impronta(parti: &[&str]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for p in parti {
+        h.update((p.len() as u64).to_be_bytes());
+        h.update(p.as_bytes());
+    }
+    h.finalize().into()
+}
+
+fn impronta_apns(c: &CredenzialiApns) -> [u8; 32] {
+    impronta(&[&c.team, &c.chiave_id, &c.p8])
+}
+
+fn impronta_fcm(a: &AccountServizio) -> [u8; 32] {
+    impronta(&[&a.project_id, &a.client_email, &a.private_key])
 }
 
 fn blocca<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -269,14 +291,16 @@ impl Postino {
 
     fn jwt(&self, c: &CredenzialiApns) -> Result<String, ErrorePush> {
         let ora = adesso();
+        let im = impronta_apns(c);
         let mut g = blocca(&self.jwt_apns);
-        if let Some((j, nato)) = g.as_ref()
+        if let Some((j, nato, di)) = g.as_ref()
+            && *di == im
             && ora.saturating_sub(*nato) < VITA_JWT_APNS
         {
             return Ok(j.clone());
         }
         let j = jwt_apns(c, ora).map_err(ErrorePush::Altro)?;
-        *g = Some((j.clone(), ora));
+        *g = Some((j.clone(), ora, im));
         Ok(j)
     }
 
@@ -320,9 +344,11 @@ impl Postino {
         Err(ErrorePush::Altro(format!("APNs ha rifiutato la notifica ({stato} {motivo})")))
     }
 
-    async fn token_accesso(&self, a: &AccountServizio) -> Result<String, ErrorePush> {
+    pub(crate) async fn token_accesso(&self, a: &AccountServizio) -> Result<String, ErrorePush> {
         let ora = adesso();
-        if let Some((t, scade)) = blocca(&self.token_fcm).as_ref()
+        let im = impronta_fcm(a);
+        if let Some((t, scade, di)) = blocca(&self.token_fcm).as_ref()
+            && *di == im
             && ora + 60 < *scade
         {
             return Ok(t.clone());
@@ -343,7 +369,7 @@ impl Postino {
         let v: serde_json::Value = r.json().await.map_err(|_| ErrorePush::Altro("risposta di Google illeggibile".into()))?;
         let t = v.get("access_token").and_then(|x| x.as_str()).ok_or(ErrorePush::Altro("risposta di Google senza token".into()))?.to_string();
         let durata = v.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(3600);
-        *blocca(&self.token_fcm) = Some((t.clone(), ora + durata));
+        *blocca(&self.token_fcm) = Some((t.clone(), ora + durata, im));
         Ok(t)
     }
 

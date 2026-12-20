@@ -159,6 +159,19 @@ pub fn decifra(chiave: &[u8], blob: &str) -> Result<ContenutoNotifica, String> {
     serde_json::from_slice(chiaro).map_err(|_| "notifica di una versione diversa: aggiorna l'app".to_string())
 }
 
+/// La chiave di raggruppamento che vedono Apple e Google (`apns-collapse-id`, `collapse_key`):
+/// 32 cifre esadecimali di HMAC-SHA256 con la chiave delle notifiche del telefono, su `mac|interno`
+/// (`interno` è il tipo e il numero dell'attesa, `mac` la chiave pubblica del ponte). Stessa attesa,
+/// stesso valore; da fuori non si legge né il tipo né il numero, e due Mac non si confondono.
+pub fn collasso(chiave: &[u8; 32], mac: &str, interno: &str) -> String {
+    // Una sottochiave sua: la chiave delle notifiche non fa da chiave HMAC diretta.
+    let base = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, chiave);
+    let sotto = ring::hmac::sign(&base, b"jarvis-ccode/collasso/1");
+    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, sotto.as_ref());
+    let firma = ring::hmac::sign(&k, format!("{mac}|{interno}").as_bytes());
+    firma.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Una chiave nuova per le notifiche.
 pub fn nuova_chiave() -> [u8; 32] {
     let mut k = [0u8; 32];
@@ -172,6 +185,19 @@ mod tests {
 
     fn esempio() -> ContenutoNotifica {
         ContenutoNotifica::permesso(7, 3, "jarvis-code", "Bash", "touch prova.txt", true)
+    }
+
+    #[test]
+    fn collasso_opaco() {
+        let (k, altra) = ([7u8; 32], [8u8; 32]);
+        let c = collasso(&k, "macA", "r7");
+        assert_eq!(c.len(), 32);
+        assert!(c.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!c.contains("r7"));
+        assert_eq!(c, collasso(&k, "macA", "r7"), "stessa attesa, stesso raggruppamento");
+        assert_ne!(c, collasso(&k, "macA", "r8"));
+        assert_ne!(c, collasso(&k, "macB", "r7"), "due Mac non si confondono");
+        assert_ne!(c, collasso(&altra, "macA", "r7"));
     }
 
     #[test]

@@ -11,6 +11,24 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Telefono: l'app ha l'icona di Jarvis CCode, come sul Mac.
+- Telefono: il riquadro «Ti aspettano» per la schermata Home (iPhone e Android) e, su iPhone, la Live Activity «3 sessioni ti aspettano». Mostrano solo il numero e l'ora in cui l'app l'ha saputo, mai nomi o comandi.
+- Telefono: più Mac nello stesso telefono. «Abbina un altro Mac» ora aggiunge invece di sostituire; si passa da un Mac all'altro dal menu, ognuno ha la sua chiave delle notifiche e toccare la notifica di un altro Mac porta a quel Mac.
+- Telefono: le revisioni con il loro rapporto, la memoria del Mac sopra le sessioni (con processi appesi e Docker sulle schede), i mockup da scegliere con l'anteprima delle varianti dentro l'app (Approva, Modifica…, Rimanda) e il relay del Mac nel menu.
+- Telefono: il coordinatore come una chat a bolle con le sue risposte, che il telefono può leggere ad alta voce; con «Mani libere» ascolta la domanda successiva e la manda dopo tre secondi, mostrandola e lasciandoti annullare (solo testo: la voce non consente mai permessi).
+- Ponte del telefono: la chat del coordinatore (le ultime risposte lette dalla sua conversazione, di Claude o di Codex), il testo dei rapporti delle revisioni, la risposta ai mockup e le pagine dei mockup. Le pagine passano dal collegamento cifrato solo dagli indirizzi locali già approvati sul Mac per quel mockup, mai da altri indirizzi o porte.
+- Telefono: se sul Mac cambi il relay, il telefono lo segue da solo al primo collegamento, senza abbinarlo di nuovo.
+
+### Correzioni
+
+- Telefono Android: inserire il PIN invece dell'impronta per «Consenti» non chiude più il collegamento con il Mac, e il consenso arriva subito.
+- Telefono: Apple e Google non vedono più di che tipo è una notifica né il suo numero: il raggruppamento è un valore cifrato con la chiave del telefono.
+- Notifiche push: cambiando le credenziali di Apple o Google, il Mac smette subito di usare i gettoni d'accesso di quelle vecchie; se le credenziali salvate non si leggono più, salvarne una sola non cancella più in silenzio l'altra (il Mac chiede di inserirle entrambe).
+- Telefono: un token scaduto non cancella più quello nuovo registrato nello stesso momento, e le notifiche di aperture, revisioni e discussioni di una sessione chiusa non arrivano più.
+- Telefono: dopo un riavvio del Mac le sessioni tenute ferme e quella aperta sul telefono si ritrovano solo se sono ancora le stesse, mai su un'altra sessione che ha preso lo stesso numero.
+
 ## [v0.5.1] - 2026-12-20 15:42
 
 ### Novità
