@@ -378,6 +378,33 @@ async fn troppe_richieste_rifiutate_senza_chiudere() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn freno_unico_per_telefono() {
+    let mut b = banco().await;
+    let (id, qr, r) = b.abbina("doppio", true).await;
+    let mut primo = r.unwrap();
+    // Lo stesso telefono con una seconda connessione: non ha un secchio nuovo.
+    let mut secondo = telefono::collega(&id, &qr).await.expect("seconda connessione");
+    let meta = ponte::freno::CAPIENZA / 2 + 10;
+    for _ in 0..meta {
+        primo.manda(&Richiesta::Schermo { id: 0 }).await.unwrap();
+        secondo.manda(&Richiesta::Schermo { id: 0 }).await.unwrap();
+    }
+    let errore = |e: &Evento| matches!(e, Evento::Errore { messaggio } if messaggio.contains("troppe richieste dal telefono"));
+    // L'avviso arriva a una sola delle due connessioni: al più uno al secondo per telefono.
+    let avvisato = tokio::select! {
+        a = aspetta(&mut primo, errore) => a.is_some(),
+        a = aspetta(&mut secondo, errore) => a.is_some(),
+    };
+    assert!(avvisato, "insieme superano il limite del telefono");
+    // Un altro telefono non ne risente.
+    let (_, _, r) = b.abbina("altro", true).await;
+    let mut altro = r.unwrap();
+    altro.manda(&Richiesta::Elenco).await.unwrap();
+    assert!(aspetta(&mut altro, |e| matches!(e, Evento::Sessioni { .. })).await.is_some());
+    b.chiudi().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nome_del_telefono_ripulito() {
     let mut b = banco().await;
     let qr = b.ponte.invito().await.unwrap();

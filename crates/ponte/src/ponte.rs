@@ -125,6 +125,9 @@ struct Condiviso {
     /// Numero dell'ultimo abbinamento chiesto.
     abbinamenti: AtomicU64,
     visti: Mutex<HashMap<String, Visto>>,
+    /// Il freno delle richieste per chiave del telefono: uno solo per dispositivo, anche con più
+    /// connessioni aperte insieme.
+    freni: Mutex<HashMap<String, Freno>>,
     coda_byte: usize,
     /// La chiave pubblica del ponte, come nel QR.
     io: String,
@@ -205,6 +208,7 @@ impl Ponte {
             avvisi: tx_avvisi,
             abbinamenti: AtomicU64::new(0),
             visti: Mutex::new(HashMap::new()),
+            freni: Mutex::new(HashMap::new()),
             coda_byte: o.coda_byte,
             io: endpoint.id().to_string(),
             endpoint: endpoint.clone(),
@@ -307,6 +311,7 @@ impl Ponte {
     pub fn revoca(&self, chiave: &str) -> Result<bool, String> {
         let esito = self.c.archivio.revoca(chiave);
         let aperte = blocca(&self.c.collegati).remove(chiave).unwrap_or_default();
+        blocca(&self.c.freni).remove(chiave);
         for conn in &aperte {
             conn.close(2u32.into(), b"revocato");
         }
@@ -691,6 +696,17 @@ const TROPPE: &str = "troppe richieste in coda: collegamento chiuso";
 /// Il freno ha scartato delle richieste: il collegamento resta aperto.
 const TROPPO_SVELTO: &str = "troppe richieste dal telefono: alcune non sono state eseguite, rallenta";
 
+/// Una richiesta del telefono `chiave` passa dal suo freno, comune a tutte le sue connessioni.
+/// Con l'avviso, anche quante ne sono state rifiutate dall'avviso prima.
+fn frena(c: &Condiviso, chiave: &str) -> (Esito, u64) {
+    let ora = std::time::Instant::now();
+    let mut freni = blocca(&c.freni);
+    let f = freni.entry(chiave.to_string()).or_insert_with(|| Freno::telefono(ora));
+    let e = f.richiesta(ora);
+    let n = if e == (Esito::Rifiuta { avvisa: true }) { std::mem::take(&mut f.rifiutate) } else { 0 };
+    (e, n)
+}
+
 /// Un telefono riconosciuto: righe del telefono → filtro → custode; eventi del custode →
 /// dosatore → telefono.
 async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut lettore: LettoreRighe<RecvStream>, chiave: String, breve: String, livello: Livello) {
@@ -719,7 +735,6 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone()));
 
     let pagine = Arc::new(tokio::sync::Semaphore::new(PAGINE_INSIEME));
-    let mut freno = Freno::telefono(std::time::Instant::now());
     let chiusura = loop {
         tokio::select! {
             _ = conn.closed() => break None,
@@ -742,10 +757,9 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
                 Err(ErroreRiga::TroppoLunga) => break Some("riga troppo lunga: collegamento chiuso"),
                 Err(ErroreRiga::Flusso(_)) => break None,
                 // Troppe richieste: questa si scarta, il collegamento resta aperto.
-                Ok(Some(_)) if let Esito::Rifiuta { avvisa } = freno.richiesta(std::time::Instant::now()) => {
+                Ok(Some(_)) if let (Esito::Rifiuta { avvisa }, rifiutate) = frena(&c, &chiave) => {
                     if avvisa {
-                        protocollo::nota!("telefono {breve}: troppe richieste, {} rifiutate", freno.rifiutate);
-                        freno.rifiutate = 0;
+                        protocollo::nota!("telefono {breve}: troppe richieste, {rifiutate} rifiutate");
                         if tx_tel.manda(errore(TROPPO_SVELTO)).is_err() {
                             break Some(LENTO);
                         }
