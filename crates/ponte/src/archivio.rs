@@ -1,15 +1,17 @@
 //! Dove stanno la chiave del ponte e l'elenco dei dispositivi: il portachiavi del Mac, mai un
 //! file della cartella dati (una sessione dello stesso utente potrebbe aggiungervi una chiave).
 //!
-//! Difese, dalla più forte:
-//! - con l'app firmata, il portachiavi a protezione dati con un gruppo di accesso del team:
-//!   nessun altro programma lo legge o lo scrive;
-//! - altrimenti il portachiavi di login: le voci si creano sempre da capo (cancella e aggiungi),
-//!   così il loro ACL è quello predefinito, che si fida solo del programma che le ha create;
-//! - in ogni caso l'elenco è sigillato con un HMAC-SHA256 derivato dalla chiave del ponte: un
-//!   elenco scritto da altri (MAC assente o sbagliato) vale come vuoto, e nessun `Ciao` passa.
-//! Limite onesto: un processo dello stesso utente che riesce a leggere la voce `chiave` può
-//! falsificare il MAC. Vedi la sezione Sicurezza della spec.
+//! Si fallisce sempre in modo chiuso:
+//! - **uso reale**: solo il portachiavi a protezione dati, con il gruppo di accesso del team
+//!   (`J9B2J29CRS.it.deduzzo.jarvis-ccode`), che legge e scrive solo l'app firmata con quel
+//!   diritto. Se non c'è, il ponte non parte. Le voci esistenti valgono: nessun altro le scrive.
+//! - **sviluppo** (`--portachiavi-di-sviluppo`): il portachiavi di login, dove un processo dello
+//!   stesso utente può preparare voci sue. Per questo all'avvio chiave ed elenco si cancellano e
+//!   si ricreano: non ci si fida mai di una voce esistente, e ogni avvio vuole un nuovo abbinamento.
+//! - ogni voce si crea solo con un'aggiunta (SecItemAdd), mai con un aggiornamento: se dopo la
+//!   cancellazione la voce c'è di nuovo (`errSecDuplicateItem`), è manomissione e ci si ferma;
+//! - l'elenco è sigillato con un HMAC-SHA256 derivato dalla chiave del ponte: un elenco con
+//!   sigillo assente o sbagliato vale come vuoto, e nessun `Ciao` passa.
 
 use crate::Livello;
 use serde::{Deserialize, Serialize};
@@ -39,19 +41,25 @@ pub trait Archivio: Send + Sync {
     fn revoca(&self, chiave: &str) -> Result<bool, String>;
 }
 
-/// Le voci grezze di un archivio: byte per nome.
+/// Perché un'aggiunta non è riuscita.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErroreVoce {
+    /// La voce c'è già (`errSecDuplicateItem`).
+    Duplicata,
+    Altro(String),
+}
+
+/// Le voci grezze di un archivio: byte per nome. Non esiste «aggiorna»: si cancella e si aggiunge.
 pub trait Voci: Send + Sync {
     fn leggi(&self, voce: &str) -> Result<Option<Vec<u8>>, String>;
-    /// Scrive la voce creandola da capo.
-    fn scrivi(&self, voce: &str, dati: &[u8]) -> Result<(), String>;
+    /// Crea la voce; se c'è già, `Duplicata` e nessun cambiamento.
+    fn aggiungi(&self, voce: &str, dati: &[u8]) -> Result<(), ErroreVoce>;
+    /// Toglie la voce; nessun errore se non c'era.
     fn cancella(&self, voce: &str) -> Result<(), String>;
 }
 
 pub const VOCE_CHIAVE: &str = "chiave";
 pub const VOCE_ELENCO: &str = "dispositivi";
-/// Davanti alla chiave scritta dal ponte. Una voce `chiave` senza marcatore non l'ha creata il
-/// ponte: si cancella e si ricrea.
-pub const MARCATORE: &[u8] = b"jarvis-ccode-ponte/chiave/1\0";
 /// Etichetta di dominio della chiave del sigillo.
 const DOMINIO_SIGILLO: &[u8] = b"jarvis-ccode/dispositivi";
 
@@ -84,7 +92,7 @@ fn chiave_casuale() -> Result<[u8; 32], String> {
     Ok(k)
 }
 
-/// Un archivio sopra delle voci, con la chiave marcata e l'elenco sigillato.
+/// Un archivio sopra delle voci, con l'elenco sigillato.
 pub struct Sigillato<V: Voci> {
     voci: V,
     /// Leggi-cambia-scrivi, uno alla volta.
@@ -92,25 +100,52 @@ pub struct Sigillato<V: Voci> {
 }
 
 impl<V: Voci> Sigillato<V> {
+    /// Si fida delle voci esistenti: solo per un portachiavi che nessun altro può scrivere.
     pub fn nuovo(voci: V) -> Self {
         Sigillato { voci, blocco: Mutex::new(()) }
+    }
+
+    /// Cancella e ricrea chiave ed elenco (vuoto): nessuna voce esistente vale.
+    pub fn da_capo(voci: V) -> Result<Self, String> {
+        let s = Self::nuovo(voci);
+        let k = chiave_casuale()?;
+        s.da_capo_voce(VOCE_CHIAVE, &k)?;
+        s.salva_con(&k, &[])?;
+        Ok(s)
     }
 
     pub fn voci(&self) -> &V {
         &self.voci
     }
 
-    fn chiave(&self) -> Result<[u8; 32], String> {
-        if let Some(b) = self.voci.leggi(VOCE_CHIAVE)? {
-            if let Some(k) = b.strip_prefix(MARCATORE).and_then(|k| <[u8; 32]>::try_from(k).ok()) {
-                return Ok(k);
+    /// Cancella e aggiunge; una voce che ricompare in mezzo è manomissione.
+    fn da_capo_voce(&self, voce: &str, dati: &[u8]) -> Result<(), String> {
+        self.voci.cancella(voce)?;
+        match self.voci.aggiungi(voce, dati) {
+            Ok(()) => Ok(()),
+            Err(ErroreVoce::Duplicata) => {
+                protocollo::guaio!("portachiavi: la voce «{voce}» è ricomparsa dopo la cancellazione: manomissione, mi fermo");
+                Err(format!("manomissione del portachiavi: la voce «{voce}» è ricomparsa"))
             }
-            protocollo::guaio!("chiave del ponte non creata dal ponte: la ricreo (i telefoni vanno riabbinati)");
-            self.voci.cancella(VOCE_CHIAVE)?;
+            Err(ErroreVoce::Altro(e)) => Err(e),
         }
-        let k = chiave_casuale()?;
-        self.voci.scrivi(VOCE_CHIAVE, &[MARCATORE, &k].concat())?;
-        Ok(k)
+    }
+
+    fn chiave(&self) -> Result<[u8; 32], String> {
+        match self.voci.leggi(VOCE_CHIAVE)? {
+            Some(b) => <[u8; 32]>::try_from(b.as_slice()).map_err(|_| {
+                protocollo::guaio!("chiave del ponte di misura sbagliata: rifiutata");
+                "chiave del ponte illeggibile".to_string()
+            }),
+            None => {
+                let k = chiave_casuale()?;
+                match self.voci.aggiungi(VOCE_CHIAVE, &k) {
+                    Ok(()) => Ok(k),
+                    Err(ErroreVoce::Duplicata) => Err("manomissione del portachiavi: la voce «chiave» è comparsa durante la creazione".into()),
+                    Err(ErroreVoce::Altro(e)) => Err(e),
+                }
+            }
+        }
     }
 
     fn sigillo(chiave: &[u8; 32], dati: &[u8]) -> [u8; 32] {
@@ -137,11 +172,15 @@ impl<V: Voci> Sigillato<V> {
 
     fn salva(&self, elenco: &[Dispositivo]) -> Result<(), String> {
         let k = self.chiave()?;
+        self.salva_con(&k, elenco)
+    }
+
+    fn salva_con(&self, k: &[u8; 32], elenco: &[Dispositivo]) -> Result<(), String> {
         let json = serde_json::to_vec(elenco).map_err(|e| e.to_string())?;
-        let mut b = hex::encode(Self::sigillo(&k, &json)).into_bytes();
+        let mut b = hex::encode(Self::sigillo(k, &json)).into_bytes();
         b.push(b'\n');
         b.extend(json);
-        self.voci.scrivi(VOCE_ELENCO, &b)
+        self.da_capo_voce(VOCE_ELENCO, &b)
     }
 
     fn tieni(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -185,16 +224,32 @@ impl<V: Voci> Archivio for Sigillato<V> {
 #[derive(Clone, Default)]
 pub struct VociMemoria(Arc<Mutex<HashMap<String, Vec<u8>>>>);
 
+impl VociMemoria {
+    fn mappa(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<u8>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Per le prove: scrive come farebbe un altro processo, senza regole.
+    pub fn sovrascrivi(&self, voce: &str, dati: &[u8]) -> Result<(), String> {
+        self.mappa().insert(voce.into(), dati.to_vec());
+        Ok(())
+    }
+}
+
 impl Voci for VociMemoria {
     fn leggi(&self, voce: &str) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.0.lock().unwrap_or_else(|e| e.into_inner()).get(voce).cloned())
+        Ok(self.mappa().get(voce).cloned())
     }
-    fn scrivi(&self, voce: &str, dati: &[u8]) -> Result<(), String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(voce.into(), dati.to_vec());
+    fn aggiungi(&self, voce: &str, dati: &[u8]) -> Result<(), ErroreVoce> {
+        let mut m = self.mappa();
+        if m.contains_key(voce) {
+            return Err(ErroreVoce::Duplicata);
+        }
+        m.insert(voce.into(), dati.to_vec());
         Ok(())
     }
     fn cancella(&self, voce: &str) -> Result<(), String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(voce);
+        self.mappa().remove(voce);
         Ok(())
     }
 }
@@ -209,83 +264,70 @@ impl Default for Memoria {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{Portachiavi, VociPortachiavi};
+pub use mac::{GRUPPO, Portachiavi, VociPortachiavi};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Sigillato, Voci};
-    use security_framework::passwords::{PasswordOptions, delete_generic_password_options, generic_password, set_generic_password_options};
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use super::{ErroreVoce, Sigillato, Voci};
+    use core_foundation::base::TCFType;
+    use core_foundation::data::CFData;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::CFString;
+    use security_framework::passwords::{PasswordOptions, delete_generic_password_options, generic_password};
+    use security_framework_sys::item::kSecValueData;
+    use security_framework_sys::keychain_item::SecItemAdd;
 
     const NON_TROVATA: i32 = -25300; // errSecItemNotFound
+    const DUPLICATA: i32 = -25299; // errSecDuplicateItem
     const SENZA_DIRITTI: i32 = -34018; // errSecMissingEntitlement
     /// Il gruppo di accesso del team che firma l'app.
     pub const GRUPPO: &str = "J9B2J29CRS.it.deduzzo.jarvis-ccode";
 
-    const IGNOTO: u8 = 0;
-    const PROTEZIONE_DATI: u8 = 1;
-    const LOGIN: u8 = 2;
-
-    /// Voci nel portachiavi di macOS. Con l'app firmata (diritto `keychain-access-groups`) usa il
-    /// portachiavi a protezione dati; un binario senza quel diritto ripiega sul portachiavi di
-    /// login, una volta per tutte, alla prima voce.
+    /// Voci nel portachiavi di macOS: a protezione dati (uso reale) o di login (sviluppo).
     pub struct VociPortachiavi {
         servizio: String,
-        dove: AtomicU8,
+        protezione_dati: bool,
     }
 
     impl VociPortachiavi {
-        pub fn con_servizio(servizio: &str) -> Self {
-            VociPortachiavi { servizio: servizio.into(), dove: AtomicU8::new(IGNOTO) }
-        }
-
-        fn opzioni(&self, voce: &str, dove: u8) -> PasswordOptions {
+        fn opzioni(&self, voce: &str) -> PasswordOptions {
             let mut o = PasswordOptions::new_generic_password(&self.servizio, voce);
-            if dove == PROTEZIONE_DATI {
+            if self.protezione_dati {
                 o.use_protected_keychain();
                 o.set_access_group(GRUPPO);
                 o.set_access_synchronized(Some(false));
             }
             o
         }
-
-        /// Prova `f` nel portachiavi scelto; alla prima volta prova la protezione dati e, senza
-        /// il diritto, passa a quello di login.
-        fn con<T>(&self, f: impl Fn(u8) -> security_framework::base::Result<T>) -> security_framework::base::Result<T> {
-            let dove = self.dove.load(Ordering::Acquire);
-            if dove != IGNOTO {
-                return f(dove);
-            }
-            match f(PROTEZIONE_DATI) {
-                Err(e) if e.code() == SENZA_DIRITTI => {
-                    protocollo::nota!("portachiavi a protezione dati non disponibile (app non firmata): uso quello di login");
-                    self.dove.store(LOGIN, Ordering::Release);
-                    f(LOGIN)
-                }
-                r => {
-                    self.dove.store(PROTEZIONE_DATI, Ordering::Release);
-                    r
-                }
-            }
-        }
     }
 
     impl Voci for VociPortachiavi {
         fn leggi(&self, voce: &str) -> Result<Option<Vec<u8>>, String> {
-            match self.con(|d| generic_password(self.opzioni(voce, d))) {
+            match generic_password(self.opzioni(voce)) {
                 Ok(v) => Ok(Some(v)),
                 Err(e) if e.code() == NON_TROVATA => Ok(None),
                 Err(e) => Err(format!("portachiavi, lettura di «{voce}»: {e}")),
             }
         }
-        fn scrivi(&self, voce: &str, dati: &[u8]) -> Result<(), String> {
-            // Da capo: una voce creata da altri (con un ACL largo) non sopravvive.
-            self.cancella(voce)?;
-            self.con(|d| set_generic_password_options(dati, self.opzioni(voce, d)))
-                .map_err(|e| format!("portachiavi, scrittura di «{voce}»: {e}"))
+        /// Solo SecItemAdd: `set_generic_password_options` ricadrebbe su SecItemUpdate, che
+        /// lascerebbe in piedi l'ACL di chi ha creato la voce.
+        fn aggiungi(&self, voce: &str, dati: &[u8]) -> Result<(), ErroreVoce> {
+            #[allow(deprecated)]
+            let mut coppie = self.opzioni(voce).query;
+            // SAFETY: costante statica del framework Security, viva per tutto il programma.
+            let chiave = unsafe { CFString::wrap_under_get_rule(kSecValueData) };
+            coppie.push((chiave, CFData::from_buffer(dati).into_CFType()));
+            let d = CFDictionary::from_CFType_pairs(&coppie);
+            let mut ret = std::ptr::null();
+            // SAFETY: dizionario valido per la durata della chiamata; il risultato non si chiede.
+            match unsafe { SecItemAdd(d.as_concrete_TypeRef(), &mut ret) } {
+                0 => Ok(()),
+                DUPLICATA => Err(ErroreVoce::Duplicata),
+                c => Err(ErroreVoce::Altro(format!("portachiavi, aggiunta di «{voce}»: errore {c}"))),
+            }
         }
         fn cancella(&self, voce: &str) -> Result<(), String> {
-            match self.con(|d| delete_generic_password_options(self.opzioni(voce, d))) {
+            match delete_generic_password_options(self.opzioni(voce)) {
                 Ok(()) => Ok(()),
                 Err(e) if e.code() == NON_TROVATA => Ok(()),
                 Err(e) => Err(format!("portachiavi, cancellazione di «{voce}»: {e}")),
@@ -293,18 +335,31 @@ mod mac {
         }
     }
 
-    /// Il portachiavi del Mac: servizio `it.deduzzo.jarvis-ccode.ponte`.
+    /// Il portachiavi del Mac.
     pub type Portachiavi = Sigillato<VociPortachiavi>;
 
     impl Sigillato<VociPortachiavi> {
         pub const SERVIZIO: &str = "it.deduzzo.jarvis-ccode.ponte";
 
-        pub fn portachiavi() -> Self {
-            Self::con_servizio(Self::SERVIZIO)
+        /// Uso reale: portachiavi a protezione dati dell'app firmata. Senza il diritto del
+        /// gruppo di accesso non parte.
+        pub fn protezione_dati() -> Result<Self, String> {
+            let v = VociPortachiavi { servizio: Self::SERVIZIO.into(), protezione_dati: true };
+            match generic_password(v.opzioni(super::VOCE_CHIAVE)) {
+                Err(e) if e.code() == SENZA_DIRITTI => Err(format!(
+                    "il portachiavi a protezione dati non è disponibile: il ponte deve girare dentro l'app firmata con il gruppo {GRUPPO} (per lo sviluppo: --portachiavi-di-sviluppo)"
+                )),
+                _ => Ok(Sigillato::nuovo(v)),
+            }
         }
 
-        pub fn con_servizio(servizio: &str) -> Self {
-            Sigillato::nuovo(VociPortachiavi::con_servizio(servizio))
+        /// Sviluppo: portachiavi di login, chiave ed elenco ricreati da capo a ogni avvio.
+        pub fn di_sviluppo(servizio: &str) -> Result<Self, String> {
+            protocollo::guaio!("**************************************************************");
+            protocollo::guaio!("PORTACHIAVI DI SVILUPPO: chiave ed elenco nel portachiavi di login,");
+            protocollo::guaio!("ricreati a ogni avvio. Non usarlo per l'uso di tutti i giorni.");
+            protocollo::guaio!("**************************************************************");
+            Sigillato::da_capo(VociPortachiavi { servizio: servizio.into(), protezione_dati: false })
         }
 
         /// Solo per la prova manuale: toglie le voci del servizio.
@@ -382,12 +437,12 @@ mod tests {
         let mut falso = mac.to_vec();
         falso.push(b'\n');
         falso.extend(serde_json::to_vec(&vec![disp("intruso", "sessione")]).unwrap());
-        m.voci().scrivi(VOCE_ELENCO, &falso).unwrap();
+        m.voci().sovrascrivi(VOCE_ELENCO, &falso).unwrap();
         assert!(m.dispositivi().is_empty());
         // Senza MAC, o illeggibile: vuoto.
-        m.voci().scrivi(VOCE_ELENCO, &serde_json::to_vec(&vec![disp("intruso", "x")]).unwrap()).unwrap();
+        m.voci().sovrascrivi(VOCE_ELENCO, &serde_json::to_vec(&vec![disp("intruso", "x")]).unwrap()).unwrap();
         assert!(m.dispositivi().is_empty());
-        m.voci().scrivi(VOCE_ELENCO, b"").unwrap();
+        m.voci().sovrascrivi(VOCE_ELENCO, b"").unwrap();
         assert!(m.dispositivi().is_empty());
     }
 
@@ -397,7 +452,7 @@ mod tests {
         a.aggiungi(disp("k1", "iPhone")).unwrap();
         let b = Memoria::default();
         b.chiave_ponte().unwrap();
-        b.voci().scrivi(VOCE_ELENCO, &a.voci().leggi(VOCE_ELENCO).unwrap().unwrap()).unwrap();
+        b.voci().sovrascrivi(VOCE_ELENCO, &a.voci().leggi(VOCE_ELENCO).unwrap().unwrap()).unwrap();
         assert!(b.dispositivi().is_empty());
     }
 
@@ -405,29 +460,89 @@ mod tests {
     fn manomesso_poi_aggiunta_riparte_da_vuoto() {
         let m = Memoria::default();
         m.chiave_ponte().unwrap();
-        m.voci().scrivi(VOCE_ELENCO, b"0000\n[]").unwrap();
+        m.voci().sovrascrivi(VOCE_ELENCO, b"0000\n[]").unwrap();
         m.aggiungi(disp("k2", "Pixel")).unwrap();
         assert_eq!(m.dispositivi(), vec![disp("k2", "Pixel")]);
     }
 
-    #[test]
-    fn chiave_senza_marcatore_ricreata() {
-        let m = Memoria::default();
-        let estranea = [7u8; 32];
-        m.voci().scrivi(VOCE_CHIAVE, &estranea).unwrap();
-        let k = m.chiave_ponte().unwrap();
-        assert_ne!(k, estranea);
-        assert!(m.voci().leggi(VOCE_CHIAVE).unwrap().unwrap().starts_with(MARCATORE));
-        assert_eq!(k, m.chiave_ponte().unwrap());
+    /// Voci che si comportano come SecItemAdd e, se `intruso` è acceso, simulano un processo
+    /// che ricrea la voce subito dopo la cancellazione (corsa fra controllo e uso).
+    #[derive(Default)]
+    struct Finte {
+        voci: VociMemoria,
+        intruso: std::sync::atomic::AtomicBool,
+    }
+    impl Voci for Finte {
+        fn leggi(&self, voce: &str) -> Result<Option<Vec<u8>>, String> {
+            self.voci.leggi(voce)
+        }
+        fn aggiungi(&self, voce: &str, dati: &[u8]) -> Result<(), ErroreVoce> {
+            self.voci.aggiungi(voce, dati)
+        }
+        fn cancella(&self, voce: &str) -> Result<(), String> {
+            self.voci.cancella(voce)?;
+            if self.intruso.load(std::sync::atomic::Ordering::SeqCst) {
+                self.voci.aggiungi(voce, b"intruso").map_err(|_| "doppia".to_string())?;
+            }
+            Ok(())
+        }
     }
 
-    /// Prova manuale sul portachiavi vero, con un servizio di prova che si cancella alla fine:
+    #[test]
+    fn aggiungi_su_voce_esistente_e_duplicata() {
+        let v = VociMemoria::default();
+        v.aggiungi("x", b"1").unwrap();
+        assert_eq!(v.aggiungi("x", b"2"), Err(ErroreVoce::Duplicata));
+        assert_eq!(v.leggi("x").unwrap().as_deref(), Some(&b"1"[..]));
+    }
+
+    #[test]
+    fn da_capo_non_si_fida_delle_voci_esistenti() {
+        // Un processo ha preparato chiave ed elenco prima del ponte.
+        let prima = Memoria::default();
+        let k_intruso = prima.chiave_ponte().unwrap();
+        prima.aggiungi(disp("intruso", "sessione")).unwrap();
+        let s = Sigillato::da_capo(prima.voci().clone()).unwrap();
+        assert_ne!(s.chiave_ponte().unwrap(), k_intruso);
+        assert!(s.dispositivi().is_empty());
+        s.aggiungi(disp("k1", "iPhone")).unwrap();
+        assert_eq!(s.dispositivi(), vec![disp("k1", "iPhone")]);
+    }
+
+    #[test]
+    fn voce_ricomparsa_dopo_la_cancellazione_e_manomissione() {
+        let f = Finte::default();
+        f.intruso.store(true, std::sync::atomic::Ordering::SeqCst);
+        let e = Sigillato::da_capo(f).err().expect("da capo deve fallire");
+        assert!(e.contains("manomissione"), "{e}");
+
+        let s = Sigillato::nuovo(Finte::default());
+        s.aggiungi(disp("k1", "iPhone")).unwrap();
+        s.voci().intruso.store(true, std::sync::atomic::Ordering::SeqCst);
+        let e = s.aggiungi(disp("k2", "Pixel")).unwrap_err();
+        assert!(e.contains("manomissione"), "{e}");
+        // La voce scritta dall'intruso non porta il sigillo: l'elenco vale vuoto.
+        assert!(s.dispositivi().is_empty());
+    }
+
+    #[test]
+    fn chiave_di_misura_sbagliata_rifiutata() {
+        let v = VociMemoria::default();
+        v.aggiungi(VOCE_CHIAVE, b"corta").unwrap();
+        let s = Sigillato::nuovo(v);
+        assert!(s.chiave_ponte().is_err());
+        assert!(s.dispositivi().is_empty());
+        assert!(s.aggiungi(disp("k1", "x")).is_err());
+    }
+
+    /// Prova manuale sul portachiavi di login (modo di sviluppo), con un servizio di prova che si
+    /// cancella alla fine:
     /// `cargo test -p ponte portachiavi_di_prova -- --ignored`. Non gira nei test normali.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn portachiavi_di_prova() {
-        let p = Portachiavi::con_servizio("it.deduzzo.jarvis-ccode.ponte.prova");
+        let p = Portachiavi::di_sviluppo("it.deduzzo.jarvis-ccode.ponte.prova").unwrap();
         let a = p.chiave_ponte().unwrap();
         assert_eq!(a, p.chiave_ponte().unwrap());
         p.aggiungi(disp("k1", "iPhone")).unwrap();

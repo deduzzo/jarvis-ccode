@@ -328,29 +328,38 @@ introduce una via nuova verso quella porta, quindi:
 
 ### Che cosa protegge il portachiavi, e che cosa no (Fase 0)
 
-Come è fatto oggi (`crates/ponte/src/archivio.rs`):
+Come è fatto oggi (`crates/ponte/src/archivio.rs`). Regola generale: si fallisce in modo chiuso.
 
-- **App firmata** (team J9B2J29CRS, diritto `keychain-access-groups` con il gruppo
-  `J9B2J29CRS.it.deduzzo.jarvis-ccode`): chiave ed elenco stanno nel portachiavi a protezione dati
-  (`kSecUseDataProtectionKeychain`), non sincronizzato. Nessun altro programma senza quel diritto
-  li legge o li scrive. **Da fare con l'app firmata**: aggiungere il diritto al pacchetto e provare
-  che il ponte firmato scrive lì e che `security find-generic-password` non vede le voci.
-- **Binario non firmato** (sviluppo, prove): il ponte ripiega sul portachiavi di login. Ogni
-  scrittura cancella e ricrea la voce, così l'ACL è quello predefinito, che si fida solo del
-  programma che l'ha creata: un altro programma che legge o cambia la voce fa comparire la
-  richiesta di macOS all'utente. Le API per un ACL esplicito (`SecAccessCreate`,
-  `SecTrustedApplication`) sono deprecate e non esposte da `security-framework`: non si usano.
-- **Sempre**: l'elenco dei dispositivi è sigillato con un HMAC-SHA256 la cui chiave deriva dalla
-  chiave del ponte (etichetta `jarvis-ccode/dispositivi`). Un elenco con sigillo assente o
-  sbagliato vale come vuoto: il diario scrive «elenco dei dispositivi manomesso: ignorato» e
-  nessun `Ciao` passa. La voce `chiave` porta un marcatore del ponte; senza marcatore si cancella e
-  si ricrea (e i telefoni vanno riabbinati).
+- **Uso reale: solo il portachiavi a protezione dati** (`kSecUseDataProtectionKeychain`), gruppo
+  di accesso `J9B2J29CRS.it.deduzzo.jarvis-ccode`, non sincronizzato. Lo leggono e lo scrivono
+  solo i programmi firmati dal team J9B2J29CRS con quel diritto (`keychain-access-groups`).
+  Se il diritto manca, `jarvis-ponte` **non parte** e lo scrive nel diario. Nessuna ricaduta
+  silenziosa sul portachiavi di login.
+- **Sviluppo: `--portachiavi-di-sviluppo`**. Usa il portachiavi di login, dove un processo dello
+  stesso utente può preparare voci sue; per questo all'avvio chiave ed elenco si **cancellano e
+  si ricreano** (nessuna voce esistente vale) e ogni avvio richiede un nuovo abbinamento. Il
+  diario lo segnala con un avviso in grande.
+- **Prove**: archivio in memoria (`Memoria`), mai il portachiavi.
+- Ogni voce si crea **solo con SecItemAdd**, mai con SecItemUpdate (che lascerebbe in piedi
+  l'ACL di chi ha creato la voce). Se dopo la cancellazione la voce c'è di nuovo
+  (`errSecDuplicateItem`) è manomissione: errore e stop.
+- L'elenco dei dispositivi è **sigillato con un HMAC-SHA256** la cui chiave deriva dalla chiave del
+  ponte (etichetta `jarvis-ccode/dispositivi`). Sigillo assente o sbagliato: l'elenco vale come
+  vuoto, il diario scrive «elenco dei dispositivi manomesso: ignorato», nessun `Ciao` passa.
 
-Che cosa **non** protegge: un processo dello stesso utente che riesce a leggere la voce `chiave`
-(per esempio perché l'utente ha cliccato «Consenti sempre» alla richiesta di macOS, o perché ha
-creato lui le voci prima del ponte, quando il marcatore è già al suo posto) può falsificare il
-sigillo e aggiungere la propria chiave. Contro questo serve il portachiavi a protezione dati
-dell'app firmata; il sigillo da solo ferma chi scrive nell'elenco senza conoscere la chiave.
+Che cosa **non** protegge:
+- nel modo di sviluppo, un processo dello stesso utente che legge la voce `chiave` dopo l'avvio
+  del ponte (macOS chiede il permesso all'utente, ma un «Consenti sempre» lo apre) può
+  falsificare il sigillo e aggiungere la propria chiave fino al riavvio successivo;
+- il sigillo da solo ferma chi scrive nell'elenco senza conoscere la chiave, non chi la conosce.
+  Contro questo vale solo la protezione dati dell'app firmata.
+
+**Da fare in Fase 1 (app firmata)**: mettere `jarvis-ponte` dentro il pacchetto dell'app, firmato
+dal team J9B2J29CRS con il diritto `keychain-access-groups = [J9B2J29CRS.it.deduzzo.jarvis-ccode]`
+(e il profilo di provisioning che lo autorizza); provare che il ponte firmato parte e scrive lì,
+che un binario non firmato riceve `errSecMissingEntitlement` (-34018) e non parte, e che
+`security find-generic-password -s it.deduzzo.jarvis-ccode.ponte` non vede le voci. In Fase 0
+questo ramo del codice non è provato: il binario di sviluppo non è firmato.
 
 ### Registro delle azioni
 

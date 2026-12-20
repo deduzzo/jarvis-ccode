@@ -5730,11 +5730,13 @@ dependencies = [
 name = "ponte"
 version = "0.4.0"
 dependencies = [
+ "core-foundation",
  "getrandom 0.3.4",
  "hex",
  "iroh",
  "protocollo",
  "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "sha2",
