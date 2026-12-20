@@ -6,6 +6,8 @@
 
 Jarvis CCode is a Mac app that gathers all your **Claude Code** sessions in one window: a mosaic of real terminals that brings forward the session waiting for your decision.
 
+<p align="center"><img src="docs/immagini/mosaico-animato.svg" width="820" alt="The Jarvis CCode mosaic: a session asks for permission and comes to the front, the coordinator notes who has finished"></p>
+
 - **A mosaic of real terminals**: type straight into them; the tile you are typing in stays put.
 - **Permissions and questions up front**, with buttons for the answers. No session approves anything by itself: you always decide.
 - **Sessions that stay alive**: a separate process, the keeper, holds them even when you close the window. Idle sessions leave the mosaic and, after a while, go to standby to free memory; they resume from the same conversation.
