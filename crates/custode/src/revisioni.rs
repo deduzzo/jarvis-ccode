@@ -335,7 +335,9 @@ pub fn oscura(cmd: &str) -> String {
     fuori.join(" ")
 }
 
-/// Cartelle della casa dove stanno credenziali: il revisore non le legge.
+/// Cartelle della casa dove stanno credenziali: il revisore non le legge. Su Windows la gabbia
+/// non c'è ancora.
+#[cfg_attr(windows, allow(dead_code))]
 const RISERVATE: [&str; 14] = [
     ".ssh",
     ".aws",
@@ -373,23 +375,41 @@ pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(Pat
     Ok((PathBuf::from("/usr/bin/sandbox-exec"), a))
 }
 
-/// Su Linux: tutto il sistema com'è, con le cartelle riservate coperte da una cartella vuota
-/// (i file da `/dev/null`). Serve `bwrap` funzionante (spazi dei nomi utente permessi).
+/// I soli percorsi di `bwrap` di cui ci si fida: mai il PATH, dove una sessione potrebbe mettere
+/// davanti un finto `bwrap` (per esempio in `~/.local/bin`).
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
-    static BWRAP: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    let bwrap = BWRAP.get_or_init(|| {
-        let b = cerca("bwrap").or_else(|| Some(PathBuf::from("/usr/bin/bwrap")).filter(|p| p.is_file()))?;
-        let prova = Command::new(&b).args(["--dev-bind", "/", "/", "true"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        prova.is_ok_and(|s| s.success()).then_some(b)
-    });
-    let Some(bwrap) = bwrap else {
-        return Err("la gabbia dei revisori non c'è: installa bubblewrap (bwrap), per esempio `sudo apt install bubblewrap`".into());
-    };
-    let mut a: Vec<String> = ["--dev-bind", "/", "/", "--die-with-parent"].map(String::from).into();
+pub const BWRAP_FIDATI: [&str; 2] = ["/usr/bin/bwrap", "/bin/bwrap"];
+
+/// Il primo `bwrap` fidato tra i `candidati`: un file di root, in una cartella di root, che
+/// gruppo e altri non possono modificare (né il file né la cartella).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn bwrap_fidato(candidati: &[&Path]) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let di_root = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0);
+    candidati
+        .iter()
+        .filter(|p| p.is_absolute() && p.is_file())
+        .find(|p| di_root(p) && p.parent().is_some_and(di_root))
+        .map(|p| p.to_path_buf())
+}
+
+/// Gli argomenti di `bwrap` per il revisore: niente processi dell'utente visibili né segnalabili
+/// (spazio dei PID suo, `/proc` nuovo), niente IPC, nessun terminale da cui iniettare tasti
+/// (`--new-session`), nessuna capacità, fine col custode. Le cartelle riservate della casa e la
+/// cartella di sessione dell'utente (`/run/user/<uid>`: D-Bus, portachiavi) sono coperte da una
+/// cartella vuota, i file da `/dev/null`. Il resto del sistema resta com'è, come la gabbia di
+/// macOS: il revisore (Codex, Claude) scrive le sue impostazioni e il rapporto.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn argomenti_bwrap(casa: &Path, run_utente: &Path, programma: &Path, args: &[String]) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--dev-bind", "/", "/", "--proc", "/proc", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent",
+        "--cap-drop", "ALL",
+    ]
+    .map(String::from)
+    .into();
     let mut visti = HashSet::new();
-    for r in RISERVATE.iter().chain(RISERVATE_LINUX.iter()) {
-        let p = casa.join(r);
+    let coperte = RISERVATE.iter().chain(RISERVATE_LINUX.iter()).map(|r| casa.join(r)).chain([run_utente.to_path_buf()]);
+    for p in coperte {
         if !visti.insert(p.clone()) {
             continue;
         }
@@ -404,7 +424,34 @@ pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(Pat
     a.push("--".into());
     a.push(programma.display().to_string());
     a.extend(args.iter().cloned());
-    Ok((bwrap.clone(), a))
+    a
+}
+
+/// Su Linux la gabbia è `bwrap` (vedi [`argomenti_bwrap`]), solo da un percorso fidato e solo se
+/// funziona davvero (spazi dei nomi utente permessi): altrimenti il revisore non parte.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn in_sandbox(casa: &Path, programma: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+    use std::os::unix::fs::MetadataExt;
+    static BWRAP: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    let bwrap = BWRAP.get_or_init(|| {
+        let fidati = BWRAP_FIDATI.map(Path::new);
+        let b = bwrap_fidato(&fidati).ok_or(
+            "la gabbia dei revisori non c'è: installa bubblewrap (/usr/bin/bwrap, di root), per esempio `sudo apt install bubblewrap`",
+        )?;
+        let prova = Command::new(&b)
+            .args(["--dev-bind", "/", "/", "--proc", "/proc", "--unshare-pid", "--unshare-ipc", "--new-session", "--cap-drop", "ALL", "true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !prova.is_ok_and(|s| s.success()) {
+            return Err(format!("la gabbia dei revisori non funziona: {} non riesce a isolare il revisore (spazi dei nomi utente non permessi?)", b.display()));
+        }
+        Ok(b)
+    });
+    let bwrap = bwrap.clone()?;
+    let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).map_err(|e| format!("utente non letto: {e}"))?;
+    let run = PathBuf::from(format!("/run/user/{uid}"));
+    Ok((bwrap, argomenti_bwrap(casa, &run, programma, args)))
 }
 
 /// Su Windows la gabbia non c'è ancora: il revisore non parte.
@@ -648,6 +695,63 @@ mod tests {
         let (p, a) = in_sandbox(&casa, Path::new("/bin/cat"), &[casa.join("progetto.txt").display().to_string()]).unwrap();
         let o = Command::new(&p).args(&a).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "codice");
+    }
+
+    /// Linux: il revisore non vede i processi dell'utente, non ha terminale né capacità, e non
+    /// raggiunge la cartella di sessione dell'utente (D-Bus, portachiavi).
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn bwrap_isola_processi_e_sessione_dell_utente() {
+        let casa = tempfile::tempdir().unwrap();
+        let run = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(casa.path().join(".ssh")).unwrap();
+        std::fs::write(casa.path().join(".netrc"), "x").unwrap();
+        let a = argomenti_bwrap(casa.path(), run.path(), Path::new("/usr/bin/codex"), &["exec".into()]);
+        let s = a.join(" ");
+        for f in ["--proc /proc", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent", "--cap-drop ALL"] {
+            assert!(s.contains(f), "manca {f}: {s}");
+        }
+        assert!(s.contains(&format!("--tmpfs {}", run.path().display())), "{s}");
+        assert!(s.contains(&format!("--tmpfs {}", casa.path().join(".ssh").display())), "{s}");
+        assert!(s.contains(&format!("--ro-bind /dev/null {}", casa.path().join(".netrc").display())), "{s}");
+        // Le cartelle che non ci sono non si nominano (bwrap le creerebbe), e il comando viene dopo `--`.
+        assert!(!s.contains(".aws"), "{s}");
+        assert!(s.ends_with("-- /usr/bin/codex exec"), "{s}");
+    }
+
+    /// Linux: `bwrap` solo da percorsi fidati, di root e non modificabili da altri. Uno qualunque
+    /// dell'utente (come quello che una sessione metterebbe nel PATH) è rifiutato.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn bwrap_solo_da_percorsi_fidati() {
+        assert!(BWRAP_FIDATI.iter().all(|p| Path::new(p).is_absolute()));
+        // Un finto bwrap dell'utente, come in ~/.local/bin: mai scelto, eseguibile o no.
+        let d = tempfile::tempdir().unwrap();
+        let finto = d.path().join("bwrap");
+        std::fs::write(&finto, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        sistema::file::eseguibile(&finto).unwrap();
+        // Relativo (cercato nel PATH): rifiutato.
+        assert_eq!(bwrap_fidato(&[Path::new("bwrap")]), None);
+        let root = std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0);
+        if !root {
+            // Dell'utente, non di root: rifiutato.
+            assert_eq!(bwrap_fidato(&[finto.as_path()]), None);
+        } else {
+            // Le prove girano come root (container): il file è di root, contano i permessi.
+            // Scrivibile da tutti, o in una cartella scrivibile da tutti: rifiutato.
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&finto, std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert_eq!(bwrap_fidato(&[finto.as_path()]), None);
+            std::fs::set_permissions(&finto, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert_eq!(bwrap_fidato(&[finto.as_path()]), None);
+            std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Di root, cartella di root, nessuno può scriverci: scelto.
+            assert_eq!(bwrap_fidato(&[finto.as_path()]), Some(finto.clone()));
+        }
+        // La scelta vera è sempre uno dei percorsi fidati.
+        let fidati = BWRAP_FIDATI.map(Path::new);
+        assert!(bwrap_fidato(&fidati).is_none_or(|p| BWRAP_FIDATI.contains(&p.to_str().unwrap())));
     }
 
     #[test]
