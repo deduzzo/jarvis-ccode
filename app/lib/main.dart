@@ -39,6 +39,7 @@ class JarvisApp extends StatefulWidget {
     required this.link,
     this.fotocamera = true,
     this.accettaLink = linkDiProva,
+    this.adesso = DateTime.now,
   });
 
   final Nucleo nucleo;
@@ -54,6 +55,9 @@ class JarvisApp extends StatefulWidget {
   /// Falso nelle build di release: i link in arrivo si ignorano.
   final bool accettaLink;
 
+  /// L'orologio per i minuti in sfondo (le prove lo spostano).
+  final DateTime Function() adesso;
+
   @override
   State<JarvisApp> createState() => _JarvisAppState();
 }
@@ -61,6 +65,7 @@ class JarvisApp extends StatefulWidget {
 class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   late final Sblocco sblocco = Sblocco(widget.biometria);
   late final Collegamento collegamento = Collegamento(widget.nucleo);
+  final _navigatore = GlobalKey<NavigatorState>();
   StreamSubscription<String>? _link;
   Uint8List? _segreto;
   String? _mac;
@@ -112,13 +117,17 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   void _sbloccoCambiato() {
-    if (!sblocco.aperto && collegamento.attivo) collegamento.ferma();
+    if (!sblocco.aperto) {
+      // Chiuso: via il terminale e le finestre aperte; sbloccata, si riparte dall'elenco.
+      _navigatore.currentState?.popUntil((r) => r.isFirst);
+      if (collegamento.attivo) collegamento.ferma();
+    }
     setState(() {});
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState stato) {
-    final ora = DateTime.now();
+    final ora = widget.adesso();
     switch (stato) {
       case AppLifecycleState.paused || AppLifecycleState.hidden || AppLifecycleState.detached:
         sblocco.inBackground(ora);
@@ -145,13 +154,15 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
   }
 
   Future<void> _dimentica() async {
+    // Senza Mac il prossimo abbinamento non chiede conferme: dimenticarlo vuole la biometria.
+    if (!await sblocco.conferma('Dimentica il Mac abbinato')) return;
     await collegamento.ferma();
     await widget.custodia.dimentica();
     setState(() => _mac = null);
   }
 
   Widget _corpo() {
-    if (!sblocco.aperto) return SchermataSblocco(key: const ValueKey('sblocco'), sblocco: sblocco, onSblocca: _sblocca);
+    if (!sblocco.aperto) return const SizedBox.shrink(key: ValueKey('sblocco'));
     if (!_pronto) return const SizedBox.shrink(key: ValueKey('attesa'));
     if (_mac == null || _linkInArrivo != null || _abbinaAltro) {
       return SchermataAbbina(
@@ -188,8 +199,17 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
       title: 'Jarvis CCode',
       debugShowCheckedModeBanner: false,
       theme: tema(),
+      navigatorKey: _navigatore,
       builder: (context, child) => Stack(children: [
         child!,
+        // Sopra il navigatore: copre anche le pagine e le finestre aperte.
+        if (!sblocco.aperto)
+          Positioned.fill(
+            child: Material(
+              color: Colori.fondo,
+              child: Sfondo(child: SchermataSblocco(key: const ValueKey('sblocco'), sblocco: sblocco, onSblocca: _sblocca)),
+            ),
+          ),
         if (_privato)
           Positioned.fill(
             child: BackdropFilter(
