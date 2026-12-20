@@ -2738,7 +2738,10 @@ fn sessione_locale_solo_con_il_si_dell_utente() {
     let r = strumento(d.path(), k, &seg_k, "apri_sessione_locale", serde_json::json!({"progetto": "api", "modello": "unsloth/Prova-GGUF", "compito": "scrivi i test"})).unwrap();
     assert!(r["domanda"].is_u64(), "{r}");
     let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. } | Evento::Aperta { .. }));
-    assert!(matches!(&e, Some(Evento::Domanda { progetto, motivo, .. }) if progetto == "api" && motivo.contains("locale")), "{e:?}");
+    assert!(matches!(&e, Some(Evento::Domanda { progetto, motivo, .. }) if progetto == "api" && motivo.contains("locale") && motivo.contains("«scrivi i test»") && motivo.contains("unsloth/Prova-GGUF")), "{e:?}");
+    // Un compito più lungo di quello che si può mostrare intero è rifiutato.
+    let lungo = "x".repeat(700);
+    assert!(strumento(d.path(), k, &seg_k, "apri_sessione_locale", serde_json::json!({"progetto": "api", "modello": "m", "compito": lungo})).is_err());
     // Una sessione normale non riceve direttive.
     let s = apri(&mut c, d.path());
     let seg_s = segreto_di(&mut c, s);

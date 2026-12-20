@@ -107,6 +107,21 @@ pub struct RichiestaLocale {
     pub modello: Option<String>,
     pub profilo: Option<String>,
     pub compito: Option<String>,
+    /// Il profilo come l'ha visto l'utente: all'apertura dev'essere ancora quello.
+    pub mostrato: Option<String>,
+}
+
+/// Il primo compito di una sessione locale, mostrato intero nella domanda all'utente.
+pub const COMPITO_MAX: usize = 600;
+
+/// Il profilo in parole, per la domanda all'utente: tipo, indirizzo, modello.
+pub fn descrivi_profilo(p: &crate::profili::Profilo) -> String {
+    match &p.tipo {
+        crate::profili::Tipo::Unsloth { modello } => format!("il profilo «{}» (Unsloth Studio, modello {modello})", p.nome),
+        crate::profili::Tipo::Endpoint { url, modello, .. } => format!("il profilo «{}» (server {url}, modello {modello})", p.nome),
+        crate::profili::Tipo::Claude => "Claude Code con il tuo account".into(),
+        crate::profili::Tipo::Codex => "Codex".into(),
+    }
 }
 
 impl Domanda {
@@ -585,12 +600,22 @@ pub fn chiedi_apertura_locale(st: &Condiviso, chi: u64, cartella: std::path::Pat
     if domande.len() >= DOMANDE_MAX || domande.values().filter(|d| d.chi == chi).count() >= DOMANDE_PER_SESSIONE {
         return Err("troppe domande aperte per l'utente: aspetta le risposte".into());
     }
+    // L'utente approva quello che vede: il compito intero e il profilo risolto, niente tagli.
+    if r.compito.as_deref().is_some_and(|c| c.chars().count() > COMPITO_MAX) {
+        return Err(format!("primo compito troppo lungo (al più {COMPITO_MAX} caratteri): dallo come direttiva dopo"));
+    }
+    let con = match &r.profilo {
+        Some(nome) => {
+            let p = crate::profili::Profili::carica(&st.cfg.dati).trova(nome).ok_or_else(|| format!("nessun profilo «{nome}»"))?;
+            descrivi_profilo(&p)
+        }
+        None => format!("il modello {} di Unsloth Studio", r.modello.clone().unwrap_or_default()),
+    };
     let n = st.prossima_domanda.fetch_add(1, Ordering::AcqRel) + 1;
     let nome = cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let con = r.profilo.clone().or_else(|| r.modello.clone()).unwrap_or_default();
-    let compito = r.compito.as_deref().map(|c| format!(" Primo compito: {}", crate::schede::riga(c, 160))).unwrap_or_default();
-    let motivo = crate::aperture::motivo_pulito(&format!("Sessione locale con {con}, guidata dal coordinatore.{compito}"));
-    let d = Domanda { chi, quando: Instant::now(), nome, cartella, motivo, locale: Some(r) };
+    let compito = r.compito.as_deref().map(|c| format!(" Primo compito: «{c}»")).unwrap_or_default();
+    let motivo: String = format!("Sessione locale con {con}, guidata dal coordinatore.{compito}").chars().filter(|c| !c.is_control()).collect();
+    let d = Domanda { chi, quando: Instant::now(), nome, cartella, motivo, locale: Some(RichiestaLocale { mostrato: Some(con), ..r }) };
     st.ordina(Ordine::Tutti(d.evento(n)));
     domande.insert(n, d);
     Ok(serde_json::json!({ "domanda": n, "nota": "Chiesto all'utente: la sessione si apre se dice sì, e il primo compito parte quando è pronta." }))
@@ -1708,7 +1733,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
                 let (st2, c) = (st.clone(), cliente.clone());
                 std::thread::spawn(move || {
                     let esito = match (&r.profilo, &r.modello) {
-                        (Some(p), _) => apri_profilo(&st2, &d.cartella, p, r.compito.clone()),
+                        (Some(p), _) => match crate::profili::Profili::carica(&st2.cfg.dati).trova(p) {
+                            Some(q) if Some(descrivi_profilo(&q)) == r.mostrato => apri_profilo(&st2, &d.cartella, p, r.compito.clone()),
+                            _ => Err(format!("il profilo «{p}» è cambiato dopo la domanda: non apro")),
+                        },
                         (None, Some(m)) => apri_locale(&st2, &d.cartella, m, r.compito.clone()),
                         (None, None) => Err("niente da aprire".into()),
                     };

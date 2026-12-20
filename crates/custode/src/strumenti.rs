@@ -168,7 +168,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
                 _ => return Err(format!("più progetti «{nome}»: usa un nome più preciso")),
             };
             let compito = testo(a, "compito").map(|t| t.chars().filter(|c| *c == '\n' || !c.is_control()).take(PROPOSTA_MAX).collect::<String>());
-            let r = crate::server::RichiestaLocale { modello: Some(modello.to_string()), profilo: testo(a, "profilo").map(str::to_string), compito };
+            let r = crate::server::RichiestaLocale { modello: Some(modello.to_string()), profilo: testo(a, "profilo").map(str::to_string), compito, mostrato: None };
             crate::server::chiedi_apertura_locale(st, chi.id, cartella, r)
         }
         "dai_direttiva" => {
