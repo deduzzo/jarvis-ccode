@@ -1356,11 +1356,9 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
         let esito = match st.cfg.revisori.di(info.revisore) {
             None => Err("revisore non installato".to_string()),
             Some(p) => {
-                // Su Linux queste cartelle devono restare visibili anche se sono in /tmp.
-                let visibili = [info.cartella.as_path(), cartella_rapporti.as_path(), p.parent().unwrap_or(p)];
                 crate::revisioni::lancia(
                     info.revisore, p, &info.cartella, &testo, &rapporto, &sistema::cartelle::casa(),
-                    &visibili, scadenza, &st.fine, &st.revisori_vivi,
+                    &st.cfg.revisori.codex_home, scadenza, &st.fine, &st.revisori_vivi,
                 )
             }
         };
