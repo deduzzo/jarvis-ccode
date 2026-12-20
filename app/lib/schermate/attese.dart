@@ -22,14 +22,24 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
   final _scelte = <int, Set<String>>{};
   bool _occupata = false;
 
+  /// Il dettaglio del permesso è stato letto fino in fondo (o ci sta tutto).
+  bool _lettoTutto = false;
+
+  @override
+  void didUpdateWidget(SchedaAttesa vecchia) {
+    super.didUpdateWidget(vecchia);
+    if (chiaveAttesa(vecchia.attesa) != chiaveAttesa(widget.attesa)) _lettoTutto = false;
+  }
+
   Nucleo get n => widget.nucleo;
 
   /// Consenti chiede sempre la biometria, anche ad app sbloccata.
-  Future<void> _consenti(BigInt richiesta, String strumento) async {
-    if (_occupata) return;
+  Future<void> _consenti(BigInt richiesta, String strumento, String sessione, String dettaglio) async {
+    if (_occupata || !_lettoTutto) return;
     setState(() => _occupata = true);
     try {
-      if (await widget.sblocco.conferma('Consenti $strumento')) n.consenti(richiesta);
+      final motivo = 'Consenti $strumento in $sessione, ${migliaia(dettaglio.length)} caratteri';
+      if (await widget.sblocco.conferma(motivo)) n.consenti(richiesta);
     } finally {
       if (mounted) setState(() => _occupata = false);
     }
@@ -63,9 +73,21 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
 
   List<Widget> _corpo(Attesa a) {
     switch (a) {
-      case Attesa_Permesso(:final richiesta, :final strumento, :final dettaglio, :final completo):
+      case Attesa_Permesso(:final richiesta, :final sessione, :final strumento, :final dettaglio, :final completo):
         return [
-          _Codice(dettaglio),
+          // Sempre per intero: niente di nascosto dopo i puntini.
+          DettaglioPermesso(
+            key: ValueKey('dettaglio-$richiesta'),
+            testo: dettaglio,
+            onInFondo: () {
+              if (!_lettoTutto && mounted) setState(() => _lettoTutto = true);
+            },
+          ),
+          if (completo && !_lettoTutto)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Scorri fino in fondo per poter consentire', style: TextStyle(color: Colori.tenue, fontSize: 12)),
+            ),
           if (!completo)
             const Padding(
               padding: EdgeInsets.only(top: 8),
@@ -73,7 +95,11 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
             ),
           const SizedBox(height: 12),
           _Pulsanti([
-            if (completo) PulsanteNeon(testo: 'Consenti', onPressed: _occupata ? null : () => _consenti(richiesta, strumento)),
+            if (completo)
+              PulsanteNeon(
+                testo: 'Consenti',
+                onPressed: _occupata || !_lettoTutto ? null : () => _consenti(richiesta, strumento, sessione, dettaglio),
+              ),
             PulsanteVetro(testo: 'Nega', colore: Colori.rosso, onPressed: () => n.nega(richiesta)),
             PulsanteVetro(testo: 'Al terminale', onPressed: () => n.lascia(richiesta)),
           ]),
@@ -140,6 +166,73 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
           PulsanteVetro(testo: 'No', onPressed: () => rispondi(false)),
         ]),
       ];
+}
+
+/// `1240` → `1 240`.
+String migliaia(int n) {
+  final s = n.toString();
+  final b = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) b.write('\u00A0');
+    b.write(s[i]);
+  }
+  return b.toString();
+}
+
+/// Il dettaglio di un permesso, intero, a capo e selezionabile, in un riquadro che scorre.
+/// `onInFondo` arriva quando l'ultima riga è stata vista (subito, se ci sta tutto).
+class DettaglioPermesso extends StatefulWidget {
+  const DettaglioPermesso({super.key, required this.testo, required this.onInFondo});
+
+  final String testo;
+  final VoidCallback onInFondo;
+
+  @override
+  State<DettaglioPermesso> createState() => _DettaglioPermessoState();
+}
+
+class _DettaglioPermessoState extends State<DettaglioPermesso> {
+  final _scorri = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scorri.addListener(_controlla);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _controlla());
+  }
+
+  void _controlla() {
+    if (!_scorri.hasClients) return;
+    final p = _scorri.position;
+    if (p.pixels >= p.maxScrollExtent - 2) widget.onInFondo();
+  }
+
+  @override
+  void dispose() {
+    _scorri.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+        constraints: const BoxConstraints(maxHeight: 220),
+        decoration: BoxDecoration(color: const Color(0x66000000), borderRadius: BorderRadius.circular(10)),
+        child: Scrollbar(
+          controller: _scorri,
+          thumbVisibility: true,
+          child: SingleChildScrollView(
+            controller: _scorri,
+            padding: const EdgeInsets.all(10),
+            child: SizedBox(
+              width: double.infinity,
+              child: SelectableText(
+                widget.testo,
+                style: const TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Menlo'], fontSize: 13),
+              ),
+            ),
+          ),
+        ),
+      );
 }
 
 class _Pulsanti extends StatelessWidget {

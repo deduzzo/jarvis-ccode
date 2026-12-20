@@ -4,6 +4,7 @@ import 'package:jarvis_ccode/collegamento.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
 import 'package:jarvis_ccode/schermate/sessioni.dart';
+import 'package:jarvis_ccode/tema.dart';
 
 import 'finti.dart';
 
@@ -114,5 +115,28 @@ void main() {
     await t.tap(find.text('Apri'));
     await t.pumpAndSettle();
     expect(nuc.chiamate, contains('apri(/Users/prova/progetto)'));
+  });
+
+  testWidgets('comando lungo: Consenti spento finché non scorri in fondo', (t) async {
+    final (nuc, c, bio) = await mostra(t);
+    final lungo = [for (var i = 1; i <= 40; i++) 'echo riga $i'].join('\n');
+    c.applica(NotiziaApp.attese(attese: [
+      Attesa.permesso(richiesta: BigInt.from(9), id: BigInt.one, sessione: 'alfa', strumento: 'Bash', dettaglio: lungo, completo: true),
+    ]));
+    await t.pumpAndSettle();
+    PulsanteNeon consenti() => t.widget<PulsanteNeon>(find.widgetWithText(PulsanteNeon, 'Consenti'));
+    expect(consenti().onPressed, isNull);
+    // Tutto il comando c'è, anche l'ultima riga.
+    expect(find.textContaining('echo riga 40'), findsOneWidget);
+    await t.drag(find.byKey(const ValueKey('dettaglio-9')), const Offset(0, -150));
+    await t.pumpAndSettle();
+    expect(consenti().onPressed, isNull, reason: 'non ancora in fondo');
+    await t.drag(find.byKey(const ValueKey('dettaglio-9')), const Offset(0, -3000));
+    await t.pumpAndSettle();
+    expect(consenti().onPressed, isNotNull);
+    await t.tap(find.text('Consenti'));
+    await t.pumpAndSettle();
+    expect(bio.motivi.last, 'Consenti Bash in alfa, ${lungo.length} caratteri');
+    expect(nuc.chiamate, contains('consenti(9)'));
   });
 }
