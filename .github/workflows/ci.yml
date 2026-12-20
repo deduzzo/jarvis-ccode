@@ -68,6 +68,9 @@ jobs:
   windows:
     name: Windows
     runs-on: windows-latest
+    env:
+      # Le prove della gabbia dei revisori (AppContainer) falliscono se node.exe manca, invece di saltarle.
+      REGIA_GABBIA_OBBLIGATORIA: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
