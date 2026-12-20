@@ -2085,6 +2085,9 @@ fn avviso_arriva_al_coordinatore() {
     // La sessione lavora e finisce; il coordinatore è occupato: l'avviso aspetta.
     h.manda(&Richiesta::Segnale { id: k, segreto: seg_k.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
     h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "rifai il menu"}) });
+    for _ in 0..3 {
+        h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"}) });
+    }
     h.manda(&Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "Stop"}) });
     std::thread::sleep(Duration::from_millis(1200));
     assert!(!schermo_ora(&mut c, k).contains("[Jarvis CCode]"), "occupato: niente avviso");
@@ -2094,7 +2097,32 @@ fn avviso_arriva_al_coordinatore() {
     let t: String = aspetta_testo(&mut c, k, "[Jarvis CCode]").lines().map(str::trim_end).collect();
     // L'a capo può cadere su uno spazio: si confronta senza spazi.
     let senza: String = t.split_whitespace().collect();
-    assert!(senza.contains("hafinitoilturno") && senza.contains("rifaiilmenu"), "{t}");
+    assert!(senza.contains("hafinitoilturno") && senza.contains("rifaiilmenu") && senza.contains("3errori"), "{t}");
+    cu.ferma();
+}
+
+#[test]
+fn fine_turno_ordinaria_aspetta_il_riposo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k, evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    // Un errore recuperato e una risposta tranquilla: fine turno ordinaria.
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "aggiorna il readme"}) });
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"}) });
+    h.manda(&Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": "Fatto, README aggiornato."}) });
+    // Intervallo 1 s, riposo 5 s: dopo 2,5 s non è ancora partita, entro il riposo sì.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(!schermo_ora(&mut c, k).contains("[Jarvis CCode]"), "ordinaria: non sveglia subito");
+    let t: String = aspetta_testo(&mut c, k, "[Jarvis CCode]").lines().map(str::trim_end).collect();
+    let senza: String = t.split_whitespace().collect();
+    assert!(senza.contains("aggiornailreadme") && !senza.contains("daguardare"), "{t}");
     cu.ferma();
 }
 

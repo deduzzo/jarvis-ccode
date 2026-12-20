@@ -730,6 +730,17 @@ pub fn fatto(st: &Condiviso, id: u64, testo: &str) {
     st.avvisi.lock().unwrap().aggiungi(format!("s{id:02} «{}»: {testo}", s.nome));
 }
 
+/// Un fatto ordinario di una sessione: arriva al coordinatore con il prossimo importante o dopo il
+/// riposo, senza svegliarlo da solo.
+pub fn fatto_ordinario(st: &Condiviso, id: u64, testo: &str) {
+    let coord = st.coord.lock().unwrap().id;
+    if coord.is_none() || coord == Some(id) {
+        return;
+    }
+    let Some(s) = st.trova(id).filter(|s| !s.libera) else { return };
+    st.avvisi.lock().unwrap().aggiungi_ordinario(format!("s{id:02} «{}»: {testo}", s.nome), Instant::now());
+}
+
 /// L'utente invia una proposta: solo se la sessione può ricevere un prompt adesso.
 fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     let Some(p) = st.proposte.lock().unwrap().di(n).cloned() else { return Some(errore("proposta già chiusa")) };
@@ -1627,11 +1638,22 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, porta: Porta, r:
             }
             let dopo = stato.sintesi();
             match evento.get("hook_event_name").and_then(|v| v.as_str()) {
-                Some("Stop") if prima == protocollo::Sintesi::InProduzione => {
-                    let compito = st.schede.lock().unwrap().di(id).map(|k| if k.compito.is_empty() { k.ultimo_prompt.clone() } else { k.compito.clone() });
-                    match compito.filter(|c| !c.is_empty()) {
-                        Some(c) => fatto(st, id, &format!("ha finito il turno («{}»)", crate::schede::riga(&c, 80))),
-                        None => fatto(st, id, "ha finito il turno"),
+                Some("UserPromptSubmit") => st.avvisi.lock().unwrap().nuovo_turno(id),
+                Some("PostToolUseFailure") => st.avvisi.lock().unwrap().errore_strumento(id),
+                Some("Stop") => {
+                    let errori = st.avvisi.lock().unwrap().fine_turno(id);
+                    if prima == protocollo::Sintesi::InProduzione {
+                        let compito = st.schede.lock().unwrap().di(id).map(|k| if k.compito.is_empty() { k.ultimo_prompt.clone() } else { k.compito.clone() });
+                        let cosa = match compito.filter(|c| !c.is_empty()) {
+                            Some(c) => format!("ha finito il turno («{}»)", crate::schede::riga(&c, 80)),
+                            None => "ha finito il turno".to_string(),
+                        };
+                        // Solo per decidere: l'ultima risposta non va nell'avviso né nel registro.
+                        let ultima = evento.get("last_assistant_message").and_then(|v| v.as_str()).unwrap_or("");
+                        match crate::avvisi::fine_turno_grave(errori, ultima) {
+                            Some(perche) => fatto(st, id, &format!("{cosa}, da guardare: {perche}")),
+                            None => fatto_ordinario(st, id, &cosa),
+                        }
                     }
                 }
                 Some("StopFailure") => fatto(st, id, "si è fermata con un errore"),

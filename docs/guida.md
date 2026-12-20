@@ -70,7 +70,7 @@ Il coordinatore è una sessione speciale che segue le altre: ne legge lo stato, 
 
 - In **Impostazioni → Coordinatore** scegli **Claude** o **ChatGPT (Codex)**, oppure **Nessuno**.
 - **Voce all'avvio**: il coordinatore parte con la voce nativa del programma scelto.
-- Quando una sessione finisce un turno o fa una domanda, il coordinatore riceve un avviso in una riga, appena è libero.
+- Quando una sessione fa una domanda, si ferma con un errore o finisce un turno con dei problemi (molti errori degli strumenti, password o credenziali, crash, qualcosa «non riuscito»), il coordinatore riceve un avviso in una riga appena è libero. Le fini turno senza problemi arrivano insieme, nel riepilogo successivo o al più dopo 10 minuti.
 
 ### Revisioni con altri modelli
 

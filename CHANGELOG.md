@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Il coordinatore è interrotto meno: una fine turno senza problemi arriva nel riepilogo successivo (al più dopo 10 minuti), mentre una con molti errori o con parole di rischio (password, credenziali, crash, «non è riuscito»…) arriva subito.
+
 ## [v0.3.3] - 2026-12-19 23:19
 
 ### Novità
