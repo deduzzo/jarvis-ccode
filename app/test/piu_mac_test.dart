@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jarvis_ccode/custodia.dart';
 import 'package:jarvis_ccode/main.dart';
 import 'package:jarvis_ccode/notifiche.dart';
-import 'package:jarvis_ccode/nucleo.dart';
 
 import 'finti.dart';
 import 'notifiche_test.dart' show permesso;
