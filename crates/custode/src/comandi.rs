@@ -32,6 +32,7 @@ strumenti (dentro una sessione di Jarvis CCode; quelli del coordinatore solo dal
   regia scheda <id> [--compito t] [--attivita t] [--consiglio t] [--tag a,b]
   regia proponi <id> <testo…> --motivo \"…\"        proponi_prompt (parte col clic dell'utente)
   regia ritira <id>                                ritira_proposta
+  regia blocca-sessione <id>                       blocca_sessione (sola lettura)
   regia standby <id> | riprendi <id>
   regia primo-piano <id>                           porta_in_primo_piano
   regia apri-sessione <progetto> [--scrittura] [--motivo \"…\"]
@@ -159,9 +160,10 @@ pub fn da_argomenti(args: &[&str]) -> Option<Result<Operazione, String>> {
             let v = json!({ "id": a.id(0, "l'id della sessione")?, "testo": a.testo_da(1, "il testo del prompt")?, "motivo": a.richiesta("motivo")? });
             Ok(strumento("proponi_prompt", v))
         }),
-        c @ ("ritira" | "standby" | "riprendi" | "primo-piano") => {
+        c @ ("ritira" | "blocca-sessione" | "standby" | "riprendi" | "primo-piano") => {
             let nome = match c {
                 "ritira" => "ritira_proposta",
+                "blocca-sessione" => "blocca_sessione",
                 "primo-piano" => "porta_in_primo_piano",
                 altro => altro,
             };
@@ -289,6 +291,7 @@ mod tests {
             s("proponi_prompt", json!({ "id": 4, "testo": "esegui i test", "motivo": "dopo la modifica" }))
         );
         assert_eq!(op(&["ritira", "4"]), s("ritira_proposta", json!({ "id": 4 })));
+        assert_eq!(op(&["blocca-sessione", "5"]), s("blocca_sessione", json!({ "id": 5 })));
         assert_eq!(op(&["standby", "5"]), s("standby", json!({ "id": 5 })));
         assert_eq!(op(&["riprendi", "5"]), s("riprendi", json!({ "id": 5 })));
         assert_eq!(op(&["primo-piano", "6"]), s("porta_in_primo_piano", json!({ "id": 6 })));
@@ -343,6 +346,8 @@ mod tests {
         assert_eq!(errore(&["mockup", "--domanda", "q", "senza-url"]), "variante non valida: senza-url (serve nome=url)");
         assert_eq!(errore(&["mockup", "--domanda", "q"]), "serve almeno una variante nome=url");
         assert_eq!(errore(&["strumento", "mostra_mockup"]), "per mostra_mockup usa «regia mockup»");
+        assert_eq!(errore(&["strumento", "sblocca_sessione"]), "strumento sconosciuto: sblocca_sessione");
+        assert_eq!(errore(&["blocca-sessione", "5", "--scrittura"]), "opzione sconosciuta: --scrittura");
         assert_eq!(errore(&["strumento", "consenti_permesso"]), "strumento sconosciuto: consenti_permesso");
         assert_eq!(errore(&["strumento", "profili", "[1]"]), "gli argomenti devono essere un oggetto JSON");
         // I comandi che non sono strumenti restano a `regia`.
@@ -359,12 +364,13 @@ mod tests {
         for n in &noti {
             assert!(!n.contains("permess") && !n.contains("consent") && !n.contains("approv"), "{n}");
         }
-        let prove: [&[&str]; 18] = [
+        let prove: [&[&str]; 19] = [
             &["sessioni"],
             &["schermo", "1"],
             &["scheda", "1"],
             &["proponi", "1", "x", "--motivo", "y"],
             &["ritira", "1"],
+            &["blocca-sessione", "1"],
             &["standby", "1"],
             &["riprendi", "1"],
             &["primo-piano", "1"],

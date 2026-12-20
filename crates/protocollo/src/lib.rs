@@ -28,6 +28,10 @@ pub enum Richiesta {
     Apri { cartella: PathBuf },
     /// Apre una sessione in sola lettura in `cartella`, anche se ce n'è già una in scrittura.
     ApriSolaLettura { cartella: PathBuf },
+    /// Dalla finestra, riavvia la stessa conversazione in sola lettura.
+    Blocca { id: u64 },
+    /// Solo dalla finestra, dopo la conferma dell'utente.
+    Sblocca { id: u64 },
     /// I modelli locali del fornitore (Unsloth Studio).
     ModelliLocali,
     /// Apre una sessione con un modello locale; `compito` parte appena è pronta.

@@ -209,6 +209,8 @@ pub struct Sessione {
 pub struct Avvio<'a> {
     pub id: u64,
     pub cartella: &'a Path,
+    /// Anche le cartelle degli altri progetti restano fuori dalle eccezioni di servizio.
+    pub progetti: &'a [PathBuf],
     pub uuid: &'a str,
     pub segreto: &'a str,
     pub riprendi: bool,
@@ -236,7 +238,7 @@ pub struct Avvio<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ruolo {
     Normale,
-    /// Claude parte in modalità piano: legge, non modifica.
+    /// L’intero processo è nella gabbia del sistema. Claude parte anche in modalità piano.
     SolaLettura,
     Coordinatore(protocollo::ModoCoordinatore),
 }
@@ -283,9 +285,8 @@ pub fn argomenti_goose(regia: &Path, istruzioni: &str, uuid: &str, riprendi: boo
     v
 }
 
-/// Goose non ha una sola lettura vera né regole che neghino singoli strumenti: in sola lettura
-/// passa al modo `approve`, dove ogni strumento (anche una modifica) aspetta il sì dell'utente nel
-/// terminale. Il modo `chat` toglierebbe anche la lettura dei file, che è lo scopo della sessione.
+/// Nella gabbia Goose chiede comunque il permesso per ogni strumento. Il modo `chat`
+/// toglierebbe anche la lettura dei file, che è lo scopo della sessione.
 pub fn ambiente_goose_sola_lettura(sola_lettura: bool) -> Option<(String, String)> {
     sola_lettura.then(|| ("GOOSE_MODE".to_string(), "approve".to_string()))
 }
@@ -340,11 +341,20 @@ fn shell(programma: String, argomenti: Vec<String>) -> tty::Shell {
     tty::Shell::new(programma, argomenti)
 }
 
-/// `programma` avviato dalla shell di login dell'utente (`$SHELL`, o zsh, bash, sh), che lo
-/// trova col suo PATH; su Windows dal suo percorso, mai attraverso `cmd.exe`.
-fn dalla_shell(programma: &str, argomenti: Vec<String>) -> std::io::Result<tty::Shell> {
-    let (shell, v) = sistema::programmi::nella_shell_di_login(programma, argomenti)?;
-    Ok(self::shell(shell.display().to_string(), v))
+/// Sceglie il programma prima di applicare la gabbia, che comprende anche la shell di login.
+fn programma(comando: &Comando, nome: &str, argomenti: Vec<String>) -> std::io::Result<(PathBuf, Vec<String>)> {
+    match comando {
+        Comando::Claude => sistema::programmi::nella_shell_di_login(nome, argomenti),
+        Comando::Programma(p) => Ok((p.clone(), argomenti)),
+        Comando::Shell(c) => {
+            let mut v = vec!["-c".into(), c.clone()];
+            if nome != "claude" {
+                v.push(nome.into());
+                v.extend(argomenti);
+            }
+            Ok(("/bin/sh".into(), v))
+        }
+    }
 }
 
 fn nome_di(cartella: &Path) -> String {
@@ -418,37 +428,53 @@ impl Sessione {
             argomenti.push("plan".into());
         }
         let codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) && !matches!(a.comando, Comando::Shell(_));
-        let shell = if let Some(l) = &a.libero {
-            shell(l.shell.display().to_string(), vec!["-il".into()])
-        } else if let Some(amb) = a.goose {
+        let sola = a.ruolo == Ruolo::SolaLettura;
+        if let Some(amb) = a.goose {
             env.extend(amb.iter().cloned());
-            env.extend(ambiente_goose_sola_lettura(a.ruolo == Ruolo::SolaLettura));
-            let argomenti = argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi);
-            match a.comando {
-                Comando::Shell(c) => shell("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "goose".to_string()], argomenti].concat()),
-                Comando::Programma(p) => shell(p.display().to_string(), argomenti),
-                _ => dalla_shell("goose", argomenti)?,
-            }
+            env.extend(ambiente_goose_sola_lettura(sola));
+        }
+        let isolamento = sola.then(|| crate::isolamento::Isolamento::prepara(&a, &mut env)).transpose()?;
+        let (p, args) = if let Some(l) = &a.libero {
+            (l.shell.to_path_buf(), vec!["-il".into()])
+        } else if a.goose.is_some() {
+            programma(a.comando, "goose", argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi))?
         } else if a.codex {
-            let argomenti = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, a.ruolo == Ruolo::SolaLettura, a.riprendi.then_some(a.uuid));
-            match a.comando {
-                // Il comando di prova vede gli argomenti di Codex in "$@".
-                Comando::Shell(c) => shell("/bin/sh".into(), [vec!["-c".to_string(), c.clone(), "codex".to_string()], argomenti].concat()),
-                // Il programma di prova riceve gli argomenti di Codex.
-                Comando::Programma(p) => shell(p.display().to_string(), argomenti),
-                _ => dalla_shell("codex", argomenti)?,
+            let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, sola, a.riprendi.then_some(a.uuid));
+            if let Some(g) = &isolamento {
+                // Il database locale e i log non richiedono l'accesso in scrittura a CODEX_HOME.
+                let tmp = serde_json::Value::from(g.temporanea.path().display().to_string());
+                v.splice(0..0, ["-c".into(), format!("sqlite_home={tmp}"), "-c".into(), format!("log_dir={tmp}")]);
             }
+            programma(a.comando, "codex", v)?
         } else if codex {
-            dalla_shell("codex", argomenti_codex(a.regia, a.istruzioni))?
-        } else { match a.comando {
-            // Shell di login interattiva: trova `claude` con il PATH dell'utente.
-            Comando::Claude => dalla_shell("claude", argomenti)?,
-            Comando::Shell(c) => shell("/bin/sh".into(), vec!["-c".into(), c.clone()]),
-            Comando::Programma(p) => shell(p.display().to_string(), argomenti),
-        } };
+            sistema::programmi::nella_shell_di_login("codex", argomenti_codex(a.regia, a.istruzioni))?
+        } else {
+            programma(a.comando, "claude", argomenti)?
+        };
+        #[cfg(unix)]
+        let (p, args) = match &isolamento {
+            Some(g) => sistema::sola_lettura::comando(a.cartella, g.temporanea.path(), &g.scrivibili, &p, args)?,
+            None => (p, args),
+        };
+        #[cfg(windows)]
+        let (p, args, gabbia) = match &isolamento {
+            Some(g) => {
+                let mut letture = vec![a.regia, a.impostazioni];
+                letture.extend(g.leggibili.iter().map(PathBuf::as_path));
+                let (p, args, gabbia) = sistema::gabbia::sessione(
+                    &p, args, a.cartella, g.temporanea.path(), &g.scrivibili, &letture, a.segnali,
+                )?;
+                // ConPTY cita gli argomenti ma non il nome del programma.
+                (PathBuf::from(format!("\"{}\"", p.display())), args, Some(gabbia))
+            }
+            None => (p, args, None),
+        };
+        let cartella = a.cartella;
+        #[cfg(windows)]
+        let cartella = isolamento.as_ref().map_or(cartella, |g| g.temporanea.path());
         let opts = tty::Options {
-            shell: Some(shell),
-            working_directory: Some(a.cartella.to_path_buf()),
+            shell: Some(shell(p.display().to_string(), args)),
+            working_directory: Some(cartella.to_path_buf()),
             drain_on_exit: true,
             env,
             // Su Windows gli argomenti passano alla riga di comando con le virgolette giuste.
@@ -468,6 +494,10 @@ impl Sessione {
         let p = proxy.clone();
         std::thread::spawn(move || {
             let _ = filo.join();
+            // Il profilo e i file temporanei restano vivi fino alla chiusura della PTY.
+            #[cfg(windows)]
+            drop(gabbia);
+            drop(isolamento);
             p.uscito.store(true, Ordering::Release);
             p.cambiato.store(true, Ordering::Release);
         });
@@ -558,21 +588,29 @@ impl Sessione {
     }
 
     /// Tasti di una persona: subito, o dopo la consegna in corso.
-    pub fn tasti_persona(&self, b: Vec<u8>) {
+    pub fn tasti_persona(&self, b: Vec<u8>) -> bool {
         let mut t = self.trattenuti.lock().unwrap();
+        if self.chiusa_da_noi.load(Ordering::Acquire) {
+            return false;
+        }
         match t.as_mut() {
             Some(v) => v.push(Trattenuto::Tasti(b)),
             None => self.tasti(b),
         }
+        true
     }
 
     /// Incolla di una persona: subito, o dopo la consegna in corso.
-    pub fn incolla_persona(&self, testo: &str) {
+    pub fn incolla_persona(&self, testo: &str) -> bool {
         let mut t = self.trattenuti.lock().unwrap();
+        if self.chiusa_da_noi.load(Ordering::Acquire) {
+            return false;
+        }
         match t.as_mut() {
             Some(v) => v.push(Trattenuto::Incolla(testo.to_string())),
             None => self.incolla(testo),
         }
+        true
     }
 
     /// Consegna di Jarvis CCode (testo, pausa, ricontrollo, Invio): intanto i tasti delle persone
@@ -580,7 +618,7 @@ impl Sessione {
     pub fn consegna(&self, testo: &str, ricontrolla: impl Fn() -> bool, pausa: std::time::Duration) -> bool {
         {
             let mut t = self.trattenuti.lock().unwrap();
-            if t.is_some() {
+            if t.is_some() || self.chiusa_da_noi.load(Ordering::Acquire) {
                 // Un'altra consegna è in corso: non si mescolano.
                 return false;
             }
@@ -623,6 +661,12 @@ impl Sessione {
             self.term.lock().scroll_display(Scroll::Delta(righe));
             self.proxy.cambiato.store(true, Ordering::Release);
         }
+    }
+
+    /// Esclude l'inizio di una consegna mentre si salva il cambio di ruolo.
+    pub(crate) fn prenota_chiusura(&self) -> bool {
+        let t = self.trattenuti.lock().unwrap();
+        t.is_none() && !self.bozza.load(Ordering::Acquire) && !self.uscita() && !self.chiusa_da_noi.swap(true, Ordering::AcqRel)
     }
 
     /// Chiede la chiusura; se il programma ignora SIGHUP, dopo 3 s lo termina.

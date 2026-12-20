@@ -138,6 +138,11 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
             st.ordina(Ordine::Tutti(Evento::Proposta { info: info.clone() }));
             Ok(json!({ "proposta": info.proposta, "nota": "Compare nella tessera: parte solo se l'utente preme «Invia»." }))
         }
+        "blocca_sessione" => {
+            let id = numero(a, "id")?;
+            crate::server::blocca_sessione(st, id)?;
+            Ok(json!({ "id": id, "sola_lettura": true }))
+        }
         "standby" => {
             let s = di_lavoro(st, numero(a, "id")?)?;
             // Gli stessi controlli dello standby automatico.
@@ -367,14 +372,16 @@ fn elenca(st: &Condiviso) -> Value {
             "scheda": scheda,
         }));
     }
-    let standby: Vec<(u64, std::path::PathBuf)> = st.standby.lock().unwrap().iter().map(|(id, voce)| (*id, voce.sessione.cartella.clone())).collect();
-    for (id, cartella) in standby {
+    let standby = st.standby.lock().unwrap().clone();
+    for (id, voce) in standby {
+        let cartella = voce.sessione.cartella;
         let scheda = st.schede.lock().unwrap().di(id).cloned();
         v.push(json!({
             "id": id,
             "nome": cartella.file_name().map(|n| n.to_string_lossy().into_owned()),
             "cartella": cartella,
             "stato": "standby",
+            "sola_lettura": voce.sessione.sola_lettura,
             "scheda": scheda,
         }));
     }
@@ -390,7 +397,7 @@ pub fn istruzioni() -> String {
      di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
      nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); ritira_proposta \
      (quando una proposta è superata); standby e \
-     riprendi; apri_sessione (in sola lettura per informarti; in scrittura chiede all'utente). \
+     riprendi; blocca_sessione (solo l'utente può sbloccare); apri_sessione (in sola lettura per informarti; in scrittura chiede all'utente). \
      Revisioni: con chiedi_revisione fai rivedere un progetto da un altro modello (codex o glm) in sola lettura. \
      Usala sui passaggi delicati (autenticazione, permessi, cancellazioni di dati, migrazioni, concorrenza, \
      crittografia) con tipo «avversariale»; con tipo «sicurezza» (solo revisore glm) quando Jarvis CCode te lo ricorda \

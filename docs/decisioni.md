@@ -68,6 +68,28 @@ Registro delle decisioni aperte della specifica (docs/spec-regia.md), man mano c
 | 2026-12-20 | Gabbia dei revisori su Windows | Un AppContainer nuovo per ogni revisione esclude per difetto il profilo dell'utente e le cartelle degli altri progetti. Il custode concede la lettura del progetto e dei programmi e la scrittura nella cartella di lavoro temporanea, poi revoca i permessi. Nessuna voce di accesso (ACE) per la cartella di Codex dell'utente. Un token ristretto con bassa integrità impedirebbe le scritture ma lascerebbe leggere quasi tutto il profilo. Creare un utente separato richiederebbe i privilegi di amministratore e una password da gestire. |
 | 2026-12-20 | `CODEX_HOME` privato per ogni revisione | Una modifica a `config.toml` potrebbe far eseguire comandi al successivo avvio di Codex fuori dalla gabbia. Su Windows, macOS e Linux il custode genera una configurazione minima nella cartella di lavoro e vi copia solo `auth.json`, se esiste. In entrambe le direzioni accetta file regolari fino a 1 MiB e rifiuta collegamenti e giunzioni. Per conservare i token rinnovati sostituisce solo `auth.json`, in modo atomico e con gli stessi permessi, se l'originale è rimasto invariato e il nuovo file è un oggetto JSON con sole chiavi già presenti nell'originale. |
 
+## Lucchetto di sessione (20 dicembre 2026)
+
+**Il confine è il processo.** In Claude Code 2.1.353 sono presenti le impostazioni del filesystem della sandbox, fra cui `denyWrite`. La [sandbox Bash di Claude Code](https://code.claude.com/docs/en/sandboxing) lascia normalmente scrivibile la cartella di avvio, copre solo alcuni strumenti e richiede WSL2 su Windows. Un filtro sul testo dei comandi non può stabilire quali file scriverà un processo figlio. Il custode applica quindi la gabbia del sistema fin dall'avvio, prima della shell di login, anche per gli hook e i processi figli. Restano le difese interne di ciascun agente.
+
+- Su **macOS** `sandbox-exec` nega `file-write*` e concede solo i percorsi indicati come parametri, oltre ai dati di `/dev/null` e `/dev/tty`. Il progetto ha un divieto esplicito. Una seconda sandbox macOS dentro la prima può fallire.
+- Su **Linux** il bubblewrap di sistema monta la radice in sola lettura, poi i percorsi ammessi in scrittura, con PID, `/proc` e dispositivi propri. La rete e la PTY restano disponibili. Su Unix il custode prova il profilo prima dell'avvio.
+- Su **Windows** la PTY ospita un processo intermedio di `regia-custode`. Avvia il programma in un AppContainer con un job per i figli. Il custode mantiene le concessioni temporanee per leggere il progetto, i programmi e le configurazioni, raggiungere il solo socket dei segnali e scrivere nelle cartelle ammesse. Alla chiusura le revoca ed elimina il profilo. La capacità `internetClient` esclude la rete locale e il loopback, quindi anche alcuni fornitori locali. Windows può reindirizzare `TEMP` e `TMP` al profilo privato del container.
+
+**Scritture ammesse.** Ogni processo bloccato riceve una temporanea privata in `TMPDIR`, `TMP`, `TEMP` e `CLAUDE_CODE_TMPDIR`. Il custode la elimina alla chiusura della PTY. Le eccezioni persistenti servono alla ripresa delle conversazioni. Prima di creare le cartelle il custode esclude sovrapposizioni con i progetti noti, controlla la presenza di `.git` negli antenati anche per i percorsi personalizzati e rifiuta collegamenti nelle sottocartelle di servizio.
+
+| Agente | Vincolo aggiuntivo | Eccezioni di servizio |
+| --- | --- | --- |
+| Claude Code, anche locale | `plan`, regole `deny` e `regia confine` | `projects/<nome del progetto>` e `sessions` sotto `~/.claude` o `CLAUDE_CONFIG_DIR`. Si considerano i nomi del percorso aperto e di quello fisico. |
+| Codex | `-s read-only`. `--add-dir` si aggiunge a uno spazio di lavoro scrivibile e non serve per concedere solo la temporanea. | `sessions` sotto `~/.codex` o `CODEX_HOME`. [Database SQLite e log](https://developers.openai.com/codex/config-reference/) vengono indirizzati alla temporanea. |
+| Goose | `GOOSE_MODE=approve` | `~/.local/share/goose/sessions` e `~/.local/state/goose/logs`. Il plugin degli hook è quello installato all'apertura in scrittura. |
+
+Le eccezioni sono accessibili anche ai figli dell'agente. È una protezione delle scritture locali della sessione. Su Unix non nasconde i file in lettura e non impedisce di parlare con servizi esterni via rete o socket. Le azioni eseguite da altri programmi o servizi indipendenti rimangono soggette ai loro permessi.
+
+**Cambio di ruolo.** Si rifiuta subito una sessione occupata o con richieste aperte, evitando che un clic vecchio cambi un turno successivo. Si salva il nuovo ruolo in `stato.json` prima di fermare la PTY. Il regista aspetta l'uscita e riusa la ripresa dallo standby con lo stesso id, lo stesso profilo e un segreto nuovo. Claude usa `--resume` se esiste la trascrizione, altrimenti conserva lo stesso `--session-id`. Per Codex si aspetta l'id dagli hook. Goose riprende `regia-<uuid>`. L'evento `Aperta` sullo stesso id aggiorna la tessera. Se manca la gabbia, la ripresa si ferma in standby, senza ripiego in scrittura.
+
+Il coordinatore può chiedere `blocca_sessione` (anche da `regia blocca-sessione <id>`). Non esiste un comando per sbloccare. La finestra chiede conferma per quella conversazione e manda `Sblocca` sulla porta dei comandi, che esclude i processi delle sessioni e i discendenti. La porta dei segnali e il ponte del telefono lo rifiutano. Lo sblocco riserva la scrittura sotto lo stesso mutex delle aperture, comprese le sessioni nascenti e quelle in standby.
+
 ## Licenza (20 dicembre 2026)
 
 L'utente ha scelto la licenza MIT per tutto il progetto: file `LICENSE`, `license = "MIT"` nel workspace Rust. Il controllo `cargo deny` resta per impedire dipendenze GPL.

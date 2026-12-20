@@ -6,6 +6,23 @@ use custode::{Comando, Config, Custode, dati_predefiniti};
 use std::path::PathBuf;
 
 fn main() {
+    // Figlio della PTY su Windows. Prima dei diari e di qualunque avvio del custode,
+    // esegue soltanto il programma nell'AppContainer preparato dal custode principale.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(sistema::gabbia::AVVIO_SESSIONE) {
+        let argomenti: Vec<_> = std::env::args().skip(2).collect();
+        let ambiente: Vec<_> = std::env::vars_os()
+            .filter(|(k, _)| !custode::sessione::VARIABILI_DEL_CUSTODE.iter().any(|nome| k.eq_ignore_ascii_case(nome)))
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        match sistema::gabbia::esegui_sessione(&argomenti, &ambiente) {
+            Ok(codice) => std::process::exit(codice as i32),
+            Err(e) => {
+                eprintln!("Sessione in sola lettura non avviata: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // Avviato da dentro Claude Code, non deve passare alle sessioni i segni della sessione madre.
     for k in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"] {
         // SAFETY: all'avvio, prima di creare thread.
@@ -31,6 +48,8 @@ fn main() {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("regia")))
         .unwrap_or_else(|| PathBuf::from("regia"));
+    #[cfg(windows)]
+    let regia = regia.with_extension("exe");
     // L'arresto (segnali o eventi della console) si prepara prima di creare i thread e si
     // aspetta qui: così passa sempre da `ferma`, che chiude le sessioni.
     // Solo per le prove: argomenti in più per il ponte (per esempio un archivio in memoria).

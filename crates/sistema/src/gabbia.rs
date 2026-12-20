@@ -1,4 +1,4 @@
-//! La gabbia dei revisori su Windows: un AppContainer.
+//! La gabbia dei revisori e delle sessioni in sola lettura su Windows: un AppContainer.
 //!
 //! Un processo in un AppContainer non apre nessun file del profilo dell'utente, a meno che l'ACL
 //! del file non lo conceda al SID del container: per lui `~/.ssh`, `~/.aws`, `%APPDATA%`, i
@@ -11,8 +11,22 @@
 //! alla fine le toglie, anche se qualcosa va storto (`Drop`), poi cancella il profilo. La rete è
 //! solo quella verso Internet (capacità `internetClient`): niente rete locale, niente `localhost`.
 //!
-//! Su macOS e Linux le gabbie sono altre (`sandbox-exec`, `bwrap`, nel custode): qui resta solo
+//! Su macOS e Linux le gabbie sono altre (`sandbox-exec`, `bwrap`): qui resta solo
 //! la preparazione della riga di comando e dell'ambiente, che si può provare ovunque.
+
+use std::path::{Path, PathBuf};
+
+/// Il primo livello sotto node_modules. Per i pacchetti con scope include anche
+/// i moduli nativi accanto allo script, per esempio @openai/codex-win32-x64.
+pub fn radice_pacchetto(script: &Path) -> Option<PathBuf> {
+    if script.components().any(|c| c == std::path::Component::ParentDir) {
+        return None;
+    }
+    script.parent()?.ancestors().find_map(|dir| {
+        let genitore = dir.parent()?.file_name()?;
+        (genitore.eq_ignore_ascii_case("node_modules") && dir.file_name().is_some()).then(|| dir.to_path_buf())
+    })
+}
 
 /// La riga di comando di Windows per `programma` e `argomenti`, citati come li rilegge il C
 /// runtime di Microsoft (e quindi `node.exe` e i programmi Rust): virgolette attorno a ciò che
@@ -91,8 +105,8 @@ mod imp {
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
-        REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+        ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
+        REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
     use windows_sys::Win32::Security::{
@@ -133,11 +147,13 @@ mod imp {
         io::Error::new(os.kind(), format!("{cosa}: {os}"))
     }
 
-    /// Che cosa può fare il revisore in una cartella concessa.
+    /// Che cosa può fare un processo nella gabbia.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Accesso {
         /// Leggere ed eseguire (il progetto, i programmi).
         Lettura,
+        /// Solo sul socket dei segnali. AF_UNIX richiede la scrittura per connettersi.
+        Connessione,
         /// Leggere, eseguire, scrivere e cancellare (la cartella di lavoro), ma non cambiare i
         /// permessi né il proprietario.
         Scrittura,
@@ -147,6 +163,7 @@ mod imp {
         fn maschera(self) -> u32 {
             match self {
                 Accesso::Lettura => FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                Accesso::Connessione => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
                 Accesso::Scrittura => FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD,
             }
         }
@@ -196,17 +213,26 @@ mod imp {
 
     /// Cambia l'ACL di `p` per il SID: concede (`GRANT_ACCESS`) o toglie ogni sua voce
     /// (`REVOKE_ACCESS`). Su una cartella la modifica passa a tutto ciò che contiene.
-    fn modifica_acl(p: &Path, sid: PSID, modo: i32, maschera: u32) -> io::Result<()> {
-        let w = largo(p.as_os_str());
-        let eredita = if p.is_dir() && modo == GRANT_ACCESS { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+    fn modifica_acl(p: &Path, file: &std::fs::File, sid: PSID, modo: i32, maschera: u32) -> io::Result<()> {
+        // Più sessioni possono condividere il progetto, lo strumento e il socket. Una revoca
+        // concorrente non deve ripristinare per errore un'ACL letta prima di un'altra revoca.
+        static ACL_IN_CORSO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turno = ACL_IN_CORSO.lock().unwrap_or_else(|e| e.into_inner());
+        let eredita = if modo == GRANT_ACCESS && file.metadata()?.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: percorso terminato da zero; DACL e descrittore restano validi fino a LocalFree.
+        // SAFETY: handle aperto, DACL e descrittore restano validi fino a LocalFree.
         let e = unsafe {
-            GetNamedSecurityInfoW(w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd)
+            GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd)
         };
         if e != 0 {
             return Err(da_win32(e, &format!("permessi di {} non letti", p.display())));
+        }
+        if dacl.is_null() {
+            // Una DACL nulla dà accesso a tutti. Non sostituirla con una ACL per il solo
+            // container e non proseguire su un volume che non supporta i permessi.
+            unsafe { LocalFree(sd) };
+            return Err(io::Error::other(format!("nessuna ACL su {}", p.display())));
         }
         let voce = EXPLICIT_ACCESS_W {
             grfAccessPermissions: maschera,
@@ -226,15 +252,15 @@ mod imp {
         let esito = if e != 0 {
             Err(da_win32(e, &format!("permessi di {} non preparati", p.display())))
         } else {
-            // SAFETY: percorso e DACL validi; proprietario, gruppo e SACL non si toccano.
+            // SAFETY: handle e DACL validi. Proprietario, gruppo e SACL non si toccano.
             let e = unsafe {
-                SetNamedSecurityInfoW(w.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), nuova, std::ptr::null())
+                SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), nuova, std::ptr::null())
             };
             // SAFETY: allocata da SetEntriesInAclW.
             unsafe { LocalFree(nuova.cast()) };
             if e != 0 { Err(da_win32(e, &format!("permessi di {} non cambiati", p.display()))) } else { Ok(()) }
         };
-        // SAFETY: allocato da GetNamedSecurityInfoW.
+        // SAFETY: allocato da GetSecurityInfo.
         unsafe { LocalFree(sd) };
         esito
     }
@@ -328,10 +354,11 @@ mod imp {
     /// Un AppContainer con un nome nuovo, le cartelle che gli sono state concesse e la rete verso
     /// Internet. Quando la gabbia finisce (`Drop`) le concessioni si tolgono e il profilo si cancella.
     pub struct Gabbia {
-        nome: Vec<u16>,
+        /// Solo chi ha creato il profilo lo elimina. Il processo nella PTY ne usa il SID.
+        nome: Option<Vec<u16>>,
         sid: Sid,
         rete: Option<Sid>,
-        concesse: Vec<PathBuf>,
+        concesse: Vec<(PathBuf, std::fs::File)>,
     }
 
     // SAFETY: i SID sono memoria di Windows usata solo da chi possiede la gabbia.
@@ -359,7 +386,7 @@ mod imp {
             }
             let sid = Sid { p, locale: false };
             let rete = if rete { Some(sid_da_testo(INTERNET_CLIENT)?) } else { None };
-            Ok(Gabbia { nome: w, sid, rete, concesse: Vec::new() })
+            Ok(Gabbia { nome: Some(w), sid, rete, concesse: Vec::new() })
         }
 
         /// Il SID del container, in testo (`S-1-15-2-…`).
@@ -368,25 +395,40 @@ mod imp {
         }
 
         /// Concede al container `accesso` su `p` (file o cartella, con tutto ciò che contiene).
-        /// Il percorso si ricorda prima di cambiarlo: anche un cambio a metà si toglie alla fine.
+        /// Conserva l'handle anche in caso di errore per revocare una concessione parziale.
         pub fn concedi(&mut self, p: &Path, accesso: Accesso) -> io::Result<()> {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC,
+            };
+
             if !p.is_absolute() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("percorso non assoluto: {}", p.display())));
             }
-            if !self.concesse.iter().any(|c| c == p) {
-                self.concesse.push(p.to_path_buf());
+            // Il socket AF_UNIX è un reparse point di NTFS. L'handle permette di lavorare sulla
+            // sua ACL direttamente e di revocare sempre sull'oggetto originale, anche se rinominato.
+            let file = std::fs::OpenOptions::new()
+                .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(p)
+                .map_err(|e| io::Error::new(e.kind(), format!("permessi di {} non accessibili: {e}", p.display())))?;
+            if accesso == Accesso::Connessione {
+                let info = file.metadata()?;
+                if info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                    return Err(io::Error::other(format!("{} non è un socket AF_UNIX", p.display())));
+                }
             }
-            modifica_acl(p, self.sid.p, GRANT_ACCESS, accesso.maschera())
+            let esito = modifica_acl(p, &file, self.sid.p, GRANT_ACCESS, accesso.maschera());
+            self.concesse.push((p.to_path_buf(), file));
+            esito
         }
 
         /// Toglie tutte le concessioni (dall'ultima alla prima). Continua anche dopo un errore e
         /// restituisce il primo. Chiamata anche da `Drop`.
         pub fn togli_concessioni(&mut self) -> io::Result<()> {
             let mut primo = None;
-            while let Some(p) = self.concesse.pop() {
-                if p.exists()
-                    && let Err(e) = modifica_acl(&p, self.sid.p, REVOKE_ACCESS, 0)
-                {
+            while let Some((p, file)) = self.concesse.pop() {
+                if let Err(e) = modifica_acl(&p, &file, self.sid.p, REVOKE_ACCESS, 0) {
                     primo.get_or_insert(e);
                 }
             }
@@ -411,13 +453,27 @@ mod imp {
             uscita: &std::fs::File,
             errori: &std::fs::File,
         ) -> io::Result<Prigioniero<'_>> {
+            let nulla = std::fs::File::open("NUL")?;
+            let file = [nulla.as_raw_handle(), uscita.as_raw_handle(), errori.as_raw_handle()];
+            self.avvia_con(programma, argomenti, cartella, ambiente, Some(file))
+        }
+
+        /// Senza file di redirezione il figlio eredita la console del chiamante (ConPTY),
+        /// senza ereditare altri handle dal processo che lo lancia.
+        fn avvia_con(
+            &self,
+            programma: &Path,
+            argomenti: &[String],
+            cartella: &Path,
+            ambiente: &[(String, String)],
+            file: Option<[HANDLE; 3]>,
+        ) -> io::Result<Prigioniero<'_>> {
             let riga = super::riga_di_comando(&programma.display().to_string(), argomenti)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "programma con virgolette nel nome"))?;
             let mut riga: Vec<u16> = riga.encode_utf16().chain(Some(0)).collect();
             let app = largo(programma.as_os_str());
             let dir = largo(cartella.as_os_str());
             let blocco = super::blocco_ambiente(ambiente, |nome| std::env::var(nome).ok());
-            let nulla = std::fs::File::open("NUL")?;
 
             // Copie ereditabili dei tre handle: solo queste passano al figlio (HANDLE_LIST).
             let mut copie: Vec<HANDLE> = Vec::new();
@@ -427,7 +483,7 @@ mod imp {
                     unsafe { CloseHandle(*h) };
                 }
             };
-            for f in [nulla.as_raw_handle(), uscita.as_raw_handle(), errori.as_raw_handle()] {
+            for f in file.into_iter().flatten() {
                 let mut h: HANDLE = std::ptr::null_mut();
                 // SAFETY: handle valido di questo processo; la copia si chiude dopo l'avvio.
                 let ok = unsafe { DuplicateHandle(GetCurrentProcess(), f as HANDLE, GetCurrentProcess(), &mut h, 0, 1, DUPLICATE_SAME_ACCESS) };
@@ -474,7 +530,7 @@ mod imp {
                     {
                         return Err(io::Error::last_os_error());
                     }
-                    if UpdateProcThreadAttribute(
+                    if file.is_some() && UpdateProcThreadAttribute(
                         lista,
                         0,
                         PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
@@ -488,19 +544,22 @@ mod imp {
                     }
                     let mut si: STARTUPINFOEXW = std::mem::zeroed();
                     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-                    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-                    si.StartupInfo.hStdInput = copie[0];
-                    si.StartupInfo.hStdOutput = copie[1];
-                    si.StartupInfo.hStdError = copie[2];
+                    let mut bandiere = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
+                    if file.is_some() {
+                        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+                        si.StartupInfo.hStdInput = copie[0];
+                        si.StartupInfo.hStdOutput = copie[1];
+                        si.StartupInfo.hStdError = copie[2];
+                        bandiere |= CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+                    }
                     si.lpAttributeList = lista;
                     let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-                    let bandiere = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
                     if CreateProcessW(
                         app.as_ptr(),
                         riga.as_mut_ptr(),
                         std::ptr::null(),
                         std::ptr::null(),
-                        1,
+                        i32::from(file.is_some()),
                         bandiere,
                         blocco.as_ptr().cast(),
                         dir.as_ptr(),
@@ -552,9 +611,104 @@ mod imp {
     impl Drop for Gabbia {
         fn drop(&mut self) {
             let _ = self.togli_concessioni();
-            // SAFETY: nome terminato da zero.
-            unsafe { DeleteAppContainerProfile(self.nome.as_ptr()) };
+            if let Some(nome) = &self.nome {
+                // SAFETY: nome terminato da zero.
+                unsafe { DeleteAppContainerProfile(nome.as_ptr()) };
+            }
         }
+    }
+
+    pub const AVVIO_SESSIONE: &str = "--sessione-in-gabbia";
+
+    /// La PTY di Alacritty avvia il custode con il solo compito di lanciare il programma
+    /// nell'AppContainer e aspettarlo. Profilo e ACL restano al custode principale, che li
+    /// rimuove anche se la console chiude il processo intermedio senza eseguire i distruttori.
+    pub fn sessione(
+        programma: &Path,
+        mut argomenti: Vec<String>,
+        progetto: &Path,
+        temporanea: &Path,
+        scrivibili: &[PathBuf],
+        leggibili: &[&Path],
+        segnali: &Path,
+    ) -> io::Result<(PathBuf, Vec<String>, Gabbia)> {
+        let percorso = |p: &Path| p.to_str().map(String::from).ok_or_else(|| io::Error::other("percorso non Unicode nella gabbia"));
+        let confronto = |p: &Path| percorso(p).map(|s| PathBuf::from(s.to_uppercase()));
+        let radice = progetto.canonicalize()?;
+        let riservata = confronto(&radice)?;
+        let casa = confronto(&crate::cartelle::casa().canonicalize()?)?;
+        let concedibile = |p: &Path| -> io::Result<()> {
+            if p.parent().is_none() || casa.starts_with(confronto(p)?) {
+                return Err(io::Error::other(format!("nessuna ACL per la sola lettura sulla radice o sul profilo: {}", p.display())));
+            }
+            Ok(())
+        };
+        concedibile(&radice)?;
+        let mut permesse = Vec::new();
+        for p in std::iter::once(temporanea).chain(scrivibili.iter().map(PathBuf::as_path)) {
+            let p = p.canonicalize()?;
+            concedibile(&p)?;
+            let nome = confronto(&p)?;
+            if !p.is_dir() || nome.starts_with(&riservata) || riservata.starts_with(&nome) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("sola lettura: {} deve essere una cartella separata dal progetto", p.display())));
+            }
+            permesse.push(p);
+        }
+        if !programma.is_absolute() || !programma.is_file() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("eseguibile non trovato per la sola lettura: {}", programma.display())));
+        }
+        let mut g = Gabbia::nuova(true)?;
+        g.concedi(&radice, Accesso::Lettura)?;
+        if voci_per(&radice, &g.sid())? == 0 {
+            return Err(io::Error::other("il volume del progetto non conserva i permessi dell'AppContainer"));
+        }
+        for p in permesse {
+            g.concedi(&p, Accesso::Scrittura)?;
+        }
+        // Il socket dei comandi e il resto della cartella del custode rimangono esclusi.
+        g.concedi(segnali, Accesso::Connessione)?;
+        for p in leggibili {
+            if p.try_exists()? && !leggibile_da_tutti_i_pacchetti(p)? {
+                let p = p.canonicalize()?;
+                concedibile(&p)?;
+                g.concedi(&p, Accesso::Lettura)?;
+            }
+        }
+        // In Program Files e System32 non cambiamo i permessi delle installazioni di sistema.
+        let exe = programma.canonicalize()?;
+        if confronto(&exe)?.starts_with(&casa) {
+            g.concedi(&exe, Accesso::Lettura)?;
+        }
+        // Per uno shim npm, nella_shell_di_login ha già risolto lo script. Node altrimenti
+        // cercherebbe di risalire fino alla radice dell'unità, inaccessibile all'AppContainer.
+        if programma.file_name().is_some_and(|nome| nome.eq_ignore_ascii_case("node.exe"))
+            && let Some(script) = argomenti.first()
+            && let Some(p) = super::radice_pacchetto(Path::new(script))
+        {
+            if !leggibile_da_tutti_i_pacchetti(&p)? {
+                let p = p.canonicalize()?;
+                concedibile(&p)?;
+                g.concedi(&p, Accesso::Lettura)?;
+            }
+            argomenti.splice(0..0, ["--preserve-symlinks".into(), "--preserve-symlinks-main".into()]);
+        }
+        let mut v = vec![AVVIO_SESSIONE.into(), g.sid(), percorso(progetto)?, percorso(programma)?];
+        v.extend(argomenti);
+        Ok((std::env::current_exe()?, v, g))
+    }
+
+    /// Punto d'ingresso riservato al processo intermedio sulla console. Nessun avvio diretto
+    /// di ripiego se Windows rifiuta l'AppContainer o l'associazione al job.
+    pub fn esegui_sessione(argomenti: &[String], ambiente: &[(String, String)]) -> io::Result<u32> {
+        let [sid, progetto, programma, args @ ..] = argomenti else {
+            return Err(io::Error::other("argomenti incompleti per la sessione in sola lettura"));
+        };
+        if !sid.starts_with("S-1-15-2-") {
+            return Err(io::Error::other("SID dell'AppContainer non valido"));
+        }
+        let g = Gabbia { nome: None, sid: sid_da_testo(sid)?, rete: Some(sid_da_testo(INTERNET_CLIENT)?), concesse: Vec::new() };
+        let mut figlio = g.avvia_con(Path::new(programma), args, Path::new(progetto), ambiente, None)?;
+        figlio.aspetta()
     }
 
     /// Un processo nella gabbia, con il suo job. Non vive più della gabbia; quando finisce
@@ -647,7 +801,7 @@ m""#);
     /// prova e `node.exe`) dentro un AppContainer.
     #[cfg(windows)]
     mod windows {
-        use super::super::{Accesso, Gabbia, leggibile_da_tutti_i_pacchetti, voci_per};
+        use super::super::{AVVIO_SESSIONE, Accesso, Gabbia, esegui_sessione, leggibile_da_tutti_i_pacchetti, sessione, voci_per};
         use std::fs::OpenOptions;
         use std::io::{ErrorKind, Write};
         use std::path::{Path, PathBuf};
@@ -718,6 +872,44 @@ m""#);
                 ("TMP".into(), lavoro.display().to_string()),
                 ("windir".into(), sistema),
             ]
+        }
+
+        #[test]
+        fn sessione_in_sola_lettura_anche_da_cmd() {
+            let p = prova();
+            let segnali = p.d.path().join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+            let args = ["/d", "/q", "/c", "prova.cmd"].map(String::from).to_vec();
+            // Progetto e temporanea non possono coincidere né contenersi.
+            for vietata in [p.progetto.as_path(), p.d.path()] {
+                assert!(matches!(
+                    sessione(&cmd, args.clone(), &p.progetto, vietata, &[], &[], &segnali),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied
+                ));
+            }
+            let script = r#"@echo off
+type codice.txt > "%TMPDIR%\letto.txt"
+echo vietato > nuovo.txt
+echo vietato > codice.txt
+echo vietato > ..\fuori\nuovo.txt
+echo consentito > "%TMPDIR%\scritto.txt"
+exit /b 0
+"#;
+            std::fs::write(p.progetto.join("prova.cmd"), script.replace('\n', "\r\n")).unwrap();
+            let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &[], &[], &segnali).unwrap();
+            assert_eq!(v[0], AVVIO_SESSIONE);
+            let mut env = ambiente(&p.lavoro, "");
+            env.push(("TMPDIR".into(), p.lavoro.display().to_string()));
+            let sid = g.sid();
+            assert_eq!(esegui_sessione(&v[1..], &env).unwrap(), 0);
+            drop(g);
+            assert_eq!(voci_per(&p.progetto, &sid).unwrap(), 0);
+            assert_eq!(std::fs::read_to_string(p.lavoro.join("letto.txt")).unwrap().trim(), "codice del progetto");
+            assert_eq!(std::fs::read_to_string(p.lavoro.join("scritto.txt")).unwrap().trim(), "consentito");
+            assert_eq!(std::fs::read_to_string(p.progetto.join("codice.txt")).unwrap(), "codice del progetto");
+            assert!(assente(&p.progetto.join("nuovo.txt")));
+            assert!(assente(&p.fuori.join("nuovo.txt")));
         }
 
         const ARGOMENTI_FIGLIO: [&str; 4] = ["gabbia::tests::windows::figlio_nella_gabbia", "--exact", "--nocapture", "--test-threads=1"];

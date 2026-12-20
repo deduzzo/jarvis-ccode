@@ -2,6 +2,7 @@
 //! parla con finestre e comandi su un socket locale privato.
 
 pub mod hook;
+mod isolamento;
 pub mod locale;
 pub mod profili;
 pub mod server;
@@ -663,7 +664,14 @@ impl Custode {
             let ruolo = if s.sola_lettura { sessione::Ruolo::SolaLettura } else { sessione::Ruolo::Normale };
             match st.apri_con(s.id, &s.cartella, &s.uuid, if s.codex { !s.uuid.is_empty() } else if s.goose.is_some() { true } else { conversazione_salvata(&st.cfg.conversazioni, &s.uuid) }, ruolo) {
                 Ok(sessione) => st.sessioni.lock().unwrap().push(sessione),
-                Err(e) => protocollo::guaio!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display()),
+                Err(e) => {
+                    // Se la gabbia non parte, conserva la conversazione bloccata per un
+                    // nuovo tentativo invece di perderla al salvataggio successivo.
+                    if s.sola_lettura {
+                        st.standby.lock().unwrap().insert(s.id, stato_file::InStandby { sessione: s.clone(), ..Default::default() });
+                    }
+                    protocollo::guaio!("sessione {} non ripresa ({}): {e}", s.id, s.cartella.display());
+                }
             }
         }
         // Il coordinatore scelto riparte con il custode (Claude riprende la sua conversazione).

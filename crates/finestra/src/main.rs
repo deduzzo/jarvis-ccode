@@ -12,6 +12,7 @@ mod fascia;
 mod foto_mockup;
 mod pulizia_vista;
 mod locali_vista;
+mod lucchetto;
 mod editor;
 mod griglia;
 mod impostazioni;
@@ -1150,11 +1151,24 @@ impl Finestra {
             Evento::Aperta { info } if info.libera => self.libero_aperto(info),
             Evento::Aperta { info } => {
                 let id = info.id;
-                if self.tessera(id).is_none() {
+                if let Some(t) = self.tessera_mut(id) {
+                    // Cambio di ruolo: stessa conversazione e posizione, ma una nuova PTY.
+                    *t = Tessera::nuova(info);
+                    if self.ferma_inviata == Some(id) {
+                        self.ferma_inviata = None;
+                    }
+                    if self.attivo == Some(id) {
+                        self.selezione = None;
+                        self.ancora = None;
+                        self.marcato = None;
+                        self.premuto = None;
+                        self.da_chiudere = None;
+                    }
+                } else {
                     self.tessere.push(Tessera::nuova(info));
                     self.tessere.sort_by_key(|t| t.info.id);
-                    self.coll.manda(Richiesta::Schermo { id });
                 }
+                self.coll.manda(Richiesta::Schermo { id });
             }
             Evento::Stato { id, sintesi } => {
                 if let Some(t) = self.tessera_mut(id) {
@@ -1994,6 +2008,7 @@ impl Render for Finestra {
             }
             let agenti = t.misure.map_or(0, |m| m.0);
             let nome = mosaico_vista::titolo(&t.info.nome, agenti);
+            let lucchetto = Self::lucchetto(&t.info, if t.info.sola_lettura { tema.bordo_attivo } else { tema.titolo_testo }, cx);
             let nome = if t.info.sola_lettura { format!("{nome} (sola lettura)") } else { nome };
             // Locale, Codex o Goose: un marchio col colore suo accanto al nome.
             let marchio = mosaico_vista::marchio(&t.info)
@@ -2138,6 +2153,7 @@ impl Render for Finestra {
                 .overflow_hidden()
                 .text_color(rgb(tema.titolo_testo))
                 .whitespace_nowrap()
+                .children(lucchetto)
                 .child(
                     div().flex_1().min_w(px(if breve.is_some() { 0. } else { 56. })).overflow_hidden().font_weight(FontWeight::SEMIBOLD)
                         .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),

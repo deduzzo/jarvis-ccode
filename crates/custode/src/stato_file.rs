@@ -47,6 +47,9 @@ pub struct InStandby {
     /// Ripresa chiesta mentre si stava ancora chiudendo: riparte appena è uscita.
     #[serde(skip)]
     pub riprendi: bool,
+    /// Ripartenza senza togliere la tessera. In caso di arresto resta in standby col nuovo ruolo.
+    #[serde(skip)]
+    pub cambio_ruolo: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

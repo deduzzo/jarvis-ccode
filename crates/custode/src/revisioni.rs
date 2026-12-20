@@ -529,23 +529,8 @@ fn in_sandbox(casa: &Path, programma: &Path, args: &[String], _visibili: &[&Path
     Ok(comando)
 }
 
-/// I soli percorsi di `bwrap` di cui ci si fida: mai il PATH, dove una sessione potrebbe mettere
-/// davanti un finto `bwrap` (per esempio in `~/.local/bin`).
 #[cfg(all(unix, not(target_os = "macos")))]
-pub const BWRAP_FIDATI: [&str; 2] = ["/usr/bin/bwrap", "/bin/bwrap"];
-
-/// Il primo `bwrap` fidato tra i `candidati`: un file di root, in una cartella di root, che
-/// gruppo e altri non possono modificare (né il file né la cartella).
-#[cfg(all(unix, not(target_os = "macos")))]
-pub fn bwrap_fidato(candidati: &[&Path]) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let di_root = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0);
-    candidati
-        .iter()
-        .filter(|p| p.is_absolute() && p.is_file())
-        .find(|p| di_root(p) && p.parent().is_some_and(di_root))
-        .map(|p| p.to_path_buf())
-}
+pub use sistema::sola_lettura::{BWRAP_FIDATI, bwrap_fidato};
 
 /// Variabili d'ambiente che passano al revisore (tutte le altre no): quelle di base e quelle con
 /// cui i revisori trovano chiavi e indirizzi delle API (Claude/GLM, Codex, Goose) e i proxy.
@@ -817,18 +802,8 @@ fn letture_programma<'a>(programma: &Path, eseguibile: &'a Path, pacchetto: Opti
     Ok(letture)
 }
 
-/// Il primo livello sotto node_modules. Per i pacchetti con scope include anche
-/// i moduli nativi accanto allo script, per esempio @openai/codex-win32-x64.
 #[cfg(any(windows, test))]
-fn radice_pacchetto(script: &Path) -> Option<PathBuf> {
-    if script.components().any(|c| c == std::path::Component::ParentDir) {
-        return None;
-    }
-    script.parent()?.ancestors().find_map(|dir| {
-        let genitore = dir.parent()?.file_name()?;
-        (genitore.eq_ignore_ascii_case("node_modules") && dir.file_name().is_some()).then(|| dir.to_path_buf())
-    })
-}
+use sistema::gabbia::radice_pacchetto;
 
 /// Il custode imposta PATH, TEMP e TMP senza distinguere maiuscole e minuscole.
 /// All'avvio Windows sostituisce TEMP e TMP con la cartella dei temporanei

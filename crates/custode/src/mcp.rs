@@ -78,6 +78,7 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
         json!({ "name": "aggiorna_scheda", "description": "Aggiorna compito, attività, consiglio e tag di una sessione: il consiglio compare nella sua tessera, i tag filtrano il mosaico. Solo i campi dati cambiano.", "inputSchema": schema(json!({ "id": id, "compito": { "type": "string" }, "attivita": { "type": "string" }, "consiglio": { "type": "string" }, "tag": { "type": "array", "items": { "type": "string" }, "maxItems": 8 } }), &["id"]) }),
         json!({ "name": "proponi_prompt", "description": "Propone un prompt per una sessione: compare nella tessera e parte solo se l'utente preme «Invia». Una proposta nuova sostituisce la precedente della stessa sessione.", "inputSchema": schema(json!({ "id": id, "testo": { "type": "string" }, "motivo": { "type": "string", "description": "Perché, in una riga" } }), &["id", "testo", "motivo"]) }),
         json!({ "name": "ritira_proposta", "description": "Ritira il prompt proposto a una sessione, quando non serve più.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
+        json!({ "name": "blocca_sessione", "description": "Riavvia in sola lettura una sessione ferma su un prompt, con la stessa conversazione. Solo l'utente può sbloccarla.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "standby", "description": "Mette in standby una sessione ferma su un prompt e senza richieste, per liberare memoria.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "riprendi", "description": "Riprende una sessione in standby.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
         json!({ "name": "porta_in_primo_piano", "description": "Mostra una sessione all'utente: nel mosaico la sua tessera si ingrandisce e si colora per qualche secondo. Non diventa attiva e non prende la tastiera (la sceglie l'utente con un clic); una sessione nella pila o in standby resta ferma. Al più una richiesta ogni 2 secondi. Usala quando una sessione ha bisogno dell'utente.", "inputSchema": schema(json!({ "id": id }), &["id"]) }),
@@ -335,10 +336,11 @@ mod tests {
         let Azione::Rispondi(r) = azione_come(&v, Ruolo::Coordinatore) else { panic!() };
         let strumenti = r["result"]["tools"].as_array().unwrap();
         let nomi: Vec<&str> = strumenti.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "ritira_proposta", "standby", "riprendi", "porta_in_primo_piano", "apri_sessione", "chiedi_revisione", "leggi_revisione"] {
+        for n in ["elenca_sessioni", "leggi_schermo", "aggiorna_scheda", "proponi_prompt", "ritira_proposta", "blocca_sessione", "standby", "riprendi", "porta_in_primo_piano", "apri_sessione", "chiedi_revisione", "leggi_revisione"] {
             assert!(nomi.contains(&n), "{n} in {nomi:?}");
         }
         assert!(!nomi.contains(&"mostra_mockup"));
+        assert!(!nomi.contains(&"sblocca_sessione"));
         let revisione = strumenti.iter().find(|t| t["name"] == "chiedi_revisione").unwrap();
         let proprieta = &revisione["inputSchema"]["properties"];
         let descrizione = revisione["description"].as_str().unwrap().to_lowercase();

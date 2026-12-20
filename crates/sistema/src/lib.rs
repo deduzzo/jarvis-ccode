@@ -8,3 +8,5 @@ pub mod ipc;
 pub mod link;
 pub mod processi;
 pub mod programmi;
+#[cfg(unix)]
+pub mod sola_lettura;

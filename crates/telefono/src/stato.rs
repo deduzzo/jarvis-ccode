@@ -204,8 +204,7 @@ pub struct Cambi {
     pub rapporto: Option<(u64, String)>,
     /// Le anteprime degli schermi chieste per il mosaico.
     pub anteprime: Option<Vec<AnteprimaApp>>,
-    /// Dopo un ricollegamento: le richieste da rimandare (schermo, ferme) alle sessioni rimaste
-    /// le stesse.
+    /// Dopo un ricollegamento o un cambio di ruolo, lo schermo e le ferme da ripristinare.
     pub rimanda: Vec<protocollo::Richiesta>,
 }
 
@@ -411,7 +410,19 @@ impl StatoApp {
             }
             Evento::Aperta { info } => {
                 if !info.libera {
-                    let s = self.sessioni.entry(info.id).or_default();
+                    let id = info.id;
+                    let s = self.sessioni.entry(id).or_default();
+                    if s.info.is_some() {
+                        // Cambio di ruolo: rimane aperta la stessa conversazione, cambia la PTY.
+                        if self.ferme.contains(&id) {
+                            c.rimanda.push(protocollo::Richiesta::Ferma { id, ferma: true });
+                        }
+                        if self.guardata == Some(id) {
+                            self.schermo = None;
+                            c.schermo = true;
+                            c.rimanda.push(protocollo::Richiesta::Schermo { id });
+                        }
+                    }
                     s.sintesi = Some(info.sintesi);
                     s.info = Some(info);
                     c.sessioni = true;
@@ -629,7 +640,9 @@ impl StatoApp {
                 };
                 Some(SessioneApp {
                     id: *id,
-                    nome: i.nome.clone(),
+                    // Nella sintesi mostrata dal telefono il ruolo accompagna il nome.
+                    // `sintesi` resta il codice che determina ordine, stato e avvisi in Flutter.
+                    nome: if i.sola_lettura { format!("{} (sola lettura)", i.nome) } else { i.nome.clone() },
                     cartella: i.cartella.display().to_string(),
                     sintesi: sintesi(s.sintesi.unwrap_or(i.sintesi)).into(),
                     tipo: tipo.into(),
@@ -973,6 +986,24 @@ mod tests {
         assert_eq!(s.ferme(), vec![3]);
         s.applica(Evento::Uscita { id: 3 });
         assert!(s.ferme().is_empty());
+    }
+
+    #[test]
+    fn lucchetto_visibile_senza_perdere_lo_stato() {
+        let mut s = StatoApp::default();
+        let mut i = info(1, "api", Sintesi::AspettaTe);
+        i.sola_lettura = true;
+        s.applica(Evento::Sessioni { sessioni: vec![i.clone()] });
+        let v = s.sessioni();
+        assert_eq!(v[0].nome, "api (sola lettura)");
+        assert_eq!(v[0].sintesi, "aspetta_te");
+        s.ferma(1, true);
+        s.guarda(1);
+        i.sola_lettura = false;
+        let c = s.applica(Evento::Aperta { info: i });
+        assert!(c.sessioni && c.schermo);
+        assert_eq!(c.rimanda, vec![protocollo::Richiesta::Ferma { id: 1, ferma: true }, protocollo::Richiesta::Schermo { id: 1 }]);
+        assert_eq!(s.sessioni()[0].nome, "api");
     }
 
     #[test]

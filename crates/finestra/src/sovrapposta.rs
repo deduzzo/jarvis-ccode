@@ -89,6 +89,9 @@ impl Finestra {
                 self.sopra = Some(Sopra::Immagine { percorso, nome });
                 self.fuoco.focus(window, cx);
             }
+            Some(Bersaglio::Comando(_)) if t.info.sola_lettura => {
+                self.avviso = Some(("La sessione è in sola lettura. Sbloccala per aprire un terminale libero.".into(), Instant::now()));
+            }
             Some(Bersaglio::Comando(comando)) => {
                 // Un terminale libero per volta: quello vecchio si chiude.
                 if let Some(v) = self.libero.take() {
@@ -195,7 +198,17 @@ impl Finestra {
         cx.notify();
     }
 
+    /// Il coordinatore può aver bloccato la sessione con un file ancora aperto.
+    /// Anche ⌘S e «Sovrascrivi» ricontrollano il ruolo prima di scrivere.
+    fn editor_in_sola_lettura(&self) -> bool {
+        matches!(&self.sopra, Some(Sopra::Editor { sessione, .. })
+            if !self.collegato || self.tessera(*sessione).is_none_or(|t| t.info.sola_lettura))
+    }
+
     fn salva_editor_con(&mut self, forza: bool, cx: &mut Context<Self>) {
+        if self.editor_in_sola_lettura() {
+            return;
+        }
         let Some(Sopra::Editor { sessione, percorso, originale, stato, nota, chiudendo, conflitto, .. }) = self.sopra.as_mut() else { return };
         let nuovo = stato.read(cx).value().to_string();
         let mut salvato = None;
@@ -297,7 +310,8 @@ impl Finestra {
         let (titolo, nota, corpo): (String, String, AnyElement) = match sopra {
             Sopra::Editor { nome, stato, nota, chiudendo, conflitto, .. } => {
                 let mut piede = div().flex().items_center().gap_2().text_size(px(12.));
-                if conflitto.is_some() {
+                let sola_lettura = self.editor_in_sola_lettura();
+                if conflitto.is_some() && !sola_lettura {
                     piede = piede
                         .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(format!(
                             "{} Sovrascriverlo con il testo dell'editor o ricaricarlo dal disco (le tue modifiche si perdono)?",
@@ -328,12 +342,14 @@ impl Finestra {
                 } else if *chiudendo {
                     let esce = self.uscendo;
                     piede = piede
-                        .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(if esce {
+                        .child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(if sola_lettura {
+                            "Sola lettura. Copia le modifiche prima di chiudere per non perderle."
+                        } else if esce {
                             "Modifiche non salvate: salvarle prima di uscire da Jarvis CCode?"
                         } else {
                             "Modifiche non salvate."
                         }))
-                        .child(bottone(if esce { "Salva ed esci" } else { "Salva e chiudi" }.into(), 0x1f5f57).on_mouse_down(
+                        .when(!sola_lettura, |d| d.child(bottone(if esce { "Salva ed esci" } else { "Salva e chiudi" }.into(), 0x1f5f57).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -346,7 +362,7 @@ impl Finestra {
                                     this.chiudi_sopra(true, window, cx);
                                 }
                             }),
-                        ))
+                        )))
                         .child(bottone(if esce { "Esci senza salvare" } else { "Chiudi senza salvare" }.into(), 0x5a2a33).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
@@ -365,6 +381,13 @@ impl Finestra {
                             }
                             cx.notify();
                         })));
+                } else if sola_lettura {
+                    let testo = if self.da_salvare(cx) {
+                        "Sola lettura. Hai modifiche non salvate. Puoi copiarle."
+                    } else {
+                        "Sola lettura · ⌘F cerca · ⌘W o ✕ chiude"
+                    };
+                    piede = piede.child(div().flex_1().text_color(rgb(CALDO_TESTO)).child(crate::scorciatoie::etichetta(testo).into_owned()));
                 } else {
                     let (testo, errore) = nota.clone().unwrap_or_else(|| (crate::scorciatoie::etichetta("⌘S salva · ⌘F cerca · ⌘W o ✕ chiude").into_owned(), false));
                     piede = piede.child(div().flex_1().text_color(rgb(if errore { 0xff8f8f } else { 0x9fb0c8 })).child(testo));
@@ -375,7 +398,7 @@ impl Finestra {
                     .flex_col()
                     .gap_2()
                     .min_h_0()
-                    .child(div().flex_1().min_h_0().child(Editor::new(stato).h(gpui::relative(1.))))
+                    .child(div().flex_1().min_h_0().child(Editor::new(stato).readonly(sola_lettura).h(gpui::relative(1.))))
                     .child(piede)
                     .into_any_element();
                 (format!("Editor: {}", accorciato(nome, 90)), String::new(), corpo)

@@ -31,6 +31,19 @@ Per tornare al **mosaico automatico**, fai clic su **⤡** nella tessera ingrand
 
 Nel terminale il doppio clic seleziona una parola ed Esc resta a disposizione della sessione.
 
+### Leggere un progetto senza modificarlo
+
+Per chiedere assistenza su un repository, cerca il progetto con **⌘K** e aprilo in sola lettura con **⌘↩**. Se hai già una sessione aperta, fai clic sul **lucchetto aperto** nella barra della tessera. Il custode riavvia l'agente e riprende la stessa conversazione. Quando vedi il lucchetto chiuso e «sola lettura», il blocco è attivo. Rimane tale dopo lo standby e dopo un riavvio. Sul telefono lo leggi accanto al nome.
+
+- Cambia il lucchetto quando la sessione aspetta un prompt. Se sta lavorando, ha una bozza, un permesso, una domanda, un mockup o un sottoagente in corso, il custode rifiuta il cambio. Riprova quando ha finito.
+- Per tornare a scrivere, fai clic sul **lucchetto chiuso** e conferma con **Sblocca**. Se un'altra sessione ha la scrittura nella stessa cartella, anche in standby, devi prima chiuderla o bloccarla.
+- Il coordinatore può aprire una sessione in sola lettura con `apri_sessione` o bloccarne una con `blocca_sessione`. Solo tu puoi sbloccarla dalla finestra. Il coordinatore e i terminali liberi non hanno il lucchetto.
+- Se una sessione bloccata chiede di aprire un altro progetto, anche la nuova sessione si apre in sola lettura.
+
+Anche i comandi della shell approvati nella tessera restano in sola lettura sui progetti. Per gli appunti usa la cartella privata indicata da `TMPDIR`, eliminata alla chiusura del processo. L'agente può conservare la conversazione nelle proprie cartelle di servizio. L'editor della tessera permette di leggere e copiare il testo. Da qui non puoi aprire un terminale libero. Il blocco riguarda questa sessione. Le altre applicazioni, i servizi esterni e i terminali aperti separatamente mantengono i propri permessi.
+
+Su Linux occorre **bubblewrap** funzionante (su Ubuntu, `sudo apt install bubblewrap`). Su Windows il processo isolato non raggiunge i server locali. Su macOS alcuni comandi di Codex che richiedono un secondo ambiente isolato possono fallire. Se il custode non riesce a preparare la protezione durante il cambio, lascia la sessione in standby. Puoi riprovare dalla ricerca.
+
 ### La barra in alto
 
 - **Cerca progetti e sessioni (⌘K)**: trova un progetto nelle cartelle dei progetti e lo apre, oppure riporta in primo piano una sessione aperta o ferma.

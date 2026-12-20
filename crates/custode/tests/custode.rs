@@ -3128,6 +3128,7 @@ fn discussione_a_tre() {
     let verso_b = chiedi(b, "Come si chiama l'endpoint degli ordini?");
     let Some(Evento::Discussione { info: db }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { info } if info.a == b)) else { panic!() };
     assert!(!db.confermata && db.da == a && db.attesa == Some((a, b)));
+    rifiuto(&mut c, Richiesta::Blocca { id: b }, "occupata");
     let verso_k = chiedi(k, "Che formato hanno le date?");
     let Some(Evento::Discussione { info: dk }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { info } if info.a == k)) else { panic!() };
     // Un giro è rifiutato: B non può chiedere ad A mentre A aspetta B.
@@ -4447,4 +4448,232 @@ fn registro_delle_decisioni_illeggibile_non_ferma_il_custode() {
     assert!(!d.path().join("decisioni.jsonl").is_symlink());
     assert_eq!(std::fs::read_to_string(fuori.path().join("altro.jsonl")).unwrap(), "x", "il file fuori non si tocca");
     drop(cu);
+}
+
+fn attesa_ruolo(c: &mut Cliente, id: u64, sola: bool) -> protocollo::Info {
+    let e = c.aspetta(Duration::from_secs(10), |e| match e {
+        Evento::Aperta { info } => info.id == id,
+        Evento::Uscita { id: x } => *x == id,
+        Evento::Errore { .. } => true,
+        _ => false,
+    });
+    match e {
+        Some(Evento::Aperta { info }) if info.sola_lettura == sola => info,
+        altro => panic!("ripresa della tessera {id} (sola lettura {sola}): {altro:?}"),
+    }
+}
+
+fn rifiuto(c: &mut Cliente, r: Richiesta, motivo: &str) {
+    c.manda(&r);
+    let e = c.aspetta(S, |e| matches!(e, Evento::Errore { .. } | Evento::Aperta { .. }));
+    assert!(matches!(&e, Some(Evento::Errore { messaggio }) if messaggio.contains(motivo)), "{r:?}: {e:?}");
+}
+
+#[test]
+fn lucchetto_stessa_conversazione_anche_al_riavvio() {
+    let d = tempfile::tempdir().unwrap();
+    let avvia = || Custode::avvia(Config {
+        comando: Comando::Programma(programma_con_argomenti(d.path())),
+        ..config(d.path(), "")
+    }).unwrap();
+    let cu = avvia();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri_sotto(&mut c, d.path(), "repo");
+    let segreto = segreto_di(&mut c, id);
+    let uuid = uuid_di(&mut c, id);
+    let progetto = d.path().join("conversazioni/-repo");
+    std::fs::create_dir_all(&progetto).unwrap();
+    std::fs::write(progetto.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
+    c.manda(&Richiesta::Attiva { id: Some(id) });
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    c.manda(&Richiesta::Blocca { id });
+    assert_eq!(attesa_ruolo(&mut c, id, true).uuid, uuid);
+    let ripresa = format!("ARGOMENTI=--resume {uuid}");
+    aspetta_testo(&mut c, id, &ripresa);
+    assert_ne!(segreto_di(&mut c, id), segreto);
+    cu.ferma();
+
+    let stato = custode::stato_file::StatoFile::carica(&d.path().join("stato.json"));
+    assert_eq!(stato.sessioni.len(), 1);
+    assert!(stato.sessioni[0].sola_lettura);
+    let cu = avvia();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let e = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. }));
+    assert!(matches!(e, Some(Evento::Sessioni { sessioni }) if sessioni[0].id == id && sessioni[0].sola_lettura));
+    aspetta_testo(&mut c, id, &ripresa);
+    let segreto = segreto_di(&mut c, id);
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    c.manda(&Richiesta::Sblocca { id });
+    assert_eq!(attesa_ruolo(&mut c, id, false).uuid, uuid);
+    aspetta_testo(&mut c, id, &ripresa);
+    let stato = custode::stato_file::StatoFile::carica(&d.path().join("stato.json"));
+    assert!(!stato.sessioni[0].sola_lettura);
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_rifiuta_lavoro_permesso_domanda_e_mockup() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name":"UserPromptSubmit"}) });
+    assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
+    rifiuto(&mut c, Richiesta::Blocca { id }, "occupata");
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    let domanda = serde_json::json!({"hook_event_name":"PreToolUse", "tool_name":"AskUserQuestion", "tool_input":{"questions":[
+        {"question":"Colore?", "header":"Colore", "multiSelect":false, "options":[{"label":"Blu"},{"label":"Rosso"}]}
+    ]}});
+    for evento in [permesso_bash("ls"), domanda] {
+        let f = attendi(d.path(), id, &segreto, evento);
+        let richiesta = richiesta_aperta(&mut c).richiesta;
+        rifiuto(&mut c, Richiesta::Blocca { id }, "occupata");
+        c.manda(&Richiesta::Lascia { richiesta });
+        f.join().unwrap();
+    }
+    let f = mostra(d.path(), id, &segreto, vec![variante("A")]);
+    let mockup = mockup_aperto(&mut c).mockup;
+    rifiuto(&mut c, Richiesta::Blocca { id }, "occupata");
+    c.manda(&Richiesta::RispondiMockup { mockup, esito: protocollo::EsitoMockup::Rimandato });
+    f.join().unwrap();
+    assert_eq!(segreto_di(&mut c, id), segreto);
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    let a = serde_json::json!({"id":id, "sola_lettura":false});
+    strumento(d.path(), k, &seg_k, "blocca_sessione", a.clone()).unwrap();
+    attesa_ruolo(&mut c, id, true);
+    let seg = segreto_di(&mut c, id);
+    ferma_su_prompt(d.path(), &mut c, id, &seg);
+    for (chi, token) in [(k, &seg_k), (id, &seg)] {
+        assert!(strumento(d.path(), chi, token, "sblocca_sessione", a.clone()).is_err());
+    }
+    rifiuto(&mut segnali(d.path()), Richiesta::Sblocca { id }, "solo segnali");
+    rifiuto(&mut c, Richiesta::ApriLibero { da: id, comando: String::new() }, "bloccata");
+    rifiuto(&mut c, Richiesta::Blocca { id: k }, "sessione di lavoro");
+    let scrive = apri(&mut c, d.path());
+    assert_ne!(scrive, id);
+    rifiuto(&mut c, Richiesta::Sblocca { id }, "già la scrittura");
+    let seg_scrive = segreto_di(&mut c, scrive);
+    ferma_su_prompt(d.path(), &mut c, scrive, &seg_scrive);
+    strumento(d.path(), k, &seg_k, "standby", serde_json::json!({"id":scrive})).unwrap();
+    c.aspetta(S, |e| matches!(e, Evento::Uscita { id } if *id == scrive)).unwrap();
+    rifiuto(&mut c, Richiesta::Sblocca { id }, "già la scrittura");
+    assert_eq!(segreto_di(&mut c, id), seg);
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_shell_in_pty_e_pulizia_temporanea() {
+    let d = tempfile::tempdir().unwrap();
+    let repo = d.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let cu = avvia(d.path(), r#"
+        (echo no > vietato) 2>/dev/null && exit 2
+        (echo no > ../vietato) 2>/dev/null && exit 3
+        echo si > "$TMPDIR/prova" || exit 4
+        echo "INIZIO$TMPDIR/FINE"
+        exec cat
+    "#);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriSolaLettura { cartella: repo.clone() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    let id = info.id;
+    let testo = aspetta_di_seguito(&mut c, id, "/FINE").replace('\n', "");
+    let percorso = testo.split_once("INIZIO").unwrap().1.split_once("/FINE").unwrap().0;
+    let tmp = Path::new(percorso);
+    assert_eq!(std::fs::read_to_string(tmp.join("prova")).unwrap(), "si\n");
+    assert!(!repo.join("vietato").exists() && !d.path().join("vietato").exists());
+    c.manda(&Richiesta::Chiudi { id });
+    c.aspetta(S, |e| matches!(e, Evento::Uscita { .. })).unwrap();
+    assert!(!tmp.exists());
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_codex_e_goose_riprendono_col_proprio_id() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), r#"
+        echo SEGRETO=$REGIA_SEGRETO
+        echo "MODO=$GOOSE_MODE"
+        for a in "$@"; do case "$a" in read-only|resume|--resume|regia-*|0aa1*) echo "ARG:$a";; esac; done
+        exec cat
+    "#);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let sid = "0aa1b2c3-0000-4000-8000-000000000001";
+    for profilo in ["Codex", "Goose"] {
+        let cartella = d.path().join(profilo);
+        std::fs::create_dir(&cartella).unwrap();
+        c.manda(&Richiesta::ApriProfilo { cartella, profilo: profilo.into() });
+        let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+        let id = info.id;
+        let segreto = segreto_di(&mut c, id);
+        ferma_su_prompt(d.path(), &mut c, id, &segreto);
+        if info.codex {
+            rifiuto(&mut c, Richiesta::Blocca { id }, "identificativo");
+            let mut h = segnali(d.path());
+            h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name":"SessionStart","session_id":sid}) });
+            assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
+        }
+        c.manda(&Richiesta::Blocca { id });
+        let nuova = attesa_ruolo(&mut c, id, true);
+        if info.codex {
+            assert_eq!(nuova.uuid, sid);
+            let testo = aspetta_testo(&mut c, id, &format!("ARG:{sid}"));
+            assert!(testo.contains("ARG:read-only") && testo.contains("ARG:resume"), "{testo}");
+        } else {
+            assert_eq!(nuova.uuid, info.uuid);
+            let testo = aspetta_testo(&mut c, id, "ARG:--resume");
+            assert!(testo.contains("MODO=approve") && testo.contains(&format!("ARG:regia-{}", info.uuid)), "{testo}");
+        }
+    }
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_senza_gabbia_resta_in_standby_bloccata() {
+    let d = tempfile::tempdir().unwrap();
+    // Una temporanea privata sotto la cartella di progetto sarebbe una scrittura vietata.
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &std::env::temp_dir());
+    let segreto = segreto_di(&mut c, id);
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    c.manda(&Richiesta::Blocca { id });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Errore { .. } | Evento::Aperta { .. }));
+    assert!(matches!(&e, Some(Evento::Errore { messaggio }) if messaggio.contains("standby")), "{e:?}");
+    let stato = custode::stato_file::StatoFile::carica(&d.path().join("stato.json"));
+    assert!(stato.sessioni.is_empty());
+    assert!(stato.standby[0].sessione.sola_lettura);
+    cu.ferma();
+}
+
+#[test]
+fn lucchetto_aperture_automatiche_anche_loro_in_sola_lettura() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_con_progetti(d.path(), &["api", "web"]);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriSolaLettura { cartella: d.path().join("dev/api") });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    let id = info.id;
+    let segreto = segreto_di(&mut c, id);
+    c.manda(&Richiesta::Cartelle { radici: vec![d.path().join("dev")] });
+    c.manda(&Richiesta::Cerca { testo: "web".into() });
+    c.aspetta(S, |e| matches!(e, Evento::Trovati { .. })).unwrap();
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::ChiediApertura { id, segreto, progetto: "web".into(), motivo: "leggere il client".into() });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. }));
+    assert!(matches!(e, Some(Evento::Aperta { info }) if info.sola_lettura && info.cartella.ends_with("web")));
+    cu.ferma();
 }

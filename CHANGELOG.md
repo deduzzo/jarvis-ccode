@@ -14,6 +14,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Sul telefono vedi insieme le sessioni, le richieste e gli allarmi di tutti i Mac abbinati. Puoi filtrare per Mac senza scollegare gli altri e provare la vista con due Mac finti.
+- Con il lucchetto puoi mettere una sessione in sola lettura e continuare la stessa conversazione. Anche i comandi della shell lasciano intatto il progetto. Il coordinatore può bloccare la sessione, solo tu puoi sbloccarla con una conferma.
 - Anche su Windows puoi chiedere a Codex di rivedere il progetto in sola lettura, in un ambiente isolato dalle tue chiavi SSH e dagli altri progetti.
 - Con un clic sull’icona ⤢ o un doppio clic sulla barra del titolo porti una tessera in primo piano e puoi scriverci subito. Le altre restano visibili e si colorano quando aspettano te. Fai clic su ⤡ per tornare al mosaico o su ⤢ per ingrandire un’altra tessera.
 - Nel terminale puoi selezionare una parola con un doppio clic.

@@ -67,6 +67,8 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::CercaDa { .. }
         | R::ChiediApertura { .. }
         | R::Dimensione { .. }
+        | R::Blocca { .. }
+        | R::Sblocca { .. }
         | R::ApriLibero { .. }
         | R::InstallaSox
         | R::RimuoviDocker { .. }
@@ -225,6 +227,8 @@ mod tests {
             R::CercaDa { id: 1, segreto: s(), testo: s() },
             R::ChiediApertura { id: 1, segreto: s(), progetto: s(), motivo: s() },
             R::Dimensione { id: 1, cols: 80, righe: 24 },
+            R::Blocca { id: 1 },
+            R::Sblocca { id: 1 },
             R::ApriLibero { da: 1, comando: s() },
             R::InstallaSox,
             R::RimuoviDocker { voci: vec![] },
