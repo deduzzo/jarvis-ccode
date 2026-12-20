@@ -742,9 +742,9 @@ mod tests {
     fn risorse_revisioni_mockup_e_risposte() {
         let mut s = StatoApp::default();
         s.applica(Evento::Sessioni { sessioni: vec![info(3, "alfa", Sintesi::InProduzione)] });
-        let c = s.applica(Evento::Risorse { memoria_gb: 16, libera_pct: 40, sessioni_mb: 900, mcp_mb: 100, fuori: vec![], liberati_mb: 0 });
+        let c = s.applica(Evento::Risorse { memoria_gb: 16, libera_pct: 40, sessioni_mb: 900, mcp_mb: 100, fuori: vec![], liberati_mb: 0, residui_docker: 0 });
         assert!(c.risorse);
-        assert!(!s.applica(Evento::Risorse { memoria_gb: 16, libera_pct: 40, sessioni_mb: 900, mcp_mb: 100, fuori: vec![], liberati_mb: 0 }).risorse, "uguali: niente da ridisegnare");
+        assert!(!s.applica(Evento::Risorse { memoria_gb: 16, libera_pct: 40, sessioni_mb: 900, mcp_mb: 100, fuori: vec![], liberati_mb: 0, residui_docker: 0 }).risorse, "uguali: niente da ridisegnare");
         assert_eq!(s.risorse().unwrap().libera_pct, 40);
         s.applica(Evento::Appesi { id: 3, processi: 2, agenti: 1, chiesto: false });
         s.applica(Evento::Misure { id: 3, agenti: 1, cpu: 50.0, memoria_mb: 300, docker: true });

@@ -755,7 +755,7 @@ pub fn chiedi_apertura_locale(st: &Condiviso, chi: u64, cartella: std::path::Pat
 /// Le sessioni i cui container non si toccano: aperte (anche coordinatore e libere) e in standby.
 /// Sessioni vive per la pulizia Docker: prima lo standby, poi nascenti e aperte. Una ripresa
 /// passa da standby a nascente: letta in quest'ordine, la sessione si vede comunque in uno dei due.
-fn vive_per_docker(st: &Condiviso) -> std::collections::HashSet<u64> {
+pub(crate) fn vive_per_docker(st: &Condiviso) -> std::collections::HashSet<u64> {
     let mut v: std::collections::HashSet<u64> = st.standby.lock().unwrap().keys().copied().collect();
     let nascenti: Vec<u64> = st.nascenti.lock().unwrap().iter().map(|s| s.id).collect();
     v.extend(nascenti);

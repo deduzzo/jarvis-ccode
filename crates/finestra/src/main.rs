@@ -20,6 +20,7 @@ mod progetto_nuovo;
 mod ricerca;
 mod sovrapposta;
 mod sox_vista;
+mod striscia;
 mod richieste;
 mod tasti;
 mod temi;
@@ -626,7 +627,7 @@ impl Finestra {
                         }),
                     ),
             )
-            .children(self.risorse.as_ref().map(|r| self.striscia(r)));
+            .children(self.risorse.as_ref().map(|r| self.striscia(r, cx)));
         let voci = self.voci_ricerca();
         let elenco = aperta.then(|| {
             div()
@@ -711,31 +712,35 @@ impl Finestra {
         p.iter().find(|x| x.nome == nome).or_else(|| p.iter().find(|x| x.nome == retro::PREDEFINITO)).cloned().unwrap_or_else(|| p[0].clone())
     }
 
-    fn striscia(&self, r: &Risorse) -> impl IntoElement {
-        let gb = |mb: u32| format!("{:.1} GB", mb as f32 / 1024.).replace('.', ",");
+    /// Memoria, processore, sessioni (nel mosaico, nella pila, in standby) e residui Docker, in
+    /// una riga; il dettaglio nel suggerimento.
+    fn striscia(&self, r: &Risorse, cx: &mut Context<Self>) -> impl IntoElement {
+        static CORE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let libera = match r.libera_pct {
             0..=19 => 0xff8f8f,
             20..=34 => mosaico_vista::CALDO,
             _ => 0x7fd8a8,
         };
-        let fuori_mb: u32 = r.fuori.iter().map(|f| f.1).sum();
-        let mut parti = vec![format!("Jarvis CCode {}", gb(r.sessioni_mb)), format!("MCP {}", gb(r.mcp_mb))];
-        if !r.fuori.is_empty() {
-            parti.push(format!("fuori {} ({})", r.fuori.len(), gb(fuori_mb)));
-        }
-        if r.liberati_mb > 0 {
-            parti.push(format!("standby −{}", gb(r.liberati_mb)));
-        }
-        let dettaglio = format!(
-            "Memoria del Mac: {} GB, libera {} %\nSessioni di Jarvis CCode: {} (di cui server MCP {})\nSessioni claude fuori da Jarvis CCode: {} ({})\nLiberata dallo standby: {}",
-            r.memoria_gb,
-            r.libera_pct,
-            gb(r.sessioni_mb),
-            gb(r.mcp_mb),
-            r.fuori.len(),
-            gb(fuori_mb),
-            gb(r.liberati_mb)
-        );
+        let conti = striscia::Conti {
+            cpu: self.tessere.iter().filter_map(|t| t.misure.map(|m| m.1)).sum(),
+            core: *CORE.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())),
+            mosaico: self.tessere.iter().filter(|t| !self.pila.contiene(t.info.id) && !t.info.coordinatore).count(),
+            pila: self.pila.quante(),
+            standby: self.standby.quante(),
+        };
+        let t = striscia::testo(r, &conti);
+        let dettaglio = t.dettaglio;
+        let residui = t.residui.map(|testo| {
+            div()
+                .id("residui-docker")
+                .text_color(rgb(mosaico_vista::CALDO))
+                .cursor_pointer()
+                .child(testo)
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.apri_pulizia(cx);
+                }))
+        });
         div()
             .id("risorse")
             .flex_none()
@@ -744,7 +749,8 @@ impl Finestra {
             .text_size(px(12.))
             .text_color(rgb(0x8b97ab))
             .child(div().text_color(rgb(libera)).child(format!("Mac {} % libera", r.libera_pct)))
-            .child(parti.join("  ·  "))
+            .child(t.parti.join("  ·  "))
+            .children(residui)
             .tooltip(move |_, cx| cx.new(|_| Suggerimento(dettaglio.clone())).into())
     }
 
@@ -1156,8 +1162,8 @@ impl Finestra {
             Evento::DomandaChiusa { domanda } => self.domande.retain(|d| d.0 != domanda),
             e @ (Evento::RichiestaAperta { .. } | Evento::RichiestaChiusa { .. }) => self.richieste.evento(&e, Instant::now()),
             e @ (Evento::Standby { .. } | Evento::FuoriStandby { .. }) => self.standby.evento(&e),
-            Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb } => {
-                self.risorse = Some(Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb });
+            Evento::Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb, residui_docker } => {
+                self.risorse = Some(Risorse { memoria_gb, libera_pct, sessioni_mb, mcp_mb, fuori, liberati_mb, residui_docker });
             }
             // Solo per `regia attendi` e `regia mcp`.
             Evento::Decisione { .. } | Evento::RispostaMockup { .. } => {}
@@ -1510,15 +1516,7 @@ impl EntityInputHandler for Finestra {
 /// Caratteri al più del titolo di una richiesta nella tessera.
 const TITOLO_RICHIESTA: usize = 48;
 
-/// Le ultime risorse mandate dal custode.
-struct Risorse {
-    memoria_gb: u32,
-    libera_pct: u8,
-    sessioni_mb: u32,
-    mcp_mb: u32,
-    fuori: Vec<(u32, u32)>,
-    liberati_mb: u32,
-}
+use striscia::Risorse;
 
 struct Suggerimento(String);
 

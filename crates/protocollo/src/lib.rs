@@ -653,8 +653,19 @@ pub enum Evento {
     /// A chi ha mandato `Attendi`: la risposta dell'utente, o nessuna.
     Decisione { esito: Option<Esito> },
     /// Memoria del Mac e delle sessioni. `fuori`: sessioni `claude` aperte fuori da Jarvis CCode (pid,
-    /// MB); `liberati_mb`: memoria liberata dalle sessioni in standby.
-    Risorse { memoria_gb: u32, libera_pct: u8, sessioni_mb: u32, mcp_mb: u32, fuori: Vec<(u32, u32)>, liberati_mb: u32 },
+    /// MB); `liberati_mb`: memoria liberata dalle sessioni in standby; `residui_docker`: progetti
+    /// Compose `regia-<id>` con container attivi di sessioni né aperte né in standby (dal controllo
+    /// di Docker che il custode fa già ogni 5 s, senza scansioni in più).
+    Risorse {
+        memoria_gb: u32,
+        libera_pct: u8,
+        sessioni_mb: u32,
+        mcp_mb: u32,
+        fuori: Vec<(u32, u32)>,
+        liberati_mb: u32,
+        #[serde(default)]
+        residui_docker: u32,
+    },
     /// La sessione è stata chiusa per liberare memoria; si riprende con lo stesso id.
     /// `liberati_mb`: memoria dei suoi processi misurata subito prima della chiusura.
     Standby { id: u64, cartella: PathBuf, liberati_mb: Option<u32> },

@@ -58,6 +58,17 @@ pub struct Risorse {
     /// Sessioni fuori da Jarvis CCode: pid e memoria.
     pub fuori: Vec<(u32, u32)>,
     pub liberati_mb: u32,
+    pub residui_docker: u32,
+}
+
+/// Progetti Compose `regia-<id>` con container attivi (`progetti`) di sessioni che non sono tra
+/// le `vive` (aperte o in standby): residui da pulire.
+pub fn residui_docker(progetti: &HashSet<String>, vive: &HashSet<u64>) -> u32 {
+    progetti
+        .iter()
+        .filter_map(|p| p.strip_prefix("regia-")?.parse::<u64>().ok())
+        .filter(|id| !vive.contains(id))
+        .count() as u32
 }
 
 /// Vale la pena di dirlo? Cambi di almeno il 2 % o di almeno un punto di memoria libera, o
@@ -68,6 +79,7 @@ pub fn da_mandare(prima: Option<&Risorse>, ora: &Risorse) -> bool {
     p.libera_pct != ora.libera_pct
         || p.memoria_gb != ora.memoria_gb
         || p.liberati_mb != ora.liberati_mb
+        || p.residui_docker != ora.residui_docker
         || lontano(p.sessioni_mb, ora.sessioni_mb)
         || lontano(p.mcp_mb, ora.mcp_mb)
         || p.fuori.len() != ora.fuori.len()
@@ -112,12 +124,21 @@ mod tests {
 
     #[test]
     fn da_mandare_solo_se_cambia() {
-        let r = Risorse { memoria_gb: 32, libera_pct: 60, sessioni_mb: 1000, mcp_mb: 300, fuori: vec![(5, 400)], liberati_mb: 0 };
+        let r = Risorse { memoria_gb: 32, libera_pct: 60, sessioni_mb: 1000, mcp_mb: 300, fuori: vec![(5, 400)], liberati_mb: 0, residui_docker: 0 };
         assert!(da_mandare(None, &r));
         assert!(!da_mandare(Some(&r), &Risorse { sessioni_mb: 1015, ..r.clone() }));
         assert!(da_mandare(Some(&r), &Risorse { sessioni_mb: 1030, ..r.clone() }));
         assert!(da_mandare(Some(&r), &Risorse { libera_pct: 59, ..r.clone() }));
         assert!(da_mandare(Some(&r), &Risorse { fuori: vec![], ..r.clone() }));
         assert!(da_mandare(Some(&r), &Risorse { liberati_mb: 360, ..r.clone() }));
+        assert!(da_mandare(Some(&r), &Risorse { residui_docker: 1, ..r.clone() }));
+    }
+
+    #[test]
+    fn residui_solo_di_sessioni_non_vive() {
+        let progetti: HashSet<String> = ["regia-1", "regia-2", "regia-7", "altro", "regia-x", "web-regia-3"].into_iter().map(String::from).collect();
+        let vive: HashSet<u64> = [1, 7].into_iter().collect();
+        assert_eq!(residui_docker(&progetti, &vive), 1);
+        assert_eq!(residui_docker(&HashSet::new(), &vive), 0);
     }
 }

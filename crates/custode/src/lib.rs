@@ -318,7 +318,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
             ultime_risorse = ora;
-            let r = misura_risorse(&st, &sessioni, sessioni_byte);
+            let r = misura_risorse(&st, &sessioni, sessioni_byte, &docker.lock().unwrap().clone());
             if risorse::da_mandare(risorse_inviate.as_ref(), &r) {
                 st.ordina(server::Ordine::Risorse(protocollo::Evento::Risorse {
                     memoria_gb: r.memoria_gb,
@@ -327,6 +327,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                     mcp_mb: r.mcp_mb,
                     fuori: r.fuori.clone(),
                     liberati_mb: r.liberati_mb,
+                    residui_docker: r.residui_docker,
                 }));
                 risorse_inviate = Some(r);
             }
@@ -353,7 +354,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
 const RISORSE_OGNI: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Memoria del Mac, delle sessioni e dei loro server MCP, sessioni fuori da Jarvis CCode.
-fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni_byte: u64) -> risorse::Risorse {
+fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni_byte: u64, docker: &std::collections::HashSet<String>) -> risorse::Risorse {
     let processi = risorse::processi();
     let mb = |pids: &[i32]| (misure::campione(pids).1 >> 20) as u32;
     let mcp_mb = sessioni
@@ -374,6 +375,7 @@ fn misura_risorse(st: &Condiviso, sessioni: &[Arc<sessione::Sessione>], sessioni
         mcp_mb,
         fuori,
         liberati_mb: st.standby.lock().unwrap().values().filter_map(|v| v.liberati_mb).sum(),
+        residui_docker: if docker.is_empty() { 0 } else { risorse::residui_docker(docker, &server::vive_per_docker(st)) },
     }
 }
 
