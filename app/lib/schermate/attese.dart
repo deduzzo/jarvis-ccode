@@ -28,7 +28,7 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
   @override
   void didUpdateWidget(SchedaAttesa vecchia) {
     super.didUpdateWidget(vecchia);
-    if (chiaveAttesa(vecchia.attesa) != chiaveAttesa(widget.attesa)) _lettoTutto = false;
+    if (firmaAttesa(vecchia.attesa) != firmaAttesa(widget.attesa)) _lettoTutto = false;
   }
 
   Nucleo get n => widget.nucleo;
@@ -36,13 +36,20 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
   /// Consenti chiede sempre la biometria, anche ad app sbloccata.
   Future<void> _consenti(BigInt richiesta, String strumento, String sessione, String dettaglio) async {
     if (_occupata || !_lettoTutto) return;
+    final firma = firmaAttesa(widget.attesa);
     setState(() => _occupata = true);
     try {
-      final motivo = 'Consenti $strumento in $sessione, ${migliaia(dettaglio.length)} caratteri';
-      if (await widget.sblocco.conferma(motivo)) n.consenti(richiesta);
+      final motivo = 'Consenti $strumento in $sessione, ${migliaia(dettaglio.characters.length)} caratteri';
+      final si = await widget.sblocco.conferma(motivo);
+      // Si consente solo ciò che il motivo descriveva: se nel frattempo è cambiato, niente.
+      if (si && mounted && firmaAttesa(widget.attesa) == firma && _lettoTutto) n.consenti(richiesta);
     } finally {
       if (mounted) setState(() => _occupata = false);
     }
+  }
+
+  void _inFondo() {
+    if (!_lettoTutto && mounted) setState(() => _lettoTutto = true);
   }
 
   @override
@@ -77,11 +84,9 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
         return [
           // Sempre per intero: niente di nascosto dopo i puntini.
           DettaglioPermesso(
-            key: ValueKey('dettaglio-$richiesta'),
+            key: ValueKey(firmaAttesa(a)),
             testo: dettaglio,
-            onInFondo: () {
-              if (!_lettoTutto && mounted) setState(() => _lettoTutto = true);
-            },
+            onInFondo: _inFondo,
           ),
           if (completo && !_lettoTutto)
             const Padding(
@@ -140,12 +145,18 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
         ];
       case Attesa_Proposta(:final proposta, :final testo, :final motivo):
         return [
-          _Codice(testo),
+          // Quello che si scriverà nella sessione, per intero: va letto prima di inviarlo.
+          DettaglioPermesso(key: ValueKey(firmaAttesa(a)), testo: testo, onInFondo: _inFondo),
+          if (!_lettoTutto)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Scorri fino in fondo per poter inviare', style: TextStyle(color: Colori.tenue, fontSize: 12)),
+            ),
           if (motivo.isNotEmpty)
             Padding(padding: const EdgeInsets.only(top: 8), child: Text(motivo, style: const TextStyle(color: Colori.tenue, fontSize: 13))),
           const SizedBox(height: 12),
           _Pulsanti([
-            PulsanteNeon(testo: 'Invia', onPressed: () => n.inviaProposta(proposta)),
+            PulsanteNeon(testo: 'Invia', onPressed: _lettoTutto ? () => n.inviaProposta(proposta) : null),
             PulsanteVetro(testo: 'Scarta', onPressed: () => n.scartaProposta(proposta)),
           ]),
         ];
@@ -242,21 +253,4 @@ class _Pulsanti extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: figli);
-}
-
-class _Codice extends StatelessWidget {
-  const _Codice(this.testo);
-
-  final String testo;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(color: const Color(0x66000000), borderRadius: BorderRadius.circular(10)),
-        child: Text(testo,
-            maxLines: 12,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontFamily: 'monospace', fontFamilyFallback: ['Menlo'], fontSize: 13)),
-      );
 }

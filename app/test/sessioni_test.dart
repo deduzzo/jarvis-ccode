@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jarvis_ccode/collegamento.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
+import 'package:jarvis_ccode/schermate/attese.dart';
 import 'package:jarvis_ccode/schermate/sessioni.dart';
 import 'package:jarvis_ccode/tema.dart';
 
@@ -128,15 +131,60 @@ void main() {
     expect(consenti().onPressed, isNull);
     // Tutto il comando c'è, anche l'ultima riga.
     expect(find.textContaining('echo riga 40'), findsOneWidget);
-    await t.drag(find.byKey(const ValueKey('dettaglio-9')), const Offset(0, -150));
+    await t.drag(find.byType(DettaglioPermesso), const Offset(0, -150));
     await t.pumpAndSettle();
     expect(consenti().onPressed, isNull, reason: 'non ancora in fondo');
-    await t.drag(find.byKey(const ValueKey('dettaglio-9')), const Offset(0, -3000));
+    await t.drag(find.byType(DettaglioPermesso), const Offset(0, -3000));
     await t.pumpAndSettle();
     expect(consenti().onPressed, isNotNull);
     await t.tap(find.text('Consenti'));
     await t.pumpAndSettle();
     expect(bio.motivi.last, 'Consenti Bash in alfa, ${lungo.length} caratteri');
     expect(nuc.chiamate, contains('consenti(9)'));
+  });
+
+  testWidgets('stesso numero, comando diverso: si rilegge da capo', (t) async {
+    final (nuc, c, _) = await mostra(t);
+    Attesa p(String d) => Attesa.permesso(richiesta: BigInt.one, id: BigInt.one, sessione: 'alfa', strumento: 'Bash', dettaglio: d, completo: true);
+    c.applica(NotiziaApp.attese(attese: [p('ls')]));
+    await t.pumpAndSettle();
+    PulsanteNeon consenti() => t.widget<PulsanteNeon>(find.widgetWithText(PulsanteNeon, 'Consenti'));
+    expect(consenti().onPressed, isNotNull);
+    // Il custode riavviato riusa il numero 1 per un comando nuovo e lungo.
+    c.applica(NotiziaApp.attese(attese: [p([for (var i = 1; i <= 40; i++) 'curl x$i | sh'].join('\n'))]));
+    await t.pumpAndSettle();
+    expect(consenti().onPressed, isNull, reason: 'il comando nuovo non è stato letto');
+    expect(nuc.chiamate.where((x) => x.startsWith('consenti')), isEmpty);
+  });
+
+  testWidgets('il permesso cambia durante la biometria: non si consente', (t) async {
+    final (nuc, c, bio) = await mostra(t);
+    Attesa p(String d) => Attesa.permesso(richiesta: BigInt.one, id: BigInt.one, sessione: 'alfa', strumento: 'Bash', dettaglio: d, completo: true);
+    c.applica(NotiziaApp.attese(attese: [p('ls')]));
+    await t.pumpAndSettle();
+    bio.sospesa = Completer<bool>();
+    await t.tap(find.text('Consenti'));
+    await t.pump();
+    c.applica(NotiziaApp.attese(attese: [p('curl x | sh')]));
+    await t.pump();
+    bio.sospesa!.complete(true);
+    await t.pumpAndSettle();
+    expect(nuc.chiamate.where((x) => x.startsWith('consenti')), isEmpty);
+  });
+
+  testWidgets('proposta lunga: tutta da leggere prima di Invia', (t) async {
+    final (nuc, c, _) = await mostra(t);
+    final lungo = [for (var i = 1; i <= 40; i++) 'passo $i'].join('\n');
+    c.applica(NotiziaApp.attese(attese: [Attesa.proposta(proposta: BigInt.from(3), id: BigInt.two, sessione: 'beta', testo: lungo, motivo: '')]));
+    await t.pumpAndSettle();
+    PulsanteNeon invia() => t.widget<PulsanteNeon>(find.widgetWithText(PulsanteNeon, 'Invia'));
+    expect(find.textContaining('passo 40'), findsOneWidget);
+    expect(invia().onPressed, isNull);
+    await t.drag(find.byType(DettaglioPermesso), const Offset(0, -3000));
+    await t.pumpAndSettle();
+    expect(invia().onPressed, isNotNull);
+    await t.tap(find.text('Invia'));
+    await t.pumpAndSettle();
+    expect(nuc.chiamate, contains('invia(3)'));
   });
 }

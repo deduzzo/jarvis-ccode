@@ -18,12 +18,17 @@ class BiometriaFinta implements Biometria {
   bool risposta;
   final motivi = <String>[];
 
+  /// Se c'è, la risposta arriva solo quando la prova la completa.
+  Completer<bool>? sospesa;
+
   @override
   Future<bool> puo() async => disponibile;
 
   @override
   Future<bool> chiedi(String motivo) async {
     motivi.add(motivo);
+    final s = sospesa;
+    if (s != null) return s.future;
     return risposta;
   }
 }

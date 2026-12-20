@@ -143,6 +143,9 @@ async fn ciclo(id: Identita, mac: InvitoQr, mut rx: mpsc::UnboundedReceiver<Coma
         let mut diretto = canale.diretto();
         uscita(Notizia::Collegamento { stato: StatoCollegamento::Collegato, diretto, messaggio: String::new() });
         stato.azzera();
+        // Le attese di prima possono essere chiuse o, con un custode riavviato, avere gli stessi
+        // numeri di richieste nuove: l'app le dimentica e aspetta quelle che il custode rimanda.
+        uscita(Notizia::Attese(stato.attese()));
         let mut ok = canale.manda(&Richiesta::Iscriviti).await.is_ok();
         if ok && let Some(g) = stato.guardata() {
             ok = canale.manda(&Richiesta::Schermo { id: g }).await.is_ok();

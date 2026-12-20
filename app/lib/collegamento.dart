@@ -99,6 +99,15 @@ String chiaveAttesa(Attesa a) => switch (a) {
       Attesa_Discussione(:final discussione) => 'd$discussione',
     };
 
+/// L'attesa con il suo contenuto: due attese con lo stesso numero ma un testo diverso (un custode
+/// riavviato riparte da 1) hanno firme diverse, e ciò che era stato letto non vale più.
+String firmaAttesa(Attesa a) => switch (a) {
+      Attesa_Permesso(:final sessione, :final strumento, :final dettaglio, :final completo) =>
+        '${chiaveAttesa(a)}\u0000$sessione\u0000$strumento\u0000$completo\u0000$dettaglio',
+      Attesa_Proposta(:final sessione, :final testo) => '${chiaveAttesa(a)}\u0000$sessione\u0000$testo',
+      _ => '${chiaveAttesa(a)}\u0000$a',
+    };
+
 /// Il titolo breve di un'attesa, per il banner.
 String titoloAttesa(Attesa a) => switch (a) {
       Attesa_Permesso(:final sessione, :final strumento) => '$sessione chiede il permesso: $strumento',

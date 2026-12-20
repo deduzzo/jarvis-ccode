@@ -803,6 +803,8 @@ async fn cliente_si_riconnette() {
         }
     };
     assert!(notizia(&mut rx, Duration::from_secs(30), |n| matches!(n, Notizia::Collegamento { stato: SC::Collegato, .. })).await.is_some(), "ricollegato");
+    // Le attese di prima non valgono più: il telefono riceve un elenco nuovo, qui vuoto.
+    assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Attese(v) if v.is_empty())).await.is_some(), "attese azzerate");
     // Lo schermo guardato torna da solo.
     assert!(notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.id == sid)).await.is_some(), "schermo riaperto");
     // Un tasto arriva alla sessione: `cat` lo ripete sullo schermo.
