@@ -4,3 +4,4 @@ pub mod filtro;
 
 pub use filtro::{Livello, ammessa};
 pub mod archivio;
+pub mod dosatore;
