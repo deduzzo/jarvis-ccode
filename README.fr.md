@@ -6,6 +6,8 @@
 
 Jarvis CCode est une régie pour **Claude Code** : il garde des dizaines de sessions ouvertes dans une seule fenêtre, comme une mosaïque de vrais terminaux, et les confie à un **coordinateur**. Le coordinateur est lui-même un agent, Claude Code ou Codex au choix : il les suit toutes, comprend laquelle est bloquée et pourquoi, et la relance. Il ne vous reste que les décisions qui comptent.
 
+Écrite entièrement en **Rust** (GPUI pour la fenêtre, alacritty_terminal pour les terminaux) : légère, rapide, sans Electron. Les sessions sont **Claude Code** ; des instances **Codex** coordonnées de la même façon arrivent.
+
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Douze sessions Claude Code dans la mosaïque de Jarvis CCode : elles travaillent, attendent un prompt, ouvrent un aperçu du navigateur et une maquette ; le coordinateur ouvre de nouvelles sessions, propose des prompts et range les sessions inactives dans la pile ; une session demande une autorisation"></p>
 
 ### Le coordinateur
@@ -17,6 +19,8 @@ Jarvis CCode est une régie pour **Claude Code** : il garde des dizaines de sess
 - **Ouvre et ferme** : il ouvre une session sur un autre projet quand il le faut (en cas de doute, il vous demande), range les sessions inactives dans la pile puis en veille, et les reprend dans la même conversation.
 - **Fait relire le travail** par d'autres modèles : revues adverses avec Codex ou GLM sur les changements délicats, revues de sécurité périodiques, contrôle de l'usage des outils et des skills. Les relecteurs travaillent dans un bac à sable sans accès aux identifiants.
 - **N'approuve jamais une autorisation** : par conception, aucune session ni aucun coordinateur ne le peut. C'est toujours vous qui décidez.
+
+- **Sessions locales et profils** : en plus de Claude Code avec ton compte, une session peut démarrer avec un modèle sur le Mac depuis Unsloth Studio (chargé optimisé : cache KV 8 bits, prompt réduit) ou avec un serveur compatible avec l'API d'Anthropic, par exemple une IA d'entreprise : tu donnes ses coordonnées au coordinateur, qui enregistre le profil. Le coordinateur propose les sessions locales, elles démarrent avec ton accord, et il vérifie chaque tour et donne la directive suivante.
 
 ### La mosaïque
 

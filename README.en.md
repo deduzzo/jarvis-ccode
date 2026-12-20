@@ -6,6 +6,8 @@
 
 Jarvis CCode is a control room for **Claude Code**: it keeps dozens of sessions open in one window, as a mosaic of real terminals, and hands them to a **coordinator**. The coordinator is itself an agent, Claude Code or Codex as you prefer: it follows them all, understands who is stuck and why, and gets them moving again. You are left with only the decisions that matter.
 
+Written entirely in **Rust** (GPUI for the window, alacritty_terminal for the terminals): light, fast, no Electron. Sessions are **Claude Code**; **Codex** instances coordinated the same way are on the way.
+
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Twelve Claude Code sessions in the Jarvis CCode mosaic: they work, wait for a prompt, open a browser preview and a mockup; the coordinator opens new sessions, proposes prompts and moves idle ones to the stack; a session asks for permission"></p>
 
 ### The coordinator
@@ -17,6 +19,8 @@ Jarvis CCode is a control room for **Claude Code**: it keeps dozens of sessions 
 - **Opens and closes**: it opens a session on another project when needed (and asks you when in doubt), moves idle sessions to the stack and to standby, and resumes them from the same conversation.
 - **Has the work reviewed** by other models: adversarial reviews with Codex or GLM on delicate changes, periodic security reviews, checks on the use of tools and skills. Reviewers work in a sandbox with no access to credentials.
 - **Never approves a permission**: by design, no session and no coordinator can. You always decide.
+
+- **Local sessions and profiles**: besides Claude Code with your account, a session can start with a model on your Mac from Unsloth Studio (loaded optimized: 8-bit KV cache, trimmed prompt) or with a server that speaks the Anthropic API, for example a company AI: give the coordinator its details and it saves the profile. The coordinator proposes local sessions, they start when you say yes, and it checks every turn and gives the next directive.
 
 ### The mosaic
 

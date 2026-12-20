@@ -6,6 +6,8 @@
 
 Jarvis CCode è una regia per **Claude Code**: tiene aperte decine di sessioni in una sola finestra, come un mosaico di terminali veri, e le affida a un **coordinatore**. Il coordinatore è a sua volta un agente, Claude Code o Codex a tua scelta: le segue tutte, capisce chi è ferma e perché, e le rimette in moto. A te restano solo le decisioni che contano.
 
+Scritta interamente in **Rust** (GPUI per la finestra, alacritty_terminal per i terminali): leggera, veloce, senza Electron. Le sessioni sono **Claude Code**; le istanze **Codex** coordinate allo stesso modo sono in arrivo.
+
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Dodici sessioni di Claude Code nel mosaico di Jarvis CCode: lavorano, aspettano un prompt, aprono l'anteprima nel browser e un mockup; il coordinatore apre sessioni nuove, propone prompt e manda nella pila quelle ferme; una sessione chiede un permesso"></p>
 
 ### Il coordinatore
@@ -17,6 +19,8 @@ Jarvis CCode è una regia per **Claude Code**: tiene aperte decine di sessioni i
 - **Apre e chiude**: apre una sessione su un altro progetto quando serve (se ha dubbi chiede a te), manda nella pila e in standby le sessioni ferme e le riprende dalla stessa conversazione.
 - **Fa rivedere il lavoro** da altri modelli: revisioni avversariali con Codex o GLM sui passaggi delicati, revisioni di sicurezza periodiche, controllo dell'uso di strumenti e skill. I revisori lavorano in una sandbox senza accesso alle credenziali.
 - **Non approva mai un permesso**: per scelta di sicurezza nessuna sessione e nessun coordinatore può farlo. Decidi sempre tu.
+
+- **Sessioni locali e profili**: oltre a Claude Code con il tuo account, una sessione può partire con un modello sul Mac da Unsloth Studio (caricato ottimizzato: cache KV a 8 bit, prompt ridotto) o con un server compatibile con l'API di Anthropic, per esempio un'IA aziendale: gli dai le coordinate e il coordinatore salva il profilo. Le sessioni locali le propone il coordinatore, partono con il tuo sì, e lui verifica ogni loro turno e dà la direttiva successiva.
 
 ### Il mosaico
 

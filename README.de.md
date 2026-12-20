@@ -6,6 +6,8 @@
 
 Jarvis CCode ist eine Regie für **Claude Code**: Es hält Dutzende Sitzungen in einem Fenster offen, als Mosaik echter Terminals, und übergibt sie einem **Koordinator**. Der Koordinator ist selbst ein Agent, Claude Code oder Codex nach Wahl: Er verfolgt alle, erkennt, welche feststeckt und warum, und bringt sie wieder in Gang. Dir bleiben nur die Entscheidungen, die zählen.
 
+Komplett in **Rust** geschrieben (GPUI für das Fenster, alacritty_terminal für die Terminals): leicht, schnell, ohne Electron. Die Sitzungen sind **Claude Code**; **Codex**-Instanzen, gleich koordiniert, kommen bald.
+
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Zwölf Claude-Code-Sitzungen im Mosaik von Jarvis CCode: Sie arbeiten, warten auf einen Prompt, öffnen eine Browser-Vorschau und ein Mockup; der Koordinator öffnet neue Sitzungen, schlägt Prompts vor und legt ruhende auf den Stapel; eine Sitzung bittet um eine Erlaubnis"></p>
 
 ### Der Koordinator
@@ -17,6 +19,8 @@ Jarvis CCode ist eine Regie für **Claude Code**: Es hält Dutzende Sitzungen in
 - **Öffnet und schließt**: Er öffnet bei Bedarf eine Sitzung zu einem anderen Projekt (im Zweifel fragt er dich), legt ruhende Sitzungen auf den Stapel und in den Standby und setzt sie im selben Gespräch fort.
 - **Lässt die Arbeit prüfen** von anderen Modellen: adversariale Reviews mit Codex oder GLM bei heiklen Änderungen, regelmäßige Sicherheitsreviews, Prüfung des Einsatzes von Tools und Skills. Die Prüfer arbeiten in einer Sandbox ohne Zugriff auf Zugangsdaten.
 - **Genehmigt nie eine Erlaubnis**: Mit Absicht kann das weder eine Sitzung noch ein Koordinator. Du entscheidest immer.
+
+- **Lokale Sitzungen und Profile**: Neben Claude Code mit deinem Konto kann eine Sitzung mit einem Modell auf dem Mac aus Unsloth Studio starten (optimiert geladen: 8-Bit-KV-Cache, gekürzter Prompt) oder mit einem Server, der die Anthropic-API spricht, zum Beispiel einer Firmen-KI: Du gibst dem Koordinator die Zugangsdaten, er speichert das Profil. Der Koordinator schlägt lokale Sitzungen vor, sie starten erst mit deinem Ja, und er prüft jeden Zug und gibt die nächste Anweisung.
 
 ### Das Mosaik
 

@@ -6,6 +6,8 @@
 
 Jarvis CCode es una sala de control para **Claude Code**: mantiene abiertas decenas de sesiones en una sola ventana, como un mosaico de terminales reales, y las confía a un **coordinador**. El coordinador es a su vez un agente, Claude Code o Codex a tu elección: las sigue todas, entiende cuál está parada y por qué, y la vuelve a poner en marcha. A ti te quedan solo las decisiones que importan.
 
+Escrita íntegramente en **Rust** (GPUI para la ventana, alacritty_terminal para los terminales): ligera, rápida, sin Electron. Las sesiones son **Claude Code**; las instancias **Codex** coordinadas igual están en camino.
+
 <p align="center"><img src="docs/immagini/mosaico.gif" width="900" alt="Doce sesiones de Claude Code en el mosaico de Jarvis CCode: trabajan, esperan un prompt, abren una vista previa del navegador y un mockup; el coordinador abre sesiones nuevas, propone prompts y manda a la pila las inactivas; una sesión pide un permiso"></p>
 
 ### El coordinador
@@ -17,6 +19,8 @@ Jarvis CCode es una sala de control para **Claude Code**: mantiene abiertas dece
 - **Abre y cierra**: abre una sesión sobre otro proyecto cuando hace falta (si duda, te pregunta), manda a la pila y en espera las sesiones paradas y las reanuda desde la misma conversación.
 - **Hace revisar el trabajo** por otros modelos: revisiones adversariales con Codex o GLM en los cambios delicados, revisiones de seguridad periódicas, control del uso de herramientas y skills. Los revisores trabajan en un sandbox sin acceso a las credenciales.
 - **Nunca aprueba un permiso**: por diseño, ninguna sesión ni ningún coordinador puede hacerlo. Decides siempre tú.
+
+- **Sesiones locales y perfiles**: además de Claude Code con tu cuenta, una sesión puede arrancar con un modelo en el Mac desde Unsloth Studio (cargado optimizado: caché KV de 8 bits, prompt reducido) o con un servidor compatible con la API de Anthropic, por ejemplo una IA de empresa: le das los datos al coordinador y guarda el perfil. El coordinador propone las sesiones locales, arrancan con tu sí, y él verifica cada turno y da la siguiente directiva.
 
 ### El mosaico
 
