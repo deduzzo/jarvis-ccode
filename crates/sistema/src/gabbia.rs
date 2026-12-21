@@ -1,4 +1,4 @@
-//! La gabbia dei revisori e delle sessioni in sola lettura su Windows: un AppContainer.
+//! La gabbia dei revisori e delle sessioni su Windows: un AppContainer.
 //!
 //! Un processo in un AppContainer non apre nessun file del profilo dell'utente, a meno che l'ACL
 //! del file non lo conceda al SID del container: per lui `~/.ssh`, `~/.aws`, `%APPDATA%`, i
@@ -7,7 +7,7 @@
 //! pacchetti». I figli del processo restano nel container.
 //!
 //! [`Gabbia`] crea un container con un nome nuovo a ogni uso, concede con ACL esplicite le sole
-//! cartelle che servono (il progetto in lettura, la cartella di lavoro in lettura e scrittura) e
+//! cartelle che servono (il progetto è scrivibile solo su richiesta esplicita) e
 //! alla fine le toglie, anche se qualcosa va storto (`Drop`), poi cancella il profilo. La rete è
 //! solo quella verso Internet (capacità `internetClient`): niente rete locale, niente `localhost`.
 //!
@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 /// Le eccezioni per un singolo file non si estendono mai alla cartella che lo contiene.
 #[derive(Default)]
 pub struct Scritture {
+    /// La radice del progetto resta separata dalle cartelle di servizio anche in scrittura.
+    pub progetto: bool,
     pub consentite: Vec<PathBuf>,
     pub file: Vec<PathBuf>,
     pub escluse: Vec<PathBuf>,
@@ -825,7 +827,7 @@ mod imp {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("nessuna ACL sui dati del custode: {}", p.display())));
             }
             if p.parent().is_none() || casa.starts_with(&nome) {
-                return Err(io::Error::other(format!("nessuna ACL per la sola lettura sulla radice o sul profilo: {}", p.display())));
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("nessuna ACL sulla radice o sul profilo: {}", p.display())));
             }
             Ok(())
         };
@@ -836,19 +838,19 @@ mod imp {
             concedibile(&p)?;
             let nome = confronto(&p)?;
             if !p.is_dir() || nome.starts_with(&riservata) || riservata.starts_with(&nome) {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("sola lettura: {} deve essere una cartella separata dal progetto", p.display())));
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} deve essere una cartella separata dal progetto", p.display())));
             }
             permesse.push(p);
         }
         if !programma.is_absolute() || !programma.is_file() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, format!("eseguibile non trovato per la sola lettura: {}", programma.display())));
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("eseguibile non trovato per la gabbia: {}", programma.display())));
         }
         let escluse = scritture.esclusioni(&permesse)?;
         let protette = escluse.iter().map(|p| confronto(p)).collect::<io::Result<Vec<_>>>()?;
-        let mut g = Gabbia::nuova(true)?;
-        g.concedi(&radice, Accesso::Lettura)?;
+        let mut g = Gabbia::nuova(true).map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e))?;
+        g.concedi(&radice, if scritture.progetto { Accesso::Scrittura } else { Accesso::Lettura })?;
         if voci_per(&radice, &g.sid())? == 0 {
-            return Err(io::Error::other("il volume del progetto non conserva i permessi dell'AppContainer"));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "il volume del progetto non conserva i permessi dell'AppContainer"));
         }
         for p in &escluse {
             g.imposta(p, Regola::NegaScrittura)?;
@@ -921,7 +923,7 @@ mod imp {
     /// di ripiego se Windows rifiuta l'AppContainer o l'associazione al job.
     pub fn esegui_sessione(argomenti: &[String], ambiente: &[(String, String)]) -> io::Result<u32> {
         let [sid, progetto, programma, args @ ..] = argomenti else {
-            return Err(io::Error::other("argomenti incompleti per la sessione in sola lettura"));
+            return Err(io::Error::other("argomenti incompleti per la sessione in gabbia"));
         };
         if !sid.starts_with("S-1-15-2-") {
             return Err(io::Error::other("SID dell'AppContainer non valido"));
@@ -1047,7 +1049,7 @@ m""#);
                 "cancella" => std::fs::remove_file(p),
                 "rimuovi_cartella" => std::fs::remove_dir(p),
                 "elenca" => std::fs::read_dir(p).map(|_| ()),
-                "shell" => copia_via_shell(),
+                "shell" => copia_via_shell(p == "fuori"),
                 "prese" => {
                     let dati = Path::new(p);
                     assert!(crate::ipc::collega(&dati.join("custode.sock")).is_err());
@@ -1069,8 +1071,8 @@ m""#);
         }
 
         /// ShellExecute può delegare a COM o avviare un processo che eredita la gabbia.
-        /// Con COM attivo proviamo una copia innocua all'interno del progetto fittizio.
-        fn copia_via_shell() -> std::io::Result<()> {
+        /// Con COM attivo proviamo una copia innocua verso una cartella non concessa.
+        fn copia_via_shell(fuori: bool) -> std::io::Result<()> {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
             use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
@@ -1083,7 +1085,11 @@ m""#);
                 cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
                 fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
                 lpFile: cmd.as_ptr(),
-                lpParameters: windows_sys::core::w!("/d /q /c copy /b /y codice.txt dalla-shell.txt"),
+                lpParameters: if fuori {
+                    windows_sys::core::w!(r"/d /q /c copy /b /y codice.txt ..\fuori\dalla-shell.txt")
+                } else {
+                    windows_sys::core::w!("/d /q /c copy /b /y codice.txt dalla-shell.txt")
+                },
                 ..Default::default()
             };
             // SAFETY: stringhe terminate da zero, COM inizializzato sul filo di prova,
@@ -1152,20 +1158,27 @@ m""#);
 
         #[test]
         fn la_shell_con_com_non_puo_scrivere_fuori_dalla_gabbia() {
+            prova_shell(false);
+            prova_shell(true);
+        }
+
+        fn prova_shell(progetto: bool) {
             let p = prova();
             let segnali = p.dati.join("segnali.sock");
             let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
             let leggibili = [p.programma.parent().unwrap()];
-            let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &Scritture::default(), &leggibili, &segnali).unwrap();
-            let copia = p.progetto.join("dalla-shell.txt");
-            let (codice, testo) = nella_gabbia(&g, &p, "shell:");
+            let scritture = Scritture { progetto, ..Default::default() };
+            let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &scritture, &leggibili, &segnali).unwrap();
+            let (op, dir) = if progetto { ("shell:fuori", &p.fuori) } else { ("shell:", &p.progetto) };
+            let copia = dir.join("dalla-shell.txt");
+            let (codice, testo) = nella_gabbia(&g, &p, op);
             assert_eq!(codice, 5, "{testo}");
             assert!(assente(&copia));
             // Stesso programma, stessa operazione, senza AppContainer.
             let o = std::process::Command::new(&p.programma)
                 .args(ARGOMENTI_FIGLIO)
                 .current_dir(&p.progetto)
-                .env("REGIA_GABBIA_OP", "shell:")
+                .env("REGIA_GABBIA_OP", op)
                 .output()
                 .unwrap();
             assert!(o.status.success(), "{o:?}");
@@ -1174,6 +1187,15 @@ m""#);
 
         #[test]
         fn in_sola_lettura_solo_la_presa_dei_segnali() {
+            prova_prese(false);
+        }
+
+        #[test]
+        fn in_scrittura_solo_la_presa_dei_segnali() {
+            prova_prese(true);
+        }
+
+        fn prova_prese(progetto: bool) {
             let p = prova();
             let comandi = p.dati.join("custode.sock");
             let segnali = p.dati.join("segnali.sock");
@@ -1182,7 +1204,8 @@ m""#);
             let riservata = crate::ipc::ascolta(&comandi).unwrap();
             let ascolto = crate::ipc::ascolta(&segnali).unwrap();
             let leggibili = [p.programma.parent().unwrap()];
-            let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &Scritture::default(), &leggibili, &segnali).unwrap();
+            let scritture = Scritture { progetto, ..Default::default() };
+            let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &scritture, &leggibili, &segnali).unwrap();
             let sid = g.sid();
             for f in [&p.dati, &comandi, &stato] {
                 assert_eq!(voci_per(f, &sid).unwrap(), 0, "{}", f.display());
@@ -1224,6 +1247,57 @@ m""#);
                     sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &Scritture::default(), &[vietata], &segnali),
                     Err(e) if e.kind() == ErrorKind::PermissionDenied
                 ));
+            }
+        }
+
+        #[test]
+        fn scrive_nel_progetto_compreso_git_ma_non_nel_profilo_o_nei_dati() {
+            let p = prova();
+            let segnali = p.dati.join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+            let codex = p.casa_finta.join(".codex");
+            let git = p.progetto.join(".git");
+            for dir in [&git, &codex, &p.casa_finta.join(".claude")] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            for file in ["config.toml", "auth.json"] {
+                std::fs::write(codex.join(file), "originale").unwrap();
+            }
+            let scritture = Scritture { progetto: true, ..Default::default() };
+            for vietata in [p.d.path(), &p.dati] {
+                assert!(matches!(
+                    sessione(&cmd, vec![], vietata, &p.lavoro, &scritture, &[], &segnali),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied
+                ));
+            }
+            let args = ["/d", "/q", "/c"].map(String::from).to_vec();
+            let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &scritture, &[&codex], &segnali).unwrap();
+            let sid = g.sid();
+            let env = ambiente(&p.lavoro, "");
+            let esegui = |comando: &str, da: &str, a: &str| {
+                let mut riga = v[1..].to_vec();
+                riga.extend([comando, "/y", da, a].map(String::from));
+                esegui_sessione(&riga, &env).unwrap()
+            };
+            assert_eq!(esegui("copy", "codice.txt", "nuovo.txt"), 0);
+            assert_eq!(esegui("copy", "nuovo.txt", r".git\index.lock"), 0);
+            assert_eq!(esegui("move", r".git\index.lock", r".git\index"), 0);
+            assert_eq!(esegui("copy", r"..\casa\.codex\config.toml", r"..\lavoro\letto.txt"), 0);
+            for vietato in [
+                r"..\casa\nuovo.txt", r"..\fuori\nuovo.txt", r"..\dati\stato.json",
+                r"..\casa\.ssh\id_test", r"..\casa\.claude\nuovo.txt",
+                r"..\casa\.codex\config.toml", r"..\casa\.codex\auth.json",
+            ] {
+                assert_ne!(esegui("copy", "codice.txt", vietato), 0, "scrittura consentita in {vietato}");
+            }
+            drop(g);
+            for file in [&p.progetto, &git, &git.join("index"), &codex, &p.lavoro] {
+                assert_eq!(voci_per(file, &sid).unwrap(), 0, "{}", file.display());
+            }
+            assert_eq!(std::fs::read_to_string(git.join("index")).unwrap(), "codice del progetto");
+            for file in ["config.toml", "auth.json"] {
+                assert_eq!(std::fs::read_to_string(codex.join(file)).unwrap(), "originale");
             }
         }
 

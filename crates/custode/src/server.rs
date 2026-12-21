@@ -633,9 +633,10 @@ impl Condiviso {
         };
         let codex = !coordinatore && blocca(&self.codex).contains(&id);
         let mut progetti = Vec::new();
-        if ruolo == Ruolo::SolaLettura {
+        if ruolo == Ruolo::SolaLettura || codex || ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) {
             progetti.extend(blocca(&self.indice).tutti().iter().map(|p| p.cartella.clone()));
             progetti.extend(self.tutte().iter().map(|s| s.cartella.clone()));
+            progetti.extend(blocca(&self.standby).values().map(|v| v.sessione.cartella.clone()));
         }
         Sessione::apri(Avvio {
             id,
@@ -3179,6 +3180,7 @@ fn registri_iniziali(st: &Condiviso) -> Vec<Evento> {
     eventi.extend(blocca(&st.revisioni).tutte.iter().cloned().map(|info| Evento::Revisione { info }));
     eventi.extend(blocca(&st.discussioni).tutte().into_iter().map(|info| Evento::Discussione { info }));
     eventi.push(blocca(&st.coord).evento());
+    eventi.extend(st.sessioni().iter().filter_map(|s| s.avviso_gabbia.as_ref().map(errore)));
     eventi
 }
 
@@ -3261,6 +3263,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);
+                if let Some(avviso) = &s.avviso_gabbia {
+                    a_tutti(&iscritti, &errore(avviso));
+                }
                 for evento in ripristinate {
                     a_tutti(&iscritti, &evento);
                 }

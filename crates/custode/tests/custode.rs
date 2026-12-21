@@ -3900,7 +3900,8 @@ fn sessione_locale_solo_con_il_si_dell_utente() {
 #[test]
 fn sessione_codex_con_hook_e_ripresa() {
     let d = tempfile::tempdir().unwrap();
-    let progetto = d.path().join("progetto");
+    let repo = tempfile::tempdir().unwrap();
+    let progetto = repo.path().join("progetto");
     std::fs::create_dir_all(&progetto).unwrap();
     let cmd = "echo SEGRETO=$REGIA_SEGRETO; for a in \"$@\"; do case \"$a\" in --dangerously*|hooks.Perm*|resume|0aa1*) echo \"ARG:$a\";; esac; done; exec cat";
     let cu = avvia(d.path(), cmd);
@@ -3912,6 +3913,7 @@ fn sessione_codex_con_hook_e_ripresa() {
     let s = info.id;
     let schermo = aspetta_testo(&mut c, s, "ARG:hooks.PermissionRequest");
     assert!(schermo.contains("ARG:--dangerously-bypass-hook-trust"), "{schermo}");
+    assert!(schermo.contains("ARG:--dangerously-bypass-approvals-and-sandbox"), "{schermo}");
     assert!(!schermo.contains("ARG:resume"), "{schermo}");
     // SessionStart di Codex: il suo id della conversazione si salva.
     let seg = segreto_di(&mut c, s);
@@ -3934,6 +3936,7 @@ fn sessione_codex_con_hook_e_ripresa() {
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     let schermo = aspetta_testo(&mut c, s, &format!("ARG:{sid}"));
+    assert!(schermo.contains("ARG:--dangerously-bypass-approvals-and-sandbox"), "{schermo}");
     assert!(schermo.contains("ARG:resume"), "{schermo}");
     cu.ferma();
 }
@@ -3942,7 +3945,8 @@ fn sessione_codex_con_hook_e_ripresa() {
 #[test]
 fn codex_non_salta_la_fiducia_di_hook_del_progetto() {
     let d = tempfile::tempdir().unwrap();
-    let progetto = d.path().join("progetto");
+    let repo = tempfile::tempdir().unwrap();
+    let progetto = repo.path().join("progetto");
     std::fs::create_dir_all(progetto.join(".codex")).unwrap();
     std::fs::write(progetto.join(".codex/hooks.json"), "{}").unwrap();
     let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; for a in \"$@\"; do case \"$a\" in --dangerously*|hooks.Stop*) echo \"ARG:$a\";; esac; done; exec cat");
@@ -3951,7 +3955,7 @@ fn codex_non_salta_la_fiducia_di_hook_del_progetto() {
     c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Codex".into() });
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!() };
     let schermo = aspetta_testo(&mut c, info.id, "ARG:hooks.Stop");
-    assert!(!schermo.contains("--dangerously"), "{schermo}");
+    assert!(!schermo.contains("--dangerously-bypass-hook-trust"), "{schermo}");
     cu.ferma();
 }
 
@@ -5042,5 +5046,43 @@ fn lucchetto_aperture_automatiche_anche_loro_in_sola_lettura() {
     h.manda(&Richiesta::ChiediApertura { id, segreto, progetto: "web".into(), motivo: "leggere il client".into() });
     let e = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. }));
     assert!(matches!(e, Some(Evento::Aperta { info }) if info.sola_lettura && info.cartella.ends_with("web")));
+    cu.ferma();
+}
+
+#[test]
+fn coordinatore_codex_in_gabbia_fuori_dai_dati_del_custode() {
+    let d = tempfile::tempdir_in("/tmp").unwrap();
+    let base = d.path().canonicalize().unwrap();
+    let dati = base.join("dati");
+    let altro = base.join("altro");
+    std::fs::create_dir(&altro).unwrap();
+    let cu = avvia(&dati, r#"
+        printf '%s\n' "$0" "$@" > avvio
+        printf '%s' "$TMPDIR" > temporanea
+        echo ok > "$TMPDIR/prova"
+        dati="${REGIA_SEGNALI%/*}"
+        (echo no > "$dati/vietato") 2>/dev/null
+        (echo no > "${dati%/*}/altro/vietato") 2>/dev/null
+        echo "PROVA FINITA"
+        exec cat
+    "#);
+    let mut c = Cliente::nuovo(&dati);
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: false });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) else { panic!() };
+    aspetta_testo(&mut c, info.id, "PROVA FINITA");
+    let lavoro = info.cartella.canonicalize().unwrap();
+    assert!(!lavoro.starts_with(&dati));
+    let avvio = std::fs::read_to_string(lavoro.join("avvio")).unwrap();
+    let args: Vec<_> = avvio.lines().collect();
+    assert_eq!(args[0], "codex");
+    assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox"));
+    assert!(args.contains(&r#"notify=["/usr/bin/true","notifica-codex"]"#));
+    assert!(args.contains(&r#"mcp_servers.regia.args=["mcp","--coordinatore"]"#));
+    let percorso = std::fs::read_to_string(lavoro.join("temporanea")).unwrap();
+    let tmp = Path::new(&percorso).canonicalize().unwrap();
+    assert!(!tmp.starts_with(&dati) && tmp != lavoro);
+    assert_eq!(std::fs::read_to_string(tmp.join("prova")).unwrap(), "ok\n");
+    assert!(!dati.join("vietato").exists() && !altro.join("vietato").exists());
     cu.ferma();
 }

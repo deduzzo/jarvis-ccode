@@ -126,7 +126,7 @@ Il registro locale (`decisioni.jsonl` nella cartella dei dati) conserva le voci 
 **Jarvis CCode → Nuova sessione con…** (⇧⌘N) elenca con che cosa può partire una sessione:
 
 - **Claude**: Claude Code con il tuo account, come sempre.
-- **Codex**: OpenAI Codex con il tuo account ChatGPT. Ha gli stessi avvisi, le stesse domande tra sessioni e i pulsanti dei permessi nella tessera. Dopo lo standby riprende la stessa conversazione. La prima volta in una cartella nuova Codex chiede se ti fidi: rispondi tu nella tessera.
+- **Codex** usa il tuo account ChatGPT. In scrittura esegue i comandi senza chiedere conferma, anche quando riprendi la conversazione dopo lo standby. Per esaminare codice senza modificarlo usa il lucchetto.
 - **Goose**: con il fornitore della sua configurazione, o con il tuo abbonamento Claude se non ne ha uno. Goose non avvisa delle richieste di permesso: le azioni rischiose le conferma nel suo terminale (modalità *smart approve*), e rispondi lì. Gli hook di Jarvis CCode per Goose stanno in `~/.agents/plugins/jarvis-ccode` e fuori da Jarvis CCode non fanno nulla.
 - **Profili salvati**: un modello di Unsloth Studio, o un server compatibile con l'API di Anthropic o di OpenAI (per esempio un'IA aziendale). Dai al coordinatore indirizzo, modello ed eventuale chiave: lui salva il profilo. Per un server Claude Code scrive anche un file di impostazioni in `profili/` nella cartella dei dati, usabile fuori con `claude --settings <file>`.
 - **Modelli di Unsloth Studio**: Claude Code con un modello sul Mac, caricato ottimizzato (cache KV a 8 bit, uno slot per sessione, prompt ridotto). Vale solo per quella sessione: la configurazione di Claude non cambia. Il primo turno è lento, perché il modello legge il prompt di sistema.
@@ -138,6 +138,16 @@ Le sessioni con un modello locale o con un server segnato «da verificare» le g
 In fondo al pannello «Nuova sessione», sotto **Unsloth Studio**, scegli l'indirizzo di Unsloth (vuoto: 127.0.0.1:8888, o quello che dice Unsloth; solo indirizzi di questo Mac) e le variabili d'ambiente in più per le sessioni locali, scritte `NOME=valore` separate da spazi. Invio salva. Attribuzione spenta, niente traffico non essenziale, niente cache dei prompt e contesto uguale a quello caricato li imposta già Jarvis CCode.
 
 Dal terminale: `regia profili`, `regia apri-con <profilo> <cartella>`, `regia locale <modello> <cartella> [compito]`, `regia profilo-predefinito [nome]`.
+
+### Dove può scrivere Codex
+
+Quando apri una sessione in scrittura, scegli la cartella del singolo progetto. Codex può modificarla, compresa `.git`, usare una temporanea privata e collegarsi a Internet. Può quindi creare commit, scaricare pacchetti e comunicare con servizi esterni senza fermarsi a chiedere permessi. La scritta **YOLO mode** nel terminale descrive i permessi interni di Codex. Jarvis CCode applica la gabbia del sistema all’intero processo e ai suoi figli. Su Mac e Linux i file esterni al progetto possono restare leggibili. Su Windows la gabbia limita anche la lettura e impedisce i collegamenti a `localhost` e alla rete locale.
+
+Il **coordinatore Codex** lavora in una cartella temporanea vuota fuori dai dati del custode. Per intervenire sui progetti usa le sessioni del mosaico. Alla chiusura perde i file di lavoro temporanei. Le conferme di Jarvis CCode, come quella per sbloccare una sessione, restano a te.
+
+La configurazione e il login personali di Codex sono protetti. Se l’accesso scade, rinnovalo da un terminale esterno e riapri la sessione. Se il progetto o una cartella superiore contiene una configurazione `.codex` propria, la scelta di fiducia per gli hook resta a te. Se `.git` rimanda fuori dalla cartella, come in alcuni worktree, la gabbia può impedire il commit.
+
+**Se la gabbia non è disponibile**, un avviso nella finestra e nel diario segnala il passaggio al sandbox `workspace-write` di Codex. La rete è abilitata. I comandi fuori dai limiti falliscono senza chiedere conferma e Git può ricevere un errore su `.git/index.lock`. Su Linux controlla che **bubblewrap** sia installato e funzionante. La sola lettura richiede sempre la gabbia.
 
 ## Il coordinatore
 

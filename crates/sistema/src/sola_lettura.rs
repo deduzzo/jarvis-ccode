@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn testo(p: &Path) -> io::Result<&str> {
-    p.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "percorso non UTF-8 nella gabbia di sola lettura"))
+    p.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "percorso non UTF-8 nella gabbia di sistema"))
 }
 
 /// Prepara l'avvio nella PTY. Il chiamante imposta TMPDIR sulla temporanea privata e passa
 /// in `scritture` solo i percorsi di servizio indispensabili al programma. Devono restare
-/// separati dal progetto, anche dopo la risoluzione dei collegamenti.
+/// separati dal progetto, anche quando `scritture.progetto` ne consente la modifica.
 /// Nella cartella dei dati del custode è raggiungibile solo la presa `segnali`.
+/// `Unsupported` segnala che manca il motore della gabbia o che la prova non è riuscita.
 pub fn comando(
     progetto: &Path,
     temporanea: &Path,
@@ -24,13 +25,16 @@ pub fn comando(
     argomenti: Vec<String>,
 ) -> io::Result<(PathBuf, Vec<String>)> {
     let progetto = progetto.canonicalize()?;
+    if !progetto.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "il progetto deve essere una cartella"));
+    }
     let mut permesse = Vec::new();
     for p in std::iter::once(temporanea).chain(scritture.consentite.iter().map(PathBuf::as_path)) {
         let vero = p.canonicalize()?;
         if !vero.is_dir() || vero.starts_with(&progetto) || progetto.starts_with(&vero) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("sola lettura: {} deve restare separato dal progetto", p.display()),
+                format!("gabbia di sistema: {} deve restare separato dal progetto", p.display()),
             ));
         }
         permesse.push(vero);
@@ -46,6 +50,11 @@ pub fn comando(
         }
     }
     let escluse = scritture.esclusioni(&permesse)?;
+    // Anche il progetto, se scrivibile, deve superare il controllo sui dati del
+    // custode. Su Linux riceve lo stesso montaggio delle altre cartelle private.
+    if scritture.progetto {
+        permesse.push(progetto.clone());
+    }
     // SBPL confronta i percorsi fisici (per esempio /private/tmp, non /tmp). Non
     // seguire un collegamento al posto del socket quando lo si rimonta con bwrap.
     let dati = segnali.parent().ok_or_else(|| io::Error::other("presa dei segnali senza cartella"))?.canonicalize()?;
@@ -53,7 +62,7 @@ pub fn comando(
         return Err(io::Error::other("presa dei segnali non valida"));
     }
     if progetto.starts_with(&dati) || permesse.iter().chain(&scritture.file).any(|p| p.starts_with(&dati) || dati.starts_with(p)) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "sola lettura: la cartella dei dati del custode deve restare separata"));
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "gabbia di sistema: la cartella dei dati del custode deve restare separata"));
     }
     let (eseguibile, mut args) = gabbia(&progetto, &permesse, &scritture.file, &escluse, &dati)?;
     // Prova proprio questo profilo prima di annunciare la sessione: per esempio su Linux
@@ -63,10 +72,10 @@ pub fn comando(
         .arg("/usr/bin/true")
         .current_dir(&progetto)
         .output()
-        .map_err(|e| io::Error::new(e.kind(), format!("gabbia di sola lettura, {}: {e}", eseguibile.display())))?;
+        .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, format!("gabbia di sistema, {}: {e}", eseguibile.display())))?;
     if !esito.status.success() {
-        return Err(io::Error::other(format!(
-            "gabbia di sola lettura non disponibile ({}): {}",
+        return Err(io::Error::new(io::ErrorKind::Unsupported, format!(
+            "gabbia di sistema non disponibile ({}): {}",
             eseguibile.display(),
             String::from_utf8_lossy(&esito.stderr).trim()
         )));
@@ -127,7 +136,9 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[Pa
         args.extend(["-D".into(), format!("ESCLUSA{i}={}", testo(p)?)]);
         profilo.push_str(&format!("(deny file-write* (subpath (param \"ESCLUSA{i}\")))\n"));
     }
-    profilo.push_str(r#"(deny file-write* (subpath (param "PROGETTO")))"#);
+    if !permesse.iter().any(|p| p == progetto) {
+        profilo.push_str(r#"(deny file-write* (subpath (param "PROGETTO")))"#);
+    }
     args.extend(["-p".into(), profilo]);
     Ok(("/usr/bin/sandbox-exec".into(), args))
 }
@@ -161,10 +172,19 @@ pub fn prima_trascrizione(file: &Path) -> PathBuf {
 /// contiene il progetto o il socket dei segnali.
 #[cfg(not(target_os = "macos"))]
 fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+    let runtime = Path::new("/run/user");
+    let dbus = Path::new("/run/dbus");
+    let systemd = Path::new("/run/systemd");
+    // Un bind di /run, di /run/user o dell'intera cartella dell'UID renderebbe
+    // di nuovo raggiungibile il bus di sessione dopo il tmpfs. Non rimontare
+    // neppure i servizi di sistema come cartelle di lavoro.
+    if permesse.iter().any(|p| runtime.starts_with(p) || p.parent() == Some(runtime) || p.starts_with(dbus) || p.starts_with(systemd)) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "la gabbia deve tenere nascosti D-Bus e systemd"));
+    }
     let bwrap = bwrap_fidato(&BWRAP_FIDATI.map(Path::new)).ok_or_else(|| {
         io::Error::new(
-            io::ErrorKind::NotFound,
-            "la sola lettura richiede bubblewrap di sistema (per esempio `sudo apt install bubblewrap`)",
+            io::ErrorKind::Unsupported,
+            "la gabbia richiede bubblewrap di sistema (per esempio `sudo apt install bubblewrap`)",
         )
     })?;
     let mut args = [
@@ -192,13 +212,27 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[Pa
     // Un montaggio in sola lettura non impedisce di collegarsi ai socket. Copri
     // /run/user prima dei bind privati, anche se la cartella dell'UID non esiste
     // ancora. La rete per le API lascia raggiungibili i socket Unix astratti.
-    let runtime = Path::new("/run/user");
     let copri_runtime = runtime.try_exists()?;
     if copri_runtime {
         args.extend(["--tmpfs".into(), testo(runtime)?.into()]);
     }
+    // Blocca anche il bus di sistema e la presa privata di systemd. Conserva
+    // systemd-resolved: /etc/resolv.conf può puntare a uno dei suoi file.
+    let dns = systemd.join("resolve");
+    for dir in [dbus, systemd] {
+        if dir.try_exists()? {
+            args.extend(["--tmpfs".into(), testo(dir)?.into()]);
+            if dir == systemd && dns.try_exists()? {
+                args.extend(["--ro-bind".into(), testo(&dns)?.into(), testo(&dns)?.into()]);
+            }
+            args.extend(["--remount-ro".into(), testo(dir)?.into()]);
+        }
+    }
     // Evita anche la ricerca automatica del bus tramite il desktop.
-    for nome in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"] {
+    for nome in [
+        "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE",
+        "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY",
+    ] {
         args.extend(["--unsetenv".into(), nome.into()]);
     }
     // Un file esistente si monta singolarmente. Per una sessione nuova Claude
@@ -292,6 +326,11 @@ mod tests {
         for servizio in [&base, &dati, &sessioni] {
             verifica(&progetto, servizio);
         }
+        let scritture = Scritture { progetto: true, ..Default::default() };
+        for repo in [&base, &alias, &sessioni] {
+            let errore = comando(repo, &tmp, &scritture, &segnali, Path::new("/bin/sh"), vec![]).unwrap_err();
+            assert_eq!(errore.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]
@@ -311,19 +350,23 @@ mod tests {
     }
 
     /// Fuori dalla CI su Linux la macchina può non avere bubblewrap.
+    fn per_prova<T>(esito: io::Result<T>) -> Option<T> {
+        match esito {
+            Ok(c) => Some(c),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported && !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
+                eprintln!("prova senza bubblewrap utilizzabile: {e}");
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
     fn prova_shell(progetto: &Path, tmp: &Path, scritture: &Scritture, script: &str) -> bool {
         let dati = tempfile::tempdir().unwrap();
         let segnali = dati.path().join("segnali.sock");
         let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
         let c = comando(progetto, tmp, scritture, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
-        let (p, args) = match c {
-            Ok(c) => c,
-            Err(e) if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
-                eprintln!("prova senza bubblewrap utilizzabile: {e}");
-                return false;
-            }
-            Err(e) => panic!("{e}"),
-        };
+        let Some((p, args)) = per_prova(c) else { return false };
         let o = Command::new(p).args(args).current_dir(progetto).env_remove("BASH_ENV").env("TMPDIR", tmp).output().unwrap();
         assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
         true
@@ -345,7 +388,9 @@ mod tests {
             [ "$?" = 126 ] || exit 2
             /bin/sh -c 'echo ok' || exit 3
         "#;
-        assert!(prova_shell(d.path(), tmp.path(), &Scritture::default(), script));
+        for progetto in [false, true] {
+            assert!(prova_shell(d.path(), tmp.path(), &Scritture { progetto, ..Default::default() }, script));
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -387,10 +432,13 @@ mod tests {
         let segnali = d.path().join("segnali.sock");
         let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
         let nome = std::thread::current().name().unwrap().to_string();
-        let (p, args) = comando(progetto.path(), tmp.path(), &Scritture::default(), &segnali,
-            &std::env::current_exe().unwrap(), vec!["--exact".into(), nome]).unwrap();
-        let o = Command::new(p).args(args).env(FIGLIO, "1").env("TMPDIR", tmp.path()).current_dir(progetto.path()).output().unwrap();
-        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
+        for scrivi in [false, true] {
+            let scritture = Scritture { progetto: scrivi, ..Default::default() };
+            let (p, args) = comando(progetto.path(), tmp.path(), &scritture, &segnali,
+                &std::env::current_exe().unwrap(), vec!["--exact".into(), nome.clone()]).unwrap();
+            let o = Command::new(p).args(args).env(FIGLIO, "1").env("TMPDIR", tmp.path()).current_dir(progetto.path()).output().unwrap();
+            assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
+        }
     }
 
     #[test]
@@ -465,6 +513,53 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
     }
 
     #[test]
+    fn scrittura_nel_progetto_compreso_git_e_solo_presa_dei_segnali() {
+        const FIGLIO: &str = "REGIA_PROVA_SCRITTURA_PROGETTO";
+        if let Some(base) = std::env::var_os(FIGLIO) {
+            let base = Path::new(&base);
+            assert_eq!(std::env::current_dir().unwrap(), base.join("progetto"));
+            fs::write("nuovo", "testo").unwrap();
+            fs::write(".git/index.lock", "indice").unwrap();
+            fs::rename(".git/index.lock", ".git/index").unwrap();
+            fs::write(std::env::temp_dir().join("privato"), "temporaneo").unwrap();
+            for p in [
+                "casa/nuovo", "casa/.ssh/chiave", "casa/.claude/impostazioni", "casa/.codex/config.toml",
+                "casa/.codex/auth.json", "altro/nuovo", "progetto/ponte/nuovo", "dati/nuovo",
+            ] {
+                assert!(fs::write(base.join(p), "vietato").is_err(), "{p}");
+            }
+            assert!(fs::read(base.join("dati/privato")).is_err());
+            assert!(crate::ipc::collega(&base.join("dati/custode.sock")).is_err());
+            crate::ipc::collega(&base.join("dati/segnali.sock")).unwrap();
+            return;
+        }
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let base = d.path().canonicalize().unwrap();
+        for p in ["casa/.ssh", "casa/.claude", "casa/.codex", "altro", "progetto/.git", "dati", "tmp"] {
+            fs::create_dir_all(base.join(p)).unwrap();
+        }
+        fs::write(base.join("dati/privato"), "riservato").unwrap();
+        let config = base.join("casa/.codex/config.toml");
+        fs::write(&config, "originale").unwrap();
+        let progetto = base.join("progetto");
+        symlink(base.join("altro"), progetto.join("ponte")).unwrap();
+        let tmp = base.join("tmp");
+        let segnali = base.join("dati/segnali.sock");
+        let _segnali = crate::ipc::ascolta(&segnali).unwrap();
+        let _comandi = crate::ipc::ascolta(&base.join("dati/custode.sock")).unwrap();
+        let scritture = Scritture { progetto: true, ..Default::default() };
+        let nome = std::thread::current().name().unwrap().to_string();
+        let c = comando(&progetto, &tmp, &scritture, &segnali, &std::env::current_exe().unwrap(), vec!["--exact".into(), nome]);
+        let Some((p, args)) = per_prova(c) else { return };
+        let o = Command::new(p).args(args).current_dir(&progetto).env(FIGLIO, &base).env("TMPDIR", &tmp).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(fs::read_to_string(progetto.join("nuovo")).unwrap(), "testo");
+        assert_eq!(fs::read_to_string(progetto.join(".git/index")).unwrap(), "indice");
+        assert_eq!(fs::read_to_string(tmp.join("privato")).unwrap(), "temporaneo");
+        assert_eq!(fs::read_to_string(config).unwrap(), "originale");
+    }
+
+    #[test]
     fn la_shell_legge_il_progetto_e_scrive_solo_dove_permesso() {
         let d = tempfile::tempdir().unwrap();
         let progetto = d.path().join("il progetto");
@@ -502,6 +597,10 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
     #[cfg(target_os = "linux")]
     #[test]
     fn bwrap_separa_la_sessione_e_nasconde_il_bus_del_desktop() {
+        for p in ["/run", "/run/user", "/run/user/1000", "/run/dbus", "/run/systemd"] {
+            let e = gabbia(Path::new(p), &[p.into()], &[], &[], Path::new("/dati")).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        }
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let progetto = d.path().join("progetto");
         let tmp = d.path().join("privata");
@@ -518,30 +617,42 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
             # fosse fuori dallo spazio dei PID della gabbia.
             set -- $(cat /proc/$$/stat)
             test "$6" -gt 0 || exit 3
-            if [ -d /run/user ]; then
-                grep -q ' /run/user ro.* - tmpfs ' /proc/self/mountinfo || exit 4
-                voci=$(ls -A /run/user) && test -z "$voci" || exit 5
-            fi
+            test -z "${DBUS_SYSTEM_BUS_ADDRESS+x}${DBUS_STARTER_ADDRESS+x}${DBUS_STARTER_BUS_TYPE+x}" || exit 4
+            for dir in /run/user /run/dbus /run/systemd; do
+                [ -d "$dir" ] || continue
+                grep -q " $dir ro.* - tmpfs " /proc/self/mountinfo || exit 5
+                voci=$(ls -A "$dir") || exit 6
+                if [ "$dir" = /run/systemd ] && [ "$voci" = resolve ]; then
+                    grep -q ' /run/systemd/resolve ro' /proc/self/mountinfo || exit 7
+                else
+                    test -z "$voci" || exit 8
+                fi
+            done
+            [ -z "$RESOLVED" ] || [ -d /run/systemd/resolve ] || exit 9
+            if [ -r /etc/resolv.conf ]; then cat /etc/resolv.conf; fi
         "#;
-        let c = comando(&progetto, &tmp, &Scritture::default(), &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
-        let (p, args) = match c {
-            Ok(c) => c,
-            Err(e) if std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
-                eprintln!("prova senza bubblewrap utilizzabile: {e}");
-                return;
+        for scrivi in [false, true] {
+            let scritture = Scritture { progetto: scrivi, ..Default::default() };
+            let c = comando(&progetto, &tmp, &scritture, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
+            let Some((p, args)) = per_prova(c) else { return };
+            let o = Command::new(p)
+                .args(args)
+                .env_remove("BASH_ENV")
+                .env("IPC_ESTERNO", fs::read_link("/proc/self/ns/ipc").unwrap())
+                .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/inesistente")
+                .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/inesistente")
+                .env("DBUS_STARTER_ADDRESS", "unix:path=/inesistente")
+                .env("DBUS_STARTER_BUS_TYPE", "system")
+                .env("RESOLVED", if Path::new("/run/systemd/resolve").is_dir() { "1" } else { "" })
+                .env("XDG_RUNTIME_DIR", d.path())
+                .env("DISPLAY", ":123")
+                .env("WAYLAND_DISPLAY", "wayland-finto")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+            if let Ok(dns) = fs::read("/etc/resolv.conf") {
+                assert!(o.stdout == dns, "configurazione DNS diversa dentro e fuori dalla gabbia");
             }
-            Err(e) => panic!("{e}"),
-        };
-        let o = Command::new(p)
-            .args(args)
-            .env_remove("BASH_ENV")
-            .env("IPC_ESTERNO", fs::read_link("/proc/self/ns/ipc").unwrap())
-            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/inesistente")
-            .env("XDG_RUNTIME_DIR", d.path())
-            .env("DISPLAY", ":123")
-            .env("WAYLAND_DISPLAY", "wayland-finto")
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+        }
     }
 }

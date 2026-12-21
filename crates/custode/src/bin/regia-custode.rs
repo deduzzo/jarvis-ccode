@@ -18,7 +18,7 @@ fn main() {
         match sistema::gabbia::esegui_sessione(&argomenti, &ambiente) {
             Ok(codice) => std::process::exit(codice as i32),
             Err(e) => {
-                eprintln!("Sessione in sola lettura non avviata: {e}");
+                eprintln!("Sessione in gabbia non avviata: {e}");
                 std::process::exit(1);
             }
         }

@@ -222,6 +222,7 @@ pub struct Sessione {
     /// La sessione del coordinatore.
     pub coordinatore: bool,
     pub sola_lettura: bool,
+    pub(crate) avviso_gabbia: Option<String>,
     pub locale: Option<crate::locale::Locale>,
 }
 
@@ -277,7 +278,7 @@ pub enum Ruolo {
 
 /// Argomenti di `codex` per il coordinatore: server MCP di Jarvis CCode, notifiche di fine turno e
 /// istruzioni. I valori sono stringhe TOML (JSON è TOML valido per stringhe e array di stringhe).
-pub fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
+fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
     let mut v = argomenti_codex_mcp(regia, istruzioni, "[\"mcp\",\"--coordinatore\"]");
     v.push("-c".into());
@@ -323,26 +324,71 @@ pub fn ambiente_goose_sola_lettura(sola_lettura: bool) -> Option<(String, String
     sola_lettura.then(|| ("GOOSE_MODE".to_string(), "approve".to_string()))
 }
 
-/// Argomenti di `codex` per una sessione del mosaico: gli hook di Jarvis CCode (come per Claude
-/// Code), il server MCP delle sessioni e le istruzioni. `riprendi`: l'id della conversazione Codex.
-pub fn argomenti_sessione_codex(regia: &Path, istruzioni: &str, cartella: &Path, sola_lettura: bool, riprendi: Option<&str>) -> Vec<String> {
+#[derive(Clone, Copy, PartialEq)]
+enum PermessiCodex {
+    SolaLettura,
+    GabbiaProgetto,
+    SenzaGabbia,
+}
+
+/// Le opzioni di esecuzione valgono per la tessera e per il coordinatore.
+/// Mai delegare i comandi a un demone avviato fuori dalla gabbia.
+fn argomenti_sessione_codex(
+    regia: &Path, istruzioni: &str, cartella: &Path, permessi: PermessiCodex, riprendi: Option<&str>, coordinatore: bool,
+) -> Vec<String> {
     let mut v = Vec::new();
-    // Gli hook li scrive Jarvis CCode per questa sola sessione; quelli di un progetto restano
-    // soggetti alla fiducia dell'utente in Codex.
-    if !crate::hook::progetto_con_hook_codex(cartella) {
-        v.push("--dangerously-bypass-hook-trust".to_string());
+    let hook_progetto = crate::hook::progetto_con_hook_codex(cartella);
+    if permessi == PermessiCodex::GabbiaProgetto && !hook_progetto {
+        // Solo per questa invocazione e per una cartella senza configurazione
+        // propria. Il primo avvio altrimenti attende la scelta di fiducia.
+        let percorso = serde_json::Value::from(cartella.canonicalize().unwrap_or_else(|_| cartella.to_owned()).display().to_string());
+        v.extend(["-c".into(), format!(r#"projects={{{percorso}={{trust_level="trusted"}}}}"#)]);
     }
-    v.extend(crate::hook::argomenti_codex(regia));
-    v.extend(argomenti_codex_mcp(regia, istruzioni, "[\"mcp\"]"));
-    // La proposta di aggiornamento fermerebbe ogni sessione del mosaico prima di partire.
-    v.extend(["-c".to_string(), "check_for_update_on_startup=false".to_string()]);
-    // Il sandbox di Codex è il confine: in sola lettura non scrive niente, altrimenti solo nella
-    // cartella del progetto (più le temporanee), anche se la configurazione dell'utente dice altro.
-    v.extend(["-s".to_string(), if sola_lettura { "read-only" } else { "workspace-write" }.to_string()]);
-    if let Some(id) = riprendi.filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
-        v.extend(["resume".to_string(), id.to_string()]);
+    if coordinatore {
+        v.extend(argomenti_codex(regia, istruzioni));
+    } else {
+        // La fiducia negli hook di un progetto resta una decisione dell'utente.
+        if !hook_progetto {
+            v.push("--dangerously-bypass-hook-trust".to_string());
+        }
+        v.extend(crate::hook::argomenti_codex(regia));
+        v.extend(argomenti_codex_mcp(regia, istruzioni, "[\"mcp\"]"));
+    }
+    v.extend(["-c".into(), "check_for_update_on_startup=false".into()]);
+    if let Some(id) = riprendi.filter(|id| uuid::Uuid::try_parse(id).is_ok()) {
+        v.extend(["resume".into(), id.to_string()]);
+    }
+    match permessi {
+        PermessiCodex::SolaLettura => v.extend(["-s".into(), "read-only".into()]),
+        PermessiCodex::GabbiaProgetto => v.extend(["--no-daemon".into(), "--dangerously-bypass-approvals-and-sandbox".into()]),
+        PermessiCodex::SenzaGabbia => v.extend([
+            "--no-daemon", "-a", "never", "-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
+        ].map(String::from)),
     }
     v
+}
+
+/// La ricaduta riguarda solo l'indisponibilità del motore. Un percorso
+/// rifiutato, o una sessione bloccata, non possono allentare la protezione.
+fn esito_gabbia(
+    protetto: std::io::Result<(PathBuf, Vec<String>)>,
+    scrittura_codex: bool,
+    cartella: &Path,
+    ripiego: impl FnOnce() -> std::io::Result<(PathBuf, Vec<String>)>,
+) -> std::io::Result<(PathBuf, Vec<String>, Option<String>)> {
+    match protetto {
+        Ok((p, args)) => Ok((p, args, None)),
+        Err(e) if scrittura_codex && e.kind() == std::io::ErrorKind::Unsupported => {
+            let avviso = format!(
+                "Codex ({}): gabbia di sistema non disponibile. Uso il sandbox workspace-write di Codex con rete e senza richieste. Git potrebbe non riuscire a scrivere in .git.",
+                nome_di(cartella),
+            );
+            protocollo::diario::scrivi("WARN", &format!("{avviso} {e}"));
+            let (p, args) = ripiego()?;
+            Ok((p, args, Some(avviso)))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Come avviare un terminale libero.
@@ -468,50 +514,58 @@ impl Sessione {
             argomenti.push("--permission-mode".into());
             argomenti.push("plan".into());
         }
-        let codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) && !matches!(a.comando, Comando::Shell(_));
+        let coordinatore_codex = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex);
         if let Some(amb) = a.goose {
             env.extend(amb.iter().cloned());
             env.extend(ambiente_goose_sola_lettura(sola));
         }
-        let isolamento = sola.then(|| crate::isolamento::Isolamento::prepara(&a, &mut env)).transpose()?;
+        let usa_codex = a.codex || coordinatore_codex;
+        let isolamento = (sola || usa_codex).then(|| crate::isolamento::Isolamento::prepara(&a, &mut env)).transpose()?;
+        let cartella = isolamento.as_ref().filter(|_| coordinatore_codex).map_or(a.cartella, |g| g.progetto.as_path());
+        let codex = |permessi| {
+            let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, cartella, permessi, a.riprendi.then_some(a.uuid), coordinatore_codex);
+            if let Some(g) = &isolamento {
+                let tmp = serde_json::Value::from(g.tmp.display().to_string());
+                v.splice(0..0, ["-c".into(), format!("sqlite_home={tmp}"), "-c".into(), format!("log_dir={tmp}")]);
+            }
+            programma(a.comando, "codex", v)
+        };
         let (p, args) = if let Some(l) = &a.libero {
             (l.shell.to_path_buf(), vec!["-il".into()])
         } else if a.goose.is_some() {
             programma(a.comando, "goose", argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi))?
-        } else if a.codex {
-            let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, a.cartella, sola, a.riprendi.then_some(a.uuid));
-            if let Some(g) = &isolamento {
-                // Il database locale e i log non richiedono l'accesso in scrittura a CODEX_HOME.
-                let tmp = serde_json::Value::from(g.temporanea.path().display().to_string());
-                v.splice(0..0, ["-c".into(), format!("sqlite_home={tmp}"), "-c".into(), format!("log_dir={tmp}")]);
-            }
-            programma(a.comando, "codex", v)?
-        } else if codex {
-            sistema::programmi::nella_shell_di_login("codex", argomenti_codex(a.regia, a.istruzioni))?
+        } else if usa_codex {
+            codex(if sola { PermessiCodex::SolaLettura } else { PermessiCodex::GabbiaProgetto })?
         } else {
             programma(a.comando, "claude", argomenti)?
         };
-        #[cfg(unix)]
-        let (p, args) = match &isolamento {
-            Some(g) => sistema::sola_lettura::comando(a.cartella, g.temporanea.path(), &g.scritture, a.segnali, &p, args)?,
-            None => (p, args),
-        };
         #[cfg(windows)]
-        let (p, args, gabbia) = match &isolamento {
-            Some(g) => {
+        let mut gabbia = None;
+        let (p, args, avviso_gabbia) = if let Some(g) = &isolamento {
+            #[cfg(unix)]
+            let protetto = sistema::sola_lettura::comando(cartella, &g.tmp, &g.scritture, a.segnali, &p, args);
+            #[cfg(windows)]
+            let protetto = {
                 let mut letture = vec![a.regia];
                 letture.extend(g.leggibili.iter().map(PathBuf::as_path));
-                let (p, args, gabbia) = sistema::gabbia::sessione(
-                    &p, args, a.cartella, g.temporanea.path(), &g.scritture, &letture, a.segnali,
-                )?;
-                // ConPTY cita gli argomenti ma non il nome del programma.
-                (PathBuf::from(format!("\"{}\"", p.display())), args, Some(gabbia))
-            }
-            None => (p, args, None),
+                sistema::gabbia::sessione(&p, args, cartella, &g.tmp, &g.scritture, &letture, a.segnali).map(|(p, args, profilo)| {
+                    gabbia = Some(profilo);
+                    // ConPTY cita gli argomenti ma non il nome del programma.
+                    (PathBuf::from(format!("\"{}\"", p.display())), args)
+                })
+            };
+            // Il ripiego ricostruisce il comando senza recuperare alcun argomento del bypass.
+            esito_gabbia(protetto, g.scritture.progetto, cartella, || {
+                #[cfg(unix)]
+                g.prepara_ripiego()?;
+                codex(PermessiCodex::SenzaGabbia)
+            })?
+        } else {
+            (p, args, None)
         };
-        let cartella = a.cartella;
+        let cartella_sessione = cartella.to_owned();
         #[cfg(windows)]
-        let cartella = isolamento.as_ref().map_or(cartella, |g| g.temporanea.path());
+        let cartella = isolamento.as_ref().filter(|_| gabbia.is_some()).map_or(cartella, |g| g.tmp.as_path());
         let opts = tty::Options {
             shell: Some(shell(p.display().to_string(), args)),
             working_directory: Some(cartella.to_path_buf()),
@@ -553,8 +607,9 @@ impl Sessione {
         });
         Ok(Sessione {
             id: a.id,
-            cartella: a.cartella.to_path_buf(),
-            nome: nome_di(a.cartella),
+            nome: nome_di(&cartella_sessione),
+            cartella: cartella_sessione,
+            avviso_gabbia,
             uuid: a.uuid.to_string(),
             segreto: a.segreto.to_string(),
             pid,
@@ -921,15 +976,50 @@ mod prove_colori {
     use super::*;
 
     #[test]
-    fn codex_nel_sandbox_del_progetto() {
+    fn codex_bypass_solo_in_gabbia_anche_alla_ripresa() {
+        use PermessiCodex::*;
         let d = tempfile::tempdir().unwrap();
-        let sandbox = |sola| {
-            let v = argomenti_sessione_codex(Path::new("/x/regia"), "", d.path(), sola, None);
-            let i = v.iter().position(|a| a == "-s").expect("-s");
-            v[i + 1].clone()
+        let id = "0aa1b2c3-0000-4000-8000-000000000001";
+        for (coordinatore, ripresa) in [(false, None), (false, Some(id)), (true, None)] {
+            let args = |modo| argomenti_sessione_codex(Path::new("/x/regia"), "", d.path(), modo, ripresa, coordinatore);
+            let bypass = "--dangerously-bypass-approvals-and-sandbox";
+            let v = args(GabbiaProgetto);
+            assert!(v.contains(&bypass.into()) && v.contains(&"--no-daemon".into()));
+            assert!(!v.iter().any(|a| a == "-s" || a == "-a" || a == "--approve-for-me"));
+            assert_eq!(v.iter().any(|a| a.starts_with("notify=")), coordinatore);
+            assert_eq!(v.windows(2).any(|p| p == ["resume", id]), ripresa.is_some());
+            let v = args(SenzaGabbia);
+            assert!(!v.contains(&bypass.into()));
+            assert!(v.windows(2).any(|p| p == ["-s", "workspace-write"]));
+            assert!(v.windows(2).any(|p| p == ["-a", "never"]));
+            assert!(v.windows(2).any(|p| p == ["-c", "sandbox_workspace_write.network_access=true"]));
+            assert_eq!(v.windows(2).any(|p| p == ["resume", id]), ripresa.is_some());
+            let v = args(SolaLettura);
+            assert!(!v.iter().any(|a| a == bypass || a == "-a" || a.contains("network_access")));
+            assert!(v.windows(2).any(|p| p == ["-s", "read-only"]));
+        }
+    }
+
+    #[test]
+    fn codex_ricade_solo_se_manca_il_motore_e_avvisa() {
+        use std::io::{Error, ErrorKind};
+        let d = tempfile::tempdir().unwrap();
+        let cartella = d.path().join("repo");
+        std::fs::create_dir(&cartella).unwrap();
+        let ripiego = || {
+            let regia = Path::new("/x/regia");
+            Ok(("codex".into(), argomenti_sessione_codex(regia, "", &cartella, PermessiCodex::SenzaGabbia, None, false)))
         };
-        assert_eq!(sandbox(true), "read-only");
-        assert_eq!(sandbox(false), "workspace-write");
+        let manca = || Err(Error::new(ErrorKind::Unsupported, "bubblewrap assente"));
+        let (_, args, avviso) = esito_gabbia(manca(), true, &cartella, ripiego).unwrap();
+        assert!(args.contains(&"workspace-write".into()));
+        assert!(!args.iter().any(|a| a.contains("bypass-approvals") || a.contains("trust_level")));
+        let avviso = avviso.unwrap();
+        assert!(avviso.contains("repo") && avviso.contains("workspace-write"));
+        assert!(esito_gabbia(manca(), false, &cartella, ripiego).is_err());
+        assert!(esito_gabbia(Err(ErrorKind::PermissionDenied.into()), true, &cartella, ripiego).is_err());
+        let (p, _, avviso) = esito_gabbia(Ok(("gabbia".into(), vec![])), true, &cartella, || panic!()).unwrap();
+        assert!(p.ends_with("gabbia") && avviso.is_none());
     }
 
     #[test]
