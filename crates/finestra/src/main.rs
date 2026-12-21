@@ -21,6 +21,8 @@ mod mosaico_vista;
 mod pannello;
 mod pannello_mockup;
 mod progetto_nuovo;
+#[cfg(all(test, debug_assertions))]
+mod prove_disposizione;
 mod ricerca;
 mod sovrapposta;
 mod sox_vista;
@@ -247,6 +249,9 @@ pub struct Finestra {
     pub(crate) carattere: SharedString,
     pub(crate) caratteri: Vec<SharedString>,
     pub(crate) imp: Impostazioni,
+    file_imp: PathBuf,
+    /// Misura effettiva da cui partono A− e A+ anche in automatico.
+    carattere_coord: f32,
     pub(crate) pannello: Option<Pannello>,
     pub(crate) aperture: usize,
     fuoco: FocusHandle,
@@ -1614,9 +1619,14 @@ impl Finestra {
         if self.decisioni.is_some() {
             return;
         }
-        let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
         if scorciatoie::clic(m) && matches!(k.key.as_str(), "+" | "=" | "-") {
-            self.cambia(grandezza, if k.key == "-" { -1 } else { 1 }, cx);
+            let verso = if k.key == "-" { -1 } else { 1 };
+            if self.coord.2.is_some() && self.attiva_in_vista() == self.coord.2 {
+                self.zoom_coord(verso, cx);
+            } else {
+                let grandezza = if self.imp.automatica { Voce::Fattore } else { Voce::Fissa };
+                self.cambia(grandezza, verso, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -2364,7 +2374,7 @@ impl Render for Finestra {
         }
         let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
         let fascia = match coord_id {
-            Some(k) => self.fascia(k, vw, vh, fascia_h, dim.mosaico.clamp(11., 15.), rapporto, tag, window, cx),
+            Some(k) => self.fascia(k, vw, vh, fascia_h, rapporto, tag, window, cx),
             None => Some(self.fascia_spenta(vw, vh, cx)),
         };
         if in_corsa {
@@ -3065,6 +3075,8 @@ impl Finestra {
         }
         Finestra {
             tessere: Vec::new(),
+            file_imp: impostazioni::percorso(),
+            carattere_coord: imp.minima,
             coll,
             collegato: false,
             attivo: None,

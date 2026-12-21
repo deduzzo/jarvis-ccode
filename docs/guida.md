@@ -177,6 +177,8 @@ Su Mac la sessione non parte mai senza gabbia. Su tutti i sistemi, se la gabbia 
 
 Il coordinatore è una sessione speciale che segue le altre: ne legge lo stato, ti consiglia, scrive alle sessioni e propone di aprire progetti. **Non decide mai al posto tuo**. Usa il tuo abbonamento, niente chiavi API.
 
+Con **Auto** la grandezza del testo segue la larghezza del coordinatore e punta a circa 60 colonne, tenendo conto del fattore di ingrandimento e della dimensione minima. Per fissarla usa **A−** e **A+** nella sua barra oppure, quando scrivi al coordinatore, **⌘−** e **⌘+** (Ctrl su Linux e Windows). La scelta resta salvata anche dopo la chiusura. Nelle altre tessere le scorciatoie continuano a regolare i caratteri del mosaico.
+
 - In **Impostazioni → Coordinatore** scegli **Claude** o **ChatGPT (Codex)**, oppure **Nessuno**.
 - **Voce all'avvio**: il coordinatore parte con la voce nativa del programma scelto.
 - Quando una sessione fa una domanda, si ferma con un errore o finisce un turno con dei problemi (molti errori degli strumenti, password o credenziali, crash, qualcosa «non riuscito»), il coordinatore riceve un avviso in una riga appena è libero. Le fini turno senza problemi arrivano insieme, nel riepilogo successivo o al più dopo 10 minuti.

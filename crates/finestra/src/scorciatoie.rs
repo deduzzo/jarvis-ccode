@@ -82,6 +82,7 @@ fn etichetta_su(testo: &str, mac: bool) -> Cow<'_, str> {
             match dopo.chars().next() {
                 // Nell'editor cerca è Ctrl+F (gpui-component); ⌘, e ⌘? hanno tasti loro.
                 Some('F') => ("Ctrl+F".into(), cmd + 1),
+                Some('−' | '+') => ("Ctrl+".into(), cmd),
                 Some(',') => ("Ctrl+,".into(), cmd + 1),
                 Some('?') => ("F1".into(), cmd + 1),
                 Some('↩') => ("Ctrl+Maiusc+Invio".into(), cmd + '↩'.len_utf8()),
@@ -127,6 +128,7 @@ mod prove {
 
     #[test]
     fn etichette_per_linux_e_windows() {
+        assert_eq!(etichetta_su("⌘− e ⌘+", false), "Ctrl+− e Ctrl++");
         assert_eq!(etichetta_su("Cerca progetti e sessioni   ⌘K", false), "Cerca progetti e sessioni   Ctrl+Maiusc+K");
         assert_eq!(etichetta_su("⌘S salva · ⌘F cerca · ⌘W o ✕ chiude", false), "Ctrl+Maiusc+S salva · Ctrl+F cerca · Ctrl+Maiusc+W o ✕ chiude");
         assert_eq!(etichetta_su("Con **⌘+clic** su", false), "Con **Ctrl+clic** su");

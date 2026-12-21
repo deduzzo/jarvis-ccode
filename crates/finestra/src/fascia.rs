@@ -22,6 +22,30 @@ fn bottone(testo: &str, colore: u32) -> gpui::Div {
 pub const SPENTA_H: f32 = 30.;
 
 impl Finestra {
+    pub(crate) fn zoom_coord(&mut self, verso: i32, cx: &mut Context<Self>) {
+        let attuale = self.imp.coordinatore.carattere.unwrap_or(self.carattere_coord);
+        self.imp.coordinatore.carattere = (verso != 0)
+            .then(|| (attuale + verso as f32).clamp(self.imp.minima, crate::impostazioni::FISSA.1));
+        self.salva_impostazioni();
+        cx.notify();
+    }
+
+    fn pulsanti_zoom(&self, cx: &Context<Self>) -> impl IntoElement {
+        let auto = self.imp.coordinatore.carattere.is_none();
+        let pulsante = |testo, nome: &'static str, verso| {
+            bottone(testo, if auto && verso == 0 { 0x523e92 } else { 0x30285b })
+                .debug_selector(move || nome.into())
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                    this.zoom_coord(verso, cx);
+                    cx.stop_propagation();
+                }))
+        };
+        div().flex_none().flex().gap_1()
+            .child(pulsante("A−", "coord-meno", -1))
+            .child(pulsante("Auto", "coord-auto", 0))
+            .child(pulsante("A+", "coord-piu", 1))
+    }
+
     /// Il coordinatore non c'è: una barra sottile lo dice e lo riaccende con un clic. Se era scelto
     /// ed è caduto (il custode lo riapre da solo, al più tre volte in due minuti) offre «Riapri».
     pub(crate) fn fascia_spenta(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -93,16 +117,17 @@ impl Finestra {
         vw: f32,
         vh: f32,
         h: f32,
-        f: f32,
         rapporto: f32,
         tag: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let attivo = self.attivo == Some(id);
-        let (cw, ch) = (rapporto * f, (f * 1.3).round());
         let testa_h = 24.;
         let w = vw - 2. * MARGINE;
+        let f = self.imp.carattere_coordinatore(w - 16., rapporto);
+        self.carattere_coord = f;
+        let (cw, ch) = (rapporto * f, (f * 1.3).round());
         let cols = (((w - 16.) / cw) as u16).max(10);
         let righe = (((h - testa_h - 12.) / ch) as u16).max(2);
         self.celle.insert(id, (cw, ch));
@@ -194,8 +219,8 @@ impl Finestra {
                         .child(div().flex_none().text_color(rgb(VIOLA)).font_weight(FontWeight::SEMIBOLD).child(format!("◆ Coordinatore · {chi}")))
                         .children(self.coord.1.then(|| div().flex_none().text_color(rgb(0x9fb3d1)).child("voce")))
                         .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
-                        .child(div().flex_1())
-                        .children(tags)
+                        .child(self.pulsanti_zoom(cx))
+                        .child(div().flex_1().min_w_0().flex().gap_1().overflow_hidden().children(tags))
                         .child(self.scambia_coordinatore(cx))
                         .child(self.spegni_coordinatore(cx)),
                 )
