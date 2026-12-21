@@ -65,8 +65,15 @@ pub enum Richiesta {
     Schermo { id: u64 },
     /// Testo degli appunti: il custode lo pulisce e lo mette tra parentesi se il terminale lo chiede.
     Incolla { id: u64, testo: String },
-    /// Scorre lo storico di `righe` (positivo: indietro). Sullo schermo alternativo manda frecce.
-    Scorri { id: u64, righe: i32 },
+    /// Scorre lo storico di `righe` (positivo: indietro). Se il programma ha chiesto il mouse
+    /// gli arrivano eventi della rotella in `punto` (riga, carattere; senza: il centro dello
+    /// schermo); sullo schermo alternativo senza mouse, frecce.
+    Scorri {
+        id: u64,
+        righe: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        punto: Option<(u16, u16)>,
+    },
     Segnale { id: u64, segreto: String, evento: serde_json::Value },
     /// La finestra tiene ferma la sessione (qualcuno la usa) o la libera: il coordinatore non
     /// scrive in una sessione ferma.
@@ -1159,7 +1166,8 @@ mod tests {
             Richiesta::Dimensione { id: 1, cols: 80, righe: 24 },
             Richiesta::Schermo { id: 1 },
             Richiesta::Incolla { id: 1, testo: "a\nb".into() },
-            Richiesta::Scorri { id: 1, righe: -3 },
+            Richiesta::Scorri { id: 1, righe: -3, punto: None },
+            Richiesta::Scorri { id: 1, righe: 2, punto: Some((4, 7)) },
             Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },
             Richiesta::RispondiMockup {
                 mockup: 3,

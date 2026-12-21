@@ -714,17 +714,29 @@ impl Sessione {
         blocca(&self.consegna).in_corso()
     }
 
-    /// Storico indietro (`righe` > 0) o avanti. Sullo schermo alternativo (vim, less) manda frecce.
-    pub fn scorri(&self, righe: i32) {
-        let (alternativo, frecce, app) = {
+    /// Storico indietro (`righe` > 0) o avanti. Al programma che ha chiesto il mouse (Claude Code
+    /// a tutto schermo) arrivano eventi della rotella in `punto` (riga, carattere; senza: il
+    /// centro). Sullo schermo alternativo senza mouse (vim, less) frecce.
+    pub fn scorri(&self, righe: i32, punto: Option<(u16, u16)>) {
+        let (alternativo, frecce, app, mouse, sgr, lato) = {
             let t = self.term.lock();
             let m = t.mode();
             (
                 m.contains(TermMode::ALT_SCREEN),
                 m.contains(TermMode::ALTERNATE_SCROLL) && !m.intersects(TermMode::MOUSE_MODE),
                 m.contains(TermMode::APP_CURSOR),
+                m.intersects(TermMode::MOUSE_MODE),
+                m.contains(TermMode::SGR_MOUSE),
+                (t.screen_lines() as u16, t.columns() as u16),
             )
         };
+        if mouse {
+            let (riga, car) = punto.unwrap_or((lato.0 / 2, lato.1 / 2));
+            let (riga, car) = (riga.min(lato.0.saturating_sub(1)), car.min(lato.1.saturating_sub(1)));
+            let n = righe.unsigned_abs().min(50) as usize;
+            let _ = self.tx.send(Msg::Input(Cow::Owned(rotella(righe > 0, riga, car, sgr).repeat(n))));
+            return;
+        }
         if alternativo && !frecce {
             // Il programma non vuole frecce dalla rotella: niente, e niente storico da scorrere.
         } else if alternativo {
@@ -889,6 +901,18 @@ impl Sessione {
             app_cursore: modi.contains(TermMode::APP_CURSOR),
             scorrimento: off as u32,
         }
+    }
+}
+
+/// Un evento della rotella per il programma: 64 su, 65 giù. Riga e carattere da 0; nel
+/// terminale contano da 1. La codifica classica sta in un byte: oltre 223 si ferma lì.
+fn rotella(su: bool, riga: u16, car: u16, sgr: bool) -> Vec<u8> {
+    let pulsante: u16 = if su { 64 } else { 65 };
+    if sgr {
+        format!("\x1b[<{pulsante};{};{}M", car + 1, riga + 1).into_bytes()
+    } else {
+        let b = |v: u16| (32 + v).min(255) as u8;
+        vec![0x1b, b'[', b'M', b(pulsante), b(car + 1), b(riga + 1)]
     }
 }
 

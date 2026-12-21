@@ -2246,13 +2246,15 @@ impl Render for Finestra {
                         ScrollDelta::Lines(p) => p.y,
                         ScrollDelta::Pixels(p) => f32::from(p.y) / ch,
                     };
+                    // Il punto sotto il puntatore: ai programmi che usano il mouse arriva lì la rotella.
+                    let punto = this.punto_sotto(id, ev.position).map(|p| (p.riga, p.car));
                     let Some(t) = this.tessere.iter_mut().find(|t| t.info.id == id) else { return };
                     // Il trackpad manda pochi punti alla volta: si accumula il resto.
                     t.resto += righe;
                     let intere = t.resto.trunc();
                     if intere != 0. {
                         t.resto -= intere;
-                        this.coll.manda(Richiesta::Scorri { id, righe: intere as i32 });
+                        this.coll.manda(Richiesta::Scorri { id, righe: intere as i32, punto });
                     }
                 }))
                 // Riserva il posto al pulsante anche nelle barre strette e nella striscia degli avvisi.

@@ -483,7 +483,7 @@ impl ClienteApp {
 
     #[frb(sync)]
     pub fn scorri(&self, id: u64, righe: i32) {
-        self.manda(Richiesta::Scorri { id, righe });
+        self.manda(Richiesta::Scorri { id, righe, punto: None });
     }
 }
 

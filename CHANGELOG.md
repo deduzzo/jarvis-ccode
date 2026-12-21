@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- Con il trackpad o la rotella ora scorri anche le sessioni di Claude Code a tutto schermo (`"tui": "fullscreen"`) e gli altri programmi che usano il mouse: lo scorrimento arriva al programma nel punto in cui si trova il puntatore.
+
 ## [v0.5.11] - 2026-12-21 01:48
 
 ### Novità

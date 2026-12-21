@@ -2779,9 +2779,9 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             st.coordinatore.store(attivo, Ordering::Release);
             None
         }
-        Richiesta::Scorri { id, righe } => match st.trova(id) {
+        Richiesta::Scorri { id, righe, punto } => match st.trova(id) {
             Some(s) => {
-                s.scorri(righe);
+                s.scorri(righe, punto);
                 None
             }
             None => Some(errore(format!("sessione {id} inesistente"))),
