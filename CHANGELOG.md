@@ -21,6 +21,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Al riavvio il custode applica le cartelle dei progetti scelte anche prima che si colleghi la finestra.
+- Su Windows, quando non ci sono terminali attivi, il custode evita di rifiutare i comandi della finestra a causa di vecchi identificativi di processo.
 - Quando la gabbia è attiva, anche i processi che si staccano dal terminale di Claude Code o Codex restano esclusi dai comandi riservati alla finestra.
 
 ## [v0.5.13] - 2026-12-21 05:12

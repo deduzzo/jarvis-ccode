@@ -2195,6 +2195,13 @@ fn puo_comandare(pid: Option<i32>, pty: &HashSet<u32>) -> bool {
     if pty.contains(&0) {
         return false;
     }
+    // Su Windows i PID dei genitori usciti restano nell'istantanea e
+    // possono essere riutilizzati. Senza PTY vive basta verificare che
+    // il mittente esista, senza percorrere catene di antenati estranei.
+    #[cfg(windows)]
+    if pty.is_empty() {
+        return sistema::processi::info(pid).is_some();
+    }
     // Alacritty chiama setsid per ciascuna PTY. Anche se un padre è già uscito
     // il processo può ancora appartenere alla stessa sessione Unix.
     #[cfg(unix)]
@@ -3546,6 +3553,7 @@ mod prove_accesso {
     fn riconosce_il_processo_della_pty_e_i_suoi_figli() {
         let pid = std::process::id();
         let padre = sistema::processi::info(pid as i32).unwrap().padre;
+        assert!(!puo_comandare(Some(pid as i32), &HashSet::from([0])));
         assert!(!puo_comandare(Some(pid as i32), &HashSet::from([pid])));
         assert!(!puo_comandare(Some(pid as i32), &HashSet::from([padre as u32])));
         assert!(puo_comandare(Some(pid as i32), &HashSet::new()));
