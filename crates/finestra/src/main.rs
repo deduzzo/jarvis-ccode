@@ -3,19 +3,22 @@
 
 mod affianca;
 mod aree;
-mod bordi;
-mod disposizione;
 mod aspetto;
 mod benvenuto;
 mod bersaglio;
+mod bordi;
 mod collegamento;
 mod coordinatore_vista;
 mod decisioni_vista;
+mod disposizione;
 mod fascia;
 mod foto_mockup;
 mod pulizia_vista;
 mod locali_vista;
 mod lucchetto;
+mod separata;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod livello;
 mod editor;
 mod griglia;
 mod impostazioni;
@@ -238,7 +241,8 @@ pub struct Finestra {
     /// Ultima disposizione: si ricalcola solo se cambiano area, pesi o ferma.
     disposizione: Option<disposizione::Disposizione>,
     gesto: Option<disposizione::Gesto>,
-    menu_coord: bool,
+    menu_coord: Option<gpui::AnyWindowHandle>,
+    distacco: separata::Distacco,
     /// Testo composto in corso (tasti morti, metodi di immissione) e la sessione in cui è iniziato.
     marcato: Option<(u64, String)>,
     /// Sessione in cui è stato premuto l'ultimo tasto non ripetuto.
@@ -350,6 +354,26 @@ fn riga_stilizzata(
 }
 
 impl Finestra {
+    fn rapporto_carattere(&self, window: &Window) -> f32 {
+        let fid = window.text_system().resolve_font(&font(self.carattere.clone()));
+        // Larghezza di un carattere per punto di dimensione: dipende dal font scelto.
+        window
+            .text_system()
+            .em_advance(fid, px(100.))
+            .map(|a| f32::from(a) / 100.)
+            .ok()
+            .filter(|r| r.is_finite() && (0.3..=1.2).contains(r))
+            .unwrap_or(0.6)
+    }
+
+    fn nel_mosaico(&self) -> Vec<u64> {
+        self.tessere
+            .iter()
+            .filter(|t| !self.pila.contiene(t.info.id) && !self.standby.contiene(t.info.id) && !t.info.coordinatore)
+            .map(|t| t.info.id)
+            .collect()
+    }
+
     fn tessera(&self, id: u64) -> Option<&Tessera> {
         self.tessere.iter().find(|t| t.info.id == id)
     }
@@ -1479,31 +1503,34 @@ impl Finestra {
         }
     }
 
-    /// Scrive nella tessera attiva. Il primo tasto la ferma; l'Invio la rilascia.
-    fn invia(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        if let Some(a) = self.attivo {
-            self.invia_a(a, bytes, cx);
+    /// La finestra separata ha un solo destinatario. Scriverci non può
+    /// spostare la tastiera o sbloccare una bozza nel mosaico.
+    fn destinatario(&self, window: &Window) -> Option<u64> {
+        if self.nella_separata(window) {
+            self.coord.2.filter(|id| self.tessera(*id).is_some())
+        } else {
+            self.attivo
         }
     }
 
-    /// Scrive nella sessione `a`, solo se è ancora quella attiva: un tasto partito altrove si scarta.
-    fn invia_a(&mut self, a: u64, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        if self.attivo != Some(a) || !self.collegato {
+    /// Scarta un tasto partito altrove o diretto a una tessera ridotta al titolo.
+    fn invia_a(&mut self, a: u64, bytes: &[u8], window: &Window, cx: &mut Context<Self>) {
+        if self.destinatario(window) != Some(a) || !self.collegato {
             return;
         }
-        // Con la finestra troppo piccola la tessera attiva è solo un titolo: chi scrive non
-        // vedrebbe che cosa manda. Meglio non mandare nulla.
-        if !self.attivo_visibile && self.rett_generazione == self.generazione {
+        if !self.nella_separata(window) && !self.attivo_visibile && self.rett_generazione == self.generazione {
             return;
         }
         // Invio ed Esc chiudono ciò che si stava scrivendo: la tessera torna libera.
         let libera = bytes.contains(&b'\r') || bytes == b"\x1b";
-        self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(&bytes) });
-        // Il coordinatore sta nella sua fascia: nessuna tessera del mosaico da fermare.
+        self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(bytes) });
+        // Il coordinatore è fuori dal mosaico e non ha una tessera da fermare.
         if self.coord.2 != Some(a) {
             self.ferma(a, libera);
         }
-        self.selezione = None;
+        if !self.nella_separata(window) {
+            self.selezione = None;
+        }
         cx.notify();
     }
 
@@ -1549,15 +1576,17 @@ impl Finestra {
         cx.notify();
     }
 
-    fn incolla(&mut self, cx: &mut Context<Self>) {
+    fn incolla(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(testo) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
-        let Some(a) = self.attivo else { return };
-        if !self.attivo_visibile || !self.collegato {
+        let Some(a) = self.destinatario(window) else { return };
+        if (!self.nella_separata(window) && !self.attivo_visibile) || !self.collegato {
             return;
         }
         // Un incolla non è un invio: la tessera resta ferma.
         self.coll.manda(Richiesta::Incolla { id: a, testo });
-        self.ferma(a, false);
+        if self.coord.2 != Some(a) {
+            self.ferma(a, false);
+        }
         cx.notify();
     }
 
@@ -1577,6 +1606,25 @@ impl Finestra {
     fn tasto(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        if self.menu_coord == Some(window.window_handle()) {
+            if k.key == "escape" {
+                self.menu_coord = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let zoom = (scorciatoie::clic(m) && matches!(k.key.as_str(), "+" | "=" | "-"))
+            .then_some(if k.key == "-" { -1 } else { 1 });
+        if self.nella_separata(window) {
+            if let Some(verso) = zoom {
+                self.zoom_coord(verso, cx);
+                cx.stop_propagation();
+            } else {
+                self.tasto_terminale(ev, window, cx);
+            }
+            return;
+        }
         // Il nome del progetto nuovo e la configurazione iniziale stanno sopra tutto: i tasti
         // non vanno alle sessioni sotto.
         if self.nuovo.is_some() {
@@ -1624,8 +1672,7 @@ impl Finestra {
         if self.decisioni.is_some() {
             return;
         }
-        if scorciatoie::clic(m) && matches!(k.key.as_str(), "+" | "=" | "-") {
-            let verso = if k.key == "-" { -1 } else { 1 };
+        if let Some(verso) = zoom {
             if self.coord.2.is_some() && self.attiva_in_vista() == self.coord.2 {
                 self.zoom_coord(verso, cx);
             } else {
@@ -1674,24 +1721,31 @@ impl Finestra {
             }
             return;
         }
+        self.tasto_terminale(ev, window, cx);
+    }
+
+    fn tasto_terminale(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = &k.modifiers;
         if scorciatoie::comando(m) {
             match k.key.to_ascii_lowercase().as_str() {
-                "v" => self.incolla(cx),
-                "c" => self.copia(cx),
+                "v" => self.incolla(window, cx),
+                "c" if !self.nella_separata(window) => self.copia(cx),
                 _ => {}
             }
             cx.stop_propagation();
             return;
         }
         // Un tasto tenuto premuto non passa a un'altra sessione: le ripetizioni restano dove è partito.
+        let Some(id) = self.destinatario(window) else { return };
         if !ev.is_held {
-            self.premuto = self.attivo;
-        } else if self.premuto != self.attivo {
+            self.premuto = Some(id);
+        } else if self.premuto != Some(id) {
             return;
         }
-        let app = self.attivo.and_then(|a| self.tessera(a)).is_some_and(|t| t.griglia.app_cursore);
+        let app = self.tessera(id).is_some_and(|t| t.griglia.app_cursore);
         let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) else { return };
-        self.invia(bytes, cx);
+        self.invia_a(id, &bytes, window, cx);
         cx.stop_propagation();
     }
 }
@@ -1704,14 +1758,29 @@ impl EntityInputHandler for Finestra {
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
         Some(UTF16Selection { range: 0..0, reversed: false })
     }
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+    fn marked_text_range(&self, window: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         // Dirlo al sistema serve: un clic altrove chiude la composizione invece di lasciarla aperta.
-        self.marcato.as_ref().map(|(_, t)| 0..t.encode_utf16().count())
+        let marcato = if self.nella_separata(window) { &self.distacco.marcato } else { &self.marcato };
+        marcato.as_ref().map(|(_, t)| 0..t.encode_utf16().count())
     }
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marcato = None;
+    fn unmark_text(&mut self, window: &mut Window, _: &mut Context<Self>) {
+        if self.nella_separata(window) {
+            self.distacco.marcato = None;
+        } else {
+            self.marcato = None;
+        }
     }
-    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_coord == Some(window.window_handle()) {
+            return;
+        }
+        if self.nella_separata(window) {
+            let dove = self.distacco.marcato.take().map(|(id, _)| id).or(self.coord.2);
+            if let Some(id) = dove && !testo.is_empty() {
+                self.invia_a(id, testo.as_bytes(), window, cx);
+            }
+            return;
+        }
         if let Some(n) = self.nuovo.as_mut() {
             // Tab e simili non fanno parte di un nome di cartella.
             let pulito: String = testo.chars().filter(|c| !c.is_control()).collect();
@@ -1756,10 +1825,14 @@ impl EntityInputHandler for Finestra {
             && !testo.is_empty()
             && self.pannello.is_none()
         {
-            self.invia_a(id, testo.as_bytes().to_vec(), cx);
+            self.invia_a(id, testo.as_bytes(), window, cx);
         }
     }
-    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) {
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, testo: &str, _: Option<Range<usize>>, window: &mut Window, _: &mut Context<Self>) {
+        if self.nella_separata(window) {
+            self.distacco.marcato = self.coord.2.filter(|_| !testo.is_empty()).map(|id| (id, testo.to_string()));
+            return;
+        }
         // Con la ricerca o il mockup aperti la composizione non è di nessun terminale: il testo
         // finale arriva al campo.
         if self.ricerca.is_some() || self.nuovo.is_some() || self.benvenuto.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() || self.sopra.is_some() {
@@ -1812,6 +1885,8 @@ impl Render for Finestra {
         if self.prova_affianca.is_none() && std::env::var_os("REGIA_PROVA_AFFIANCA").is_some() {
             self.prova_confronto(window, cx);
         }
+        let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
+        self.sincronizza_separata(coord_id.is_some(), window, cx);
         // Nel confronto non si disegna la stessa vista web due volte e non si
         // mandano tasti o azioni ai pannelli coperti.
         if let Some(confronto) = self.vista_confronto(window, cx) {
@@ -1827,23 +1902,8 @@ impl Render for Finestra {
         let tema = self.tema.clone();
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-        let fid = window.text_system().resolve_font(&font(self.carattere.clone()));
-        // Larghezza di un carattere per punto di dimensione: dipende dal font scelto.
-        let rapporto = window
-            .text_system()
-            .em_advance(fid, px(100.))
-            .map(|a| f32::from(a) / 100.)
-            .ok()
-            .filter(|r| r.is_finite() && (0.3..=1.2).contains(r))
-            .unwrap_or(0.6);
-        // Il coordinatore sta nella sua fascia, fuori dal mosaico; il filtro per tag e le
-        // discussioni decidono quali tessere e in che ordine.
-        let nel_mosaico: Vec<u64> = self
-            .tessere
-            .iter()
-            .filter(|t| !self.pila.contiene(t.info.id) && !self.standby.contiene(t.info.id) && !t.info.coordinatore)
-            .map(|t| t.info.id)
-            .collect();
+        let rapporto = self.rapporto_carattere(window);
+        let nel_mosaico = self.nel_mosaico();
         if self.filtro_tag.as_ref().is_some_and(|f| !coordinatore_vista::tag_di(&nel_mosaico, &self.schede).contains(f)) {
             self.filtro_tag = None;
         }
@@ -1853,10 +1913,9 @@ impl Render for Finestra {
             .into_iter()
             .filter_map(|id| self.tessera(id).map(|t| (id, t.info.sintesi)))
             .collect();
-        let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
         let aree = aree::calcola(vw, vh, coord_id.map(|_| &self.imp.coordinatore));
         if coord_id.is_none() {
-            self.menu_coord = false;
+            self.menu_coord = None;
         }
         let evidenziata = self.evidenza.di(Instant::now()).filter(|e| self.attivo != Some(*e));
         let primo_piano = self.primo_piano.aggiorna(&visibili);
@@ -2752,7 +2811,7 @@ impl Render for Finestra {
                     this.esc_telefono(window, cx);
                     return;
                 }
-                if std::mem::take(&mut this.menu_coord) || this.aspetto_aperto.take().is_some() {
+                if this.menu_coord.take_if(|h| *h == window.window_handle()).is_some() || this.aspetto_aperto.take().is_some() {
                     cx.notify();
                     return;
                 }
@@ -2824,7 +2883,6 @@ impl Render for Finestra {
             .children(elementi)
             .children(fascia)
             .children(aree.coordinatore.map(|r| self.bordo_coordinatore(r, cx)))
-            .children(aree.coordinatore.filter(|_| self.menu_coord).map(|r| self.menu_disposizione(r, vw, vh, cx)))
             .children(scollegato.then(|| {
                 div()
                     .absolute()
@@ -2847,6 +2905,7 @@ impl Render for Finestra {
                     )
             }))
             .child(self.barra(vw, cx))
+            .children(aree.coordinatore.filter(|_| self.menu_coord.is_some()).map(|r| self.menu_disposizione(r, vw, vh, cx)))
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
             .children(pannello_mockup)
             .children(pulizia)
@@ -2950,7 +3009,6 @@ fn main() {
         // Per la foto automatica non sottrarre la tastiera a chi sta lavorando.
         let prova_affianca = cfg!(feature = "foto") && std::env::var_os("REGIA_PROVA_AFFIANCA").is_some();
         let solo_foto = cfg!(feature = "foto") && ["REGIA_PROVA_DECISIONI", "REGIA_PROVA_AFFIANCA"].iter().any(|k| std::env::var(k).as_deref() == Ok("foto"));
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
         let dati = dati.clone();
         cx.open_window(
             WindowOptions {
@@ -3064,6 +3122,7 @@ impl Finestra {
             .map(SharedString::from)
             .or_else(|| caratteri.first().cloned())
             .unwrap_or_else(|| "Menlo".into());
+        Self::osserva_chiusura(window, cx);
         let fuoco = cx.focus_handle();
         fuoco.focus(window, cx);
         // Primo avvio su questo Mac: la configurazione iniziale, prima di tutto.
@@ -3139,7 +3198,8 @@ impl Finestra {
             visto: HashMap::new(),
             disposizione: None,
             gesto: None,
-            menu_coord: false,
+            menu_coord: None,
+            distacco: Default::default(),
             marcato: None,
             premuto: None,
             sel_testo: String::new(),

@@ -31,8 +31,9 @@ impl Finestra {
         if self.disposizione.as_ref().is_some_and(|d| d.aree != aree) {
             // Le vecchie coordinate potrebbero coprire il coordinatore o uscire dallo schermo.
             self.corsa.clear();
-            if primo_piano.is_none() {
-                self.fermo.libera();
+            // Conserva la bozza per il custode. Riprenderemo il rettangolo dopo il taglio.
+            if let Some(f) = self.fermo.ferma.take() {
+                self.fermo.in_attesa = Some(f.id);
             }
             if matches!(self.gesto, Some(Gesto::Tessere(_))) {
                 self.gesto = None;
@@ -71,7 +72,7 @@ impl Finestra {
         if self.gesto.is_some() {
             return Vec::new();
         }
-        bordi::maniglie(&d.posti, d.ferma, d.primo_piano)
+        bordi::maniglie(&d.posti, self.fermo.ferma, d.primo_piano)
             .into_iter()
             .map(|b| {
                 let r = b.rett;

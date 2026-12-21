@@ -5,7 +5,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 fn banco(cx: &mut TestAppContext, file: PathBuf) -> (Entity<Finestra>, &mut VisualTestContext, std::sync::mpsc::Receiver<Richiesta>) {
     let (coll, rx) = Collegamento::di_prova();
     let (vista, cx) = cx.add_window_view(|window, cx| {
-        let imp = Impostazioni { riduci_movimento: true, ..Default::default() };
+        let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Impostazioni::carica(&file) };
         let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
         f.file_imp = file;
         f.collegato = true;
@@ -36,7 +36,12 @@ fn banco(cx: &mut TestAppContext, file: PathBuf) -> (Entity<Finestra>, &mut Visu
 fn clic(cx: &mut VisualTestContext, selettore: &'static str) {
     let p = cx.debug_bounds(selettore).unwrap_or_else(|| panic!("manca {selettore}")).center();
     cx.simulate_mouse_move(p, None, Default::default());
-    cx.simulate_click(p, Default::default());
+    let finestra = cx.update(|w, _| w.window_handle());
+    cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
+    // Il menu può chiudere la finestra già alla pressione.
+    if cx.windows().contains(&finestra) {
+        cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+    }
     cx.run_until_parked();
 }
 
@@ -165,4 +170,249 @@ fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppConte
     cx.simulate_mouse_up(fine, MouseButton::Left, Default::default());
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_ne!(f.rett[&1], durante));
+}
+
+#[gpui::test]
+fn ridisporre_non_sblocca_la_sessione_in_cui_si_scrive(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_input("bozza");
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::Ferma { id: 1, ferma: true })));
+    trascina(cx, "presa-coord", 0., -50.);
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Ferma { id: 1, ferma: false })));
+    assert!(cx.debug_bounds("presa-tessera").is_none());
+    cx.simulate_keystrokes("enter");
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::Ferma { id: 1, ferma: false })));
+}
+
+#[gpui::test]
+fn il_primo_incremento_parte_dalla_minima_visibile(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.imp.coordinatore.carattere = Some(8.);
+        f.imp.minima = 12.;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "coord-piu");
+    vista.update(cx, |f, _| assert_eq!(f.imp.coordinatore.carattere, Some(13.)));
+}
+
+fn separata(cx: &mut VisualTestContext) -> VisualTestContext {
+    let principale = cx.update(|w, _| w.window_handle());
+    let finestre = cx.windows();
+    assert_eq!(finestre.len(), 2);
+    VisualTestContext::from_window(finestre.into_iter().find(|h| *h != principale).unwrap(), cx)
+}
+
+#[gpui::test]
+fn finestra_separata_condivide_il_terminale_e_rientra_alla_chiusura(cx: &mut TestAppContext) {
+    use impostazioni::Preset;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, rx) = banco(cx, file.clone());
+    clic(cx, "coord-menu");
+    clic(cx, "coord-sinistra");
+    clic(cx, "coord-menu");
+    clic(cx, "coord-separata");
+    let mut s = separata(cx);
+    assert!(cx.debug_bounds("terminale-coord").is_none());
+    assert!(s.debug_bounds("terminale-coord").is_some());
+    let c = Impostazioni::carica(&file).coordinatore;
+    assert_eq!((c.preset, c.precedente), (Preset::Separata, Preset::Sinistra));
+    s.simulate_resize(size(px(536.), px(403.)));
+    s.run_until_parked();
+    assert_eq!(s.debug_bounds("terminale-coord").unwrap().size, size(px(536.), px(403.)));
+    clic(&mut s, "coord-menu");
+    clic(&mut s, "coord-sopra");
+    let c = Impostazioni::carica(&file).coordinatore;
+    assert!(c.in_primo_piano);
+    assert_eq!(c.separata, Some((536., 403.)));
+    let mut s = separata(cx);
+    let meno = if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" };
+    s.simulate_keystrokes(meno);
+    assert!(Impostazioni::carica(&file).coordinatore.carattere.is_some());
+    s.simulate_input("è");
+    s.simulate_keystrokes("enter");
+    let tasti: Vec<_> = rx
+        .try_iter()
+        .filter_map(|r| match r {
+            Richiesta::Tasti { id, b64 } => Some((id, base64::engine::general_purpose::STANDARD.decode(b64).unwrap())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tasti, [(3, "è".as_bytes().to_vec()), (3, vec![13])]);
+    s.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(Impostazioni::carica(&file).coordinatore.preset, Preset::Sinistra);
+    assert!(cx.debug_bounds("terminale-coord").is_some());
+    vista.update(cx, |f, _| assert_eq!(f.coord.2, Some(3)));
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Chiudi { .. })));
+}
+
+#[gpui::test]
+fn riapre_la_separata_e_il_rientro_dal_menu_conserva_il_preset_scelto(cx: &mut TestAppContext) {
+    use impostazioni::Preset;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, _) = banco(cx, file.clone());
+    vista.update(cx, |f, cx| {
+        f.imp.coordinatore.preset = Preset::Separata;
+        f.imp.coordinatore.precedente = Preset::Riquadro;
+        f.imp.coordinatore.separata = Some((500., 380.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let mut s = separata(cx);
+    assert_eq!(s.debug_bounds("terminale-coord").unwrap().size, size(px(500.), px(380.)));
+    clic(&mut s, "coord-menu");
+    clic(&mut s, "coord-destra");
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(Impostazioni::carica(&file).coordinatore.preset, Preset::Destra);
+    cx.simulate_resize(size(px(840.), px(300.)));
+    cx.run_until_parked();
+    clic(cx, "coord-menu");
+    clic(cx, "coord-fascia");
+    clic(cx, "coord-menu");
+    clic(cx, "coord-destra");
+    assert_eq!(Impostazioni::carica(&file).coordinatore.preset, Preset::Destra);
+}
+
+#[gpui::test]
+fn la_tastiera_della_separata_restera_al_coordinatore_anche_con_ricerca_aperta(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    clic(cx, "coord-menu");
+    clic(cx, "coord-separata");
+    let mut s = separata(cx);
+    vista.update(cx, |f, cx| {
+        f.attiva(2);
+        f.apri_ricerca(cx);
+    });
+    cx.run_until_parked();
+    s.simulate_input("à");
+    s.simulate_keystrokes("enter");
+    let destinatari: Vec<_> = rx
+        .try_iter()
+        .filter_map(|r| match r {
+            Richiesta::Tasti { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(destinatari, [3, 3]);
+    s.dispatch_action(ChiudiSessione);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    vista.update(cx, |f, _| assert!(f.ricerca.is_some()));
+}
+
+#[gpui::test]
+fn il_menu_non_scrive_nella_sessione_attiva(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "coord-menu");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("è");
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Tasti { .. })));
+}
+
+#[gpui::test]
+fn con_caratteri_grandi_chiede_solo_le_righe_interamente_visibili(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.imp.coordinatore.carattere = Some(28.);
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(700.), px(500.)));
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!(f.tessera(3).unwrap().inviate.1, 1));
+}
+
+#[gpui::test]
+fn ogni_finestra_mantiene_la_propria_destinazione_dei_tasti(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_input("bozza");
+    clic(cx, "coord-menu");
+    clic(cx, "coord-separata");
+    let mut s = separata(cx);
+    s.simulate_click(point(px(80.), px(100.)), Default::default());
+    s.simulate_input("testo");
+    s.simulate_keystrokes("enter");
+    cx.simulate_input("altra parola");
+    let messaggi: Vec<_> = rx.try_iter().collect();
+    assert!(!messaggi.iter().any(|r| matches!(r, Richiesta::Ferma { id: 1, ferma: false })));
+    assert!(matches!(messaggi.iter().rfind(|r| matches!(r, Richiesta::Tasti { .. })), Some(Richiesta::Tasti { id: 1, .. })));
+    let piu = if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" };
+    cx.simulate_keystrokes(piu);
+    vista.update(cx, |f, _| assert!(f.imp.fattore > 1. && f.imp.coordinatore.carattere.is_none()));
+}
+
+#[gpui::test]
+fn esc_nel_mosaico_non_chiude_il_menu_dell_altra_finestra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    clic(cx, "coord-menu");
+    clic(cx, "coord-separata");
+    let mut s = separata(cx);
+    vista.update(cx, |f, cx| f.apri_ricerca(cx));
+    clic(&mut s, "coord-menu");
+    cx.dispatch_action(Chiudi);
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert!(f.ricerca.is_none()));
+    assert!(s.debug_bounds("coord-azzera").is_some());
+}
+
+#[gpui::test]
+fn la_misura_della_separata_si_salva_anche_senza_chiuderla(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (_, cx, _) = banco(cx, file.clone());
+    clic(cx, "coord-menu");
+    clic(cx, "coord-separata");
+    let s = separata(cx);
+    s.simulate_resize(size(px(412.), px(316.)));
+    s.run_until_parked();
+    s.simulate_resize(size(px(472.), px(352.)));
+    s.run_until_parked();
+    s.executor().advance_clock(Duration::from_millis(300));
+    s.run_until_parked();
+    let c = Impostazioni::carica(&file).coordinatore;
+    assert_eq!(c.preset, impostazioni::Preset::Separata);
+    assert_eq!(c.separata, Some((472., 352.)));
+}
+
+#[gpui::test]
+fn dopo_il_riavvio_le_proporzioni_seguono_gli_id_anche_se_le_tessere_si_scambiano(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, principale, _) = banco(cx, file.clone());
+    trascina(principale, "presa-tessera", -55., -55.);
+    let superfici = |f: &Finestra| [1, 2].map(|id| f.rett[&id].w * f.rett[&id].h);
+    let scelte = vista.update(principale, |f, _| superfici(f));
+    assert!(scelte[0] < scelte[1]);
+
+    let (nuova, principale, _) = banco(cx, file);
+    let rilette = nuova.update(principale, |f, _| superfici(f));
+    for (prima, dopo) in scelte.into_iter().zip(rilette) {
+        assert!((prima - dopo).abs() < 1., "{prima} e {dopo}");
+    }
 }

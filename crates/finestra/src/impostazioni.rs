@@ -190,6 +190,12 @@ impl Impostazioni {
         self.fattore = (entro(self.fattore, FATTORE, d.fattore) * 20.).round() / 20.;
         self.minima = entro(self.minima, MINIMA, d.minima).round();
         self.fissa = entro(self.fissa, FISSA, d.fissa).round();
+        let c = &mut self.coordinatore;
+        if c.precedente == Preset::Separata {
+            c.precedente = Preset::Fascia;
+        }
+        c.carattere = c.carattere.filter(|v| v.is_finite()).map(|v| v.clamp(FISSA.0, FISSA.1));
+        c.separata = c.separata.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.);
         self.carattere = self.carattere.filter(|c| !c.trim().is_empty());
         self.minuti_pila = self.minuti_pila.clamp(5, 240);
         self.ore_standby = self.ore_standby.clamp(1, 24);
@@ -324,6 +330,18 @@ mod prove {
         imp.coordinatore.carattere = None;
         assert_eq!(imp.carattere_coordinatore(360., R), 10.);
         assert_eq!(imp.fissa, 18.);
+    }
+
+    #[test]
+    fn coordinatore_con_valori_non_validi_puo_sempre_rientrare() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        std::fs::write(&f, r#"{"coordinatore":{"precedente":"separata","carattere":420,"separata":[-5,0]},"proporzioni":{"7":0}}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert_eq!(imp.coordinatore.precedente, Preset::Fascia);
+        assert_eq!(imp.coordinatore.carattere, Some(28.));
+        assert_eq!(imp.coordinatore.separata, None);
+        assert!(imp.proporzioni.is_empty());
     }
 
     #[test]

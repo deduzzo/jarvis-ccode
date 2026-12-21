@@ -8,10 +8,9 @@ use gpui::{
     rgb,
 };
 use mosaico::Rett;
-use crate::impostazioni::Preset;
 use protocollo::{ModoCoordinatore, Richiesta};
 
-use crate::{Finestra, MARGINE, Suggerimento, mosaico_vista, richieste};
+use crate::{Finestra, MARGINE, Suggerimento, impostazioni::Preset, mosaico_vista, richieste};
 
 const VIOLA: u32 = 0xb59cff;
 const FONDO_FASCIA: u32 = 0x0b1222;
@@ -25,7 +24,7 @@ pub const SPENTA_H: f32 = 30.;
 
 impl Finestra {
     pub(crate) fn zoom_coord(&mut self, verso: i32, cx: &mut Context<Self>) {
-        let attuale = self.imp.coordinatore.carattere.unwrap_or(self.carattere_coord);
+        let attuale = self.imp.coordinatore.carattere.unwrap_or(self.carattere_coord).max(self.imp.minima);
         self.imp.coordinatore.carattere = (verso != 0)
             .then(|| (attuale + verso as f32).clamp(self.imp.minima, crate::impostazioni::FISSA.1));
         self.salva_impostazioni();
@@ -112,13 +111,25 @@ impl Finestra {
     }
 
     pub fn menu_disposizione(&self, r: Rett, vw: f32, vh: f32, cx: &Context<Self>) -> AnyElement {
-        let voci = [
-            ("coord-fascia", "Fascia in basso", Some(Preset::Fascia)),
-            ("coord-sinistra", "Colonna a sinistra", Some(Preset::Sinistra)),
-            ("coord-destra", "Colonna a destra", Some(Preset::Destra)),
-            ("coord-riquadro", "Riquadro in basso a destra", Some(Preset::Riquadro)),
-            ("coord-azzera", "Disposizione automatica", None),
+        #[derive(Clone, Copy, PartialEq)]
+        enum Scelta {
+            Posizione(Preset),
+            Livello,
+            Azzera,
+        }
+        use Scelta::*;
+        let c = self.imp.coordinatore;
+        let mut voci = vec![
+            ("coord-fascia", "Fascia in basso", Posizione(Preset::Fascia)),
+            ("coord-sinistra", "Colonna a sinistra", Posizione(Preset::Sinistra)),
+            ("coord-destra", "Colonna a destra", Posizione(Preset::Destra)),
+            ("coord-riquadro", "Riquadro in basso a destra", Posizione(Preset::Riquadro)),
+            ("coord-separata", "Finestra separata", Posizione(Preset::Separata)),
         ];
+        if c.preset == Preset::Separata {
+            voci.push(("coord-sopra", "Sempre in primo piano", Livello));
+        }
+        voci.push(("coord-azzera", "Disposizione automatica", Azzera));
         let larghezza = 226_f32.min(vw);
         let altezza = 10. + 27. * voci.len() as f32;
         let x = (r.x + 8.).min(vw - larghezza);
@@ -127,21 +138,27 @@ impl Finestra {
             .id("menu-disposizione").overflow_y_scroll()
             .bg(rgb(0x171831)).rounded_md().border_1().border_color(rgb(0x60528f)).shadow_lg()
             .p_1().font_family(".SystemUIFont").text_size(px(13.)).text_color(rgb(0xe8ecff))
-            .children(voci.into_iter().map(|(nome, testo, preset)| {
-                let attuale = preset == Some(self.imp.coordinatore.preset);
+            .children(voci.into_iter().map(|(nome, testo, scelta)| {
+                let attuale = scelta == Posizione(c.preset) || (scelta == Livello && c.in_primo_piano);
                 div().flex().items_center().h(px(27.)).px_2().rounded_sm().cursor_pointer()
                     .debug_selector(move || nome.into())
-                    .when(preset.is_none(), |d| d.border_t_1().border_color(rgb(0x453769)))
+                    .when(scelta == Azzera, |d| d.border_t_1().border_color(rgb(0x453769)))
                     .hover(|d| d.bg(rgb(0x39315d)))
                     .child(div().w(px(18.)).text_color(rgb(VIOLA)).child(if attuale { "✓" } else { "" }))
                     .child(testo)
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        this.menu_coord = false;
-                        if let Some(p) = preset {
-                            this.imp.coordinatore.preset = p;
-                            this.salva_impostazioni();
-                        } else {
-                            this.azzera_proporzioni();
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                        this.menu_coord = None;
+                        match scelta {
+                            Posizione(p) => {
+                                let c = &mut this.imp.coordinatore;
+                                if p == Preset::Separata && c.preset != p {
+                                    c.precedente = c.preset;
+                                }
+                                c.preset = p;
+                                this.salva_impostazioni();
+                            }
+                            Livello => this.alterna_livello(window, cx),
+                            Azzera => this.azzera_proporzioni(),
                         }
                         cx.stop_propagation();
                         cx.notify();
@@ -149,7 +166,7 @@ impl Finestra {
             }));
         div().absolute().inset_0().occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.menu_coord = false;
+                this.menu_coord = None;
                 cx.stop_propagation();
                 cx.notify();
             }))
@@ -165,7 +182,7 @@ impl Finestra {
         tag: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let attivo = self.attivo == Some(id);
+        let attivo = self.attivo == Some(id) || self.imp.coordinatore.preset == Preset::Separata;
         // Lasciamo quattro punti sul lato che confina con le tessere sollevate.
         let (sx, dx, su) = match self.imp.coordinatore.preset {
             Preset::Fascia => (0., 0., 4.),
@@ -180,8 +197,8 @@ impl Finestra {
         let f = self.imp.carattere_coordinatore(w - 16., rapporto);
         self.carattere_coord = f;
         let (cw, ch) = (rapporto * f, (f * 1.3).round());
-        let cols = (((w - 16.) / cw) as u16).max(10);
-        let righe = (((h - testa_h - 8.) / ch) as u16).max(2);
+        let cols = (((w - 16.) / cw) as u16).max(2);
+        let righe = (((h - testa_h - 8.) / ch) as u16).max(1);
         self.celle.insert(id, (cw, ch));
         // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
         let tema = crate::temi::notte();
@@ -233,8 +250,8 @@ impl Finestra {
         let titolo = bottone(if w < 360. { "◆ Menu ▾" } else { "◆ Coordinatore ▾" }, 0x30285b)
             .debug_selector(|| "coord-menu".into())
             .text_color(rgb(VIOLA)).font_weight(FontWeight::SEMIBOLD)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.menu_coord = true;
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.menu_coord = Some(window.window_handle());
                 cx.stop_propagation();
                 cx.notify();
             }));
@@ -271,9 +288,11 @@ impl Finestra {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         // Un clic dà la tastiera al coordinatore.
-                        this.ricerca = None;
-                        this.da_fare_aperto = false;
-                        this.attiva(id);
+                        if !this.nella_separata(window) {
+                            this.ricerca = None;
+                            this.da_fare_aperto = false;
+                            this.attiva(id);
+                        }
                         this.fuoco.focus(window, cx);
                         cx.stop_propagation();
                         cx.notify();

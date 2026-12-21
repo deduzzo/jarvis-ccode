@@ -27,7 +27,7 @@ Per dare più spazio a una tessera, trascina il bordo tra due tessere vicine qua
 
 Per portare una tessera **in primo piano**, fai clic sull’icona **⤢** a destra nella barra del titolo oppure fai **doppio clic sulla barra**. La tessera occupa quasi tutto il mosaico e puoi scriverci subito.
 
-Le altre tessere restano in una striscia in basso, anche quando il coordinatore ne mette una in evidenza. Se lo spazio è poco, restano visibili i titoli. Il colore di «aspetta te» segnala un permesso, una domanda o un mockup da valutare. Per vedere i dettagli puoi aprire **Da fare** o ingrandire la tessera.
+Le altre tessere restano in una striscia in basso, anche quando il coordinatore ne mette una in evidenza. Se il coordinatore è nel riquadro in basso a destra, possono disporsi anche sopra di lui. Se lo spazio è poco, restano visibili i titoli. Il colore di «aspetta te» segnala un permesso, una domanda o un mockup da valutare. Per vedere i dettagli puoi aprire **Da fare** o ingrandire la tessera.
 
 Per tornare al **mosaico automatico**, fai clic su **⤡** nella tessera ingrandita. Per passare direttamente a un’altra tessera, fai clic sul suo pulsante **⤢**. In entrambi i casi funziona anche il doppio clic sulla rispettiva barra del titolo. Se la sessione in primo piano si chiude, va in pila o in standby, il mosaico torna da solo alla disposizione automatica.
 
@@ -184,6 +184,7 @@ Apri **◆ Coordinatore ▾** (o **◆ Menu ▾** se lo spazio è poco) nella su
 - **Fascia in basso** è la disposizione iniziale. Trascina il bordo superiore per cambiarne l’altezza.
 - **Colonna a sinistra** e **Colonna a destra** occupano tutta l’altezza del mosaico. Trascina il bordo interno per cambiare la larghezza.
 - **Riquadro in basso a destra** lascia spazio alle tessere anche sopra il coordinatore. Trascina l’angolo in alto a sinistra per cambiare larghezza e altezza.
+- **Finestra separata** libera tutto il mosaico. Puoi spostarla su un altro schermo, ridimensionarla dai bordi e scegliere **Sempre in primo piano** dal suo menu. Su Linux il risultato dipende dal gestore delle finestre. Se chiudi questa finestra, anche con **⌘W**, il coordinatore torna alla posizione precedente e continua la stessa conversazione.
 
 Con **Auto** la grandezza del testo segue la larghezza del coordinatore e punta a circa 60 colonne, tenendo conto del fattore di ingrandimento e della dimensione minima. Per fissarla usa **A−** e **A+** nella sua barra oppure, quando scrivi al coordinatore, **⌘−** e **⌘+** (Ctrl su Linux e Windows). La scelta resta salvata anche dopo la chiusura. Nelle altre tessere le scorciatoie continuano a regolare i caratteri del mosaico.
 
