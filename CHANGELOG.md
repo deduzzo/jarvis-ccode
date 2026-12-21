@@ -17,6 +17,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Con il lucchetto chiuso Claude Code può riprendere la propria conversazione senza leggere quelle delle altre sessioni. Anche Codex in scrittura e i revisori restano esclusi dalle conversazioni di Claude.
+- Le sessioni isolate e i revisori ricevono nell’ambiente solo le chiavi del fornitore che usano.
+- Su Windows il custode verifica ogni avvio in gabbia e lascia al sistema la scelta della cartella temporanea. Claude può aprire i file della sessione senza poter elencare le altre conversazioni.
+- Dopo un arresto improvviso su Windows, il custode recupera i profili isolati rimasti aperti, revoca i permessi e segnala nel diario eventuali errori di pulizia.
 - Le sessioni Codex in scrittura e il coordinatore eseguono i comandi senza chiedere permessi a ogni passo, anche dopo lo standby. La gabbia di Jarvis CCode consente Git e la rete e protegge le altre cartelle.
 - Un telefono abbinato in sola osservazione non può più scorrere i terminali: nei programmi che usano il mouse lo scorrimento arriva come rotella e potrebbe muovere la selezione di un menu.
 - Puoi selezionare il testo trascinando anche su una tessera non ancora attiva: lo stesso clic la attiva e comincia la selezione.
