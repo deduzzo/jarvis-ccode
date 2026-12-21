@@ -11,8 +11,13 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Nel mosaico la tessera su cui fai clic diventa sempre la più grande, anche quando le altre sono ferme. Dopo vengono le sessioni che aspettano te, poi quelle che lavorano, poi quelle ferme su un prompt.
+
 ### Correzioni
 
+- Puoi selezionare il testo trascinando anche su una tessera non ancora attiva: lo stesso clic la attiva e comincia la selezione.
 - Con il trackpad o la rotella ora scorri anche le sessioni di Claude Code a tutto schermo (`"tui": "fullscreen"`) e gli altri programmi che usano il mouse: lo scorrimento arriva al programma nel punto in cui si trova il puntatore.
 
 ## [v0.5.11] - 2026-12-21 01:48
@@ -32,14 +37,12 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
-- Nel mosaico la tessera su cui fai clic diventa sempre la più grande, anche quando le altre sono ferme. Dopo vengono le sessioni che aspettano te, poi quelle che lavorano, poi quelle ferme su un prompt.
 - La tessera che hai ingrandito resta in primo piano anche se scrivi altrove. Per sospenderla, riportala prima al mosaico con ⤡.
 - Il telefono ricorda il filtro scelto, apre le notifiche sul Mac di origine e mostra nel riquadro e nella Live Activity il totale delle attese.
 - Sui telefoni stretti i pulsanti dei mockup, le opzioni del coordinatore e i messaggi di abbinamento vanno a capo quando serve.
 
 ### Correzioni
 
-- Puoi selezionare il testo trascinando anche su una tessera non ancora attiva: lo stesso clic la attiva e comincia la selezione.
 - Su Mac e Linux il lucchetto impedisce alla sessione di chiedere al desktop di avviare programmi fuori dalla sola lettura.
 - In sola lettura Claude Code può salvare la propria conversazione senza modificare le trascrizioni o il registro delle altre sessioni, anche nello stesso progetto.
 - Il custode impedisce alle sessioni e al coordinatore di sbloccare una sessione, rispondere ai permessi o inviare tasti al posto tuo. In sola lettura restano inaccessibili anche i dati e la presa dei comandi del custode.
