@@ -230,7 +230,7 @@ fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, 
                 st.avvisi.lock().unwrap().rimetti(testo.clone());
             }
         }
-        // Codex non ha hook: il turno comincia ora, finisce con `notify`.
+        // Il coordinatore Codex non ha hook di invio. Il turno finisce con `notify`.
         if scritto && modo == protocollo::ModoCoordinatore::Codex {
             s.stato.lock().unwrap().applica(&serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));
         }
@@ -745,9 +745,11 @@ impl Custode {
                 }
             }
         }
-        // Il coordinatore scelto riparte con il custode (Claude riprende la sua conversazione).
+        // Il coordinatore riprende la conversazione se ne conosciamo l'id.
         if let Some(k) = &salvato.coordinatore {
-            *blocca(&st.coord) = server::Coord { modo: k.modo, voce: k.voce, uuid: k.uuid.clone(), ..Default::default() };
+            *blocca(&st.coord) = server::Coord {
+                modo: k.modo, voce: k.voce, uuid: k.uuid.clone(), id_codex: k.id_codex.clone(), ..Default::default()
+            };
             let id = (k.id > 0).then_some(k.id);
             match server::avvia_coordinatore(&st, id, (!k.uuid.is_empty()).then_some(k.uuid.as_str())) {
                 Ok(s) => blocca(&st.sessioni).push(s),

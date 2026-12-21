@@ -35,6 +35,9 @@ pub struct CoordSalvato {
     pub voce: bool,
     pub id: u64,
     pub uuid: String,
+    /// Codex sceglie l'id della conversazione. L'UUID sopra identifica la cartella di lavoro.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_codex: Option<String>,
 }
 
 /// Una sessione chiusa per liberare memoria: si riprende con lo stesso id e la stessa conversazione.

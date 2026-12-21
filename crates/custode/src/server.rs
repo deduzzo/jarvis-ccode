@@ -368,6 +368,7 @@ pub struct Coord {
     pub voce: bool,
     pub id: Option<u64>,
     pub uuid: String,
+    pub id_codex: Option<String>,
     /// La voce è già stata attivata in questa sessione del coordinatore.
     pub voce_avviata: bool,
     /// Le riaperture automatiche recenti: un coordinatore che cade di continuo non si riapre all'infinito.
@@ -498,6 +499,7 @@ impl Condiviso {
                     voce: c.voce,
                     id: c.id.unwrap_or(0),
                     uuid: c.uuid.clone(),
+                    id_codex: c.id_codex.clone(),
                 })
             },
             richieste: Vec::new(),
@@ -699,6 +701,11 @@ impl Condiviso {
             progetti.extend(blocca(&self.standby).values().map(|v| v.sessione.cartella.clone()));
         }
         let radici = blocca(&self.radici).clone();
+        let id_coordinatore_codex = if ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) {
+            blocca(&self.coord).id_codex.clone()
+        } else {
+            None
+        };
         Sessione::apri(Avvio {
             id,
             pty: &self.pty,
@@ -718,6 +725,7 @@ impl Condiviso {
             regia: &self.cfg.regia,
             locale: ambiente.as_deref().zip(locale.as_ref()),
             codex,
+            id_coordinatore_codex: id_coordinatore_codex.as_deref(),
             goose: ambiente_goose.as_deref(),
         }).map(Arc::new)
     }
@@ -837,7 +845,8 @@ pub fn avvia_coordinatore(st: &Condiviso, id: Option<u64>, uuid: Option<&str>) -
         c.voce_avviata = false;
     }
     if modo == protocollo::ModoCoordinatore::Codex {
-        // Codex non ha gli hook: è pronto appena parte; la fine di ogni turno arriva da `notify`.
+        // Il coordinatore usa notify per la fine del turno. SessionStart, se
+        // disponibile, aggiunge l'id della conversazione per la prossima ripresa.
         blocca(&s.stato).applica(&serde_json::json!({ "hook_event_name": "SessionStart" }));
     }
     Ok(s)
@@ -902,6 +911,7 @@ fn scegli_coordinatore(st: &Condiviso, modo: protocollo::ModoCoordinatore, voce:
         let vecchio = c.id.take();
         c.modo = modo;
         c.uuid.clear();
+        c.id_codex = None;
         c.riavvii.azzera();
         vecchio
     };
@@ -2173,6 +2183,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             regia: &st.cfg.regia,
             locale: None,
             codex: false,
+            id_coordinatore_codex: None,
             goose: None,
         })
         .map_err(|e| format!("terminale libero: {e}"))?,
@@ -2895,8 +2906,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                     if forse_bozza(&s, &b) {
                         s.bozza.store(true, Ordering::Release);
                     }
-                    // Codex non ha hook: l'Invio dell'utente nel coordinatore apre il turno (lo
-                    // chiude `notify`) e la riga torna vuota.
+                    // Nel coordinatore Codex l'Invio apre il turno e svuota
+                    // la riga. La notifica di Codex chiude il turno.
                     let codex = s.coordinatore && st.coord.lock().unwrap().modo == protocollo::ModoCoordinatore::Codex;
                     let invio = b.contains(&b'\r');
                     if !s.tasti_persona(b) {
@@ -3033,6 +3044,17 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             }
             if let Some(c) = st.pila.lock().unwrap().attivita(id, Instant::now()) {
                 st.ordina(Ordine::Pila(id, c));
+            }
+            // Il coordinatore mantiene l'UUID della sua temporanea anche quando
+            // Codex comunica l'id della conversazione, all'avvio o a fine turno.
+            if s.coordinatore
+                && let Some(sid) = evento["session_id"].as_str().filter(|id| uuid::Uuid::try_parse(id).is_ok())
+            {
+                let mut c = blocca(&st.coord);
+                if c.id == Some(id) && c.modo == protocollo::ModoCoordinatore::Codex && c.id_codex.as_deref() != Some(sid) {
+                    c.id_codex = Some(sid.to_string());
+                    st.schede_da_salvare.store(true, Ordering::Release);
+                }
             }
             // Codex sceglie l'id della conversazione: serve per riprenderla dopo lo standby.
             if s.codex

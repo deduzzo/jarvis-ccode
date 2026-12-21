@@ -918,7 +918,7 @@ mod tests {
             let avvio = Avvio {
                 id: 1, pty: &Default::default(), cartella: &repo, progetti: &[], radici: &[], uuid: UUID, segreto: "prova",
                 riprendi: false, impostazioni: Path::new(""), segnali: &segnali, comando: &Comando::Claude,
-                istruzioni: "", mcp: "", regia: Path::new("/usr/bin/true"), libero: None, ruolo: Ruolo::SolaLettura, locale: None, codex, goose: None,
+                istruzioni: "", mcp: "", regia: Path::new("/usr/bin/true"), libero: None, ruolo: Ruolo::SolaLettura, locale: None, codex, id_coordinatore_codex: None, goose: None,
             };
             let mut env = HashMap::new();
             let g = Isolamento::prepara(&avvio, &mut env).unwrap();

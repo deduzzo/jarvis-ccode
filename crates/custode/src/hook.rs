@@ -281,11 +281,20 @@ pub const EVENTI_CODEX: [&str; 9] =
 /// Gli hook di Jarvis CCode per Codex, come argomenti `-c hooks.<Evento>=[…]` (TOML in linea):
 /// valgono solo per quella sessione, la configurazione di Codex non cambia.
 pub fn argomenti_codex(regia: &Path) -> Vec<String> {
+    hook_codex(regia, &EVENTI_CODEX)
+}
+
+/// Al coordinatore serve l'id anche se viene interrotto al primo turno.
+pub(crate) fn avvio_codex(regia: &Path) -> Vec<String> {
+    hook_codex(regia, &["SessionStart"])
+}
+
+fn hook_codex(regia: &Path, eventi: &[&str]) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
     let segnale = s(&format!("{} segnale", tra_apici(regia)));
     let attendi = s(&format!("{} attendi", tra_apici(regia)));
     let mut v = Vec::new();
-    for ev in EVENTI_CODEX {
+    for &ev in eventi {
         // Codex concede a SessionEnd al più 3 s.
         let t = if ev == "SessionEnd" { 3 } else { 5 };
         let mut voci = vec![format!("{{hooks=[{{type=\"command\",command={segnale},timeout={t}}}]}}")];

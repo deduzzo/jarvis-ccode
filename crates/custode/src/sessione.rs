@@ -274,6 +274,8 @@ pub struct Avvio<'a> {
     pub locale: Option<(&'a [(String, String)], &'a crate::locale::Locale)>,
     /// Sessione Codex al posto di Claude Code: stessi hook, stesso server MCP.
     pub codex: bool,
+    /// Per il coordinatore la conversazione è distinta dalla cartella temporanea.
+    pub id_coordinatore_codex: Option<&'a str>,
     /// Sessione Goose: il suo ambiente (fornitore, modello). Hook dal plugin di Jarvis CCode.
     pub goose: Option<&'a [(String, String)]>,
 }
@@ -304,6 +306,7 @@ impl Ruolo {
 fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
     let mut v = argomenti_codex_mcp(regia, istruzioni, "[\"mcp\",\"--coordinatore\"]");
+    v.extend(crate::hook::avvio_codex(regia));
     v.push("-c".into());
     v.push(format!("notify=[{},\"notifica-codex\"]", s(&regia.display().to_string())));
     v
@@ -662,7 +665,8 @@ impl Sessione {
             let argomenti = if a.goose.is_some() {
                 argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi)
             } else if usa_codex {
-                let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, cartella, permessi_codex, a.riprendi.then_some(a.uuid), coordinatore_codex);
+                let ripresa = if coordinatore_codex { a.id_coordinatore_codex } else { a.riprendi.then_some(a.uuid) };
+                let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, cartella, permessi_codex, ripresa, coordinatore_codex);
                 if let Some(g) = &isolamento {
                     let tmp = serde_json::Value::from(g.tmp.display().to_string());
                     v.splice(0..0, ["-c".into(), format!("sqlite_home={tmp}"), "-c".into(), format!("log_dir={tmp}")]);

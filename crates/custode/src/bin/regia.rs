@@ -277,9 +277,15 @@ fn chiama<T: Send + 'static>(
 }
 
 /// Codex, a fine turno (`notify`): per Jarvis CCode è l'hook Stop del coordinatore. Esce sempre 0.
-fn notifica_codex() {
+fn notifica_codex(dati: Option<&str>) {
     let Some((id, segreto, socket)) = sessione() else { return };
-    let _ = chiedi_a(&socket, &Richiesta::Segnale { id, segreto, evento: serde_json::json!({ "hook_event_name": "Stop" }) }, Duration::from_secs(3));
+    let mut evento = serde_json::json!({ "hook_event_name": "Stop" });
+    if let Some(notifica) = dati.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        && let Some(sid) = notifica["thread-id"].as_str()
+    {
+        evento["session_id"] = sid.into();
+    }
+    let _ = chiedi_a(&socket, &Richiesta::Segnale { id, segreto, evento }, Duration::from_secs(3));
 }
 
 /// Id, segreto e socket dei segnali, se si è dentro una sessione di Jarvis CCode.
@@ -434,9 +440,9 @@ fn main() {
             mcp(custode::mcp::Ruolo::Coordinatore);
             std::process::exit(0);
         }
-        // Codex aggiunge in coda il JSON dell'evento: non serve.
-        ["notifica-codex", ..] => {
-            notifica_codex();
+        // Dal JSON di Codex inoltra soltanto l'id, mai il contenuto del turno.
+        ["notifica-codex", resto @ ..] => {
+            notifica_codex(resto.first().copied());
             std::process::exit(0);
         }
         ["attendi"] => {

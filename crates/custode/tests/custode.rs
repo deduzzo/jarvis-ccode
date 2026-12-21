@@ -5717,6 +5717,55 @@ fn lucchetto_aperture_automatiche_anche_loro_in_sola_lettura() {
 }
 
 #[test]
+fn ibernazione_coordinatore_codex_riprende_la_conversazione_nella_stessa_cartella() {
+    let cmd = r#"
+        echo SEGRETO=$REGIA_SEGRETO
+        for a in "$@"; do case "$a" in hooks.SessionStart*) echo HOOK;; resume|0aa1*) echo "ARG:$a";; esac; done
+        echo PRONTO
+        exec cat
+    "#;
+    let sid = "0aa1b2c3-0000-4000-8000-000000000001";
+    for avvio in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let cu = avvia(d.path(), cmd);
+        let mut c = Cliente::nuovo(d.path());
+        c.manda(&Richiesta::Iscriviti);
+        c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: false });
+        let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) else { panic!() };
+        let id = info.id;
+        let segreto = segreto_di(&mut c, id);
+        let prima = aspetta_testo(&mut c, id, "PRONTO");
+        assert!(!prima.contains("ARG:resume"));
+        if avvio {
+            assert!(prima.contains("HOOK"), "manca l’hook per il primo turno");
+            let mut h = segnali(d.path());
+            h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name":"SessionStart", "session_id":sid}) });
+            assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
+        } else {
+            // Versioni che comunicano l'id solo con la notifica di fine turno.
+            let stato = std::process::Command::new(env!("CARGO_BIN_EXE_regia"))
+                .arg("notifica-codex").arg(serde_json::json!({"thread-id":sid}).to_string())
+                .env("REGIA_SESSIONE", id.to_string()).env("REGIA_SEGRETO", segreto)
+                .env("REGIA_SEGNALI", d.path().join("segnali.sock")).status().unwrap();
+            assert!(stato.success());
+        }
+        tasti(&mut c, id, "riparti\r");
+        c.manda(&Richiesta::Iberna { subito: true });
+        c.aspetta(S, |e| matches!(e, Evento::Ibernazione { restano: 0 })).unwrap();
+        cu.ferma();
+
+        let cu = avvia(d.path(), cmd);
+        let mut c = Cliente::nuovo(d.path());
+        c.manda(&Richiesta::Iscriviti);
+        let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+        assert!(sessioni.iter().any(|s| s.id == id && s.coordinatore && s.cartella == info.cartella));
+        let dopo = aspetta_testo(&mut c, id, "PRONTO");
+        assert!(dopo.contains("ARG:resume") && dopo.contains(sid), "conversazione Codex non ripresa");
+        cu.ferma();
+    }
+}
+
+#[test]
 fn coordinatore_codex_in_gabbia_fuori_dai_dati_del_custode() {
     let d = tempfile::tempdir_in("/tmp").unwrap();
     let base = d.path().canonicalize().unwrap();

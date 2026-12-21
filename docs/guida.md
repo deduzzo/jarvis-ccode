@@ -44,7 +44,7 @@ Con **Ricorda la scelta** salti la domanda le volte successive. Puoi cambiare id
 
 Se spegni o riavvii il Mac, il custode avvia l’ibernazione anche quando hai scelto di lavorare in background. Il tempo per finire i turni può essere più breve.
 
-Alla riapertura ritrovi le conversazioni salvate dagli agenti, le schede, le domande, le proporzioni del mosaico e il coordinatore. Le sessioni già in standby restano in standby. I permessi in sospeso non vengono concessi. I terminali liberi si chiudono e non vengono ricreati.
+Alla riapertura ritrovi le conversazioni salvate dagli agenti, le schede, le domande, le proporzioni del mosaico e il coordinatore. Se usi Codex come coordinatore, la conversazione si riapre se Codex ha comunicato il suo identificativo prima dell’uscita. Le sessioni già in standby restano in standby. I permessi in sospeso non vengono concessi. I terminali liberi si chiudono e non vengono ricreati.
 
 Se vedi **Interrotta durante il turno**, premi **Continua** per inviare a quella sessione «Sei stato interrotto dall'ibernazione: riprendi da dove eri.» Il messaggio parte solo al tuo clic, quando l’agente aspetta un prompt. Rispondi prima alle richieste aperte e verifica che la riga sia libera. **Ignora** chiude l’avviso senza scrivere. Anche l’invio di un altro prompt lo chiude.
 
