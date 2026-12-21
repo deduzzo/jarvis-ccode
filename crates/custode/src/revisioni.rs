@@ -869,7 +869,20 @@ pub fn conversazione(radice: &Path, uuid: &str) -> Option<PathBuf> {
     if uuid.is_empty() {
         return None;
     }
-    std::fs::read_dir(radice).ok()?.flatten().map(|d| d.path().join(format!("{uuid}.jsonl"))).find(|p| p.is_file())
+    std::fs::read_dir(radice).ok()?.flatten().find_map(|d| {
+        let file = d.path().join(format!("{uuid}.jsonl"));
+        if file.is_file() {
+            return Some(file);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let prima = sistema::sola_lettura::prima_trascrizione(&file);
+            if sistema::file::apri_senza_collegamenti(&prima).is_ok() {
+                return Some(prima);
+            }
+        }
+        None
+    })
 }
 
 /// Consensi dati dall'utente: per cartella e revisore, salvati nei dati. Il codice e i comandi

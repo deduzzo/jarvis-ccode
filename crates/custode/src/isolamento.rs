@@ -80,15 +80,61 @@ fn servizi_claude(claude: &Path, cartella: &Path, progetto: &Path, progetti: &[P
     // tramite un collegamento. Non concedere tutta la radice delle conversazioni.
     for percorso in [cartella, progetto] {
         let dir = Path::new("projects").join(crate::hook::nome_progetto_claude(percorso));
-        if !scritture.consentite.contains(&claude.join(&dir)) {
-            scritture.consentite.push(servizio(claude, &dir, progetti)?);
-            // Anche per un progetto nuovo occorre un punto di montaggio per bwrap
-            // e una cartella a cui applicare l'ACL di Windows.
-            scritture.escluse.push(servizio(claude, &dir.join("memory"), progetti)?);
+        let privata = dir.join(uuid);
+        if scritture.consentite.contains(&claude.join(&privata)) {
+            continue;
+        }
+        let cartella = servizio(claude, &privata, progetti)?;
+        // La memoria condivisa non deve essere un alias della cartella scrivibile.
+        let memoria = claude.join(&dir).join("memory");
+        match memoria.symlink_metadata() {
+            Ok(m) if m.is_dir() && memoria.canonicalize()? == memoria => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(negata(&memoria)),
+        }
+        let file = cartella.with_extension("jsonl");
+        match file.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => { sistema::file::apri_senza_collegamenti(&file)?; }
+        }
+        scritture.consentite.push(cartella);
+        scritture.file.push(file);
+    }
+    // Claude Code 2.1.353 usa sessions/<pid>.json. Il PID non è noto prima
+    // dell'avvio e il registro è facoltativo: resta interamente in sola lettura.
+    Ok(scritture)
+}
+
+/// Al primo avvio bwrap dirige il JSONL dentro la cartella dell'UUID. Una volta
+/// usciti tutti i figli, pubblica solo quel file. Non seguire collegamenti, non
+/// spostare oggetti della sessione e non sovrascrivere una trascrizione esistente.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn salva_trascrizione(file: &Path) -> io::Result<()> {
+    let prima = sistema::sola_lettura::prima_trascrizione(file);
+    if file.try_exists()? || !prima.try_exists()? {
+        return Ok(());
+    }
+    let mut aperta = sistema::file::apri_senza_collegamenti(&prima)?;
+    let padre = file.parent().ok_or_else(|| negata(file))?;
+    if padre.canonicalize()? != padre || dentro_repository(padre) {
+        return Err(negata(file));
+    }
+    let mut copia = tempfile::NamedTempFile::new_in(padre)?;
+    if io::copy(&mut aperta, &mut copia)? > 0 {
+        copia.persist_noclobber(file)?;
+    }
+    std::fs::remove_file(prima)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Drop for Isolamento {
+    fn drop(&mut self) {
+        for file in &self.scritture.file {
+            if let Err(e) = salva_trascrizione(file) {
+                protocollo::guaio!("salvataggio della trascrizione {} rimandato alla ripresa: {e}", file.display());
+            }
         }
     }
-    scritture.consentite.push(servizio(claude, Path::new("sessions"), progetti)?);
-    Ok(scritture)
 }
 
 /// /bin/sh usa Bash 3.2, che per gli here-document ignora TMPDIR e tenta /var/tmp
@@ -257,24 +303,137 @@ mod tests {
     }
 
     #[test]
-    fn memoria_esclusa_anche_per_un_progetto_nuovo_e_il_suo_alias() {
+    fn solo_il_proprio_uuid_anche_per_un_progetto_nuovo_e_il_suo_alias() {
         let d = tempfile::tempdir().unwrap();
         let claude = d.path().canonicalize().unwrap().join(".claude");
         let cartelle = || servizi_claude(&claude, Path::new("/alias"), Path::new("/progetto"), &[], UUID);
         let scritture = cartelle().unwrap();
+        assert_eq!(scritture.consentite.len(), 3);
+        assert_eq!(scritture.file.len(), 2);
         for nome in ["-alias", "-progetto"] {
             let dir = claude.join("projects").join(nome);
-            assert!(scritture.consentite.contains(&dir));
-            let memoria = dir.join("memory");
-            assert!(memoria.is_dir() && scritture.escluse.contains(&memoria));
+            let privata = dir.join(UUID);
+            let file = privata.with_extension("jsonl");
+            assert!(privata.is_dir() && scritture.consentite.contains(&privata));
+            assert!(!file.exists() && scritture.file.contains(&file));
+            std::fs::write(&file, "turno").unwrap();
+            assert!(cartelle().unwrap().file.contains(&file));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "turno");
         }
         #[cfg(unix)]
         {
-            let memoria = claude.join("projects/-alias/memory");
-            std::fs::remove_dir(&memoria).unwrap();
-            std::os::unix::fs::symlink(d.path(), &memoria).unwrap();
+            let dir = claude.join("projects/-alias");
+            std::os::unix::fs::symlink(dir.join(UUID), dir.join("memory")).unwrap();
             assert!(cartelle().is_err());
         }
+    }
+
+    #[test]
+    fn trascrizione_rifiuta_collegamenti_e_cartelle() {
+        let d = tempfile::tempdir().unwrap();
+        let claude = d.path().canonicalize().unwrap().join(".claude");
+        let progetto = Path::new("/progetto");
+        let prepara = || servizi_claude(&claude, progetto, progetto, &[], UUID);
+        let file = prepara().unwrap().file.remove(0);
+        let altra = file.with_file_name("altra.jsonl");
+        std::fs::write(&altra, "originale").unwrap();
+        std::fs::hard_link(&altra, &file).unwrap();
+        assert!(prepara().is_err());
+        std::fs::remove_file(&file).unwrap();
+        #[cfg(unix)]
+        for destinazione in [&altra, &file.with_file_name("assente")] {
+            std::os::unix::fs::symlink(destinazione, &file).unwrap();
+            assert!(prepara().is_err());
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::create_dir(&file).unwrap();
+        assert!(prepara().is_err());
+        assert_eq!(std::fs::read_to_string(altra).unwrap(), "originale");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_crea_e_riprende_solo_la_propria_trascrizione() {
+        use std::fs;
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let claude = base.join(".claude");
+        let progetto = base.join("progetto");
+        let tmp = base.join("tmp");
+        let dati = base.join("dati");
+        let segnali = dati.join("segnali.sock");
+        let dir = claude.join("projects").join(crate::hook::nome_progetto_claude(&progetto));
+        let file = dir.join(format!("{UUID}.jsonl"));
+        let altro = "00000000-0000-4000-8000-000000000002";
+        let sessioni = claude.join("sessions");
+        for p in [&progetto, &tmp, &dati, &sessioni, &dir.join(altro), &dir.join("memory")] {
+            fs::create_dir_all(p).unwrap();
+        }
+        let _ascolto = sistema::ipc::ascolta(&segnali).unwrap();
+        let altrui = dir.join(format!("{altro}.jsonl"));
+        let registro = sessioni.join("123.json");
+        let memoria = dir.join("memory/MEMORY.md");
+        for p in [&altrui, &registro, &memoria] {
+            fs::write(p, "originale").unwrap();
+        }
+        let script = r#"
+            cd "$1" || exit 1
+            echo turno >> "$2.jsonl" || exit 2
+            echo ok > "$2/figlio" || exit 3
+            (echo cambiato > "$3.jsonl") && exit 4
+            (echo creato > nuova.jsonl) && exit 5
+            (echo altro > "$3/figlio") && exit 6
+            (echo altro > ../../sessions/123.json) && exit 7
+            (echo nuovo > ../../sessions/456.json) && exit 8
+            test "$(cat memory/MEMORY.md)" = originale || exit 9
+            (echo cambiato > memory/MEMORY.md) && exit 10
+            (echo nuovo > memory/nuovo) && exit 11
+            rm -f "$3.jsonl" 2>/dev/null
+            exit 0
+        "#;
+        for atteso in ["turno\n", "turno\nturno\n"] {
+            let scritture = servizi_claude(&claude, &progetto, &progetto, &[], UUID).unwrap();
+            let args = vec!["-c".into(), script.into(), "sh".into(), dir.display().to_string(), UUID.into(), altro.into()];
+            let c = sistema::sola_lettura::comando(&progetto, &tmp, &scritture, &segnali, Path::new("/bin/sh"), args);
+            if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() && c.is_err() {
+                eprintln!("prova senza bubblewrap utilizzabile");
+                return;
+            }
+            let (p, args) = c.unwrap();
+            let o = std::process::Command::new(p).args(args).current_dir(&progetto).env_remove("BASH_ENV").env("TMPDIR", &tmp).output().unwrap();
+            assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
+            #[cfg(not(target_os = "macos"))]
+            salva_trascrizione(&file).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), atteso);
+            assert_eq!(fs::read_to_string(dir.join(UUID).join("figlio")).unwrap(), "ok\n");
+            for p in [&altrui, &registro, &memoria] {
+                assert_eq!(fs::read_to_string(p).unwrap(), "originale");
+            }
+            for p in [dir.join("nuova.jsonl"), dir.join(altro).join("figlio"), sessioni.join("456.json"), dir.join("memory/nuovo")] {
+                assert!(!p.exists());
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn il_recupero_della_prima_trascrizione_non_segue_collegamenti_e_non_sostituisce_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().canonicalize().unwrap();
+        std::fs::create_dir(dir.join(UUID)).unwrap();
+        let file = dir.join(format!("{UUID}.jsonl"));
+        let prima = sistema::sola_lettura::prima_trascrizione(&file);
+        let altra = dir.join("altra.jsonl");
+        std::fs::write(&altra, "altra").unwrap();
+        std::os::unix::fs::symlink(&altra, &prima).unwrap();
+        assert!(salva_trascrizione(&file).is_err());
+        assert!(!file.exists());
+        std::fs::remove_file(&prima).unwrap();
+        std::fs::write(&prima, "nuova").unwrap();
+        std::fs::write(&file, "esistente").unwrap();
+        salva_trascrizione(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "esistente");
+        assert_eq!(std::fs::read_to_string(altra).unwrap(), "altra");
     }
 
     #[test]

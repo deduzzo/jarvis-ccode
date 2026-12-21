@@ -90,15 +90,9 @@ pub fn apri_senza_collegamenti(p: &Path) -> io::Result<std::fs::File> {
 /// l'ultimo componente sullo stesso handle usato per la lettura.
 #[cfg(windows)]
 pub fn apri_senza_collegamenti(p: &Path) -> io::Result<std::fs::File> {
-    use std::os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    };
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Component;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_TYPE_DISK,
-        GetFileInformationByHandle, GetFileType,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
 
     if !p.is_absolute() {
         return Err(io::Error::other("serve un percorso assoluto"));
@@ -116,6 +110,19 @@ pub fn apri_senza_collegamenti(p: &Path) -> io::Result<std::fs::File> {
         }
     }
     let file = std::fs::File::options().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p)?;
+    verifica_file_ordinario(&file)?;
+    Ok(file)
+}
+
+/// Verifica l'oggetto aperto senza seguire l'ultimo collegamento, anche quando
+/// l'handle serve a cambiare l'ACL anziché a leggere il file.
+#[cfg(windows)]
+pub(crate) fn verifica_file_ordinario(file: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_TYPE_DISK,
+        GetFileInformationByHandle, GetFileType,
+    };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: il file resta aperto durante le chiamate e info è scrivibile.
     unsafe {
@@ -129,7 +136,7 @@ pub fn apri_senza_collegamenti(p: &Path) -> io::Result<std::fs::File> {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "serve un file ordinario senza collegamenti"));
         }
     }
-    Ok(file)
+    Ok(())
 }
 
 /// Sostituisce un file esistente con un temporaneo chiuso nella stessa cartella.

@@ -12,8 +12,8 @@ fn testo(p: &Path) -> io::Result<&str> {
 }
 
 /// Prepara l'avvio nella PTY. Il chiamante imposta TMPDIR sulla temporanea privata e passa
-/// in `scritture` solo le cartelle di servizio indispensabili al programma. Sia queste sia la
-/// temporanea devono già esistere e restare separate dal progetto, anche dopo i collegamenti.
+/// in `scritture` solo i percorsi di servizio indispensabili al programma. Devono restare
+/// separati dal progetto, anche dopo la risoluzione dei collegamenti.
 /// Nella cartella dei dati del custode è raggiungibile solo la presa `segnali`.
 pub fn comando(
     progetto: &Path,
@@ -26,14 +26,24 @@ pub fn comando(
     let progetto = progetto.canonicalize()?;
     let mut permesse = Vec::new();
     for p in std::iter::once(temporanea).chain(scritture.consentite.iter().map(PathBuf::as_path)) {
-        let p = p.canonicalize()?;
-        if !p.is_dir() || p.starts_with(&progetto) || progetto.starts_with(&p) {
+        let vero = p.canonicalize()?;
+        if !vero.is_dir() || vero.starts_with(&progetto) || progetto.starts_with(&vero) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("sola lettura: {} deve essere una cartella separata dal progetto", p.display()),
+                format!("sola lettura: {} deve restare separato dal progetto", p.display()),
             ));
         }
-        permesse.push(p);
+        permesse.push(vero);
+    }
+    for p in &scritture.file {
+        let padre = p.parent().ok_or_else(|| io::Error::other("trascrizione senza cartella"))?;
+        if padre.canonicalize()? != padre || p.starts_with(&progetto) || progetto.starts_with(p) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "percorso della trascrizione non valido"));
+        }
+        match p.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => { crate::file::apri_senza_collegamenti(p)?; }
+        }
     }
     let escluse = scritture.esclusioni(&permesse)?;
     // SBPL confronta i percorsi fisici (per esempio /private/tmp, non /tmp). Non
@@ -42,10 +52,10 @@ pub fn comando(
     if !segnali.ends_with("segnali.sock") || !segnali.symlink_metadata()?.file_type().is_socket() {
         return Err(io::Error::other("presa dei segnali non valida"));
     }
-    if progetto.starts_with(&dati) || permesse.iter().any(|p| p.starts_with(&dati) || dati.starts_with(p)) {
+    if progetto.starts_with(&dati) || permesse.iter().chain(&scritture.file).any(|p| p.starts_with(&dati) || dati.starts_with(p)) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "sola lettura: la cartella dei dati del custode deve restare separata"));
     }
-    let (eseguibile, mut args) = gabbia(&progetto, &permesse, &escluse, &dati)?;
+    let (eseguibile, mut args) = gabbia(&progetto, &permesse, &scritture.file, &escluse, &dati)?;
     // Prova proprio questo profilo prima di annunciare la sessione: per esempio su Linux
     // bubblewrap può essere installato ma gli spazi dei nomi utente vietati dal sistema.
     let esito = Command::new(&eseguibile)
@@ -69,10 +79,27 @@ pub fn comando(
 /// I percorsi sono parametri, mai codice del profilo. Le scritture sui dispositivi servono
 /// alle redirezioni della shell e alla PTY. Il socket dei segnali resta raggiungibile.
 #[cfg(target_os = "macos")]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
     let mut profilo = String::from(
         r#"(version 1)
 (allow default)
+(deny job-creation appleevent-send)
+(deny process-exec
+    (literal "/usr/bin/open" "/usr/bin/osascript" "/usr/bin/automator"
+             "/usr/bin/shortcuts" "/usr/bin/lsappinfo" "/bin/launchctl"
+             "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"))
+; Anche i client che usano direttamente le API devono restare senza accesso
+; a LaunchServices, AppleEvents, launchd e ai gestori di attività in background.
+(deny mach-lookup)
+(allow mach-lookup
+    (global-name "com.apple.SecurityServer" "com.apple.securityd" "com.apple.securityd.xpc"
+                 "com.apple.trustd" "com.apple.trustd.agent"
+                 "com.apple.dnssd.service" "com.apple.mDNSResponder"
+                 "com.apple.networkd" "com.apple.SystemConfiguration.configd"
+                 "com.apple.SystemConfiguration.SCNetworkReachability"
+                 "com.apple.system.opendirectoryd.libinfo" "com.apple.system.opendirectoryd.membership"
+                 "com.apple.system.notification_center" "com.apple.bsd.dirhelper"
+                 "com.apple.cfprefsd.agent" "com.apple.cfprefsd.daemon"))
 (deny file-write*)
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
 (deny network-outbound (remote unix-socket (path-literal (param "COMANDI"))))
@@ -89,6 +116,12 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Pat
     for (i, p) in permesse.iter().enumerate() {
         args.extend(["-D".into(), format!("CARTELLA{i}={}", testo(p)?)]);
         profilo.push_str(&format!("(allow file-write* (subpath (param \"CARTELLA{i}\")))\n"));
+    }
+    for (i, p) in file.iter().enumerate() {
+        args.extend(["-D".into(), format!("FILE{i}={}", testo(p)?)]);
+        profilo.push_str(&format!(
+            "(allow file-write-create file-write-data (require-all (literal (param \"FILE{i}\")) (vnode-type REGULAR-FILE)))\n"
+        ));
     }
     for (i, p) in escluse.iter().enumerate() {
         args.extend(["-D".into(), format!("ESCLUSA{i}={}", testo(p)?)]);
@@ -117,11 +150,17 @@ pub fn bwrap_fidato(candidati: &[&Path]) -> Option<PathBuf> {
         .map(|p| p.to_path_buf())
 }
 
+/// Destinazione del collegamento privato che bwrap espone solo al primo avvio.
+#[cfg(not(target_os = "macos"))]
+pub fn prima_trascrizione(file: &Path) -> PathBuf {
+    file.with_extension("").join(".regia-turni.jsonl")
+}
+
 /// Tutta la radice in sola lettura, poi i soli montaggi scrivibili. PID e /proc propri.
 /// La sessione conserva la sua PTY e la rete per le API. /tmp resta leggibile anche quando
 /// contiene il progetto o il socket dei segnali.
 #[cfg(not(target_os = "macos"))]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
     let bwrap = bwrap_fidato(&BWRAP_FIDATI.map(Path::new)).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -140,6 +179,8 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Pat
         "/proc",
         "--unshare-pid",
         "--unshare-ipc",
+        // Conserva i descrittori della PTY ma stacca il terminale di controllo.
+        "--new-session",
         "--die-with-parent",
         "--cap-drop",
         "ALL",
@@ -148,8 +189,45 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Pat
     ]
     .map(String::from)
     .to_vec();
+    // Un montaggio in sola lettura non impedisce di collegarsi ai socket. Copri
+    // /run/user prima dei bind privati, anche se la cartella dell'UID non esiste
+    // ancora. La rete per le API lascia raggiungibili i socket Unix astratti.
+    let runtime = Path::new("/run/user");
+    let copri_runtime = runtime.try_exists()?;
+    if copri_runtime {
+        args.extend(["--tmpfs".into(), testo(runtime)?.into()]);
+    }
+    // Evita anche la ricerca automatica del bus tramite il desktop.
+    for nome in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"] {
+        args.extend(["--unsetenv".into(), nome.into()]);
+    }
+    // Un file esistente si monta singolarmente. Per una sessione nuova Claude
+    // richiede che il file non esista ancora. Solo nella gabbia, un collegamento
+    // su tmpfs in sola lettura dirige la creazione dentro la cartella dell'UUID.
+    let mut coperte = Vec::new();
+    for p in file {
+        if p.try_exists()? {
+            args.extend(["--bind".into(), testo(p)?.into(), testo(p)?.into()]);
+            continue;
+        }
+        let dir = p.with_extension("");
+        if !permesse.contains(&dir) || p.extension().is_none_or(|x| x != "jsonl") {
+            return Err(io::Error::other("manca la cartella privata della trascrizione"));
+        }
+        let padre = p.parent().ok_or_else(|| io::Error::other("trascrizione senza cartella"))?;
+        args.extend(["--tmpfs".into(), testo(padre)?.into()]);
+        let memoria = padre.join("memory");
+        if memoria.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            args.extend(["--ro-bind".into(), testo(&memoria)?.into(), testo(&memoria)?.into()]);
+        }
+        args.extend(["--symlink".into(), testo(&prima_trascrizione(p))?.into(), testo(p)?.into()]);
+        coperte.push(padre);
+    }
     for p in permesse {
         args.extend(["--bind".into(), testo(p)?.into(), testo(p)?.into()]);
+    }
+    for padre in coperte {
+        args.extend(["--remount-ro".into(), testo(padre)?.into()]);
     }
     for p in escluse {
         args.extend(["--ro-bind".into(), testo(p)?.into(), testo(p)?.into()]);
@@ -161,8 +239,11 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], escluse: &[PathBuf], dati: &Pat
         "--tmpfs", testo(dati)?,
         "--ro-bind", testo(&segnali)?, testo(&segnali)?,
         "--remount-ro", testo(dati)?,
-        "--",
     ].map(String::from));
+    if copri_runtime {
+        args.extend(["--remount-ro".into(), testo(runtime)?.into()]);
+    }
+    args.push("--".into());
     Ok((bwrap, args))
 }
 
@@ -224,7 +305,7 @@ mod tests {
         }
         let memoria = trascrizioni.join("memory");
         symlink(&progetto, &memoria).unwrap();
-        let scritture = Scritture { consentite: vec![trascrizioni], escluse: vec![memoria] };
+        let scritture = Scritture { consentite: vec![trascrizioni], escluse: vec![memoria], ..Default::default() };
         let errore = comando(&progetto, &tmp, &scritture, &d.path().join("segnali.sock"), Path::new("/bin/sh"), vec![]).unwrap_err();
         assert_eq!(errore.kind(), io::ErrorKind::PermissionDenied);
     }
@@ -246,6 +327,70 @@ mod tests {
         let o = Command::new(p).args(args).current_dir(progetto).env_remove("BASH_ENV").env("TMPDIR", tmp).output().unwrap();
         assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
         true
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_nega_i_programmi_di_lancio_anche_ai_figli() {
+        let d = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        // Solo richieste di aiuto o un calcolo locale, anche in caso di regressione.
+        // 126 distingue il rifiuto di exec dagli errori restituiti dai programmi.
+        let script = r#"
+            for p in /usr/bin/open /bin/launchctl /usr/bin/automator /usr/bin/shortcuts /usr/bin/lsappinfo; do
+                "$p" -h
+                [ "$?" = 126 ] || exit 1
+            done
+            /usr/bin/osascript -e 'return 1 + 1'
+            [ "$?" = 126 ] || exit 2
+            /bin/sh -c 'echo ok' || exit 3
+        "#;
+        assert!(prova_shell(d.path(), tmp.path(), &Scritture::default(), script));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_separa_i_servizi_di_lancio_da_rete_e_portachiavi() {
+        const FIGLIO: &str = "REGIA_PROVA_SERVIZI_MACH";
+        if std::env::var_os(FIGLIO).is_some() {
+            // Interroga il profilo effettivo del figlio, senza inviare eventi o job.
+            unsafe extern "C" {
+                fn sandbox_check(pid: libc::pid_t, operazione: *const libc::c_char, filtro: libc::c_int, ...) -> libc::c_int;
+            }
+            const NOME_GLOBALE: libc::c_int = 2; // SANDBOX_FILTER_GLOBAL_NAME
+            let pid = std::process::id() as libc::pid_t;
+            for op in [c"job-creation", c"appleevent-send"] {
+                // SAFETY: nome terminato da zero, nessun argomento per il filtro nullo.
+                assert_eq!(unsafe { sandbox_check(pid, op.as_ptr(), 0) }, 1, "{op:?}");
+            }
+            for (nome, atteso) in [
+                (c"com.apple.coreservices.launchservicesd", 1),
+                (c"com.apple.lsd.open", 1),
+                (c"com.apple.lsd.mapdb", 1),
+                (c"com.apple.coreservices.appleevents", 1),
+                (c"com.apple.backgroundtaskmanagement.agent", 1),
+                (c"com.apple.launchd", 1),
+                (c"com.apple.SecurityServer", 0),
+                (c"com.apple.securityd.xpc", 0),
+                (c"com.apple.dnssd.service", 0),
+                (c"com.apple.trustd", 0),
+            ] {
+                // SAFETY: il filtro richiede un solo nome di servizio terminato da zero.
+                let esito = unsafe { sandbox_check(pid, c"mach-lookup".as_ptr(), NOME_GLOBALE, nome.as_ptr()) };
+                assert_eq!(esito, atteso, "{nome:?}");
+            }
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let progetto = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let segnali = d.path().join("segnali.sock");
+        let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        let nome = std::thread::current().name().unwrap().to_string();
+        let (p, args) = comando(progetto.path(), tmp.path(), &Scritture::default(), &segnali,
+            &std::env::current_exe().unwrap(), vec!["--exact".into(), nome]).unwrap();
+        let o = Command::new(p).args(args).env(FIGLIO, "1").env("TMPDIR", tmp.path()).current_dir(progetto.path()).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
     }
 
     #[test]
@@ -310,7 +455,7 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
             mv memory altro && exit 7
             exit 0
         "#;
-        let scritture = Scritture { consentite: vec![trascrizioni.clone()], escluse: vec![memoria.clone()] };
+        let scritture = Scritture { consentite: vec![trascrizioni.clone()], escluse: vec![memoria.clone()], ..Default::default() };
         if !prova_shell(&progetto, &tmp, &scritture, script) {
             return;
         }
@@ -352,5 +497,51 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
         assert!(!altro.join("nuovo").exists());
         assert_eq!(fs::read_to_string(tmp.join("privato")).unwrap(), "privato\n");
         assert_eq!(fs::read_to_string(servizio.join("log")).unwrap(), "servizio\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_separa_la_sessione_e_nasconde_il_bus_del_desktop() {
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let progetto = d.path().join("progetto");
+        let tmp = d.path().join("privata");
+        let dati = d.path().join("dati");
+        for dir in [&progetto, &tmp, &dati] {
+            fs::create_dir(dir).unwrap();
+        }
+        let segnali = dati.join("segnali.sock");
+        let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        let script = r#"
+            test -z "${DBUS_SESSION_BUS_ADDRESS+x}${XDG_RUNTIME_DIR+x}${DISPLAY+x}${WAYLAND_DISPLAY+x}" || exit 1
+            ipc=$(readlink /proc/self/ns/ipc) && test "$ipc" != "$IPC_ESTERNO" || exit 2
+            # L'ID di sessione (sesto campo) sarebbe zero se il caposessione
+            # fosse fuori dallo spazio dei PID della gabbia.
+            set -- $(cat /proc/$$/stat)
+            test "$6" -gt 0 || exit 3
+            if [ -d /run/user ]; then
+                grep -q ' /run/user ro.* - tmpfs ' /proc/self/mountinfo || exit 4
+                voci=$(ls -A /run/user) && test -z "$voci" || exit 5
+            fi
+        "#;
+        let c = comando(&progetto, &tmp, &Scritture::default(), &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
+        let (p, args) = match c {
+            Ok(c) => c,
+            Err(e) if std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
+                eprintln!("prova senza bubblewrap utilizzabile: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let o = Command::new(p)
+            .args(args)
+            .env_remove("BASH_ENV")
+            .env("IPC_ESTERNO", fs::read_link("/proc/self/ns/ipc").unwrap())
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/inesistente")
+            .env("XDG_RUNTIME_DIR", d.path())
+            .env("DISPLAY", ":123")
+            .env("WAYLAND_DISPLAY", "wayland-finto")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}: {}", o.status, String::from_utf8_lossy(&o.stderr));
     }
 }

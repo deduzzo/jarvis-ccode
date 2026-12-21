@@ -199,6 +199,10 @@ pub struct Sessione {
     output_visto: std::sync::atomic::AtomicU64,
     term: Arc<FairMutex<Term<Proxy>>>,
     tx: EventLoopSender,
+    /// La sorveglianza revoca le ACL all'uscita della PTY. Fino ad allora
+    /// SessionStart può completare la concessione della trascrizione.
+    #[cfg(windows)]
+    gabbia: Arc<Mutex<Option<sistema::gabbia::Gabbia>>>,
     pub proxy: Proxy,
     pub uscita_annunciata: AtomicBool,
     /// La PTY (su Windows, il processo intermedio) non garantisce che l'agente sia partito.
@@ -534,11 +538,15 @@ impl Sessione {
         let filo = el.spawn();
         // Sorveglianza: quando il ciclo del terminale finisce, per qualunque motivo, la sessione è uscita.
         let p = proxy.clone();
+        #[cfg(windows)]
+        let gabbia = Arc::new(Mutex::new(gabbia));
+        #[cfg(windows)]
+        let da_chiudere = gabbia.clone();
         std::thread::spawn(move || {
             let _ = filo.join();
             // Il profilo e i file temporanei restano vivi fino alla chiusura della PTY.
             #[cfg(windows)]
-            drop(gabbia);
+            drop(blocca(&da_chiudere).take());
             drop(isolamento);
             p.uscito.store(true, Ordering::Release);
             p.cambiato.store(true, Ordering::Release);
@@ -556,6 +564,8 @@ impl Sessione {
             output_visto: Default::default(),
             term,
             tx,
+            #[cfg(windows)]
+            gabbia,
             proxy,
             uscita_annunciata: AtomicBool::new(false),
             ripresa: Mutex::default(),
@@ -573,6 +583,14 @@ impl Sessione {
             // In ripresa l'id è già quello della conversazione Codex.
             uuid_codex: Mutex::new((a.codex && a.riprendi && !a.uuid.is_empty()).then(|| a.uuid.to_string())),
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepara_trascrizioni(&self) -> std::io::Result<()> {
+        if let Some(gabbia) = blocca(&self.gabbia).as_mut() {
+            gabbia.prepara_trascrizioni()?;
+        }
+        Ok(())
     }
 
     /// Dopo un evento degli hook: se la sintesi cambia, l'attesa ricomincia (o finisce).

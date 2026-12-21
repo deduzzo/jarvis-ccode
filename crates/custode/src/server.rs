@@ -568,6 +568,19 @@ impl Condiviso {
         let riprendi = if s.codex {
             !s.uuid.is_empty()
         } else {
+            // Dopo un arresto improvviso il primo JSONL può essere ancora nella
+            // cartella privata. Completa la pubblicazione anche prima di uno sblocco.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if s.goose.is_none() && matches!(self.cfg.comando, crate::Comando::Claude)
+                && uuid::Uuid::try_parse(&s.uuid).is_ok_and(|id| id.to_string() == s.uuid)
+                && self.cfg.conversazioni.try_exists()?
+            {
+                let radice = self.cfg.conversazioni.canonicalize()?;
+                for p in [&s.cartella, &s.cartella.canonicalize()?] {
+                    let file = radice.join(hook::nome_progetto_claude(p)).join(format!("{}.jsonl", s.uuid));
+                    crate::isolamento::salva_trascrizione(&file)?;
+                }
+            }
             s.goose.is_some() || crate::conversazione_salvata(&self.cfg.conversazioni, &s.uuid)?
         };
         let ruolo = if s.sola_lettura { Ruolo::SolaLettura } else { Ruolo::Normale };
@@ -2792,6 +2805,17 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             let mut stato = blocca(&s.stato);
             if s.chiusa_da_noi.load(Ordering::Acquire) || s.uscita_annunciata.load(Ordering::Acquire) {
                 return Some(errore("sessione in chiusura"));
+            }
+            // SessionStart precede la prima domanda. Se l'hook si perde,
+            // UserPromptSubmit può ancora preparare il file della sessione.
+            #[cfg(windows)]
+            if matches!(evento.get("hook_event_name").and_then(|v| v.as_str()), Some("SessionStart" | "UserPromptSubmit"))
+                && let Err(e) = s.prepara_trascrizioni()
+            {
+                s.chiudi();
+                let messaggio = format!("Sessione {id} chiusa. Non posso preparare la trascrizione in sola lettura. {e}");
+                st.ordina(Ordine::Tutti(errore(&messaggio)));
+                return Some(errore(messaggio));
             }
             if std::env::var_os("REGIA_REGISTRO_HOOK").is_some() {
                 // Solo nome dell'evento e dello strumento: mai l'input, che può contenere dati dell'utente.

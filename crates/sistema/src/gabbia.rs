@@ -16,11 +16,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// Cartelle di servizio scrivibili e sottocartelle che devono restare in sola lettura
-/// anche quando il programma può aggiornare i file nella cartella che le contiene.
+/// Le eccezioni per un singolo file non si estendono mai alla cartella che lo contiene.
 #[derive(Default)]
 pub struct Scritture {
     pub consentite: Vec<PathBuf>,
+    pub file: Vec<PathBuf>,
     pub escluse: Vec<PathBuf>,
 }
 
@@ -288,6 +288,7 @@ mod imp {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Regola {
         Concedi(Accesso),
+        FileDiServizio,
         Trascrizioni,
         NegaScrittura,
         Revoca,
@@ -330,6 +331,12 @@ mod imp {
             Regola::Concedi(accesso) => {
                 let eredita = if file.metadata()?.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
                 vec![voce(GRANT_ACCESS, accesso.maschera(), eredita)]
+            }
+            // Una trascrizione precreata si aggiorna sul posto. Nessun permesso
+            // di cancellare il file o di crearne altri nella cartella comune.
+            Regola::FileDiServizio => {
+                crate::file::verifica_file_ordinario(file)?;
+                vec![voce(GRANT_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_WRITE, NO_INHERITANCE)]
             }
             // Sul padre si possono creare file, senza FILE_DELETE_CHILD né DELETE.
             // Solo i file diretti ereditano la scrittura. Senza NO_PROPAGATE anche
@@ -473,6 +480,8 @@ mod imp {
         sid: Sid,
         rete: Option<Sid>,
         concesse: Vec<(PathBuf, std::fs::File)>,
+        da_creare: Vec<PathBuf>,
+        create: Vec<std::fs::File>,
     }
 
     // SAFETY: i SID sono memoria di Windows usata solo da chi possiede la gabbia.
@@ -500,7 +509,7 @@ mod imp {
             }
             let sid = Sid { p, locale: false };
             let rete = if rete { Some(sid_da_testo(INTERNET_CLIENT)?) } else { None };
-            Ok(Gabbia { nome: Some(w), sid, rete, concesse: Vec::new() })
+            Ok(Gabbia { nome: Some(w), sid, rete, concesse: Vec::new(), da_creare: Vec::new(), create: Vec::new() })
         }
 
         /// Il SID del container, in testo (`S-1-15-2-…`).
@@ -512,6 +521,31 @@ mod imp {
         /// Conserva l'handle anche in caso di errore per revocare una concessione parziale.
         pub fn concedi(&mut self, p: &Path, accesso: Accesso) -> io::Result<()> {
             self.imposta(p, Regola::Concedi(accesso))
+        }
+
+        /// Claude rifiuta --session-id se trova già il file, anche vuoto. Solo al
+        /// primo hook creiamo i nomi fissati prima dell'avvio, senza mai concedere
+        /// la scrittura sulla cartella né accettare percorsi dall'evento.
+        pub fn prepara_trascrizioni(&mut self) -> io::Result<()> {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, READ_CONTROL, WRITE_DAC};
+
+            while let Some(p) = self.da_creare.last().cloned() {
+                let padre = p.parent().ok_or_else(|| io::Error::other("trascrizione senza cartella"))?;
+                if padre.canonicalize()? != padre {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "cartella delle trascrizioni cambiata"));
+                }
+                // create_new rifiuta anche un collegamento comparso nel frattempo.
+                // Creazione, ACL e pulizia riguardano lo stesso oggetto.
+                let nuovo = std::fs::File::options().write(true).create_new(true)
+                    .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES).open(&p)?;
+                self.create.push(nuovo.try_clone()?);
+                let esito = modifica_acl(&p, &nuovo, self.sid.p, Regola::FileDiServizio);
+                self.concesse.push((p, nuovo));
+                esito?;
+                self.da_creare.pop();
+            }
+            Ok(())
         }
 
         fn imposta(&mut self, p: &Path, regola: Regola) -> io::Result<()> {
@@ -724,9 +758,34 @@ mod imp {
         }
     }
 
+    /// Dopo la revoca dell'ACL riapre lo stesso file senza condividere scrittura
+    /// e cancellazione. Se è in uso, ha altri nomi o contiene già dati, lo conserva.
+    fn togli_se_vuota(originale: &std::fs::File) {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+            FileDispositionInfo, ReOpenFile, SetFileInformationByHandle,
+        };
+        // SAFETY: handle di creazione ancora valido. File prende in carico il nuovo handle.
+        let h = unsafe { ReOpenFile(originale.as_raw_handle(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT) };
+        if h == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let file = unsafe { std::fs::File::from_raw_handle(h) };
+        if crate::file::verifica_file_ordinario(&file).is_ok() && file.metadata().is_ok_and(|m| m.len() == 0) {
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // SAFETY: file ancora aperto con DELETE, struttura valida per la chiamata.
+            unsafe { SetFileInformationByHandle(h, FileDispositionInfo, (&raw const info).cast(), std::mem::size_of_val(&info) as u32) };
+        }
+    }
+
     impl Drop for Gabbia {
         fn drop(&mut self) {
             let _ = self.togli_concessioni();
+            for file in self.create.drain(..) {
+                togli_se_vuota(&file);
+            }
             if let Some(nome) = &self.nome {
                 // SAFETY: nome terminato da zero.
                 unsafe { DeleteAppContainerProfile(nome.as_ptr()) };
@@ -806,6 +865,23 @@ mod imp {
                 g.concedi(&p, Accesso::Scrittura)?;
             }
         }
+        for p in &scritture.file {
+            let padre = p.parent().ok_or_else(|| io::Error::other("trascrizione senza cartella"))?.canonicalize()?;
+            let file = padre.join(p.file_name().ok_or_else(|| io::Error::other("trascrizione senza nome"))?);
+            concedibile(&file)?;
+            let nome = confronto(&file)?;
+            if &file != p || nome.starts_with(&riservata) || protette.iter().any(|e| nome.starts_with(e)) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("trascrizione in un percorso protetto: {}", p.display())));
+            }
+            match file.symlink_metadata() {
+                Ok(_) => {
+                    crate::file::apri_senza_collegamenti(&file)?;
+                    g.imposta(&file, Regola::FileDiServizio)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => g.da_creare.push(file),
+                Err(e) => return Err(e),
+            }
+        }
         // Il socket dei comandi e il resto della cartella del custode rimangono esclusi.
         g.concedi(segnali, Accesso::Connessione)?;
         let concedi_lettura = |g: &mut Gabbia, p: &Path| -> io::Result<()> {
@@ -850,7 +926,10 @@ mod imp {
         if !sid.starts_with("S-1-15-2-") {
             return Err(io::Error::other("SID dell'AppContainer non valido"));
         }
-        let g = Gabbia { nome: None, sid: sid_da_testo(sid)?, rete: Some(sid_da_testo(INTERNET_CLIENT)?), concesse: Vec::new() };
+        let g = Gabbia {
+            nome: None, sid: sid_da_testo(sid)?, rete: Some(sid_da_testo(INTERNET_CLIENT)?),
+            concesse: Vec::new(), da_creare: Vec::new(), create: Vec::new(),
+        };
         let mut figlio = g.avvia_con(Path::new(programma), args, Path::new(progetto), ambiente, None)?;
         figlio.aspetta()
     }
@@ -968,6 +1047,7 @@ m""#);
                 "cancella" => std::fs::remove_file(p),
                 "rimuovi_cartella" => std::fs::remove_dir(p),
                 "elenca" => std::fs::read_dir(p).map(|_| ()),
+                "shell" => copia_via_shell(),
                 "prese" => {
                     let dati = Path::new(p);
                     assert!(crate::ipc::collega(&dati.join("custode.sock")).is_err());
@@ -986,6 +1066,45 @@ m""#);
             };
             let _ = std::io::Write::flush(&mut std::io::stdout());
             std::process::exit(codice);
+        }
+
+        /// ShellExecute può delegare a COM o avviare un processo che eredita la gabbia.
+        /// Con COM attivo proviamo una copia innocua all'interno del progetto fittizio.
+        fn copia_via_shell() -> std::io::Result<()> {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+            use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+            use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+
+            let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+            let cmd: Vec<u16> = cmd.as_os_str().encode_wide().chain(Some(0)).collect();
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+                lpFile: cmd.as_ptr(),
+                lpParameters: windows_sys::core::w!("/d /q /c copy /b /y codice.txt dalla-shell.txt"),
+                ..Default::default()
+            };
+            // SAFETY: stringhe terminate da zero, COM inizializzato sul filo di prova,
+            // handle del figlio chiuso una volta dopo averne letto il codice di uscita.
+            unsafe {
+                assert!(CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) >= 0);
+                let partito = ShellExecuteExW(&mut info) != 0;
+                CoUninitialize();
+                if partito {
+                    let processo = info.hProcess;
+                    assert!(!processo.is_null());
+                    assert_eq!(WaitForSingleObject(processo, 10_000), WAIT_OBJECT_0);
+                    let mut codice = 0;
+                    assert_ne!(GetExitCodeProcess(processo, &mut codice), 0);
+                    CloseHandle(processo);
+                    if codice == 0 {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(ErrorKind::PermissionDenied.into())
         }
 
         /// Le cartelle di una prova, tutte sotto la cartella temporanea dell'utente (che sta nel
@@ -1029,6 +1148,28 @@ m""#);
                 ("TMP".into(), lavoro.display().to_string()),
                 ("windir".into(), sistema),
             ]
+        }
+
+        #[test]
+        fn la_shell_con_com_non_puo_scrivere_fuori_dalla_gabbia() {
+            let p = prova();
+            let segnali = p.dati.join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let leggibili = [p.programma.parent().unwrap()];
+            let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &Scritture::default(), &leggibili, &segnali).unwrap();
+            let copia = p.progetto.join("dalla-shell.txt");
+            let (codice, testo) = nella_gabbia(&g, &p, "shell:");
+            assert_eq!(codice, 5, "{testo}");
+            assert!(assente(&copia));
+            // Stesso programma, stessa operazione, senza AppContainer.
+            let o = std::process::Command::new(&p.programma)
+                .args(ARGOMENTI_FIGLIO)
+                .current_dir(&p.progetto)
+                .env("REGIA_GABBIA_OP", "shell:")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+            assert_eq!(std::fs::read_to_string(copia).unwrap(), "codice del progetto");
         }
 
         #[test]
@@ -1104,16 +1245,29 @@ m""#);
             let claude = p.casa_finta.join(".claude");
             let trascrizioni = claude.join(r"projects\esempio");
             let memoria = trascrizioni.join("memory");
-            let ambiente_hook = claude.join(r"session-env\00000000-0000-4000-8000-000000000001");
-            let altra = claude.join(r"session-env\00000000-0000-4000-8000-000000000002");
-            for cartella in [&memoria, &ambiente_hook, &altra] {
+            let uuid = "00000000-0000-4000-8000-000000000001";
+            let altro = "00000000-0000-4000-8000-000000000002";
+            let ambiente_hook = claude.join("session-env").join(uuid);
+            let altra = claude.join("session-env").join(altro);
+            let privata = trascrizioni.join(uuid);
+            let altrui = trascrizioni.join(altro).with_extension("jsonl");
+            let sessioni = claude.join("sessions");
+            for cartella in [&memoria, &ambiente_hook, &altra, &privata, &trascrizioni.join(altro), &sessioni] {
                 std::fs::create_dir_all(cartella).unwrap();
             }
-            std::fs::write(trascrizioni.join("ripresa.jsonl"), "prima").unwrap();
+            let propria = privata.canonicalize().unwrap().with_extension("jsonl");
+            std::fs::write(&altrui, "prima").unwrap();
+            std::fs::write(sessioni.join("123.json"), "prima").unwrap();
             std::fs::write(memoria.join("MEMORY.md"), "originale").unwrap();
-            let scritture = Scritture { consentite: vec![trascrizioni.clone(), ambiente_hook.clone()], escluse: vec![memoria.clone()] };
-            let (_, v, g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &scritture, &[&claude], &segnali).unwrap();
+            let scritture = Scritture { consentite: vec![privata.clone(), ambiente_hook.clone()], file: vec![propria.clone()], ..Default::default() };
+            let leggibili = [claude.as_path(), p.programma.parent().unwrap()];
+            let (_, v, mut g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &scritture, &leggibili, &segnali).unwrap();
             assert_eq!(v[0], AVVIO_SESSIONE);
+            assert!(assente(&propria), "Claude con --session-id non deve ancora trovare la trascrizione");
+            let (codice, testo) = nella_gabbia(&g, &p, &format!("scrivi:{}", propria.display()));
+            assert_eq!(codice, 5, "{testo}");
+            g.prepara_trascrizioni().unwrap();
+            g.prepara_trascrizioni().unwrap();
             let mut env = ambiente(&p.lavoro, "");
             env.push(("TMPDIR".into(), p.lavoro.display().to_string()));
             let sid = g.sid();
@@ -1125,8 +1279,16 @@ m""#);
                 esegui_sessione(&riga, &env).unwrap()
             };
             assert_eq!(copia("codice.txt", r"..\lavoro\letto.txt"), 0, "dal progetto alla temporanea");
-            assert_eq!(copia("prova.txt", r"..\casa\.claude\projects\esempio\sessione.jsonl"), 0, "trascrizione scrivibile");
-            assert_eq!(copia("prova.txt", r"..\casa\.claude\projects\esempio\ripresa.jsonl"), 0, "trascrizione aggiornabile");
+            let operazione = |op: &str, file: &Path, atteso| {
+                let (codice, testo) = nella_gabbia(&g, &p, &format!("{op}:{}", file.display()));
+                assert_eq!(codice, atteso, "{op} su {}: {testo}", file.display());
+            };
+            operazione("aggiorna", &propria, 0);
+            operazione("cancella", &propria, 5);
+            operazione("aggiorna", &altrui, 5);
+            operazione("cancella", &altrui, 5);
+            assert_eq!(copia("prova.txt", privata.join("turno").to_str().unwrap()), 0, "cartella della sessione");
+            assert_ne!(copia("prova.txt", trascrizioni.join(altro).join("turno").to_str().unwrap()), 0, "cartella altrui");
             assert_eq!(copia(r"..\casa\.claude\projects\esempio\memory\MEMORY.md", r"..\lavoro\memoria.txt"), 0, "memoria leggibile");
             let hook = ambiente_hook.join("sessionstart-hook-2.sh");
             let vietato = altra.join("hook.sh");
@@ -1135,6 +1297,8 @@ m""#);
             for vietato in [
                 "nuovo.txt", "codice.txt", r"..\fuori\nuovo.txt",
                 r"..\casa\.claude\session-env\hook.sh",
+                r"..\casa\.claude\sessions\123.json",
+                r"..\casa\.claude\projects\esempio\nuova.jsonl",
                 r"..\casa\.claude\projects\esempio\memory\MEMORY.md",
                 r"..\casa\.claude\projects\esempio\memory\nuovo.md",
             ] {
@@ -1144,8 +1308,8 @@ m""#);
             drop(g);
             assert_eq!(voci_per(&p.progetto, &sid).unwrap(), 0);
             assert_eq!(voci_per(&trascrizioni, &sid).unwrap(), 0);
-            assert_eq!(voci_per(&trascrizioni.join("sessione.jsonl"), &sid).unwrap(), 0);
-            assert_eq!(voci_per(&trascrizioni.join("ripresa.jsonl"), &sid).unwrap(), 0);
+            assert_eq!(voci_per(&propria, &sid).unwrap(), 0);
+            assert_eq!(voci_per(&altrui, &sid).unwrap(), 0);
             assert_eq!(voci_per(&memoria, &sid).unwrap(), 0);
             assert_eq!(voci_per(&memoria.join("MEMORY.md"), &sid).unwrap(), 0);
             assert_eq!(voci_per(&ambiente_hook, &sid).unwrap(), 0);
@@ -1153,8 +1317,9 @@ m""#);
             assert_eq!(std::fs::read_to_string(hook).unwrap(), "nuovo contenuto");
             assert!(assente(&vietato));
             assert!(assente(&claude.join(r"session-env\hook.sh")));
-            assert_eq!(std::fs::read_to_string(trascrizioni.join("sessione.jsonl")).unwrap(), "nuovo contenuto");
-            assert_eq!(std::fs::read_to_string(trascrizioni.join("ripresa.jsonl")).unwrap(), "nuovo contenuto");
+            assert_eq!(std::fs::read_to_string(propria).unwrap(), "modifica");
+            assert_eq!(std::fs::read_to_string(altrui).unwrap(), "prima");
+            assert_eq!(std::fs::read_to_string(sessioni.join("123.json")).unwrap(), "prima");
             assert_eq!(std::fs::read_to_string(p.lavoro.join("memoria.txt")).unwrap(), "originale");
             assert_eq!(std::fs::read_to_string(memoria.join("MEMORY.md")).unwrap(), "originale");
             assert!(assente(&memoria.join("nuovo.md")));
@@ -1166,6 +1331,46 @@ m""#);
         }
 
         #[test]
+        fn le_trascrizioni_vuote_si_tolgono_solo_se_create_dalla_gabbia_e_senza_collegamenti() {
+            let p = prova();
+            let segnali = p.dati.join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let casa = p.casa_finta.canonicalize().unwrap();
+            let vecchia = casa.join("vecchia.jsonl");
+            let nuova = casa.join("nuova.jsonl");
+            let collegata = casa.join("collegata.jsonl");
+            std::fs::write(&vecchia, "").unwrap();
+            let scritture = Scritture { file: vec![vecchia.clone(), nuova.clone(), collegata.clone()], ..Default::default() };
+            let (_, _, mut g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &scritture, &[], &segnali).unwrap();
+            let sid = g.sid();
+            assert_eq!(voci_per(&vecchia, &sid).unwrap(), 1, "ripresa concessa all'avvio");
+            g.prepara_trascrizioni().unwrap();
+            assert!(nuova.is_file());
+            std::fs::hard_link(&collegata, p.casa_finta.join("secondo-nome")).unwrap();
+            drop(g);
+            assert!(assente(&nuova));
+            for f in [vecchia, collegata] {
+                assert!(f.is_file());
+                assert_eq!(voci_per(&f, &sid).unwrap(), 0);
+            }
+        }
+
+        #[test]
+        fn la_creazione_differita_non_sostituisce_un_file_comparso_nel_frattempo() {
+            let p = prova();
+            let segnali = p.dati.join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let file = p.casa_finta.canonicalize().unwrap().join("nuova.jsonl");
+            let scritture = Scritture { file: vec![file.clone()], ..Default::default() };
+            let (_, _, mut g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &scritture, &[], &segnali).unwrap();
+            std::fs::write(&file, "altra").unwrap();
+            assert!(g.prepara_trascrizioni().is_err());
+            assert_eq!(voci_per(&file, &g.sid()).unwrap(), 0);
+            drop(g);
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "altra");
+        }
+
+        #[test]
         fn memoria_assente_all_avvio_e_file_creati_dopo_restano_in_sola_lettura() {
             let p = prova();
             let segnali = p.dati.join("segnali.sock");
@@ -1174,7 +1379,7 @@ m""#);
             let dir = claude.join(r"projects\esempio");
             std::fs::create_dir_all(&dir).unwrap();
             let memoria = dir.join("memory");
-            let scritture = Scritture { consentite: vec![dir.clone()], escluse: vec![memoria.clone()] };
+            let scritture = Scritture { consentite: vec![dir.clone()], escluse: vec![memoria.clone()], ..Default::default() };
             let leggibili = [claude.as_path(), p.programma.parent().unwrap()];
             let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &scritture, &leggibili, &segnali).unwrap();
             let sid = g.sid();
@@ -1214,7 +1419,7 @@ m""#);
                 .status()
                 .unwrap();
             assert!(esito.success());
-            let scritture = Scritture { consentite: vec![dir.clone()], escluse: vec![dir.join("memory")] };
+            let scritture = Scritture { consentite: vec![dir.clone()], escluse: vec![dir.join("memory")], ..Default::default() };
             let err = scritture.esclusioni(&[dir.canonicalize().unwrap()]).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::PermissionDenied);
         }
