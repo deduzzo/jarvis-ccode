@@ -182,12 +182,12 @@ mod tests {
 /// di qualunque lavoro.
 pub fn frequente_evento(e: &crate::Evento) -> bool {
     use crate::Evento::*;
-    matches!(e, Righe { .. } | Misure { .. } | Risorse { .. } | Stato { .. })
+    matches!(e, Righe { .. } | Misure { .. } | Risorse { .. } | Stato { .. } | Conversazione { .. })
 }
 
 pub fn frequente_richiesta(r: &crate::Richiesta) -> bool {
     use crate::Richiesta::*;
-    matches!(r, Tasti { .. } | Dimensione { .. } | Schermo { .. } | Scorri { .. } | Incolla { .. })
+    matches!(r, Tasti { .. } | Dimensione { .. } | Schermo { .. } | Scorri { .. } | Incolla { .. } | Conversazione { .. })
 }
 
 /// Il riassunto di un evento, solo col debug acceso e se non è frequente.
@@ -221,12 +221,12 @@ mod breve {
     #[test]
     fn solo_tipo_e_numeri() {
         assert_eq!(super::in_breve(&Richiesta::Chiudi { id: 4 }).as_deref(), Some("chiudi id=4"));
-        assert_eq!(super::richiesta(&Richiesta::Tasti { id: 4, b64: "cGFzc3dvcmQ=".into() }), None);
+        assert_eq!(super::richiesta(&Richiesta::Tasti { id: 4, b64: "cGFzc3dvcmQ=".into(), prompt: None }), None);
         let e = Evento::Errore { messaggio: "la password è hunter2".into() };
         assert_eq!(super::in_breve(&e).as_deref(), Some("errore"));
         // I frequenti si scartano prima di ogni lavoro.
         assert!(!super::frequente_evento(&Evento::Fatto));
-        assert!(super::frequente_richiesta(&Richiesta::Tasti { id: 1, b64: String::new() }));
+        assert!(super::frequente_richiesta(&Richiesta::Tasti { id: 1, b64: String::new(), prompt: None }));
         assert!(!super::frequente_richiesta(&Richiesta::Chiudi { id: 1 }));
     }
 }

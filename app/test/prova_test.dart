@@ -369,7 +369,7 @@ void main() {
     // Il progetto già aperto porta alla sessione 2 di MacBook, non alla 2 del Mac mini.
     await t.tap(find.text('diario-viaggi'));
     await t.pumpAndSettle();
-    expect(find.text('Scrivi a diario-viaggi…'), findsOneWidget);
+    expect(find.text('Crea gli album del viaggio in Sicilia'), findsOneWidget);
     await t.pageBack();
     await t.pumpAndSettle();
 
@@ -400,8 +400,24 @@ void main() {
     await avvia(t, battito: const Duration(seconds: 1));
     await t.tap(find.text('Prova senza Mac'));
     await passi(t, 10);
+    Future<void> apriTerminale() async {
+      await t.tap(find.byTooltip('Altre opzioni'));
+      await passi(t, 5);
+      await t.tap(find.text('Terminale'));
+      await passi(t, 7);
+    }
+
+    Future<void> tornaAlleSessioni() async {
+      await t.pageBack();
+      await passi(t, 5);
+      await t.pageBack();
+      await passi(t, 5);
+    }
+
     await t.tap(find.text('api-prenotazioni'));
     await passi(t, 10);
+    expect(find.text('sposta le query su sqlx con i controlli a compilazione'), findsOneWidget);
+    await apriTerminale();
     String schermo() {
       final w = t.widget<CustomPaint>(find.byWidgetPredicate((w) => w is CustomPaint && w.painter is PittoreTerminale));
       return (w.painter! as PittoreTerminale).schermo.linee.map((l) => l.testo).join('\n');
@@ -414,10 +430,10 @@ void main() {
     expect(schermo(), isNot(prima), reason: 'la sessione al lavoro va avanti da sola');
 
     // Si scrive nel terminale: la sessione riceve e risponde.
-    await t.pageBack();
-    await passi(t, 5);
+    await tornaAlleSessioni();
     await t.tap(find.byKey(const ValueKey('mini:s4')));
     await passi(t, 5);
+    await apriTerminale();
     await t.enterText(find.byType(TextField), 'rivedi i testi lunghi');
     await t.tap(find.text('Invia'));
     await t.pump(const Duration(milliseconds: 100));
@@ -427,8 +443,7 @@ void main() {
 
     expect(rete.tentativi, isEmpty);
     // Uscire ferma i battiti (nessun timer resta acceso).
-    await t.pageBack();
-    await passi(t, 5);
+    await tornaAlleSessioni();
     await t.tap(find.byKey(const ValueKey('esci-prova')));
     await passi(t, 5);
     expect(find.text('Abbina il Mac'), findsOneWidget);

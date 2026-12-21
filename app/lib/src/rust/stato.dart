@@ -153,6 +153,35 @@ class LineaApp {
           tratti == other.tratti;
 }
 
+/// Un messaggio mantiene la sua chiave anche dopo l'arrivo dell'esito.
+class MessaggioApp {
+  final String chiave;
+  final String ruolo;
+  final String testo;
+  final StrumentoChatApp? strumento;
+
+  const MessaggioApp({
+    required this.chiave,
+    required this.ruolo,
+    required this.testo,
+    this.strumento,
+  });
+
+  @override
+  int get hashCode =>
+      chiave.hashCode ^ ruolo.hashCode ^ testo.hashCode ^ strumento.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MessaggioApp &&
+          runtimeType == other.runtimeType &&
+          chiave == other.chiave &&
+          ruolo == other.ruolo &&
+          testo == other.testo &&
+          strumento == other.strumento;
+}
+
 /// Un mockup aperto da una sessione: si guarda dal telefono e si risponde.
 class MockupApp {
   final BigInt mockup;
@@ -448,6 +477,9 @@ class SchermoApp {
 /// Una sessione nell'elenco del telefono.
 class SessioneApp {
   final BigInt id;
+
+  /// Distingue due conversazioni con lo stesso numero. Vuoto in standby.
+  final String uuid;
   final String nome;
   final String cartella;
 
@@ -482,6 +514,7 @@ class SessioneApp {
 
   const SessioneApp({
     required this.id,
+    required this.uuid,
     required this.nome,
     required this.cartella,
     required this.sintesi,
@@ -504,6 +537,7 @@ class SessioneApp {
   @override
   int get hashCode =>
       id.hashCode ^
+      uuid.hashCode ^
       nome.hashCode ^
       cartella.hashCode ^
       sintesi.hashCode ^
@@ -528,6 +562,7 @@ class SessioneApp {
       other is SessioneApp &&
           runtimeType == other.runtimeType &&
           id == other.id &&
+          uuid == other.uuid &&
           nome == other.nome &&
           cartella == other.cartella &&
           sintesi == other.sintesi &&
@@ -545,6 +580,37 @@ class SessioneApp {
           docker == other.docker &&
           contestoPct == other.contestoPct &&
           bloccataMin == other.bloccataMin;
+}
+
+class StrumentoChatApp {
+  final String nome;
+  final String argomenti;
+  final bool? riuscito;
+  final String estratto;
+
+  const StrumentoChatApp({
+    required this.nome,
+    required this.argomenti,
+    this.riuscito,
+    required this.estratto,
+  });
+
+  @override
+  int get hashCode =>
+      nome.hashCode ^
+      argomenti.hashCode ^
+      riuscito.hashCode ^
+      estratto.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StrumentoChatApp &&
+          runtimeType == other.runtimeType &&
+          nome == other.nome &&
+          argomenti == other.argomenti &&
+          riuscito == other.riuscito &&
+          estratto == other.estratto;
 }
 
 /// Un tratto di stile: `[da, a)` in unità UTF-16 del testo della riga (come le stringhe di Dart).

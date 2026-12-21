@@ -88,6 +88,11 @@ void main() {
     await t.tap(api);
     await aspetta(t, find.text('api-prenotazioni'));
     await pausa(t, 2500);
+    await foto(t, 'conversazione-dal-mosaico');
+    await t.tap(find.byTooltip('Altre opzioni'));
+    await pausa(t, 600);
+    await t.tap(find.text('Terminale'));
+    await pausa(t, 1200);
     await foto(t, 'terminale-dal-mosaico');
   });
 }

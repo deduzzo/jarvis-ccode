@@ -43,6 +43,7 @@ pub enum Notizia {
     Revisioni(Vec<RevisioneApp>),
     Mockup(Vec<MockupApp>),
     Risposte { id: u64, voci: Vec<VoceApp>, errore: Option<String> },
+    Conversazione(crate::stato::PaginaConversazione),
     Rapporto { revisione: u64, testo: String },
     Anteprime(Vec<crate::stato::AnteprimaApp>),
 }
@@ -51,7 +52,7 @@ enum Comando {
     Manda(Richiesta),
     Guarda(u64),
     Smetti,
-    Tasto(u64, Tasto),
+    Tasto(u64, Tasto, Option<String>),
     /// Tiene ferma (o libera) una sessione; si rimanda dopo ogni ricollegamento.
     TieniFerma(u64, bool),
     /// La registrazione delle notifiche; si rimanda a ogni collegamento.
@@ -98,7 +99,11 @@ impl Cliente {
     }
 
     pub fn tasto(&self, id: u64, t: Tasto) {
-        let _ = self.tx.send(Comando::Tasto(id, t));
+        self.tasto_con_prompt(id, t, None);
+    }
+
+    pub(crate) fn tasto_con_prompt(&self, id: u64, t: Tasto, prompt: Option<String>) {
+        let _ = self.tx.send(Comando::Tasto(id, t, prompt));
     }
 
     pub fn tieni_ferma(&self, id: u64, ferma: bool) {
@@ -254,6 +259,9 @@ async fn ciclo_dentro(id: Identita, mut mac: InvitoQr, mut rx: mpsc::UnboundedRe
                         if let Some((id, voci, errore)) = c.risposte {
                             uscita(Notizia::Risposte { id, voci, errore });
                         }
+                        if let Some(pagina) = c.conversazione {
+                            uscita(Notizia::Conversazione(pagina));
+                        }
                         if let Some((revisione, testo)) = c.rapporto {
                             uscita(Notizia::Rapporto { revisione, testo });
                         }
@@ -326,9 +334,9 @@ async fn in_linea(stato: &mut StatoApp, notifiche: &mut Option<Richiesta>, canal
             // `Schermo { id: 0 }`: nessuna sessione aperta, il ponte smette di mandare schermi.
             Richiesta::Schermo { id: 0 }
         }
-        Comando::Tasto(id, t) => {
+        Comando::Tasto(id, t, prompt) => {
             let app = stato.schermo().filter(|s| s.id == id).is_some_and(|s| s.app_cursore);
-            Richiesta::Tasti { id, b64: base64::engine::general_purpose::STANDARD.encode(byte(t, app)) }
+            Richiesta::Tasti { id, b64: base64::engine::general_purpose::STANDARD.encode(byte(t, app)), prompt }
         }
         Comando::Ferma => return true,
     };

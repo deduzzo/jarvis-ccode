@@ -361,7 +361,7 @@ async fn azioni_del_telefono_nel_custode() {
     std::fs::create_dir_all(&cartella).unwrap();
     c.manda(&Richiesta::Apri { cartella }).await.unwrap();
     let Some(Evento::Aperta { info }) = aspetta(&mut c, |e| matches!(e, Evento::Aperta { .. })).await else { panic!("nessuna sessione aperta") };
-    c.manda(&Richiesta::Incolla { id: info.id, testo: "ciao".into() }).await.unwrap();
+    c.manda(&Richiesta::Incolla { id: info.id, testo: "ciao".into(), prompt: None }).await.unwrap();
     let file = b.dati.join("telefono-azioni.json");
     let fine = std::time::Instant::now() + S;
     let azioni = loop {
@@ -689,7 +689,7 @@ async fn righe_solo_della_sessione_aperta() {
     c.manda(&Richiesta::Schermo { id: bb }).await.unwrap();
     assert!(aspetta(&mut c, |e| matches!(e, Evento::Righe { id, .. } if *id == bb)).await.is_some());
     // Si scrive in `a`: il custode ne manderebbe le righe, il ponte no.
-    let tasti = |id| Richiesta::Incolla { id, testo: "ciao\n".into() };
+    let tasti = |id| Richiesta::Incolla { id, testo: "ciao\n".into(), prompt: None };
     c.manda(&tasti(a)).await.unwrap();
     let viste = righe_viste(&mut c, Duration::from_secs(1)).await;
     assert!(!viste.contains(&a), "righe di una sessione non più aperta: {viste:?}");
@@ -714,7 +714,7 @@ fn rumore(dati: &Path, id: u64, per: Duration) {
     while std::time::Instant::now() < fino {
         n += 1;
         let testo = format!("{n} {}\n", "rumore ".repeat(50));
-        if s.write_all(riga(&Richiesta::Incolla { id, testo }).as_bytes()).is_err() {
+        if s.write_all(riga(&Richiesta::Incolla { id, testo, prompt: None }).as_bytes()).is_err() {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -1042,7 +1042,7 @@ async fn cliente_si_riconnette() {
     }
     assert_eq!(archivio.dispositivi()[0].push.as_ref().map(|p| p.token.as_str()), Some("tok-1"), "notifiche rimandate");
     // Un tasto arriva alla sessione: `cat` lo ripete sullo schermo.
-    c.manda(Richiesta::Incolla { id: sid, testo: "eco-di-prova".into() });
+    c.manda(Richiesta::Incolla { id: sid, testo: "eco-di-prova".into(), prompt: None });
     c.tasto(sid, telefono::tasti::Tasto::Invio);
     assert!(
         notizia(&mut rx, S, |n| matches!(n, Notizia::Schermo(Some(s)) if s.linee.iter().any(|l| l.testo.contains("eco-di-prova")))).await.is_some(),
@@ -1368,12 +1368,44 @@ async fn mockup_dal_telefono_solo_varianti_approvate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn conversazione_del_telefono_paginata_e_aggiornata_senza_riempire_il_diario() {
+    let mut b = banco().await;
+    let mut c = b.abbina("iPhone", true).await.2.unwrap();
+    let cartella = b.dati.join("orto");
+    std::fs::create_dir(&cartella).unwrap();
+    c.manda(&Richiesta::Apri { cartella }).await.unwrap();
+    let Some(Evento::Aperta { info }) = aspetta(&mut c, |e| matches!(e, Evento::Aperta { .. })).await else { panic!() };
+    let id = info.id;
+    let dir = b.dati.join("conversazioni/orto");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{}.jsonl", info.uuid));
+    let righe = |n: u32| (1..=n).map(|i| serde_json::json!({"type":"user","message":{"content":i.to_string()}}).to_string() + "\n").collect::<String>();
+    std::fs::write(&file, righe(43)).unwrap();
+    let pagina = |e: &Evento| matches!(e, Evento::Conversazione { id: i, .. } if *i == id);
+    c.manda(&Richiesta::Conversazione { id, prima: None, versione: None }).await.unwrap();
+    let Some(Evento::Conversazione { precedente: Some(prima), versione, messaggi, .. }) = aspetta(&mut c, pagina).await else { panic!() };
+    assert_eq!(messaggi.first().unwrap().testo, "4");
+    assert_eq!(messaggi.last().unwrap().testo, "43");
+    c.manda(&Richiesta::Conversazione { id, prima: Some(prima), versione: None }).await.unwrap();
+    let Some(Evento::Conversazione { messaggi, precedente: None, .. }) = aspetta(&mut c, pagina).await else { panic!() };
+    assert_eq!(messaggi.iter().map(|m| m.testo.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+    std::fs::write(&file, righe(44)).unwrap();
+    let aggiornamento = Richiesta::Conversazione { id, prima: None, versione: Some(versione) };
+    c.manda(&aggiornamento).await.unwrap();
+    let e = aspetta(&mut c, pagina).await.unwrap();
+    assert!(matches!(&e, Evento::Conversazione { messaggi, .. } if messaggi.last().unwrap().testo == "44"));
+    b.chiudi().await;
+    assert!(protocollo::diario::frequente_richiesta(&aggiornamento));
+    assert!(protocollo::diario::frequente_evento(&e));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn chat_e_rapporti_in_sola_lettura() {
     let mut b = banco().await;
     let (_, _, r) = b.abbina("iPhone", true).await;
     let mut c = r.unwrap();
     let id = apri_sessione(&mut c, &b.dati, "alfa").await;
-    // Passano il filtro e il custode risponde: la chat solo per il coordinatore, i rapporti solo
+    // Passano il filtro e il custode risponde: UltimeRisposte solo per il coordinatore, i rapporti solo
     // per revisioni pronte.
     c.manda(&Richiesta::UltimeRisposte { id }).await.unwrap();
     let Some(Evento::Risposte { errore: Some(e), voci, .. }) = aspetta(&mut c, |e| matches!(e, Evento::Risposte { .. })).await else { panic!("nessuna risposta") };

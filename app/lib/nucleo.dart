@@ -27,6 +27,7 @@ export 'src/rust/api.dart'
         NotiziaApp_Revisioni,
         NotiziaApp_Mockup,
         NotiziaApp_Risposte,
+        NotiziaApp_Conversazione,
         NotiziaApp_Rapporto,
         NotiziaApp_Anteprime,
         PassoAbbinamento,
@@ -63,8 +64,10 @@ abstract class Nucleo {
   void apri(String cartella);
   void guarda(BigInt id);
   void smetti();
-  void scrivi(BigInt id, String testo);
-  void tasto(BigInt id, TastoApp t);
+  /// La conversazione manda l'UUID del prompt sia sul testo sia sull'Invio.
+  /// Nel terminale, che permette di rispondere ai dialoghi, resta assente.
+  void scrivi(BigInt id, String testo, {String? prompt});
+  void tasto(BigInt id, TastoApp t, {String? prompt});
   /// Consente il permesso letto: il Mac lo accetta solo se ha ancora quel contenuto.
   void consenti(Attesa_Permesso letto);
   void nega(BigInt richiesta);
@@ -98,6 +101,10 @@ abstract class Nucleo {
 
   /// Le ultime voci della chat del coordinatore: risponde con `NotiziaApp_Risposte`.
   void ultimeRisposte(BigInt id);
+
+  /// Senza cursore legge i messaggi più recenti. Se la versione è già nota
+  /// il Mac risponde solo dopo un cambiamento.
+  void conversazione(BigInt id, {String? prima, String? versione});
 
   /// Il testo del rapporto di una revisione pronta: risponde con `NotiziaApp_Rapporto`.
   void rapporto(BigInt revisione);
@@ -166,9 +173,9 @@ class NucleoRust implements Nucleo {
   @override
   void smetti() => _cliente.smetti();
   @override
-  void scrivi(BigInt id, String testo) => _cliente.scrivi(id: id, testo: testo);
+  void scrivi(BigInt id, String testo, {String? prompt}) => _cliente.scrivi(id: id, testo: testo, prompt: prompt);
   @override
-  void tasto(BigInt id, TastoApp t) => _cliente.tasto(id: id, t: t);
+  void tasto(BigInt id, TastoApp t, {String? prompt}) => _cliente.tasto(id: id, t: t, prompt: prompt);
   @override
   void consenti(Attesa_Permesso letto) =>
       _cliente.consenti(richiesta: letto.richiesta, sessione: letto.id, strumento: letto.strumento, dettaglio: letto.dettaglio);
@@ -209,6 +216,9 @@ class NucleoRust implements Nucleo {
   void scegliCoordinatore(String modo, bool voce) => _cliente.scegliCoordinatore(modo: modo, voce: voce);
   @override
   void ultimeRisposte(BigInt id) => _cliente.ultimeRisposte(id: id);
+  @override
+  void conversazione(BigInt id, {String? prima, String? versione}) =>
+      _cliente.conversazione(id: id, prima: prima, versione: versione);
   @override
   void rapporto(BigInt revisione) => _cliente.rapporto(revisione: revisione);
   @override

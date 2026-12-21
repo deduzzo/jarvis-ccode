@@ -137,6 +137,7 @@ class _CampoConVoceState extends State<CampoConVoce> {
       }
       return;
     }
+    if (!mounted) return;
     final prima = widget.controller.text;
     final base = prima.isEmpty || prima.endsWith(' ') ? prima : '$prima ';
     setState(() => _ascolto = true);
@@ -155,6 +156,8 @@ class _CampoConVoceState extends State<CampoConVoce> {
 
   @override
   Widget build(BuildContext context) {
+    final grande = MediaQuery.textScalerOf(context).scale(16) > 20;
+    final tastiera = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Row(children: [
       Expanded(
         child: TextField(
@@ -165,8 +168,14 @@ class _CampoConVoceState extends State<CampoConVoce> {
           autocorrect: false,
           enableSuggestions: false,
           minLines: 1,
-          maxLines: 4,
-          decoration: InputDecoration(hintText: widget.suggerimento, isDense: true),
+          maxLines: grande ? (tastiera ? 1 : 2) : 4,
+          decoration: InputDecoration(
+            hintText: widget.suggerimento,
+            hintMaxLines: 1,
+            hintStyle: const TextStyle(color: Colori.testo),
+            isDense: true,
+            constraints: const BoxConstraints(minHeight: 48),
+          ),
         ),
       ),
       if (widget.dettatura != null) ...[
@@ -185,7 +194,14 @@ class _CampoConVoceState extends State<CampoConVoce> {
         ),
       ],
       const SizedBox(width: 4),
-      PulsanteNeon(testo: 'Invia', onPressed: widget.onInvia),
+      if (grande)
+        IconButton.filled(
+          tooltip: 'Invia',
+          onPressed: widget.onInvia,
+          icon: const Icon(Icons.send_rounded),
+        )
+      else
+        PulsanteNeon(testo: 'Invia', onPressed: widget.onInvia),
     ]);
   }
 }

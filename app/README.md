@@ -28,10 +28,19 @@ non accetta più architetture insieme nel controllo di Flutter 3.35.
 
 ## Prova completa
 
-`strumenti/prova-completa.sh ios` o `android` (dalla radice del repository): custode e ponte di
-prova in `/tmp/jarvis-prova.*`, app vera su un simulatore o un emulatore dedicato creati per la
-prova, foto in `docs/immagini/telefono/`. Non tocca il custode, i dati o il portachiavi
-dell'utente. Su iOS usa Face ID del simulatore, su Android il PIN 1234 dell'emulatore.
+Dalla radice del repository esegui `app/strumenti/prova-completa.sh android` o
+`app/strumenti/prova-completa.sh ios`. La prova avvia il custode e il ponte in
+`/tmp/jarvis-prova.*` e salva le foto in `docs/immagini/telefono/`. Non tocca il custode, i dati
+o il portachiavi dell'utente. Su iOS usa Face ID del simulatore dedicato, su Android il PIN 1234
+dell'emulatore di prova.
+
+La sessione `jarvis-demo` si apre in **Conversazione** con una trascrizione Claude JSONL di
+esempio. La prova verifica i messaggi, apre la riga di uno strumento e controlla la scheda del
+permesso per `npm test`. Poi apre **⋯ → Terminale**, verifica che `echo ciao` scriva «ciao»
+e torna all'elenco per concedere il permesso.
+
+- **Android** · [Conversazione](../docs/immagini/telefono/android-06-conversazione.png) · [Strumento aperto](../docs/immagini/telefono/android-06b-strumento-aperto.png) · [Caratteri grandi (scala 2,0)](../docs/immagini/telefono/android-06c-caratteri-grandi.png)
+- **iOS** · [Conversazione](../docs/immagini/telefono/ios-06-conversazione.png) · [Strumento aperto](../docs/immagini/telefono/ios-06b-strumento-aperto.png) · [Caratteri grandi (scala 2,0)](../docs/immagini/telefono/ios-06c-caratteri-grandi.png)
 
 Dalla Fase 2 la prova porta anche l'app in sottofondo e consegna una notifica cifrata scritta
 dal ponte (`--push-su-file`): su iOS con `xcrun simctl push`, su Android con il ricevitore di

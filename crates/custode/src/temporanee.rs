@@ -132,7 +132,7 @@ fn cartella(p: &Path) -> io::Result<bool> {
     }
 }
 
-fn rollout(relativa: &Path) -> bool {
+pub(crate) fn rollout(relativa: &Path) -> bool {
     static NOME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^rollout-([0-9]{4})-([0-9]{2})-([0-9]{2})T(?:[01][0-9]|2[0-3])-[0-5][0-9]-[0-5][0-9]-([a-f0-9-]{36})\.jsonl$").unwrap()
     });

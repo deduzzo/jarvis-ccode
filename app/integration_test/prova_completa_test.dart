@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:jarvis_ccode/main.dart';
-import 'package:jarvis_ccode/schermate/nuova.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/sblocco.dart';
+import 'package:jarvis_ccode/schermate/attese.dart';
+import 'package:jarvis_ccode/schermate/messaggio.dart';
+import 'package:jarvis_ccode/schermate/nuova.dart';
 import 'package:jarvis_ccode/terminale_pittore.dart';
 import 'package:jarvis_ccode/tema.dart';
 
@@ -39,6 +41,60 @@ Future<void> foto(WidgetTester t, String nome) async {
   // ignore: avoid_print
   print('PROVA:foto:$nome');
   await pausa(t, 2500);
+}
+
+Future<void> provaConversazione(WidgetTester t) async {
+  final domanda = find.text('Come verifico la home?');
+  final bolla = find.ancestor(of: domanda, matching: find.byType(MessaggioConversazione));
+  final elenco = find.textContaining('• Titolo della pagina\n• Menu su telefono');
+  final risposta = find.ancestor(of: elenco, matching: find.byType(MessaggioConversazione));
+  final lettura = find.text('Lettura: package.json');
+  final esito = find.textContaining('"test": "vitest run"');
+  final consenti = find.descendant(of: find.byType(SchedaAttesa), matching: find.text('Consenti'));
+
+  await aspetta(t, lettura, cosa: 'la trascrizione di Claude');
+  await aspetta(t, consenti, cosa: 'il permesso nella conversazione');
+  await t.pumpAndSettle();
+  // La cronologia costruisce anche messaggi fuori schermo. Controlliamo quelli visibili.
+  expect(find.descendant(of: bolla, matching: find.text('Tu')).hitTestable(), findsOneWidget);
+  expect(domanda.hitTestable(), findsOneWidget);
+  expect(find.descendant(of: risposta, matching: find.text('Agente')).hitTestable(), findsOneWidget);
+  expect(elenco.hitTestable(), findsOneWidget);
+  expect(find.descendant(of: risposta, matching: find.text('npm test')).hitTestable(), findsOneWidget);
+  expect(lettura.hitTestable(), findsOneWidget);
+  expect(esito, findsNothing);
+  expect(find.text('Bash: npm test').hitTestable(), findsOneWidget);
+  expect(find.widgetWithText(DettaglioPermesso, 'npm test').hitTestable(), findsOneWidget);
+  expect(consenti.hitTestable(), findsOneWidget);
+  await foto(t, '06-conversazione');
+
+  await t.tap(lettura);
+  await t.pumpAndSettle();
+  expect(find.text('jarvis-demo/package.json').hitTestable(), findsOneWidget);
+  expect(find.text('Esito: riuscito').hitTestable(), findsOneWidget);
+  expect(esito.hitTestable(), findsOneWidget);
+  await foto(t, '06b-strumento-aperto');
+  await t.tap(lettura);
+  await t.pumpAndSettle();
+  expect(esito, findsNothing);
+
+  // Solo per questa foto, senza cambiare le preferenze del telefono.
+  t.platformDispatcher.textScaleFactorTestValue = 2.0;
+  try {
+    await t.pumpAndSettle();
+    final cronologia = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.up);
+    await t.scrollUntilVisible(bolla, 200, scrollable: cronologia);
+    // La cronologia parte dal fondo. Portiamo la domanda in alto, sopra la risposta.
+    await Scrollable.ensureVisible(t.element(bolla), alignment: 1);
+    await t.pumpAndSettle();
+    expect(MediaQuery.textScalerOf(t.element(domanda)).scale(16), 32);
+    expect(domanda.hitTestable(), findsOneWidget);
+    expect(elenco.hitTestable(), findsOneWidget);
+    await foto(t, '06c-caratteri-grandi');
+  } finally {
+    t.platformDispatcher.clearTextScaleFactorTestValue();
+    await t.pumpAndSettle();
+  }
 }
 
 void sblocca() {
@@ -79,6 +135,7 @@ void main() {
     expect(url, startsWith('jarvisccode://abbina'), reason: 'passa --dart-define=URL=…');
     await caricaNucleo();
     final custodia = await custodiaDellaProva();
+    await custodia.salvaScalaConversazione(0);
     final notifiche = NotificheDellaProva();
     await t.pumpWidget(JarvisApp(
       nucleo: NucleoRust(),
@@ -120,7 +177,13 @@ void main() {
     await pausa(t, 1500);
     await foto(t, '05-sessione');
 
-    await t.tap(find.text(nome));
+    await t.ensureVisible(find.text(nome));
+    await t.tap(find.text(nome).hitTestable());
+    await aspetta(t, find.byTooltip('Altre opzioni'), cosa: 'la conversazione');
+    await provaConversazione(t);
+    await t.tap(find.byTooltip('Altre opzioni'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Terminale'));
     await aspetta(t, schermo, cosa: 'lo schermo del terminale');
     // Il Mac può già aver mandato lo schermo mentre l’elenco sta ancora uscendo di scena.
     await t.pumpAndSettle();
@@ -137,6 +200,8 @@ void main() {
     }
     FocusManager.instance.primaryFocus?.unfocus();
     await foto(t, '06-terminale');
+    await t.pageBack();
+    await t.pumpAndSettle();
 
     await t.pageBack();
     await aspetta(t, find.widgetWithText(PulsanteNeon, 'Consenti'), cosa: 'il permesso');

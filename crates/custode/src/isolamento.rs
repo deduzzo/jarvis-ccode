@@ -16,7 +16,7 @@ pub(crate) struct Isolamento {
     // rinnovo del custode prima di cancellare la temporanea della PTY.
     #[cfg(target_os = "macos")]
     _accesso: Option<portachiavi::Accesso>,
-    _temporanea: crate::temporanee::Temporanea,
+    temporanea: crate::temporanee::Temporanea,
     pub tmp: PathBuf,
     pub scritture: Scritture,
     #[cfg(windows)]
@@ -483,6 +483,10 @@ fn copia_configurazione(codex: &Path, privata: &Path) -> io::Result<()> {
 }
 
 impl Isolamento {
+    pub(crate) fn turni_codex(&self) -> PathBuf {
+        self.temporanea.path().join("codex/sessions")
+    }
+
     pub fn prepara(a: &Avvio, env: &mut HashMap<String, String>) -> io::Result<Self> {
         debug_assert_eq!(a.ruolo, Ruolo::SolaLettura);
         let mut progetti: Vec<_> = a.progetti.iter().filter_map(|p| p.canonicalize().ok()).collect();
@@ -607,7 +611,7 @@ impl Isolamento {
         Ok(Self {
             #[cfg(target_os = "macos")]
             _accesso: accesso_mac,
-            _temporanea: temporanea, tmp, scritture,
+            temporanea, tmp, scritture,
             #[cfg(windows)]
             leggibili,
         })

@@ -9,6 +9,7 @@ import '../nucleo.dart';
 import '../schermo.dart';
 import '../tema.dart';
 import 'mac.dart';
+import 'messaggio.dart';
 
 /// Il coordinatore come una chat: le bolle lette dalla sua conversazione (o il suo schermo), il
 /// campo per scrivergli (anche a voce) e il modo (spento, Claude, Codex). Le risposte si possono
@@ -365,27 +366,9 @@ class Bolle extends StatelessWidget {
       itemCount: voci.length,
       itemBuilder: (_, i) {
         final v = voci[voci.length - 1 - i];
-        final mia = v.ruolo == 'utente';
-        return Align(
-          alignment: mia ? Alignment.centerRight : Alignment.centerLeft,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.82),
-            child: Container(
-              margin: const EdgeInsets.symmetric(vertical: 4),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                gradient: mia ? LinearGradient(colors: [Colori.viola.withValues(alpha: 0.55), Colori.azzurro.withValues(alpha: 0.35)]) : null,
-                color: mia ? null : Colori.vetro,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(16),
-                  topRight: const Radius.circular(16),
-                  bottomLeft: Radius.circular(mia ? 16 : 4),
-                  bottomRight: Radius.circular(mia ? 4 : 16),
-                ),
-                border: Border.all(color: Colori.bordo),
-              ),
-              child: SelectableText(v.testo, style: const TextStyle(height: 1.35)),
-            ),
+        return SelectionArea(
+          child: MessaggioConversazione(
+            messaggio: MessaggioApp(chiave: i.toString(), ruolo: v.ruolo, testo: v.testo),
           ),
         );
       },

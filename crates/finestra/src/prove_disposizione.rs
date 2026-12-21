@@ -328,7 +328,7 @@ fn finestra_separata_condivide_il_terminale_e_rientra_alla_chiusura(cx: &mut Tes
     let tasti: Vec<_> = rx
         .try_iter()
         .filter_map(|r| match r {
-            Richiesta::Tasti { id, b64 } => Some((id, base64::engine::general_purpose::STANDARD.decode(b64).unwrap())),
+            Richiesta::Tasti { id, b64, .. } => Some((id, base64::engine::general_purpose::STANDARD.decode(b64).unwrap())),
             _ => None,
         })
         .collect();

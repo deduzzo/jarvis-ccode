@@ -2,26 +2,28 @@
 """Il lato Mac della prova completa: parla con un custode di prova (mai quello dell'utente).
 
 Accende il telefono, chiede un QR e scrive l'indirizzo in OUT/url; quando il telefono chiede di
-abbinarsi conferma il codice (come farebbe l'utente sulla finestra); quando nel terminale di una
-sessione compare «ciao» apre un permesso di prova come farebbe l'hook di Claude e scrive in
-OUT/decisione la risposta data dal telefono. Quando compare OUT/sfondo (l'app è in sottofondo)
+abbinarsi conferma il codice (come farebbe l'utente sulla finestra). All'apertura della sessione
+scrive la trascrizione di Claude e chiede il permesso per l'ultimo comando come farebbe l'hook.
+La risposta va in OUT/decisione. Quando compare OUT/sfondo (l'app è in sottofondo)
 aspetta che il ponte veda il telefono scollegato e apre un secondo permesso, che arriva al
 telefono come notifica; la risposta va in OUT/decisione2. Dopo il primo permesso la sessione
 mostra un mockup (come `regia mcp`) con due varianti servite da un piccolo server su
 127.0.0.1: il telefono le guarda attraverso il ponte e risponde; la risposta va in OUT/mockup.
 
-uso: banco_mac.py DATI OUT
+uso: banco_mac.py DATI OUT CONVERSAZIONI
 """
 
 import http.server
 import json
 import os
+import re
 import socket
 import sys
 import threading
 import time
 
-dati, out = sys.argv[1], sys.argv[2]
+dati, out, conversazioni = sys.argv[1:]
+COMANDO = "npm test"
 
 
 def scrivi(nome, testo):
@@ -55,7 +57,33 @@ def segreto_di(id_):
     raise SystemExit(f"segreto della sessione {id_} mai arrivato")
 
 
-def permesso(id_, comando="touch prova-dal-telefono.txt", file="decisione"):
+def trascrizione(info):
+    """Un file per UUID nella cartella del progetto, come in ~/.claude/projects."""
+    progetto = os.path.join(conversazioni, re.sub(r"[^a-zA-Z0-9]", "-", info["cartella"]))
+    os.makedirs(progetto, exist_ok=True)
+    risposta = f"**Controlli sulla home**\n- Titolo della pagina\n- Menu su telefono\n```sh\n{COMANDO}\n```"
+    righe = [
+        ("user", "Prepariamo il sito per il lancio."),
+        ("assistant", [{"type": "text", "text": "Partiamo dalla home.\nPoi controlliamo il modulo di contatto."}]),
+        ("user", "Come verifico la home?"),
+        ("assistant", [
+            {"type": "tool_use", "id": "lettura", "name": "Read", "input": {"file_path": "jarvis-demo/package.json"}},
+        ]),
+        ("user", [
+            {"type": "tool_result", "tool_use_id": "lettura", "content": '"dev": "vite",\n"test": "vitest run"'},
+        ]),
+        ("assistant", [
+            {"type": "text", "text": risposta},
+            {"type": "tool_use", "id": "test", "name": "Bash", "input": {"command": COMANDO}},
+        ]),
+    ]
+    with open(os.path.join(progetto, info["uuid"] + ".jsonl"), "w", encoding="utf-8") as f:
+        for ruolo, contenuto in righe:
+            messaggio = {"role": ruolo, "content": contenuto}
+            print(json.dumps({"type": ruolo, "message": messaggio}, ensure_ascii=False), file=f)
+
+
+def permesso(id_, comando=COMANDO, file="decisione"):
     s, f = collega("segnali.sock")
     evento = {
         "hook_event_name": "PermissionRequest",
@@ -146,7 +174,6 @@ s, f = collega("custode.sock")
 manda(s, {"op": "iscriviti"})
 manda(s, {"op": "telefono", "attivo": True, "relay": ""})
 qr_chiesto = False
-permesso_aperto = set()
 ultima = [None]
 threading.Thread(target=notifica, daemon=True).start()
 for riga in f:
@@ -178,12 +205,5 @@ for riga in f:
         id_ = e["info"]["id"]
         print("banco: sessione aperta", id_, e["info"]["nome"], flush=True)
         ultima[0] = id_
-        manda(s, {"op": "schermo", "id": id_})
-    elif ev == "righe":
-        id_ = e["id"]
-        testo = [l[1]["t"] for l in e.get("linee", [])]
-        # «ciao» come uscita di echo: una riga che è solo «ciao».
-        if id_ not in permesso_aperto and any(t.strip() == "ciao" for t in testo):
-            permesso_aperto.add(id_)
-            print("banco: «ciao» nel terminale, apro un permesso", flush=True)
-            threading.Thread(target=permesso, args=(id_,), daemon=True).start()
+        trascrizione(e["info"])
+        threading.Thread(target=permesso, args=(id_,), daemon=True).start()

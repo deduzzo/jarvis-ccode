@@ -30,6 +30,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         // Sola lettura: la chat del coordinatore (il custode la dà solo per la sua sessione) e il
         // testo di un rapporto di revisione.
         | R::UltimeRisposte { .. }
+        | R::Conversazione { .. }
         | R::Rapporto { .. }
         // Le anteprime degli schermi per il mosaico: sola lettura, come `Schermo`.
         | R::Anteprime => Livello::Osserva,
@@ -165,6 +166,7 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
         | E::Pila { .. }
         | E::Errore { .. }
         | E::Risposte { .. }
+        | E::Conversazione { .. }
         | E::Rapporto { .. }
         | E::Anteprime { .. }
         | E::Fatto => true,
@@ -184,6 +186,8 @@ mod tests {
             R::Cerca { testo: "x".into() },
             R::ModelliLocali,
             R::UltimeRisposte { id: 1 },
+            R::Conversazione { id: 1, prima: None, versione: Some("45".into()) },
+            R::Conversazione { id: 1, prima: Some("123:2".into()), versione: None },
             R::Rapporto { revisione: 1 },
             R::Anteprime,
         ]
@@ -212,8 +216,8 @@ mod tests {
     }
     fn completo() -> Vec<R> {
         vec![
-            R::Tasti { id: 1, b64: "YQ==".into() },
-            R::Incolla { id: 1, testo: "a".into() },
+            R::Tasti { id: 1, b64: "YQ==".into(), prompt: None },
+            R::Incolla { id: 1, testo: "a".into(), prompt: None },
             R::Ferma { id: 1, ferma: true },
             R::Apri { cartella: "/tmp".into() },
             R::ApriSolaLettura { cartella: "/tmp".into() },
@@ -312,6 +316,7 @@ mod tests {
             E::Righe { id: 1, cols: 80, righe: 24, cursore: None, completo: true, linee: vec![], app_cursore: false, scorrimento: 0 },
             E::RichiestaAperta { info },
             E::Anteprime { anteprime: vec![] },
+            E::Conversazione { id: 1, prima: None, versione: "45".into(), precedente: None, messaggi: vec![], errore: None },
         ];
         for e in si {
             assert!(evento_al_telefono(&e), "{e:?}");
@@ -323,7 +328,7 @@ mod tests {
         for r in osserva() {
             assert!(ammessa(&r, Livello::Osserva), "{r:?}");
         }
-        assert!(!ammessa(&R::Tasti { id: 1, b64: "YQ==".into() }, Livello::Osserva));
+        assert!(!ammessa(&R::Tasti { id: 1, b64: "YQ==".into(), prompt: None }, Livello::Osserva));
     }
 
     #[test]

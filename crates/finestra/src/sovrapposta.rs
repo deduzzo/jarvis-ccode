@@ -297,7 +297,7 @@ impl Finestra {
         }
         if let Some(t) = &self.libero {
             use base64::Engine as _;
-            self.coll.manda(Richiesta::Tasti { id: t.info.id, b64: base64::engine::general_purpose::STANDARD.encode(&bytes) });
+            self.coll.manda(Richiesta::Tasti { id: t.info.id, b64: base64::engine::general_purpose::STANDARD.encode(&bytes), prompt: None });
         }
         true
     }

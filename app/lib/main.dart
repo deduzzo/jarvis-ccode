@@ -281,7 +281,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     } else if (r.azione == 'apri' && (n.sessione != BigInt.zero || n.tipo == 'coordinatore')) {
       apri((_) => n.tipo == 'coordinatore'
           ? SchermataCoordinatore(collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore)
-          : SessioneDaNotifica(notifica: n, collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore));
+          : SessioneDaNotifica(notifica: n, collegamento: c, sblocco: sblocco, custodia: widget.custodia, dettatura: widget.dettatura, lettore: widget.lettore));
     } else if (mac.tutti.length > 1) {
       // Senza sessione mostriamo le attese del mittente. Il filtro scelto
       // esplicitamente resta nel portachiavi per il prossimo avvio.
@@ -512,6 +512,7 @@ class _JarvisAppState extends State<JarvisApp> with WidgetsBindingObserver {
     return SchermataSessioni(
       key: ValueKey(prova == null ? 'sessioni' : 'prova'),
       collegamenti: prova ?? mac.tutti,
+      custodia: prova == null ? widget.custodia : null,
       filtro: prova == null ? _filtro : _filtroProva,
       onFiltro: prova == null ? _filtra : (nodo) => setState(() => _filtroProva = nodo),
       sblocco: sblocco,

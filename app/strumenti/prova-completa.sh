@@ -1,9 +1,9 @@
 #!/bin/bash
 # La prova completa: custode di prova in una cartella temporanea, ponte senza relay e con
 # l'archivio in memoria (niente portachiavi del Mac), l'app sul simulatore iOS o sull'emulatore
-# Android che si sblocca, si abbina, apre una sessione, scrive nel terminale e consente un
-# permesso; poi va in sottofondo, il Mac apre un altro permesso, il ponte scrive la notifica
-# cifrata (invece di mandarla ad Apple o a Google) e lo script la consegna al sistema con
+# Android che si sblocca, si abbina, legge la conversazione, apre uno strumento, scrive nel
+# terminale e consente un permesso. Poi va in sottofondo e il Mac apre un altro permesso.
+# Il ponte scrive la notifica cifrata senza mandarla ad Apple o a Google. Lo script la consegna con
 # `xcrun simctl push` o con il ricevitore di debug di Android; l'app la decifra e la consente.
 # Le foto finiscono in docs/immagini/telefono/.
 #
@@ -21,10 +21,11 @@ sdk="$HOME/Library/Android/sdk"
 adb="$sdk/platform-tools/adb"
 mkdir -p "$foto"
 
-T=$(mktemp -d /tmp/jarvis-prova.XXXXXX)
-mkdir -p "$T/dati" "$T/out" "$T/diari" "$T/progetto/jarvis-demo" "$T/push"
-# I diari del custode e del ponte di prova restano qui, mai in quelli dell'utente.
-export REGIA_DIARI="$T/diari"
+T=$(mktemp -d /tmp/jarvis-prova.XXXXXX) || exit 1
+mkdir -p "$T/dati" "$T/out" "$T/diari" "$T/progetto/jarvis-demo" "$T/push" "$T/foto" || exit 1
+# Anche se l'ambiente indica altre cartelle, il custode e il banco usano solo quelle di prova.
+export REGIA_DATI="$T/dati" REGIA_DIARI="$T/diari"
+claude="$T/casa/.claude"
 echo "cartella di prova: $T"
 pid_custode=""
 pid_banco=""
@@ -50,14 +51,14 @@ for p in jarvis-demo sito-vetrina app-ricette; do
   mkdir -p "$T/casa/dev/$p"
   echo "Progetto di prova $p per la prova completa." > "$T/casa/dev/$p/README.md"
 done
-HOME="$T/casa" REGIA_PONTE_ARGOMENTI="--archivio-di-prova --relay nessuno --ritardo-notifiche 3 --push-su-file $T/push" \
+HOME="$T/casa" CLAUDE_CONFIG_DIR="$claude" REGIA_PONTE_ARGOMENTI="--archivio-di-prova --relay nessuno --ritardo-notifiche 3 --push-su-file $T/push" \
   "$qui/target/debug/regia-custode" --dati "$T/dati" \
   --comando-prova "echo \"\$REGIA_SESSIONE \$REGIA_SEGRETO\" >> $T/out/segreti; PS1='\$ ' exec bash --norc" \
   > "$T/custode.log" 2>&1 &
 pid_custode=$!
 for _ in $(seq 50); do [ -S "$T/dati/custode.sock" ] && break; sleep 0.2; done
 
-python3 -u "$app/strumenti/banco_mac.py" "$T/dati" "$T/out" > "$T/banco.log" 2>&1 &
+python3 -u "$app/strumenti/banco_mac.py" "$T/dati" "$T/out" "$claude/projects" > "$T/banco.log" 2>&1 &
 pid_banco=$!
 for _ in $(seq 100); do [ -s "$T/out/url" ] && break; sleep 0.2; done
 url=$(cat "$T/out/url" 2>/dev/null) || { echo "nessun QR"; cat "$T/banco.log"; exit 1; }
@@ -199,7 +200,9 @@ esegui_"$piattaforma" 2>&1 |
       # Android: il permesso delle notifiche lo dà lo script, prima che l'app lo chieda.
       [ "$piattaforma" = android ] && [ "$nome" = 01-sblocco ] &&
         "$adb" shell pm grant it.deduzzo.jarvisccode android.permission.POST_NOTIFICATIONS 2>/dev/null
-      scatta "$foto/$piattaforma-$nome.png" && echo "foto: $piattaforma-$nome.png"
+      scatta "$T/foto/$nome.png" && [ -s "$T/foto/$nome.png" ] &&
+        mv "$T/foto/$nome.png" "$foto/$piattaforma-$nome.png" &&
+        touch "$T/out/foto-$nome" && echo "foto: $piattaforma-$nome.png"
       ;;
     *PROVA:sblocca*) sblocca & ;;
     *PROVA:sfondo*) in_sfondo & pid_consegna=$! ;;
@@ -222,6 +225,12 @@ esegui_"$piattaforma" 2>&1 |
     [ "${eccezione:-0}" -gt 0 ] && eccezione=$((eccezione - 1))
   done
 [ -f "$T/out/passata" ] && esito=0
+# Flutter può segnalare un errore di impaginazione anche dopo «PROVA:fine».
+if grep -Eq 'EXCEPTION CAUGHT|Some tests failed' "$T/flutter.log"; then esito=1; fi
+# Una foto rimasta dalla prova precedente non vale come scatto di questa esecuzione.
+for nome in 06-conversazione 06b-strumento-aperto 06c-caratteri-grandi; do
+  [ -f "$T/out/foto-$nome" ] || { echo "foto mancante: $piattaforma-$nome.png"; esito=1; }
+done
 
 echo "--- lato Mac"
 cat "$T/banco.log"

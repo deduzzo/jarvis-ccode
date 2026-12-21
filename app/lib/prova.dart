@@ -155,6 +155,7 @@ class NucleoProva implements Nucleo {
         s.passo++;
         s.attivita = attivita;
         s.linee.addAll(righe);
+        s.messaggio('agente', attivita);
       }
     }
     _mandaSessioni();
@@ -188,6 +189,27 @@ class NucleoProva implements Nucleo {
   // ───────────────────────── le sessioni ─────────────────────────
 
   @override
+  void conversazione(BigInt id, {String? prima, String? versione}) {
+    final s = _sessione(id);
+    if (s == null) return;
+    final v = s.messaggi.length.toString();
+    if (prima == null && versione == v) return;
+    final fine = prima == null ? s.messaggi.length : int.tryParse(prima);
+    if (fine == null || fine < 0 || fine > s.messaggi.length) {
+      _manda(NotiziaApp.conversazione(id: id, prima: prima, versione: '', messaggi: const [], errore: 'Pagina non valida'));
+      return;
+    }
+    final inizio = max(0, fine - 30);
+    _manda(NotiziaApp.conversazione(
+      id: id,
+      prima: prima,
+      versione: v,
+      precedente: inizio == 0 ? null : inizio.toString(),
+      messaggi: s.messaggi.sublist(inizio, fine),
+    ));
+  }
+
+  @override
   void guarda(BigInt id) {
     _guardata = id;
     _mandaSchermo();
@@ -200,17 +222,17 @@ class NucleoProva implements Nucleo {
   }
 
   @override
-  void scrivi(BigInt id, String testo) {
+  void scrivi(BigInt id, String testo, {String? prompt}) {
     final s = _sessione(id);
-    if (s == null) return;
+    if (s == null || (prompt != null && prompt != s.uuid)) return;
     s.bozza += testo;
     if (_guardata == id) _mandaSchermo();
   }
 
   @override
-  void tasto(BigInt id, TastoApp t) {
+  void tasto(BigInt id, TastoApp t, {String? prompt}) {
     final s = _sessione(id);
-    if (s == null) return;
+    if (s == null || (prompt != null && prompt != s.uuid)) return;
     switch (t) {
       case TastoApp.invio:
         final testo = s.bozza.trim();
@@ -246,6 +268,7 @@ class NucleoProva implements Nucleo {
 
   /// Una richiesta scritta nel terminale di una sessione: ci lavora un po' e risponde.
   void _lavora(_Sessione s, String testo) {
+    s.messaggio('utente', testo);
     s.linee
       ..add(semplice(''))
       ..add(riga([('> ', 8, true), (testo, 15, false)]));
@@ -254,7 +277,7 @@ class NucleoProva implements Nucleo {
     s.secondi = 0;
     _cambiata(s);
     _dopo(pausa * 2, () {
-      s.linee.add(riga([('● ', 15, true), ('Fatto. In questa prova il lavoro è finto: nessun file cambia davvero.', null, false)]));
+      s.risposta('Fatto. In questa prova il lavoro è finto: nessun file cambia davvero.');
       _pronta(s, 'Ha finito: aspetta il prossimo compito');
       _cambiata(s);
     });
@@ -306,7 +329,7 @@ class NucleoProva implements Nucleo {
     s.standby = false;
     s.memoriaMb = 380;
     _pronta(s, 'Riaperta: aspetta il prossimo compito');
-    s.linee.add(riga([('● ', 15, true), ('Riprendo da dove avevo lasciato.', null, false)]));
+    s.risposta('Riprendo da dove avevo lasciato.');
     _cambiata(s);
     _mandaRisorse();
     _manda(NotiziaApp.avviso(testo: '${s.nome} è di nuovo aperta'));
@@ -347,6 +370,9 @@ class NucleoProva implements Nucleo {
   void _accetta(_Sessione s, Attesa_Permesso? p) {
     if (p != null) _togli((a) => a is Attesa_Permesso && a.richiesta == p.richiesta);
     s.richiesta = const [];
+    s.messaggio('strumento', '', StrumentoChatApp(
+      nome: 'Bash', argomenti: p?.dettaglio ?? 'npm test', riuscito: true, estratto: 'Test: 24 superati, 24 totali (3,1 s)',
+    ));
     s.linee.addAll([
       riga([('● ', 2, true), ('Bash', 15, true), ('(${p?.dettaglio ?? 'npm test'})', null, false)]),
       riga([('  └  ', 8, false), ('PASS', 2, true), (' src/carrello/totale.test.ts', null, false)]),
@@ -358,7 +384,7 @@ class NucleoProva implements Nucleo {
     s.secondi = 0;
     _cambiata(s);
     _dopo(pausa * 3, () {
-      s.linee.add(riga([('● ', 15, true), ('Tutti i test passano: il carrello è pronto per la revisione.', null, false)]));
+      s.risposta('Tutti i test passano: il carrello è pronto per la revisione.');
       _pronta(s, 'Ha finito: aspetta il prossimo compito');
       _cambiata(s);
     });
@@ -370,8 +396,8 @@ class NucleoProva implements Nucleo {
     s.linee.addAll([
       riga([('● ', 1, true), ('Bash', 15, true), ('(${p?.dettaglio ?? 'npm test'})', null, false)]),
       riga([('  └  ', 8, false), ('Negato da te', 1, false)]),
-      riga([('● ', 15, true), ('Va bene, non eseguo i test. Dimmi tu come preferisci andare avanti.', null, false)]),
     ]);
+    s.risposta('Va bene, non eseguo i test. Dimmi tu come preferisci andare avanti.');
     _pronta(s, 'Aspetta istruzioni');
     _cambiata(s);
   }
@@ -400,13 +426,14 @@ class NucleoProva implements Nucleo {
     final s = _sessione(d.id);
     if (s == null) return;
     s.richiesta = const [];
+    s.messaggio('utente', risposte.join(', '));
     s.linee.add(riga([('  └  ', 8, false), ('Hai scelto: ${risposte.join(', ')}', 6, false)]));
     s.sintesi = 'in_produzione';
     s.attivita = risposte.first;
     s.secondi = 0;
     _cambiata(s);
     _dopo(pausa * 2, () {
-      s.linee.add(riga([('● ', 15, true), ('Fatto: «${risposte.first}». Aspetto il prossimo compito.', null, false)]));
+      s.risposta('Fatto: «${risposte.first}». Aspetto il prossimo compito.');
       _pronta(s, 'Ha finito: aspetta il prossimo compito');
       _cambiata(s);
     });
@@ -463,6 +490,7 @@ class NucleoProva implements Nucleo {
     final s = _sessione(_coordinatore);
     if (s == null || domanda.isEmpty) return;
     _voci.add(VoceApp(ruolo: 'utente', testo: domanda));
+    s.messaggio('utente', domanda);
     s.linee.addAll(_aCapo('> $domanda', 15));
     s.sintesi = 'in_produzione';
     s.attivita = 'Pensa alla risposta';
@@ -472,6 +500,7 @@ class NucleoProva implements Nucleo {
     _dopo(pausa, () {
       final r = _rispostaPer(domanda);
       _voci.add(VoceApp(ruolo: 'coordinatore', testo: r));
+      s.messaggio('agente', r);
       s.linee.addAll(_aCapo('● $r', null));
       _pronta(s, 'Tiene d\'occhio le sessioni');
       _cambiata(s);
@@ -594,8 +623,8 @@ class NucleoProva implements Nucleo {
         tag: const ['nuova'],
         memoriaMb: 310,
         cpu: 22,
-        linee: [..._intestazione(tipo, nome), semplice(''), riga([('● ', 15, true), ('Ciao! Leggo il progetto per capire come è fatto.', null, false)])],
-      );
+        linee: [..._intestazione(tipo, nome), semplice('')],
+      )..risposta('Ciao! Leggo il progetto per capire come è fatto.');
       _sessioni.add(s);
       _cambiata(s);
       _mandaRisorse();
@@ -603,7 +632,7 @@ class NucleoProva implements Nucleo {
       _dopo(pausa * 2, () {
         // La sessione nuova fa una domanda (come AskUserQuestion di Claude).
         final r = BigInt.from(_prossimaRichiesta++);
-        s.linee.add(riga([('● ', 15, true), ('Ho letto il progetto. Da dove comincio?', null, false)]));
+        s.risposta('Ho letto il progetto. Da dove comincio?');
         s.sintesi = 'aspetta_te';
         s.attivita = 'Ti chiede da dove cominciare';
         s.cpu = 2;
@@ -632,6 +661,7 @@ class NucleoProva implements Nucleo {
     _manda(NotiziaApp.avviso(testo: 'Risposta mandata a ${m.sessione}: $testo'));
     final s = _sessione(m.id);
     if (s == null) return;
+    s.messaggio('utente', 'Mockup: $testo');
     s.linee
       ..add(semplice(''))
       ..add(riga([('> ', 8, true), ('Mockup: $testo', 15, false)]));
@@ -644,7 +674,7 @@ class NucleoProva implements Nucleo {
     s.secondi = 0;
     _cambiata(s);
     _dopo(pausa * 3, () {
-      s.linee.add(riga([('● ', 15, true), ('Schermata della ricetta pronta, come nel mockup.', null, false)]));
+      s.risposta('Schermata della ricetta pronta, come nel mockup.');
       _pronta(s, 'Ha finito: aspetta il prossimo compito');
       _cambiata(s);
     });
@@ -705,6 +735,7 @@ class NucleoProva implements Nucleo {
       VoceApp(ruolo: 'coordinatore', testo: riepilogo),
     ]);
     for (final v in _voci) {
+      coord.messaggio(v.ruolo == 'utente' ? 'utente' : 'agente', v.testo);
       coord.linee.addAll(_aCapo('${v.ruolo == 'utente' ? '>' : '●'} ${v.testo}', v.ruolo == 'utente' ? 15 : null));
     }
     _sessioni.add(coord);
@@ -715,6 +746,7 @@ class NucleoProva implements Nucleo {
     _modo = 'codex';
     _seminaCoordinatore('diario-viaggi ha importato le foto. Aspetta che tu scelga come raggrupparle.');
     const domanda = 'Come raggruppo le foto?';
+    const album = 'Crea gli album del viaggio in Sicilia';
     final diario = _Sessione(
       id: BigInt.two,
       nome: 'diario-viaggi',
@@ -727,10 +759,11 @@ class NucleoProva implements Nucleo {
       linee: [
         ..._intestazione('claude', 'diario-viaggi'),
         semplice(''),
-        semplice('> Crea gli album del viaggio in Sicilia'),
-        semplice('● Ho importato 82 foto. $domanda'),
+        semplice('> $album'),
       ],
-    );
+    )
+      ..messaggio('utente', album)
+      ..risposta('Ho importato 82 foto. $domanda');
     _sessioni.add(diario);
     _attese.add(Attesa.domanda(richiesta: BigInt.from(101), id: diario.id, sessione: diario.nome, domande: const [
       DomandaApp(testo: domanda, intestazione: 'Album', opzioni: ['Per data', 'Per città'], multipla: false),
@@ -751,6 +784,7 @@ class NucleoProva implements Nucleo {
     _seminaCoordinatore('negozio-web aspetta il tuo permesso per eseguire i test. api-prenotazioni sta spostando le query su SQLx. '
         'app-ricette ha finito le traduzioni e ti ha preparato un mockup da scegliere.');
 
+    const carrello = "aggiungi il carrello con il riepilogo dell'ordine";
     final negozio = _Sessione(
       id: BigInt.two,
       nome: 'negozio-web',
@@ -765,16 +799,20 @@ class NucleoProva implements Nucleo {
       linee: [
         ..._intestazione('claude', 'negozio-web'),
         semplice(''),
-        riga([('> ', 8, true), ('aggiungi il carrello con il riepilogo dell\'ordine', 15, false)]),
+        riga([('> ', 8, true), (carrello, 15, false)]),
         semplice(''),
         riga([('● ', 15, true), ('Leggo come è fatto il carrello adesso.', null, false)]),
         riga([('  └  ', 8, false), ('Read ', 6, true), ('src/carrello/Carrello.tsx (142 righe)', null, false)]),
         riga([('● ', 15, true), ('Aggiungo il riepilogo e il calcolo del totale.', null, false)]),
         riga([('  └  ', 8, false), ('Edit ', 6, true), ('src/carrello/totale.ts ', null, false), ('(+38 −4)', 2, false)]),
         riga([('  └  ', 8, false), ('Write ', 6, true), ('src/carrello/Riepilogo.tsx (96 righe)', null, false)]),
-        riga([('● ', 15, true), ('Eseguo i test prima di andare avanti.', null, false)]),
       ],
-    )..richiesta = _riquadro([
+    )
+      ..messaggio('utente', carrello)
+      ..messaggio('agente', 'Aggiungo il **riepilogo** e il calcolo del totale.')
+      ..messaggio('strumento', '', const StrumentoChatApp(nome: 'Edit', argomenti: 'src/carrello/totale.ts', riuscito: true, estratto: '+38 −4'))
+      ..risposta('Eseguo i test prima di andare avanti.')
+      ..richiesta = _riquadro([
         [('Comando Bash', 15, true)],
         [('  npm test', 3, false)],
         [('  Esegue i test del carrello', 8, false)],
@@ -785,6 +823,7 @@ class NucleoProva implements Nucleo {
         [('  3. No, e dimmi cosa fare diversamente', null, false)],
       ]);
 
+    const query = 'sposta le query su sqlx con i controlli a compilazione';
     final api = _Sessione(
       id: BigInt.from(3),
       nome: 'api-prenotazioni',
@@ -800,14 +839,18 @@ class NucleoProva implements Nucleo {
       linee: [
         ..._intestazione('codex', 'api-prenotazioni'),
         semplice(''),
-        riga([('› ', 8, true), ('sposta le query su sqlx con i controlli a compilazione', 15, false)]),
+        riga([('› ', 8, true), (query, 15, false)]),
         semplice(''),
         riga([('• ', 6, true), ('Leggo src/db/mod.rs e le migrazioni', null, false)]),
         riga([('  └ ', 8, false), ('7 file, 1 240 righe', 8, false)]),
         riga([('• ', 6, true), ('Modifico src/db/prenotazioni.rs', null, false)]),
         riga([('  └ ', 8, false), ('+24 ', 2, false), ('−17', 1, false)]),
       ],
-    )..ciclo = [
+    )
+      ..messaggio('utente', query)
+      ..messaggio('agente', 'Leggo `src/db/mod.rs` e le migrazioni.')
+      ..messaggio('strumento', '', const StrumentoChatApp(nome: 'Edit', argomenti: 'src/db/prenotazioni.rs', riuscito: true, estratto: '+24 −17'))
+      ..ciclo = [
         ('Esegue cargo check', [riga([('• ', 6, true), ('Eseguo cargo check', null, false)]), riga([('  └ ', 8, false), ('0 errori, 2 avvisi', 3, false)])]),
         ('Riscrive la query delle disponibilità', [riga([('• ', 6, true), ('Riscrivo la query delle disponibilità con query_as!', null, false)])]),
         ('Esegue i test del database', [riga([('• ', 6, true), ('Eseguo cargo test db::', null, false)]), riga([('  └ ', 8, false), ('18 superati', 2, false)])]),
@@ -815,6 +858,9 @@ class NucleoProva implements Nucleo {
         ('Modifica src/db/clienti.rs', [riga([('• ', 6, true), ('Modifico src/db/clienti.rs', null, false)]), riga([('  └ ', 8, false), ('+11 ', 2, false), ('−9', 1, false)])]),
       ];
 
+    const traduci = "traduci l'app in inglese";
+    const tradotto = 'Ho tradotto 214 testi. Restano da rivedere i 6 più lunghi.';
+    const mockup = 'Ti ho preparato anche un mockup della schermata ricetta.';
     final ricette = _Sessione(
       id: BigInt.from(4),
       nome: 'app-ricette',
@@ -829,16 +875,18 @@ class NucleoProva implements Nucleo {
       linee: [
         ..._intestazione('goose', 'app-ricette'),
         semplice(''),
-        riga([('( O)> ', 8, true), ('traduci l\'app in inglese', 15, false)]),
+        riga([('( O)> ', 8, true), (traduci, 15, false)]),
         semplice(''),
         riga([('─── text_editor | developer ───', 5, false)]),
         riga([('path: ', 8, false), ('lib/l10n/app_en.arb', null, false)]),
         riga([('command: ', 8, false), ('write', null, false)]),
         semplice(''),
-        riga([('Ho tradotto 214 testi. Restano da rivedere i 6 più lunghi.', null, false)]),
-        riga([('Ti ho preparato anche un mockup della schermata ricetta.', null, false)]),
+        riga([(tradotto, null, false)]),
+        riga([(mockup, null, false)]),
       ],
-    );
+    )
+      ..messaggio('utente', traduci)
+      ..messaggio('agente', '$tradotto\n\n$mockup');
 
     final studio = _Sessione(
       id: BigInt.from(5),
@@ -1009,6 +1057,7 @@ class _Sessione {
   }) : linee = linee ?? [];
 
   final BigInt id;
+  String get uuid => standby ? '' : 'prova-$id';
   final String nome;
   final String tipo;
   String sintesi;
@@ -1025,6 +1074,16 @@ class _Sessione {
   int? contestoPct;
   int? bloccataMin;
   final List<LineaApp> linee;
+  final messaggi = <MessaggioApp>[];
+
+  void messaggio(String ruolo, String testo, [StrumentoChatApp? strumento]) {
+    messaggi.add(MessaggioApp(chiave: messaggi.length.toString(), ruolo: ruolo, testo: testo, strumento: strumento));
+  }
+
+  void risposta(String testo) {
+    messaggio('agente', testo);
+    linee.add(riga([('● ', 15, true), (testo, null, false)]));
+  }
 
   /// La richiesta aperta nel terminale (la cornice del permesso), sotto le righe.
   List<LineaApp> richiesta = const [];
@@ -1042,6 +1101,7 @@ class _Sessione {
 
   SessioneApp app() => SessioneApp(
         id: id,
+        uuid: uuid,
         nome: nome,
         cartella: '${NucleoProva._cartellaProgetti}/$nome',
         sintesi: sintesi,

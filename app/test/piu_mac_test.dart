@@ -10,6 +10,7 @@ import 'package:jarvis_ccode/notifiche.dart';
 import 'package:jarvis_ccode/nucleo.dart';
 import 'package:jarvis_ccode/schermate/coordinatore.dart';
 import 'package:jarvis_ccode/schermate/sessioni.dart';
+import 'package:jarvis_ccode/schermate/conversazione.dart';
 import 'package:jarvis_ccode/schermate/terminale.dart';
 
 import 'app_test.dart' show inSfondo;
@@ -70,6 +71,25 @@ Future<void> tocca(WidgetTester t, Finder f) async {
 }
 
 void main() {
+  testWidgets('A+ si somma alla scala di sistema e rimane alla riapertura, A− la riduce', (t) async {
+    final p = Banco();
+    await p.avvia(t);
+    p.sessioni();
+    await t.pumpAndSettle();
+    await tocca(t, find.text('agenda'));
+    double misura() => MediaQuery.textScalerOf(t.element(find.byType(TextField))).scale(16);
+    final prima = misura();
+    await tocca(t, find.byTooltip('Ingrandisci il testo'));
+    final dopo = misura();
+    expect(dopo, greaterThan(prima));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tocca(t, find.text('agenda'));
+    expect(misura(), dopo);
+    await tocca(t, find.byTooltip('Riduci il testo'));
+    expect(misura(), closeTo(prima, 0.1));
+  });
+
   test('unione per urgenza e per Mac, con ricerca e id uguali', () {
     final a = Collegamento(NucleoFinto(), nodo: casa.nodo);
     final b = Collegamento(NucleoFinto(), nodo: ufficio.nodo);
@@ -109,12 +129,14 @@ void main() {
     expect(p.custodia.scelto, isNull);
     expect(p.a.chiamate, contains('anteprime'));
     await tocca(t, find.byKey(ValueKey('${ufficio.nodo}:tessera-1')));
-    expect(p.b.chiamate, contains('guarda(1)'));
+    expect(p.b.chiamate, contains('conversazione(1,null,null)'));
+    p.b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda', sintesi: 'aspetta_prompt')]));
+    await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'solo in ufficio');
     await t.tap(find.text('Invia'));
-    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
     expect(p.b.chiamate, containsAllInOrder(['scrivi(1,solo in ufficio)', 'tasto(1,invio)']));
-    expect(p.a.chiamate.where((x) => x.startsWith('scrivi') || x.startsWith('guarda') || x.startsWith('tasto')), isEmpty);
+    expect(p.a.chiamate.where((x) => x.startsWith('scrivi') || x.startsWith('conversazione') || x.startsWith('tasto')), isEmpty);
   });
 
   testWidgets('un Mac non raggiungibile non blocca l’altro o la scelta per una nuova sessione', (t) async {
@@ -183,17 +205,17 @@ void main() {
     await p.avvia(t);
     collegato(p.a);
     await t.pumpAndSettle();
-    expect(find.byType(SchermataTerminale), findsNothing);
+    expect(find.byType(SchermataConversazione), findsNothing);
     collegato(p.b);
     await t.pumpAndSettle();
-    expect(find.byType(SchermataTerminale), findsOneWidget);
+    expect(find.byType(SchermataConversazione), findsOneWidget);
     expect(find.text('Mac ufficio'), findsOneWidget);
-    expect(p.b.chiamate, contains('guarda(1)'));
-    expect(p.a.chiamate, isNot(contains('guarda(1)')));
+    expect(p.b.chiamate, contains('conversazione(1,null,null)'));
+    expect(p.a.chiamate, isNot(contains('conversazione(1,null,null)')));
     expect(p.custodia.scelto, casa.nodo);
   });
 
-  testWidgets('nel terminale da notifica si vedono gli avvisi del Mac escluso dal filtro e la bozza resta fuori linea', (t) async {
+  testWidgets('nella conversazione da notifica si vedono gli avvisi del Mac escluso dal filtro e la bozza resta fuori linea', (t) async {
     final p = Banco();
     p.custodia.scelto = casa.nodo;
     await p.avvia(t);
@@ -215,7 +237,10 @@ void main() {
     await t.pump(const Duration(seconds: 5));
     p.sessioni();
     await t.pumpAndSettle();
+    p.b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda', sintesi: 'aspetta_prompt')]));
+    await t.pumpAndSettle();
     await tocca(t, find.text('Invia'));
+    await t.pump(const Duration(milliseconds: 450));
     expect(p.b.chiamate, containsAllInOrder(['scrivi(1,da non perdere)', 'tasto(1,invio)']));
     expect(find.text('da non perdere'), findsNothing);
     await t.pageBack();
@@ -227,14 +252,14 @@ void main() {
     expect(find.text('agenda'), findsNothing);
   });
 
-  testWidgets('la bozza del terminale aperto da notifica sopravvive allo sfondo fino alla chiusura confermata', (t) async {
+  testWidgets('la bozza della conversazione aperta da notifica sopravvive allo sfondo fino alla chiusura confermata', (t) async {
     final p = Banco();
     p.notifiche.primo = const RispostaNotifica(azione: 'apri', blob: 'ufficio');
     await p.avvia(t);
     p.sessioni();
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'bozza prima della pausa');
-    final stato = t.state(find.byType(SchermataTerminale));
+    final stato = t.state(find.byType(SchermataConversazione));
     await inSfondo(t, (_) {}, const Duration(seconds: 2));
     expect(find.text('bozza prima della pausa'), findsOneWidget);
     expect(p.b.chiamate, contains('scollega'));
@@ -244,12 +269,12 @@ void main() {
     expect(p.b.notizie.hasListener, isTrue);
     p.sessioni();
     await t.pumpAndSettle();
-    expect(t.state(find.byType(SchermataTerminale)), same(stato));
+    expect(t.state(find.byType(SchermataConversazione)), same(stato));
     expect(find.text('bozza prima della pausa'), findsOneWidget);
-    expect(p.b.chiamate.where((x) => x == 'guarda(1)'), hasLength(2));
+    expect(p.b.chiamate.where((x) => x == 'conversazione(1,null,null)'), hasLength(2));
     p.b.notizie.add(const NotiziaApp.sessioni(sessioni: []));
     await t.pumpAndSettle();
-    expect(find.byType(SchermataTerminale), findsNothing);
+    expect(find.byType(SchermataConversazione), findsNothing);
     expect(find.text('cucina'), findsOneWidget);
   });
 
@@ -264,7 +289,7 @@ void main() {
     collegato(p.b);
     p.b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda', standby: true)]));
     await t.pumpAndSettle();
-    expect(find.byType(SchermataTerminale), findsNothing);
+    expect(find.byType(SchermataConversazione), findsNothing);
     expect(find.text('Mac ufficio'), findsOneWidget);
     expect(p.b.chiamate, isNot(contains('riprendi(1)')));
     await tocca(t, find.text('Riprendi'));
@@ -274,13 +299,13 @@ void main() {
     p.b.notizie.add(const NotiziaApp.sessioni(sessioni: []));
     await t.pumpAndSettle();
     expect(find.text('Sessione già chiusa'), findsNothing);
-    expect(find.byType(SchermataTerminale), findsNothing);
-    expect(p.b.chiamate, isNot(contains('guarda(1)')));
+    expect(find.byType(SchermataConversazione), findsNothing);
+    expect(p.b.chiamate, isNot(contains('conversazione(1,null,null)')));
     p.b.notizie.add(NotiziaApp.sessioni(sessioni: [sessioneProva(1, 'agenda')]));
     await t.pumpAndSettle();
-    expect(find.byType(SchermataTerminale), findsOneWidget);
-    expect(p.b.chiamate, containsAllInOrder(['riprendi(1)', 'guarda(1)']));
-    expect(p.a.chiamate, isNot(contains('guarda(1)')));
+    expect(find.byType(SchermataConversazione), findsOneWidget);
+    expect(p.b.chiamate, containsAllInOrder(['riprendi(1)', 'conversazione(1,null,null)']));
+    expect(p.a.chiamate, isNot(contains('conversazione(1,null,null)')));
   });
 
   testWidgets('dimenticare il Mac filtrato da una notifica ripristina la scelta salvata fra tre Mac', (t) async {
@@ -415,13 +440,18 @@ void main() {
     p.sessioni();
     await t.pumpAndSettle();
     await tocca(t, find.text('agenda'));
+    await tocca(t, find.byTooltip('Altre opzioni'));
+    await tocca(t, find.text('Terminale'));
+    expect(find.byType(SchermataTerminale), findsOneWidget);
     p.notifiche.tocchi.add(const RispostaNotifica(azione: 'apri', blob: 'ufficio'));
     await t.pumpAndSettle();
-    expect(find.byType(SchermataTerminale), findsOneWidget);
+    expect(find.byType(SchermataConversazione), findsOneWidget);
+    await tocca(t, find.byTooltip('Altre opzioni'));
+    await tocca(t, find.text('Terminale'));
     expect(p.b.chiamate.last, 'guarda(1)');
     await t.pageBack();
     await t.pumpAndSettle();
-    expect(p.b.chiamate.last, 'smetti');
+    expect(p.b.chiamate, containsAllInOrder(['guarda(1)', 'smetti', 'guarda(1)', 'smetti']));
   });
 
   testWidgets('il mockup 4 del secondo Mac si apre e si approva solo lì', (t) async {

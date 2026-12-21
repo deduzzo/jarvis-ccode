@@ -91,7 +91,7 @@ fn testo(e: &Evento) -> String {
 
 fn tasti(c: &mut Cliente, id: u64, s: &str) {
     use base64::Engine as _;
-    c.manda(&Richiesta::Tasti { id, b64: base64::engine::general_purpose::STANDARD.encode(s) });
+    c.manda(&Richiesta::Tasti { id, b64: base64::engine::general_purpose::STANDARD.encode(s), prompt: None });
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn figlio_della_sessione() {
         assert!(matches!(e, Some(Evento::Trovati { .. })), "{e:?}");
         rifiuto(&mut c, Richiesta::RispondiPermesso { richiesta, consenti: true }, motivo);
     }
-    for r in [Richiesta::Sblocca { id }, Richiesta::Tasti { id, b64: "cHJvdmE=".into() }, Richiesta::Iscriviti] {
+    for r in [Richiesta::Sblocca { id }, Richiesta::Tasti { id, b64: "cHJvdmE=".into(), prompt: None }, Richiesta::Iscriviti] {
         rifiuto(&mut Cliente::nuovo(dati), r.clone(), "le sessioni non possono");
         rifiuto(&mut segnali(dati), r, "solo segnali");
     }
@@ -3683,9 +3683,9 @@ fn codex_invio_dell_utente_apre_il_turno() {
     assert_eq!(info.sintesi, Sintesi::AspettaPrompt, "Codex è pronto appena parte");
     use base64::Engine as _;
     let b64 = |t: &str| base64::engine::general_purpose::STANDARD.encode(t);
-    c.manda(&Richiesta::Tasti { id: k, b64: b64("ciao") });
+    c.manda(&Richiesta::Tasti { id: k, b64: b64("ciao"), prompt: None });
     std::thread::sleep(Duration::from_millis(200));
-    c.manda(&Richiesta::Tasti { id: k, b64: b64("\r") });
+    c.manda(&Richiesta::Tasti { id: k, b64: b64("\r"), prompt: None });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Stato { id, sintesi: Sintesi::InProduzione } if *id == k)).is_some());
     cu.ferma();
 }
@@ -3932,7 +3932,7 @@ fn dettatura_non_cancella_i_tasti_dell_utente() {
         std::thread::sleep(Duration::from_millis(150));
         let mut w = Cliente::nuovo(&dati);
         use base64::Engine;
-        w.manda(&Richiesta::Tasti { id: s, b64: base64::engine::general_purpose::STANDARD.encode("zqx") });
+        w.manda(&Richiesta::Tasti { id: s, b64: base64::engine::general_purpose::STANDARD.encode("zqx"), prompt: None });
         std::thread::sleep(Duration::from_millis(100));
     });
     c.manda(&Richiesta::Dettatura { id: s });
@@ -4574,6 +4574,61 @@ fn azioni_salvate(dati: &Path) -> std::collections::HashMap<String, Vec<protocol
 }
 
 #[test]
+fn conversazione_senza_incolla_protetto_non_preme_invio_con_gli_a_capo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; read x; echo ricevuto-$x; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let segreto = segreto_di(&mut c, id);
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    c.manda(&Richiesta::Elenco);
+    let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+    let prompt = Some(sessioni[0].uuid.clone());
+    c.manda(&Richiesta::Incolla { id, testo: "uno\r\ndue\ntre".into(), prompt: prompt.clone() });
+    c.manda(&Richiesta::Tasti { id, b64: "DQ==".into(), prompt });
+    let testo = aspetta_testo(&mut c, id, "ricevuto-");
+    assert!(testo.contains("ricevuto-uno due tre"), "{testo:?}");
+    cu.ferma();
+}
+
+#[test]
+fn conversazione_verifica_destinatario_e_stato_a_ogni_passaggio() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let mut tel = Cliente::nuovo(d.path());
+    tel.manda(&Richiesta::Elenco);
+    let Some(Evento::Sessioni { sessioni }) = tel.aspetta(S, |_| true) else { panic!() };
+    let uuid = sessioni[0].uuid.clone();
+    let incolla = |u: &str| Richiesta::Incolla { id, testo: "controlla".into(), prompt: Some(u.into()) };
+    let invio = || Richiesta::Tasti { id, b64: "DQ==".into(), prompt: Some(uuid.clone()) };
+    let verifica = |tel: &mut Cliente, richiesta, rifiuto| {
+        tel.manda(&richiesta);
+        tel.manda(&Richiesta::Elenco);
+        let evento = tel.aspetta(S, |_| true);
+        assert_eq!(matches!(evento, Some(Evento::Errore { .. })), rifiuto, "{richiesta:?}: {evento:?}");
+        if rifiuto {
+            assert!(matches!(tel.aspetta(S, |_| true), Some(Evento::Sessioni { .. })));
+        }
+    };
+    verifica(&mut tel, incolla(&uuid), true); // stato sconosciuto
+    ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    verifica(&mut tel, incolla("altra-sessione"), true);
+    verifica(&mut tel, invio(), true); // nessun testo accettato
+    verifica(&mut tel, incolla(&uuid), false);
+    verifica(&mut tel, invio(), false);
+    verifica(&mut tel, invio(), true); // nessuna ripetizione
+    verifica(&mut tel, incolla(&uuid), false);
+    let filo = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    let info = richiesta_aperta(&mut c);
+    verifica(&mut tel, invio(), true);
+    verifica(&mut tel, incolla(&uuid), true);
+    c.manda(&Richiesta::RispondiPermesso { richiesta: info.richiesta, consenti: false });
+    filo.join().unwrap();
+    cu.ferma();
+}
+
+#[test]
 fn risposta_dal_telefono_registrata_per_dispositivo() {
     let d = tempfile::tempdir().unwrap();
     let (cu, mut c, id, segreto) = con_una_sessione(d.path());
@@ -4587,7 +4642,7 @@ fn risposta_dal_telefono_registrata_per_dispositivo() {
     let info = richiesta_aperta(&mut c);
     tel.manda(&Richiesta::ConsentiLetto { richiesta: info.richiesta, impronta: protocollo::impronta_permesso(id, "Bash", "touch prova.txt") });
     assert!(filo.join().unwrap().contains(r#""behavior":"allow""#));
-    tel.manda(&Richiesta::Incolla { id, testo: "ciao".into() });
+    tel.manda(&Richiesta::Incolla { id, testo: "ciao".into(), prompt: None });
     let fine = Instant::now() + S;
     let mut azioni = Vec::new();
     while Instant::now() < fine {

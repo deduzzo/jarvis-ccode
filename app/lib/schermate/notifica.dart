@@ -3,23 +3,26 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../collegamento.dart';
+import '../custodia.dart';
 import '../dettatura.dart';
 import '../lettore.dart';
 import '../nucleo.dart';
 import '../sblocco.dart';
 import '../tema.dart';
 import 'attese.dart';
+import 'conversazione.dart';
 import 'coordinatore.dart';
 import 'mac.dart';
-import 'terminale.dart';
 
 /// Attende il primo elenco valido del mittente. Una volta aperta, la pagina
 /// gestisce da sé le riconnessioni e conserva la bozza anche durante ferma().
 class SessioneDaNotifica extends StatefulWidget {
-  const SessioneDaNotifica({super.key, required this.notifica, required this.collegamento, this.dettatura, this.lettore});
+  const SessioneDaNotifica({super.key, required this.notifica, required this.collegamento, required this.sblocco, this.custodia, this.dettatura, this.lettore});
 
   final NotificaApp notifica;
   final Collegamento collegamento;
+  final Sblocco sblocco;
+  final Custodia? custodia;
   final Dettatura? dettatura;
   final Lettore? lettore;
 
@@ -65,13 +68,13 @@ class _SessioneDaNotificaState extends State<SessioneDaNotifica> {
     final c = widget.collegamento;
     final s = _sessione;
     // Tra due frame possono arrivare più elenchi. Vale l'ultimo prima di
-    // montare il terminale, che da qui in poi ascolterà il Mac direttamente.
+    // montare la conversazione, che da qui in poi ascolterà il Mac direttamente.
     if (s != null && !s.inStandby) {
       _ripresa?.cancel();
       c.removeListener(_cambio);
       return _pagina = s.tipo == 'coordinatore'
           ? SchermataCoordinatore(collegamento: c, dettatura: widget.dettatura, lettore: widget.lettore)
-          : SchermataTerminale(id: s.id, collegamento: c, dettatura: widget.dettatura);
+          : SchermataConversazione(sblocco: widget.sblocco, custodia: widget.custodia, id: s.id, collegamento: c, dettatura: widget.dettatura);
     }
     final messaggio = c.stato == StatoCollegamento.revocato || c.errore != null
         ? 'Mac non raggiungibile'

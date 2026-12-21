@@ -14,12 +14,21 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Novità
 
 - Con ⌘Q puoi ibernare le sessioni o lasciarle al lavoro in background e ricordare la scelta. Alla riapertura recuperi le bozze e scegli se continuare i turni interrotti, anche dopo un riavvio del Mac.
+- Sul telefono le sessioni si aprono nella vista Conversazione. Tocca uno strumento per vedere il risultato, rispondi alle richieste nelle schede e scrivi o detta un messaggio. Regola il testo con A− e A+ e ritrova il terminale nel menu ⋯.
+- Sul telefono puoi leggere i messaggi delle sessioni e risalire nella cronologia anche con il livello Osserva. Il Mac invia solo la pagina richiesta e abbrevia i risultati degli strumenti.
+- Quando scrivi dalla conversazione, il Mac verifica che la sessione sia ancora la stessa e che non ci siano richieste aperte, anche prima di premere Invio.
+
+### Miglioramenti
+
+- Anche nella chat del coordinatore puoi leggere elenchi e grassetto e scorrere in orizzontale i blocchi di codice.
+- Nella documentazione dell'app per Android e iOS trovi le foto della vista Conversazione, anche con uno strumento aperto e con i caratteri ingranditi.
 
 ### Correzioni
 
 - In automatico il testo del coordinatore resta proporzionato al mosaico anche nella fascia larga. Le tessere conservano spazio per almeno sei righe di testo e circa trenta colonne, anche quando cambi sessione o trascini un bordo. Un clic semplice lascia intatte le proporzioni salvate.
 - Dopo l’ibernazione anche il coordinatore Codex riprende la sua conversazione quando Codex ne ha comunicato l’identificativo.
 - Su Mac e Linux le sessioni ricevono il segnale di chiusura del custode e hanno il tempo di salvare la conversazione prima dell’uscita.
+- Sul telefono, se il Mac cambia una domanda o le sue opzioni, la scheda cancella le scelte precedenti per evitare di inviare una risposta sbagliata.
 
 ## [v0.5.18] - 2026-12-21 11:27
 
