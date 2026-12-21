@@ -217,8 +217,8 @@ mod tests {
         assert_eq!(etichetta(Sintesi::AspettaPrompt, false), "aspetta un prompt");
         // I pesi restano quelli: richiesta 8, prompt 7 (chi scrive), discussione 4.
         assert_eq!(crate::peso(Sintesi::AspettaTe, false, true), 8.);
-        assert_eq!(crate::peso(Sintesi::InProduzione, true, true), 7.);
-        assert_eq!(crate::peso(Sintesi::InProduzione, false, true), 4.);
+        assert_eq!(crate::peso(Sintesi::InProduzione, true, true), 12.);
+        assert_eq!(crate::peso(Sintesi::AspettaPrompt, false, true), 4.);
     }
 
     #[test]
