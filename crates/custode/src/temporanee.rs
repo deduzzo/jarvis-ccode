@@ -170,11 +170,17 @@ fn copia_nuova(file: &mut File, radice: &Path, relativa: &Path) -> io::Result<()
     Ok(())
 }
 
+fn aggiorna(privata: &Path, destinazione: &Path, mut originale: File) -> io::Result<()> {
+    originale.try_lock()?;
+    let esito = pubblica_ripresa(privata, destinazione, &mut originale);
+    // Anche dopo un conflitto, libera subito il blocco: un figlio fra fork ed
+    // exec può tenere aperto l'originale e impedire il prossimo recupero.
+    esito.and(originale.unlock())
+}
+
 /// Confronta l'intero originale con gli stessi byte che saranno pubblicati.
 /// Della copia privata si accettano solo aggiunte in coda.
-fn aggiorna(privata: &Path, destinazione: &Path) -> io::Result<()> {
-    let mut originale = apri_senza_collegamenti(destinazione)?;
-    originale.try_lock()?;
+fn pubblica_ripresa(privata: &Path, destinazione: &Path, originale: &mut File) -> io::Result<()> {
     let prima = originale.metadata()?;
     let mut copia = tempfile::NamedTempFile::new_in(destinazione.parent().unwrap())?;
     let lunghezza = io::copy(&mut apri_senza_collegamenti(privata)?, &mut copia)?;
@@ -259,7 +265,9 @@ fn salva_codex(tmp: &Path, mut riserva: &File) -> io::Result<()> {
         if !rollout(relativa) {
             return Err(io::Error::other("ripresa di Codex non valida"));
         }
-        aggiorna(&radice.join(relativa), &registro.destinazione.join(relativa))?;
+        let destinazione = registro.destinazione.join(relativa);
+        let originale = apri_senza_collegamenti(&destinazione)?;
+        aggiorna(&radice.join(relativa), &destinazione, originale)?;
     }
     if cartella(&radice)? {
         pubblica(&radice, Path::new(""), &registro)?;
@@ -440,6 +448,24 @@ mod tests {
             assert_eq!(fs::read_to_string(&file).unwrap(), dopo);
             assert!(!privata.exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ripresa_codex_libera_la_trascrizione_anche_se_un_figlio_ne_eredita_il_descrittore() {
+        let d = tempfile::tempdir().unwrap();
+        let (tmp, privata, file) = riprendi(d.path());
+        let originale = apri_senza_collegamenti(&file).unwrap();
+        // Come un figlio fra fork ed exec, conserva il descrittore fino al secondo tentativo.
+        let _copia = originale.try_clone().unwrap();
+        fs::write(&privata, "troncata").unwrap();
+        assert!(aggiorna(&privata, &file, originale).is_err());
+
+        let dopo = fs::read_to_string(&file).unwrap() + "ancora\n";
+        fs::write(&privata, &dopo).unwrap();
+        drop(tmp);
+        assert!(!privata.exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), dopo);
     }
 
     #[cfg(unix)]
