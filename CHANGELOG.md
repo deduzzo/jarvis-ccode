@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.18] - 2026-12-21 11:27
+
 ### Novità
 
 - Puoi tenere il coordinatore in basso, di lato, in un riquadro o in una finestra separata anche su un altro schermo. Regola i caratteri con A−, A+ e Auto e trascina i bordi per ridimensionare anche le tessere. Jarvis CCode ricorda le tue scelte.
