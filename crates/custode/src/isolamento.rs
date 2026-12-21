@@ -135,7 +135,7 @@ fn riservate_sessione(casa: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(tutte)
 }
 
-fn login_su_file(locale: bool, variabile: impl Fn(&str) -> bool) -> bool {
+fn login_personale(locale: bool, variabile: impl Fn(&str) -> bool) -> bool {
     !locale && !["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].into_iter().any(variabile)
 }
 
@@ -567,13 +567,17 @@ impl Isolamento {
                 scritture = servizi_claude(&claude, a.cartella, &progetto, &progetti, a.uuid)?;
                 let originale = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() { &claude } else { &casa }.join(".claude.json");
                 let privata = temporanea.path().join("claude");
-                // Il login su file serve solo a Claude con il suo account.
+                // Senza chiavi in ambiente, preferisci la sola lettura del file.
                 let accesso = claude.join(".credentials.json");
                 let fornita = |nome: &str| env.get(nome).is_some_and(|s| !s.is_empty()) || std::env::var_os(nome).is_some_and(|s| !s.is_empty());
-                if login_su_file(a.locale.is_some(), fornita) && accesso.try_exists()? {
+                let personale = login_personale(a.locale.is_some(), fornita);
+                let su_file = personale && accesso.try_exists()?;
+                if su_file {
                     sistema::file::apri_senza_collegamenti(&accesso)?;
                     scritture.leggibili.push(accesso);
                 }
+                #[cfg(target_os = "macos")]
+                { scritture.login_portachiavi = personale && !su_file; }
                 if profilo_claude(&claude, &progetto, &originale, &privata, &mut scritture)? {
                     env.insert("CLAUDE_CONFIG_DIR".into(), privata.display().to_string());
                 }
@@ -631,11 +635,11 @@ mod tests {
     const UUID: &str = "7ad001ab-f5cc-4efa-b315-027d7a80c1e3";
 
     #[test]
-    fn login_claude_su_file_solo_senza_chiave_e_senza_modello_locale() {
-        assert!(login_su_file(false, |_| false));
-        assert!(!login_su_file(true, |_| false));
+    fn login_claude_personale_solo_senza_chiave_e_senza_modello_locale() {
+        assert!(login_personale(false, |_| false));
+        assert!(!login_personale(true, |_| false));
         for chiave in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
-            assert!(!login_su_file(false, |nome| nome == chiave));
+            assert!(!login_personale(false, |nome| nome == chiave));
         }
     }
 
@@ -905,6 +909,23 @@ mod tests {
             let (p, args) = c.unwrap();
             let o = Command::new(p).args(args).current_dir(&repo).env_clear().env("PATH", "/usr/bin:/bin").envs(env).output().unwrap();
             assert!(o.status.success(), "{ruolo:?}, codex={codex}: {o:?}");
+            #[cfg(target_os = "macos")]
+            {
+                let prova_security = |g: &Isolamento, consentito: bool| {
+                    // Chiedi solo l'aiuto. Non aprire mai il portachiavi personale.
+                    let (p, args) = sistema::sola_lettura::comando(&repo, &g.tmp, &g.scritture, &segnali, Path::new("/bin/sh"),
+                        vec!["-c".into(), "/usr/bin/security -h".into()]).unwrap();
+                    let o = Command::new(p).args(args).current_dir(&repo).env_clear().env("HOME", &casa).output().unwrap();
+                    assert_eq!(o.status.code(), Some(if consentito { 0 } else { 126 }), "{o:?}");
+                };
+                prova_security(&g, false);
+                if !codex {
+                    fs::remove_file(base.join("claude/.credentials.json")).unwrap();
+                    prova_security(&Isolamento::prepara(&avvio, &mut HashMap::new()).unwrap(), true);
+                    let mut chiave = HashMap::from([("ANTHROPIC_API_KEY".into(), "prova".into())]);
+                    prova_security(&Isolamento::prepara(&avvio, &mut chiave).unwrap(), false);
+                }
+            }
         }
     }
 

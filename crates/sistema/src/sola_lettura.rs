@@ -98,7 +98,7 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
 (deny job-creation appleevent-send)
 (deny process-exec
     (literal "/usr/bin/open" "/usr/bin/osascript" "/usr/bin/automator"
-             "/usr/bin/shortcuts" "/usr/bin/lsappinfo" "/bin/launchctl" "/usr/bin/security"
+             "/usr/bin/shortcuts" "/usr/bin/lsappinfo" "/bin/launchctl"
              "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"))
 ; Anche i client che usano direttamente le API devono restare senza accesso
 ; a LaunchServices, AppleEvents, launchd e ai gestori di attività in background.
@@ -124,6 +124,9 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
 (allow file-read* (literal (param "SEGNALI")))
 "#,
     );
+    if !scritture.login_portachiavi || scritture.progetto {
+        profilo.push_str("(deny process-exec (literal \"/usr/bin/security\"))\n");
+    }
     let mut args = vec![
         "-D".into(), format!("PROGETTO={}", testo(progetto)?),
         "-D".into(), format!("DATI={}", testo(dati)?),
