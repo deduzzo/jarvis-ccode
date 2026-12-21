@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mosaico::{Ferma, Posto, Rett, Tessera};
+use mosaico::{Ferma, Minimi, Posto, Rett, Tessera};
 
 /// Il custode conserva l'id numerico anche attraverso lo standby e i riavvii.
 pub type Proporzioni = BTreeMap<u64, f32>;
@@ -36,10 +36,13 @@ pub fn applica(pesi: &mut [Tessera], proporzioni: &Proporzioni, primo_piano: Opt
 pub struct Bordo {
     pub rett: Rett,
     pub verticale: bool,
+    minima: f32,
 }
 
 const TOLLERANZA: f32 = 0.01;
 const PRESA: f32 = 6.;
+/// Come per il trascinamento GPUI, tollera il tremolio del clic, qui sul solo asse utile.
+pub const SOGLIA_TRASCINAMENTO: f32 = 2.;
 
 /// Per trattare tutti i tagli come verticali, scambia gli assi prima e dopo il calcolo.
 fn orienta(r: Rett, verticale: bool) -> Rett {
@@ -65,7 +68,7 @@ fn fine_comune(intere: &[Rett], x: f32, y: f32, minima: f32) -> Option<f32> {
     }
 }
 
-pub fn maniglie(posti: &[(u64, Posto)], ferma: Option<Ferma>, primo_piano: Option<u64>) -> Vec<Bordo> {
+pub fn maniglie(posti: &[(u64, Posto)], ferma: Option<Ferma>, primo_piano: Option<u64>, minimi: Minimi) -> Vec<Bordo> {
     let mut bordi = Vec::new();
     for verticale in [true, false] {
         let intere: Vec<_> = posti
@@ -77,12 +80,12 @@ pub fn maniglie(posti: &[(u64, Posto)], ferma: Option<Ferma>, primo_piano: Optio
                 _ => None,
             })
             .collect();
-        let minima = if verticale { mosaico::MIN_W } else { mosaico::MIN_H };
+        let minima = if verticale { minimi.w } else { minimi.h };
         for r in &intere {
             let x = r.x + r.w;
             if let Some(fine) = fine_comune(&intere, x, r.y, minima) {
                 let presa = Rett { x: x - PRESA / 2., y: r.y, w: PRESA, h: fine - r.y };
-                bordi.push(Bordo { rett: orienta(presa, verticale), verticale });
+                bordi.push(Bordo { rett: orienta(presa, verticale), verticale, minima });
             }
         }
     }
@@ -103,7 +106,7 @@ pub struct Trascinamento {
 impl Bordo {
     pub fn inizia(self, posti: &[(u64, Posto)], puntatore: (f32, f32)) -> Trascinamento {
         let verticale = self.verticale;
-        let (presa, minima) = if verticale { (puntatore.0, mosaico::MIN_W) } else { (puntatore.1, mosaico::MIN_H) };
+        let presa = if verticale { puntatore.0 } else { puntatore.1 };
         let zona = orienta(self.rett, verticale);
         let x = zona.x + zona.w / 2.;
         let mut vicine = Vec::new();
@@ -115,10 +118,10 @@ impl Bordo {
                 continue;
             }
             if (r.x + r.w - x).abs() < TOLLERANZA {
-                min = min.max((minima - r.w).min(0.));
+                min = min.max((self.minima - r.w).min(0.));
                 vicine.push((i, r, true));
             } else if (r.x - x).abs() < TOLLERANZA {
-                max = max.min((r.w - minima).max(0.));
+                max = max.min((r.w - self.minima).max(0.));
                 vicine.push((i, r, false));
             }
         }
@@ -129,7 +132,8 @@ impl Bordo {
 impl Trascinamento {
     pub fn sposta(&mut self, puntatore: (f32, f32)) {
         let ora = if self.verticale { puntatore.0 } else { puntatore.1 };
-        let d = (ora - self.presa).clamp(self.min, self.max);
+        let delta = ora - self.presa;
+        let d = if delta.abs() <= SOGLIA_TRASCINAMENTO { 0. } else { delta.clamp(self.min, self.max) };
         for &(i, r, prima) in &self.vicine {
             let nuovo = if prima { Rett { w: r.w + d, ..r } } else { Rett { x: r.x + d, w: r.w - d, ..r } };
             self.posti[i].1 = Posto::Intera(orienta(nuovo, self.verticale));
@@ -148,7 +152,9 @@ impl Trascinamento {
                 cambiati = true;
             }
         }
-        sistema(proporzioni);
+        if cambiati {
+            sistema(proporzioni);
+        }
         cambiati
     }
 }
@@ -193,16 +199,47 @@ mod tests {
         applica(&mut pesi, &Proporzioni::from([(2, 80.)]), Some(1));
         assert_eq!(pesi, base);
         let posti = mosaico::con_striscia(Rett { x: 0., y: 0., w: 800., h: 500. }, &pesi);
-        let bordi = maniglie(&posti, None, Some(1));
+        let bordi = maniglie(&posti, None, Some(1), Minimi::default());
         assert_eq!(bordi.len(), 1);
         assert!(bordi[0].verticale);
+    }
+
+    #[test]
+    fn il_clic_con_un_piccolo_movimento_non_salva_le_proporzioni() {
+        let posti = [intera(2, 0., 0., 300., 200.), intera(5, 0., 200., 300., 200.)];
+        let bordo = maniglie(&posti, None, None, Minimi::default())[0];
+        let prima = Proporzioni::from([(2, 1.5), (5, 0.75)]);
+        for fine in [(50., 200.), (50., 201.5), (280., 198.)] {
+            let mut t = bordo.inizia(&posti, (50., 200.));
+            let mut p = prima.clone();
+            t.sposta(fine);
+            assert!(!t.salva(&mut p), "{fine:?}");
+            assert_eq!(p, prima);
+            assert_eq!(t.posti, posti);
+        }
+    }
+
+    #[test]
+    fn il_trascinamento_rispetta_il_minimo_del_testo_su_entrambi_gli_assi() {
+        for (posti, minimo) in [
+            ([intera(1, 0., 0., 300., 200.), intera(2, 0., 200., 300., 200.)], 125.),
+            ([intera(1, 0., 0., 300., 200.), intera(2, 300., 0., 300., 200.)], 230.),
+        ] {
+            let bordo = maniglie(&posti, None, None, Minimi { w: 230., h: 125. })[0];
+            let mut t = bordo.inizia(&posti, (300., 200.));
+            for (indice, fine) in [(0, -500.), (1, 1000.)] {
+                t.sposta((fine, fine));
+                let Posto::Intera(r) = t.posti[indice].1 else { panic!("tessera nascosta") };
+                assert_eq!(orienta(r, bordo.verticale).w, minimo);
+            }
+        }
     }
 
     #[test]
     fn trascinare_sposta_il_bordo_dal_punto_di_presa_e_salva_solo_al_rilascio() {
         let posti = [intera(2, 8., 50., 400., 300.), intera(5, 408., 50., 400., 300.)];
         let mut proporzioni = Proporzioni::from([(2, 2.), (1, 3.)]);
-        let bordi = maniglie(&posti, None, None);
+        let bordi = maniglie(&posti, None, None, Minimi::default());
         assert_eq!(bordi.len(), 1);
         assert_eq!(bordi[0].rett, Rett { x: 405., y: 50., w: 6., h: 300. });
         let mut t = bordi[0].inizia(&posti, (407., 80.));
@@ -218,7 +255,7 @@ mod tests {
     #[test]
     fn la_giunzione_a_t_si_muove_tutta_senza_sovrapporre_o_scoprire_spazio() {
         let posti = [intera(1, 200., 100., 200., 100.), intera(2, 0., 0., 400., 100.), intera(3, 0., 100., 200., 100.)];
-        let bordi = maniglie(&posti, None, None);
+        let bordi = maniglie(&posti, None, None, Minimi::default());
         assert_eq!(bordi.len(), 2);
         let orizzontale = bordi.iter().find(|b| !b.verticale).unwrap();
         assert_eq!(orizzontale.rett, Rett { x: 0., y: 97., w: 400., h: 6. });
@@ -239,7 +276,7 @@ mod tests {
             intera(4, 200., 100., 200., 100.),
         ];
         let ferma = Ferma { id: 1, rett: Rett { x: 0., y: 0., w: 200., h: 100. } };
-        let bordi = maniglie(&posti, Some(ferma), None);
+        let bordi = maniglie(&posti, Some(ferma), None, Minimi::default());
         assert_eq!(bordi.len(), 2);
         let mut t = bordi.iter().find(|b| b.verticale).unwrap().inizia(&posti, (200., 150.));
         t.sposta((230., 150.));
@@ -249,8 +286,8 @@ mod tests {
     #[test]
     fn nessuna_presa_se_un_lato_confina_in_parte_con_un_titolo_o_con_il_coordinatore() {
         let mut posti = vec![intera(1, 0., 0., 400., 300.), intera(2, 400., 0., 200., 200.)];
-        assert!(maniglie(&posti, None, None).is_empty());
+        assert!(maniglie(&posti, None, None, Minimi::default()).is_empty());
         posti.push((3, Posto::SoloTitolo(Rett { x: 400., y: 200., w: 200., h: 18. })));
-        assert!(maniglie(&posti, None, None).is_empty());
+        assert!(maniglie(&posti, None, None, Minimi::default()).is_empty());
     }
 }

@@ -1,6 +1,6 @@
 //! Ripartizione dello spazio fra coordinatore e sessioni, in punti.
 
-use mosaico::{Ferma, Posto, Rett, Tessera};
+use mosaico::{Ferma, Minimi, Posto, Rett, Tessera};
 
 use crate::{
     BARRA_H, MARGINE, fascia,
@@ -92,35 +92,40 @@ fn interseca(a: Rett, b: Rett) -> bool {
 }
 
 impl Aree {
-    pub fn disponi(&self, tessere: &[Tessera], ferma: Option<Ferma>, primo_piano: Option<u64>) -> Vec<(u64, Posto)> {
+    pub fn disponi(&self, tessere: &[Tessera], ferma: Option<Ferma>, primo_piano: Option<u64>, minimi: Minimi) -> Vec<(u64, Posto)> {
         let sinistra = self.mosaico;
         let Some(destra) = self.estensione.filter(|r| r.h >= mosaico::TITOLO_H) else {
-            return if primo_piano.is_some() { mosaico::con_striscia(sinistra, tessere) } else { mosaico::disponi(sinistra, tessere, ferma) };
+            return if primo_piano.is_some() { minimi.con_striscia(sinistra, tessere) } else { minimi.disponi(sinistra, tessere, ferma) };
         };
         // La L può essere divisa in due rettangoli con un taglio verticale oppure
         // orizzontale. In primo piano scegliamo il rettangolo più grande possibile.
         let sopra = Rett { w: sinistra.w + destra.w, h: destra.h, ..sinistra };
         let sotto = Rett { y: sopra.y + sopra.h, h: sinistra.h - sopra.h, ..sinistra };
-        let (grande, resto) = if superficie(sopra) > superficie(sinistra) { (sopra, sotto) } else { (sinistra, destra) };
+        let preferisci_sopra = if minimi.leggibile(sopra) != minimi.leggibile(sinistra) {
+            minimi.leggibile(sopra)
+        } else {
+            superficie(sopra) > superficie(sinistra)
+        };
+        let (grande, resto) = if preferisci_sopra { (sopra, sotto) } else { (sinistra, destra) };
         if let Some(id) = primo_piano {
             let (prima, altre): (Vec<_>, Vec<_>) = tessere.iter().copied().partition(|t| t.id == id);
-            let mut posti = mosaico::con_striscia(grande, &prima);
-            posti.extend(mosaico::disponi(resto, &altre, None));
+            let mut posti = minimi.con_striscia(grande, &prima);
+            posti.extend(minimi.disponi(resto, &altre, None));
             posti.sort_by_key(|(id, _)| *id);
             return posti;
         }
-        let ferma = ferma.filter(|f| tessere.iter().any(|t| t.id == f.id));
+        let ferma = ferma.filter(|f| minimi.leggibile(f.rett) && tessere.iter().any(|t| t.id == f.id));
         if tessere.len() <= 1 {
             return match ferma {
                 Some(f) => vec![(f.id, Posto::Intera(f.rett))],
-                None => mosaico::disponi(grande, tessere, None),
+                None => minimi.disponi(grande, tessere, None),
             };
         }
         let mut libere: Vec<_> = tessere.iter().copied().filter(|t| ferma.is_none_or(|f| t.id != f.id)).collect();
         libere.sort_by(|a, b| b.peso.total_cmp(&a.peso).then(a.id.cmp(&b.id)));
         let tagli = [(sinistra, destra), (sopra, sotto)];
-        let Some((a, b, i)) = scegli_taglio(tagli, &libere, ferma) else {
-            return mosaico::disponi(grande, tessere, None);
+        let Some((a, b, i)) = scegli_taglio(tagli, &libere, ferma, minimi) else {
+            return minimi.disponi(grande, tessere, None);
         };
         // Disponiamo prima il braccio con la ferma. Se una colonna di soli titoli
         // si sovrappone alla ferma, raccogliamo quei titoli nell'altro braccio.
@@ -132,7 +137,7 @@ impl Aree {
             (a, b)
         };
         libere.extend(ferma.map(|f| Tessera { id: f.id, peso: 0. }));
-        let mut posti = mosaico::disponi(a, &libere, ferma);
+        let mut posti = minimi.disponi(a, &libere, ferma);
         if let Some(f) = ferma {
             posti.retain(|&(id, p)| {
                 if let Posto::SoloTitolo(r) = p
@@ -144,14 +149,14 @@ impl Aree {
                 true
             });
         }
-        posti.extend(mosaico::disponi(b, &altre, None));
+        posti.extend(minimi.disponi(b, &altre, None));
         posti.sort_by_key(|(id, _)| *id);
         posti
     }
 }
 
 /// Restituisce i due bracci della L e quante tessere libere mettere nel primo.
-fn scegli_taglio(tagli: [(Rett, Rett); 2], libere: &[Tessera], ferma: Option<Ferma>) -> Option<(Rett, Rett, usize)> {
+fn scegli_taglio(tagli: [(Rett, Rett); 2], libere: &[Tessera], ferma: Option<Ferma>, minimi: Minimi) -> Option<(Rett, Rett, usize)> {
     let totale: f32 = libere.iter().map(|t| t.peso).sum();
     let mut migliore = None;
     let mut scarto = f32::INFINITY;
@@ -164,19 +169,21 @@ fn scegli_taglio(tagli: [(Rett, Rett); 2], libere: &[Tessera], ferma: Option<Fer
         if ferma.is_some() && fa.is_none() && fb.is_none() {
             continue;
         }
-        // Togliamo lo spazio già occupato dalla ferma e scegliamo il taglio
-        // più vicino ai pesi, lasciando almeno una tessera in ciascun braccio.
+        // Togliamo lo spazio già occupato dalla ferma prima di confrontare i pesi.
         let libera = |r, f: Option<Ferma>| (superficie(r) - f.map_or(0., |f| superficie(f.rett))).max(0.);
         let (sa, sb) = (libera(a, fa), libera(b, fb));
-        let capacita = |r: Rett| (r.w / mosaico::MIN_W) as usize * (r.h / mosaico::MIN_H) as usize;
-        let ca = capacita(a).saturating_sub(usize::from(fa.is_some()));
-        let cb = capacita(b).saturating_sub(usize::from(fb.is_some()));
+        let ca = minimi.capacita(a).saturating_sub(usize::from(fa.is_some()));
+        let cb = minimi.capacita(b).saturating_sub(usize::from(fb.is_some()));
         let mut peso = 0.;
         for i in 0..=libere.len() {
             if i > 0 {
                 peso += libere[i - 1].peso;
             }
-            if (i == 0 && fa.is_none()) || (i == libere.len() && fb.is_none()) {
+            // Lascia vuoto un braccio solo se è troppo piccolo per una tessera
+            // e nell'altro entrano tutte, senza sacrificarne una al solo titolo.
+            if (i == 0 && fa.is_none() && (ca > 0 || cb < libere.len()))
+                || (i == libere.len() && fb.is_none() && (cb > 0 || ca < libere.len()))
+            {
                 continue;
             }
             // Prima minimizziamo le tessere ridotte al titolo, poi lo scarto dai pesi.
@@ -307,14 +314,53 @@ mod tests {
     }
 
     #[test]
+    fn il_cambio_di_attiva_non_schiaccia_le_tessere_neanche_con_proporzioni_estreme() {
+        use crate::{bordi, mosaico_vista};
+        use protocollo::Sintesi::AspettaPrompt;
+
+        let stati = [(1, AspettaPrompt), (2, AspettaPrompt)];
+        for (w, h) in [(300., 360.), (500., 180.), (460., 125.), (230., 250.)] {
+            let a = Aree { mosaico: Rett { w, h, ..TUTTO }, estensione: None, coordinatore: None };
+            for fattori in [bordi::Proporzioni::new(), bordi::Proporzioni::from([(1, 100.), (2, 0.01)])] {
+                for (attiva, evidenza) in [(Some(1), None), (Some(2), Some(1)), (None, Some(2))] {
+                    let mut pesi = mosaico_vista::pesi(&stati, attiva, evidenza, &[], None);
+                    bordi::applica(&mut pesi, &fattori, None);
+                    let posti = a.disponi(&pesi, None, None, mosaico_vista::minimi(12., 0.6, 19., false, 0.));
+                    // A 12 pt: 30 colonne da 7,2 pt e 6 righe da 16, più titolo e margini.
+                    assert_eq!(posti.len(), 2);
+                    assert!(posti.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if r.w >= 230. && r.h >= 125.)), "{posti:?}");
+                    assert!(!interseca(rett(posti[0].1), rett(posti[1].1)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn il_riquadro_preferisce_il_braccio_leggibile_anche_se_ha_meno_superficie() {
+        let a = calcola(416., 652., Some(&con(Preset::Riquadro)));
+        for primo in [None, Some(1)] {
+            let p = a.disponi(&[Tessera { id: 1, peso: 12. }], None, primo, Minimi { w: 230., h: 125. });
+            assert!(matches!(p[0].1, Posto::Intera(r) if r.w >= 230. && r.h >= 125.), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn con_poco_spazio_sopra_il_riquadro_usa_la_sinistra_per_entrambe() {
+        let a = calcola(700., 450., Some(&con(Preset::Riquadro)));
+        let ts = [Tessera { id: 1, peso: 1200. }, Tessera { id: 2, peso: 0.03 }];
+        let p = a.disponi(&ts, None, None, Minimi { w: 230., h: 125. });
+        assert!(p.iter().all(|(_, posto)| matches!(posto, Posto::Intera(r) if r.h >= 125. && contiene(a.mosaico, *r))), "{p:?}");
+    }
+
+    #[test]
     fn il_taglio_della_l_segue_i_pesi_e_riempie_entrambi_i_bracci() {
         let a = aree(&Coordinatore { riquadro: Some((300., 450.)), ..con(Preset::Riquadro) });
         let mut ts = [Tessera { id: 1, peso: 1. }, Tessera { id: 2, peso: 1. }];
-        let p = a.disponi(&ts, None, None);
+        let p = a.disponi(&ts, None, None, Minimi::default());
         assert_eq!(p[0], (1, Posto::Intera(Rett { h: 350., ..TUTTO })));
         assert_eq!(p[1], (2, Posto::Intera(Rett { y: 394., w: 700., h: 450., ..TUTTO })));
         ts[1].peso = 6.;
-        let p = a.disponi(&ts, None, None);
+        let p = a.disponi(&ts, None, None, Minimi::default());
         assert_eq!(p[0], (1, Posto::Intera(a.estensione.unwrap())));
         assert_eq!(p[1], (2, Posto::Intera(a.mosaico)));
     }
@@ -323,7 +369,7 @@ mod tests {
     fn riquadro_e_primo_piano_lasciano_visibili_le_vicine() {
         let a = aree(&con(Preset::Riquadro));
         let ts = [Tessera { id: 1, peso: 1. }, Tessera { id: 2, peso: 18. }, Tessera { id: 3, peso: 1. }];
-        let p = a.disponi(&ts, None, Some(2));
+        let p = a.disponi(&ts, None, Some(2), Minimi::default());
         assert_eq!(p[1], (2, Posto::Intera(a.mosaico)));
         for i in [0, 2] {
             assert!(rett(p[i].1).x >= 708.);
@@ -335,7 +381,7 @@ mod tests {
     fn usa_entrambi_i_bracci_senza_ridurre_inutilmente_le_tessere_a_titoli() {
         let a = calcola(700., 450., Some(&con(Preset::Riquadro)));
         let ts: Vec<_> = (0..4).map(|id| Tessera { id, peso: if id == 0 { 12. } else { 1. } }).collect();
-        let p = a.disponi(&ts, None, None);
+        let p = a.disponi(&ts, None, None, Minimi::default());
         assert!(p.iter().all(|(_, posto)| matches!(posto, Posto::Intera(_))), "{p:?}");
     }
 
@@ -344,7 +390,7 @@ mod tests {
         let a = calcola(700., 110., Some(&con(Preset::Riquadro)));
         let ts = [Tessera { id: 1, peso: 12. }, Tessera { id: 2, peso: 1. }];
         for primo in [Some(1), None] {
-            let p = a.disponi(&ts, None, primo);
+            let p = a.disponi(&ts, None, primo, Minimi::default());
             assert!(p.iter().all(|&(_, posto)| !interseca(rett(posto), a.coordinatore.unwrap())), "{p:?}");
         }
     }
@@ -354,15 +400,15 @@ mod tests {
         let c = con(Preset::Riquadro);
         let a = aree(&c);
         let f = Ferma { id: 2, rett: Rett { x: 708., w: 300., h: 380., ..TUTTO } };
-        let p = a.disponi(&[Tessera { id: 1, peso: 1. }, Tessera { id: 2, peso: 12. }], Some(f), None);
+        let p = a.disponi(&[Tessera { id: 1, peso: 1. }, Tessera { id: 2, peso: 12. }], Some(f), None, Minimi::default());
         assert_eq!(p[1], (2, Posto::Intera(f.rett)));
         for (a, n) in [(a, 2), (a, 3), (a, 5), (a, 10), (a, 24), (calcola(500., 340., Some(&c)), 9)] {
             let mut ts: Vec<_> = (0..n).map(|id| Tessera { id, peso: 1. }).collect();
-            let prima = a.disponi(&ts, None, None);
+            let prima = a.disponi(&ts, None, None, Minimi::default());
             ts[0].peso = 12.;
             for &(id, posto) in &prima {
                 let Posto::Intera(r) = posto else { continue };
-                let p = a.disponi(&ts, Some(Ferma { id, rett: r }), None);
+                let p = a.disponi(&ts, Some(Ferma { id, rett: r }), None, Minimi::default());
                 assert_eq!(p.len(), n as usize);
                 let (i, Posto::Intera(dopo)) = p[id as usize] else { panic!("ferma nascosta") };
                 assert_eq!((i, dopo.x, dopo.y), (id, r.x, r.y));

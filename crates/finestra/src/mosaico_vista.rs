@@ -1,8 +1,38 @@
 //! Logica del mosaico nella finestra, senza interfaccia: pesi dagli stati, tessera ferma,
 //! colori degli stati e animazione degli spostamenti.
 
-use mosaico::{Ferma, Rett, Tessera};
+use mosaico::{Ferma, Minimi, Rett, Tessera};
 use protocollo::{PESO_STANDBY, Sintesi, TipoRichiesta, peso};
+
+/// Spazio tra i bordi della tessera e la griglia del terminale, titolo escluso.
+const MARGINI_W: f32 = 14.;
+const MARGINI_H: f32 = 10.;
+const COLONNE: u16 = 30;
+const RIGHE: u16 = 6;
+
+pub fn cella(carattere: f32, rapporto: f32) -> (f32, f32) {
+    (rapporto * carattere, (carattere * 1.3).round())
+}
+
+pub fn minimi(carattere: f32, rapporto: f32, titolo_h: f32, consiglio: bool, curvatura: f32) -> Minimi {
+    let (cw, ch) = cella(carattere, rapporto);
+    // I 2 punti di bordo per lato sono esterni allo schermo curvo.
+    let w = MARGINI_W - 4. + f32::from(COLONNE) * cw;
+    let h = MARGINI_H - 4. + f32::from(RIGHE + u16::from(consiglio)) * ch;
+    let (w, h) = crate::retro::ingombro(curvatura, w, h);
+    // Evita di chiedere un punto in più per il solo errore di calcolo (es. 30 × 7,2).
+    let intero = |x: f32| (x - 0.001).ceil();
+    Minimi { w: intero(w + 4.).max(mosaico::MIN_W), h: titolo_h + 4. + intero(h) }
+}
+
+pub fn griglia(r: Rett, (cw, ch): (f32, f32), titolo_h: f32, extra_h: f32, curvatura: f32) -> (u16, u16) {
+    // Il custode riceve la misura finale, anche mentre il disegno si sposta.
+    let rientro = crate::retro::rientro(curvatura, r.w - 4., r.h - 4. - titolo_h);
+    // Stessa tolleranza dei tagli del mosaico per le divisioni frazionarie.
+    let cols = ((r.w + 0.01 - MARGINI_W - 2. * rientro.0) / cw) as u16;
+    let righe = ((r.h + 0.01 - titolo_h - MARGINI_H - extra_h - 2. * rientro.1) / ch) as u16;
+    (cols.max(2), righe.max(1))
+}
 
 /// Scelta dell'utente, indipendente dalla tastiera e dall'evidenza del coordinatore.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -160,7 +190,11 @@ pub fn avviso_striscia(s: Sintesi, richiesta: Option<&TipoRichiesta>, domanda: b
 }
 
 /// Rettangolo a metà strada fra `da` e `a`, con `t` da 0 a 1 e un'uscita morbida.
-pub fn tra(da: Rett, a: Rett, t: f32) -> Rett {
+pub fn tra(da: Rett, a: Rett, t: f32, minimi: Minimi) -> Rett {
+    // Quando torna visibile il corpo, non animarlo a partire dal solo titolo.
+    if !minimi.leggibile(da) && minimi.leggibile(a) {
+        return a;
+    }
     let t = t.clamp(0., 1.);
     let e = 1. - (1. - t).powi(3);
     let m = |x: f32, y: f32| if t >= 1. { y } else { x + (y - x) * e };
@@ -283,6 +317,19 @@ mod tests {
     }
 
     const AREA: Rett = Rett { x: 0., y: 0., w: 1600., h: 1000. };
+
+    #[test]
+    fn i_minimi_lasciano_sei_righe_e_trenta_colonne_anche_con_i_rientri() {
+        for (f, rapporto, titolo_h) in [(7., 0.6, 18.), (12., 0.6, 19.), (18., 0.7, 26.), (28., 0.5, 26.)] {
+            let (cw, ch) = cella(f, rapporto);
+            for (curvatura, consiglio) in [(0., false), (0., true), (0.7, false), (0.7, true)] {
+                let m = minimi(f, rapporto, titolo_h, consiglio, curvatura);
+                let r = Rett { w: m.w, h: m.h, ..AREA };
+                let (cols, righe) = griglia(r, (cw, ch), titolo_h, if consiglio { ch } else { 0. }, curvatura);
+                assert!(cols >= 30 && righe >= 6, "{f} pt, curvatura {curvatura}, consiglio {consiglio}: {cols}×{righe}");
+            }
+        }
+    }
 
     /// Con quattro tessere ferme quella attiva si ingrandisce; una che lavora è più grande di
     /// una ferma su un prompt.
@@ -487,10 +534,17 @@ mod tests {
     }
 
     #[test]
+    fn quando_il_titolo_torna_terminale_il_primo_fotogramma_e_gia_leggibile() {
+        let titolo = Rett { h: 18., w: 160., ..AREA };
+        let r = tra(titolo, AREA, 0., Minimi { w: 230., h: 125. });
+        assert!(r.h >= 125. && r.w >= 230., "{r:?}");
+    }
+
+    #[test]
     fn animazione_agli_estremi() {
         let (a, b) = (Rett { x: 0., y: 0., w: 10., h: 10. }, Rett { x: 100., y: 50., w: 20., h: 30. });
-        assert_eq!(tra(a, b, 0.), a);
-        assert_eq!(tra(a, b, 1.), b);
-        assert_eq!(tra(a, b, 7.), b);
+        assert_eq!(tra(a, b, 0., Minimi::default()), a);
+        assert_eq!(tra(a, b, 1., Minimi::default()), b);
+        assert_eq!(tra(a, b, 7., Minimi::default()), b);
     }
 }

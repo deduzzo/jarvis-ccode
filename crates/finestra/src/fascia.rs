@@ -194,9 +194,9 @@ impl Finestra {
         let (w, h) = ((r.w - sx - dx).max(0.), (r.h - su).max(0.));
         let stretta = w < 760. || self.spegni_coord;
         let testa_h = if stretta { 48. } else { 24. };
-        let f = self.imp.carattere_coordinatore(w - 16., rapporto);
+        let f = self.imp.carattere_coordinatore(w - 16., rapporto, self.carattere_mosaico);
         self.carattere_coord = f;
-        let (cw, ch) = (rapporto * f, (f * 1.3).round());
+        let (cw, ch) = mosaico_vista::cella(f, rapporto);
         let cols = (((w - 16.) / cw) as u16).max(2);
         let righe = (((h - testa_h - 8.) / ch) as u16).max(1);
         self.celle.insert(id, (cw, ch));

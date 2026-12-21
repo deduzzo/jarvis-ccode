@@ -23,7 +23,9 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 - Nella disposizione automatica, una sessione che chiede un **permesso** o fa una **domanda** passa in primo piano, con i pulsanti delle risposte. Puoi rispondere dalla scheda o dal terminale: vale la prima risposta.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
 
-Per dare più spazio a una tessera, trascina il bordo tra due tessere vicine quando compare il cursore di ridimensionamento. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato. Ricorda le proporzioni per sessione e continua a dare più spazio alla tessera attiva e a quelle che lavorano. Per azzerare tutte le proporzioni fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
+Per dare più spazio a una tessera, trascina il bordo tra due tessere vicine quando compare il cursore di ridimensionamento. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato. Un clic può dare più spazio alla sessione attiva e lascia intatte le proporzioni salvate per sessione. Quando lo spazio si riduce, il mosaico avvicina le dimensioni delle tessere per lasciare a ciascun terminale almeno sei righe di testo e circa trenta colonne. Anche il trascinamento si ferma a questo limite. Se i terminali non entrano tutti, delle sessioni con priorità minore resta visibile il titolo.
+
+Per azzerare tutte le proporzioni fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
 
 Per portare una tessera **in primo piano**, fai clic sull’icona **⤢** a destra nella barra del titolo oppure fai **doppio clic sulla barra**. La tessera occupa quasi tutto il mosaico e puoi scriverci subito.
 
@@ -186,7 +188,7 @@ Apri **◆ Coordinatore ▾** (o **◆ Menu ▾** se lo spazio è poco) nella su
 - **Riquadro in basso a destra** lascia spazio alle tessere anche sopra il coordinatore. Trascina l’angolo in alto a sinistra per cambiare larghezza e altezza.
 - **Finestra separata** libera tutto il mosaico. Puoi spostarla su un altro schermo, ridimensionarla dai bordi e scegliere **Sempre in primo piano** dal suo menu. Su Linux il risultato dipende dal gestore delle finestre. Se chiudi questa finestra, anche con **⌘W**, il coordinatore torna alla posizione precedente e continua la stessa conversazione.
 
-Con **Auto** la grandezza del testo segue la larghezza del coordinatore e punta a circa 60 colonne, tenendo conto del fattore di ingrandimento e della dimensione minima. Per fissarla usa **A−** e **A+** nella sua barra oppure, quando scrivi al coordinatore, **⌘−** e **⌘+** (Ctrl su Linux e Windows). La scelta resta salvata anche dopo la chiusura. Nelle altre tessere le scorciatoie continuano a regolare i caratteri del mosaico.
+Con **Auto** il testo del coordinatore si adatta alla larghezza disponibile e punta a circa 60 colonne, tenendo conto del fattore di ingrandimento. Nella fascia larga i caratteri superano quelli del mosaico al massimo del 25%. In una colonna stretta si riducono per lasciare almeno 40 colonne, se la dimensione minima lo consente. Per scegliere liberamente la grandezza usa **A−** e **A+** nella sua barra oppure, quando scrivi al coordinatore, **⌘−** e **⌘+** (Ctrl su Linux e Windows). La scelta resta salvata anche dopo la chiusura. Nelle altre tessere le scorciatoie continuano a regolare i caratteri del mosaico.
 
 - In **Impostazioni → Coordinatore** scegli **Claude** o **ChatGPT (Codex)**, oppure **Nessuno**.
 - **Voce all'avvio**: il coordinatore parte con la voce nativa del programma scelto.

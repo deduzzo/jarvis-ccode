@@ -3,17 +3,19 @@
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, prelude::*, px, rgb,
 };
-use mosaico::{Ferma, Posto, Rett, Tessera};
+use mosaico::{Ferma, Minimi, Posto, Rett, Tessera};
 
 use crate::{
     Finestra,
     aree::{self, Aree},
-    bordi,
+    aspetto, bordi,
     impostazioni::Preset,
+    retro,
 };
 
 pub struct Disposizione {
     aree: Aree,
+    minimi: Minimi,
     /// Prima dei moltiplicatori manuali, per riconoscere cambi di stato anche durante un gesto.
     pesi: Vec<Tessera>,
     ferma: Option<Ferma>,
@@ -22,22 +24,45 @@ pub struct Disposizione {
 }
 
 pub enum Gesto {
-    Coordinatore { iniziale: Rett, presa: Point<Pixels> },
+    Coordinatore { iniziale: Rett, presa: Point<Pixels>, mosso: bool },
     Tessere(bordi::Trascinamento),
 }
 
 impl Finestra {
-    pub fn disponi(&mut self, aree: Aree, pesi: Vec<Tessera>, primo_piano: Option<u64>) -> Vec<(u64, Posto)> {
-        if self.disposizione.as_ref().is_some_and(|d| d.aree != aree) {
-            // Le vecchie coordinate potrebbero coprire il coordinatore o uscire dallo schermo.
+    /// Una sola misura per tutti i tagli e le maniglie. Riserva lo spazio per
+    /// le righe del coordinatore e per il profilo più curvo usato nel mosaico.
+    pub fn ingombri_mosaico(&self, visibili: &[u64]) -> (bool, f32) {
+        let consiglio = self.proposte.values().any(|p| visibili.contains(&p.id))
+            || visibili.iter().any(|id| self.schede.get(id).is_some_and(|s| !s.consiglio.is_empty()));
+        let curvatura = |a| {
+            let (_, modo, nome) = aspetto::effettivo(&self.imp, a);
+            if modo == retro::Modo::Spento { 0. } else { Self::profilo_di(nome).curvatura }
+        };
+        if self.imp.aspetti.is_empty() {
+            return (consiglio, curvatura(None));
+        }
+        let massima = visibili.iter().filter_map(|&id| {
+            let chiave = aspetto::chiave(&self.tessera(id)?.info);
+            Some(curvatura(self.imp.aspetti.get(&chiave)))
+        }).fold(0., f32::max);
+        (consiglio, massima)
+    }
+
+    pub fn disponi(&mut self, aree: Aree, pesi: Vec<Tessera>, primo_piano: Option<u64>, minimi: Minimi) -> Vec<(u64, Posto)> {
+        let area_cambiata = self.disposizione.as_ref().is_some_and(|d| d.aree != aree);
+        if area_cambiata || self.disposizione.as_ref().is_some_and(|d| d.minimi != minimi) {
             self.corsa.clear();
-            // Conserva la bozza per il custode. Riprenderemo il rettangolo dopo il taglio.
-            if let Some(f) = self.fermo.ferma.take() {
-                self.fermo.in_attesa = Some(f.id);
-            }
             if matches!(self.gesto, Some(Gesto::Tessere(_))) {
                 self.gesto = None;
             }
+        }
+        // Riprendi la ferma dopo il taglio solo se il vecchio rettangolo
+        // potrebbe uscire dall'area o non contiene più il testo.
+        if let Some(f) = self.fermo.ferma
+            && (area_cambiata || !minimi.leggibile(f.rett))
+        {
+            self.fermo.ferma = None;
+            self.fermo.in_attesa = Some(f.id);
         }
         let ferma = self.fermo.per_mosaico(primo_piano);
         if let Some(Gesto::Tessere(t)) = &self.gesto {
@@ -45,6 +70,7 @@ impl Finestra {
         }
         if let Some(d) = &self.disposizione
             && d.aree == aree
+            && d.minimi == minimi
             && d.primo_piano == primo_piano
         {
             // Fra i due clic la barra resta sotto il puntatore, salvo arrivi o uscite.
@@ -56,8 +82,8 @@ impl Finestra {
         }
         let mut effettivi = pesi.clone();
         bordi::applica(&mut effettivi, &self.imp.proporzioni, primo_piano);
-        let posti = aree.disponi(&effettivi, ferma, primo_piano);
-        self.disposizione = Some(Disposizione { aree, pesi, ferma, primo_piano, posti: posti.clone() });
+        let posti = aree.disponi(&effettivi, ferma, primo_piano, minimi);
+        self.disposizione = Some(Disposizione { aree, minimi, pesi, ferma, primo_piano, posti: posti.clone() });
         posti
     }
 
@@ -72,7 +98,7 @@ impl Finestra {
         if self.gesto.is_some() {
             return Vec::new();
         }
-        bordi::maniglie(&d.posti, self.fermo.ferma, d.primo_piano)
+        bordi::maniglie(&d.posti, self.fermo.ferma, d.primo_piano, d.minimi)
             .into_iter()
             .map(|b| {
                 let r = b.rett;
@@ -138,7 +164,7 @@ impl Finestra {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     this.ancora = None;
-                    this.gesto = Some(Gesto::Coordinatore { iniziale: r, presa: ev.position });
+                    this.gesto = Some(Gesto::Coordinatore { iniziale: r, presa: ev.position, mosso: false });
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -151,10 +177,21 @@ impl Finestra {
             return self.rilascia_bordo(cx);
         }
         match &mut self.gesto {
-            Some(Gesto::Coordinatore { iniziale, presa }) => {
+            Some(Gesto::Coordinatore { iniziale, presa, mosso }) => {
                 let v = window.viewport_size();
                 let delta = ev.position - *presa;
-                aree::trascina(&mut self.imp.coordinatore, *iniziale, delta.x.into(), delta.y.into(), v.width.into(), v.height.into());
+                let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+                let distanza = match self.imp.coordinatore.preset {
+                    Preset::Fascia => dy.abs(),
+                    Preset::Sinistra | Preset::Destra => dx.abs(),
+                    Preset::Riquadro => dx.abs().max(dy.abs()),
+                    Preset::Separata => return,
+                };
+                if !*mosso && distanza <= bordi::SOGLIA_TRASCINAMENTO {
+                    return;
+                }
+                *mosso = true;
+                aree::trascina(&mut self.imp.coordinatore, *iniziale, dx, dy, v.width.into(), v.height.into());
             }
             Some(Gesto::Tessere(t)) => t.sposta((ev.position.x.into(), ev.position.y.into())),
             None => return,
@@ -166,7 +203,8 @@ impl Finestra {
         self.ancora = None;
         let Some(gesto) = self.gesto.take() else { return };
         match gesto {
-            Gesto::Coordinatore { .. } => self.salva_impostazioni(),
+            Gesto::Coordinatore { mosso: true, .. } => self.salva_impostazioni(),
+            Gesto::Coordinatore { mosso: false, .. } => {}
             Gesto::Tessere(t) => {
                 if t.salva(&mut self.imp.proporzioni) {
                     // Al rilascio mantieni il taglio esatto finché pesi e spazio restano uguali.
