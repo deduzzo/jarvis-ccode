@@ -462,6 +462,7 @@ impl Condiviso {
         let standby = blocca(&self.standby).clone();
         let stato = crate::stato_file::StatoFile {
             versione: 1,
+            radici: Some(blocca(&self.radici).clone()),
             prossimo_id: self.prossimo.load(Ordering::Acquire),
             // Una ripresa passa dallo standby alle nascenti prima di essere pubblicata.
             sessioni: self.tutte().iter()
@@ -600,11 +601,12 @@ impl Condiviso {
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
         let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
         let consentiti: &[&str] = if coordinatore { &["mcp__regia"] } else { &["mcp__regia__mostra_mockup"] };
-        // Ogni sessione di lavoro modifica solo la sua cartella; in sola lettura nemmeno quella.
+        // Solo il lucchetto richiede anche il vecchio confine degli strumenti.
+        // In scrittura vieterebbe perfino i percorsi esterni alle basi.
         // Le memorie si calcolano alla creazione; alla ripresa valgono quelle salvate.
         let memorie = if coordinatore { Vec::new() } else { blocca(&self.memorie).entry(id).or_insert_with(|| hook::memorie_di_claude(cartella)).clone() };
         let confini = hook::Confini {
-            cartella: (!coordinatore).then_some(cartella),
+            cartella: (ruolo == Ruolo::SolaLettura).then_some(cartella),
             sola_lettura: ruolo == Ruolo::SolaLettura,
             memorie: &memorie,
             profilo_claude: self.cfg.conversazioni.parent(),
@@ -643,22 +645,23 @@ impl Condiviso {
             (crate::strumenti::istruzioni(), configurazione_mcp_con(&self.cfg.regia, &["mcp", "--coordinatore"]))
         } else if locale.is_some() {
             // Anche senza MCP le sessioni locali possono chiedere e rispondere da shell.
-            (format!("{ISTRUZIONI_LOCALE} Usa i comandi da shell di Jarvis. {}", istruzioni(&self.cfg.regia)), String::new())
+            (format!("{ISTRUZIONI_LOCALE} Usa i comandi da shell di Jarvis. {}", istruzioni_per(&self.cfg.regia, ruolo == Ruolo::SolaLettura)), String::new())
         } else {
-            (istruzioni(&self.cfg.regia), configurazione_mcp(&self.cfg.regia))
+            (istruzioni_per(&self.cfg.regia, ruolo == Ruolo::SolaLettura), configurazione_mcp(&self.cfg.regia))
         };
         let codex = !coordinatore && blocca(&self.codex).contains(&id);
         let mut progetti = Vec::new();
-        if ruolo.in_gabbia(&self.cfg.comando, codex, goose.is_some()) {
+        if ruolo == Ruolo::SolaLettura {
             progetti.extend(blocca(&self.indice).tutti().iter().map(|p| p.cartella.clone()));
             progetti.extend(self.tutte().iter().map(|s| s.cartella.clone()));
             progetti.extend(blocca(&self.standby).values().map(|v| v.sessione.cartella.clone()));
         }
+        let radici = blocca(&self.radici).clone();
         Sessione::apri(Avvio {
             id,
             pty: &self.pty,
             progetti: &progetti,
-            memorie: &memorie,
+            radici: &radici,
             cartella,
             uuid,
             segreto: &segreto,
@@ -725,12 +728,25 @@ pub const ISTRUZIONI_LOCALE: &str = "Lavori in Jarvis CCode con un modello local
 
 /// Se il percorso di regia non si può rappresentare, ometti solo i comandi da shell.
 pub fn istruzioni(regia: &Path) -> String {
-    let confine = "In Jarvis CCode sei confinato al tuo progetto. Se hai dubbi o ti serve qualcosa fuori, \
+    istruzioni_per(regia, false)
+}
+
+fn istruzioni_per(regia: &Path, sola: bool) -> String {
+    let confine = if sola {
+        "In Jarvis CCode sei confinato al tuo progetto. Se hai dubbi o ti serve qualcosa fuori, \
         anche solo leggere un altro progetto, chiedi alla sua sessione o al coordinatore. \
         Se la gabbia nega un'operazione (Permission denied, Operation not permitted), fermati e chiedi. \
         Non riprovare e non aggirare mai la gabbia. Usa chiedi_a_sessione del server MCP regia \
         (sessione = id o «@coordinatore», domanda = testo) o il comando equivalente. \
-        Se il coordinatore è spento o il push richiede credenziali, chiedi aiuto all'utente.";
+        Se il coordinatore è spento o il push richiede credenziali, chiedi aiuto all'utente."
+    } else {
+        "In Jarvis CCode non puoi scrivere negli altri progetti della cartella dei progetti. \
+        Per lavorare su un altro progetto chiedi all’istanza aperta su di esso o al coordinatore. \
+        Se non è aperta chiedi al coordinatore di aprirla. \
+        Se la gabbia nega un’operazione, fermati e chiedi. Non riprovare e non aggirare mai la gabbia. \
+        Usa chiedi_a_sessione del server MCP regia (sessione = id o «@coordinatore», domanda = testo) \
+        o il comando equivalente. Se il coordinatore è spento chiedi aiuto all’utente."
+    };
     let Some(p) = regia.to_str().filter(|p| !p.chars().any(|c| c.is_control() || c == '`')) else {
         return format!("{confine} Se non trovi la sessione chiedi al coordinatore di aprirla.");
     };
@@ -758,11 +774,6 @@ pub fn configurazione_mcp_con(regia: &Path, argomenti: &[&str]) -> String {
     serde_json::json!({ "mcpServers": { "regia": { "type": "stdio", "command": p, "args": argomenti } } }).to_string()
 }
 
-/// La cartella di lavoro del coordinatore, nei dati di Jarvis CCode.
-pub fn cartella_coordinatore(st: &Condiviso) -> std::path::PathBuf {
-    st.cfg.dati.join("coordinatore")
-}
-
 /// Avvia la sessione del coordinatore con il modo scelto (non la pubblica: chi chiama decide).
 pub fn avvia_coordinatore(st: &Condiviso, id: Option<u64>, uuid: Option<&str>) -> Result<Arc<Sessione>, String> {
     let (modo, _) = {
@@ -772,13 +783,11 @@ pub fn avvia_coordinatore(st: &Condiviso, id: Option<u64>, uuid: Option<&str>) -
     if modo == protocollo::ModoCoordinatore::Nessuno {
         return Err("nessun coordinatore scelto".into());
     }
-    let cartella = cartella_coordinatore(st);
-    std::fs::create_dir_all(&cartella).map_err(|e| format!("cartella del coordinatore: {e}"))?;
     let id = id.unwrap_or_else(|| st.prossimo.fetch_add(1, Ordering::AcqRel));
     let uuid = uuid.map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let riprendi = modo == protocollo::ModoCoordinatore::Claude
         && crate::conversazione_salvata(&st.cfg.conversazioni, &uuid).map_err(|e| format!("trascrizione del coordinatore: {e}"))?;
-    let s = st.apri_con(id, &cartella, &uuid, riprendi, Ruolo::Coordinatore(modo)).map_err(|e| format!("coordinatore: {e}"))?;
+    let s = st.apri_con(id, &st.cfg.dati, &uuid, riprendi, Ruolo::Coordinatore(modo)).map_err(|e| format!("coordinatore: {e}"))?;
     {
         let mut c = blocca(&st.coord);
         c.id = Some(id);
@@ -2059,7 +2068,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             id,
             pty: &st.pty,
             progetti: &[],
-            memorie: &[],
+            radici: &[],
             cartella: &cartella,
             uuid: "",
             // Casuale e mai dato alla shell: nessuno può parlare a nome suo.
@@ -2808,7 +2817,13 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
         Richiesta::Cartelle { radici } => {
             let radici: Vec<std::path::PathBuf> = radici.into_iter().filter(|r| r.is_absolute()).take(16).collect();
             st.indice.lock().unwrap().aggiorna(&radici);
-            *st.radici.lock().unwrap() = radici;
+            let precedenti = std::mem::replace(&mut *blocca(&st.radici), radici.clone());
+            if precedenti != radici {
+                st.salva();
+                if st.tutte().iter().any(|s| !s.sola_lettura && !s.libera && !s.goose) {
+                    return Some(errore("Cartelle dei progetti cambiate. Per applicare i nuovi limiti alle sessioni in scrittura già aperte e al coordinatore, riavviali."));
+                }
+            }
             None
         }
         Richiesta::Cerca { testo } => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
@@ -3840,6 +3855,8 @@ mod tests {
         use std::path::Path;
         let percorso = "/Applications/Jarvis CCode.app/Contents/MacOS/regia";
         let testo = super::istruzioni(Path::new(percorso));
+        assert!(testo.contains("non puoi scrivere negli altri progetti") && testo.contains("chiedi al coordinatore di aprirla"));
+        assert!(!testo.contains("anche solo leggere") && !testo.contains("push richiede credenziali"));
         for comando in ["progetti", "chiedi", "apri-progetto"] {
             assert!(testo.contains(&format!("'{percorso}' {comando}")), "{testo}");
         }

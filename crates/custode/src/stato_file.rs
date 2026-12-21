@@ -58,6 +58,10 @@ pub struct InStandby {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatoFile {
     pub versione: u32,
+    /// Prima del collegamento della finestra anche le sessioni ripristinate
+    /// devono conoscere le basi. None per i file anteriori a questo campo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radici: Option<Vec<PathBuf>>,
     pub prossimo_id: u64,
     pub sessioni: Vec<SessioneSalvata>,
     #[serde(default)]
@@ -79,6 +83,7 @@ impl Default for StatoFile {
     fn default() -> Self {
         StatoFile {
             versione: 1,
+            radici: None,
             prossimo_id: 1,
             sessioni: Vec::new(),
             standby: Vec::new(),

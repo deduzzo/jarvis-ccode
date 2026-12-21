@@ -13,12 +13,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
-- Anche con il lucchetto aperto Claude Code può scrivere nel progetto, compresa la cartella Git, e aggiornare le sue memorie. Un avviso ti segnala se manca la gabbia di sistema.
-- Se hanno dubbi o serve un altro progetto, Claude Code e Codex sanno come chiedere aiuto alla sessione giusta o al coordinatore e come chiedere di aprirne una.
+- Con il lucchetto aperto Claude Code, Codex e il coordinatore usano il tuo login, il portachiavi, SSH, GitHub e Docker. Possono leggere tutti i file accessibili al tuo account.
+- Su Mac e Linux, nelle cartelle dei progetti che hai scelto ogni sessione può modificare solo il proprio progetto. Il coordinatore affida le modifiche alle sessioni. Fuori da queste cartelle restano i normali permessi del tuo account, salvo le protezioni di Jarvis CCode.
+- Se serve lavorare su un altro progetto, Claude Code e Codex sanno chiedere aiuto alla sessione giusta o al coordinatore e chiedere di aprirne una.
+- Su Windows e quando la protezione di sistema manca, un avviso segnala che gli altri progetti potrebbero essere modificati. Codex mantiene il proprio sandbox.
 
 ### Correzioni
 
-- Nella gabbia di sistema anche i processi che si staccano da Claude Code restano esclusi dai comandi riservati alla finestra.
+- Al riavvio il custode applica le cartelle dei progetti scelte anche prima che si colleghi la finestra.
+- Quando la gabbia è attiva, anche i processi che si staccano dal terminale di Claude Code o Codex restano esclusi dai comandi riservati alla finestra.
 
 ## [v0.5.13] - 2026-12-21 05:12
 

@@ -111,6 +111,26 @@ pub fn radici_predefinite() -> Vec<PathBuf> {
     if dev.is_dir() { vec![dev] } else { vec![] }
 }
 
+/// Gli stati precedenti al salvataggio delle radici non contengono ancora
+/// la scelta della finestra. Leggi solo quel campo, nel profilo del custode.
+fn radici_iniziali(cfg: &Config, salvato: &stato_file::StatoFile) -> Vec<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Scelta {
+        cartelle: Vec<String>,
+    }
+    if let Some(radici) = &salvato.radici {
+        return radici.clone();
+    }
+    if let Ok(file) = File::open(cfg.dati.join("impostazioni.json"))
+        && let Ok(scelta) = serde_json::from_reader::<_, Scelta>(file)
+    {
+        let mut radici = sistema::cartelle::radici_progetti(&scelta.cartelle, &sistema::cartelle::casa());
+        radici.truncate(16);
+        return radici;
+    }
+    cfg.radici.clone()
+}
+
 /// Ogni 60 secondi rilegge i progetti, ogni giorno pulisce le foto e il registro.
 fn indicizza(st: Arc<Condiviso>) {
     let mut ultima_pulizia = std::time::SystemTime::now();
@@ -590,7 +610,8 @@ impl Custode {
             ascolti.push(sistema::ipc::ascolta(s)?);
         }
         let (tx, rx) = channel();
-        let cfg_radici = cfg.radici.clone();
+        let salvato = stato_file::StatoFile::carica(&cfg.dati.join("stato.json"));
+        let cfg_radici = radici_iniziali(&cfg, &salvato);
         let attesa_pila = cfg.tempi.pila.as_secs().max(1);
         let tempi_standby = cfg.tempi.standby.as_secs().max(1);
         let tempi_bloccata = (cfg.tempi.bloccata.as_millis() as u64).max(1);
@@ -663,7 +684,6 @@ impl Custode {
             rinviate: Default::default(),
         });
         // Riprende le sessioni salvate, ciascuna nella sua cartella con `--resume`.
-        let salvato = stato_file::StatoFile::carica(&st.cfg.dati.join("stato.json"));
         let massimo = salvato.sessioni.iter().chain(salvato.standby.iter().map(|v| &v.sessione)).map(|s| s.id + 1).max().unwrap_or(1);
         // Le sessioni in standby restano chiuse: si riprendono quando servono.
         blocca(&st.standby).extend(salvato.standby.iter().map(|v| (v.sessione.id, v.clone())));

@@ -20,6 +20,16 @@ pub fn casa() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 
+/// La finestra e il custode alla prima ripresa devono interpretare allo
+/// stesso modo la scelta della cartella dei progetti.
+pub fn radici_progetti(cartelle: &[String], casa: &Path) -> Vec<PathBuf> {
+    cartelle.iter().map(|c| match c.strip_prefix("~/") {
+        Some(resto) => casa.join(resto),
+        None if c == "~" => casa.to_owned(),
+        None => PathBuf::from(c),
+    }).filter(|p| p.is_absolute()).collect()
+}
+
 /// La cartella dei dati: sessioni, stato, impostazioni.
 pub fn dati(casa: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {

@@ -32,11 +32,25 @@ fn registro(dati: &Path) -> io::Result<PathBuf> {
 
 impl Temporanea {
     pub fn nuova(dati: &Path, base: &Path) -> io::Result<Self> {
+        Self::con_id(dati, base, uuid::Uuid::new_v4())
+    }
+
+    /// Alla ripresa Claude cerca la conversazione sotto il nome della stessa
+    /// cartella fisica. Ricreala vuota, sempre con creazione esclusiva.
+    pub fn coordinatore(dati: &Path, uuid: &str, radici: &[PathBuf]) -> io::Result<Self> {
+        let id = uuid::Uuid::try_parse(uuid).map_err(|_| io::Error::other("UUID del coordinatore non valido"))?;
+        let base = std::env::temp_dir().canonicalize()?;
+        if base.starts_with(dati) || radici.iter().any(|r| r.canonicalize().is_ok_and(|p| base.starts_with(p))) {
+            return Err(io::Error::other("scegli una cartella temporanea fuori dai progetti e dai dati di Jarvis CCode"));
+        }
+        Self::con_id(dati, &base, id)
+    }
+
+    fn con_id(dati: &Path, base: &Path, id: uuid::Uuid) -> io::Result<Self> {
         // Prima la voce, poi la cartella: anche un arresto durante la preparazione
         // lascia al prossimo avvio il nome da cercare.
         // Anche sotto /private/var/folders/…/T deve starci cc-socks/<pid>.sock
         // nei 104 byte di sun_path. Dodici byte danno sedici caratteri senza '/'.
-        let id = uuid::Uuid::new_v4();
         let nome = format!("regia-{}", URL_SAFE_NO_PAD.encode(&id.as_bytes()[..12]));
         let voce = registro(dati)?.join(&nome);
         let riserva = File::create_new(&voce)?;

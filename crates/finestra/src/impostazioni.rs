@@ -139,16 +139,7 @@ impl Impostazioni {
 
     /// Le cartelle dei progetti come percorsi assoluti.
     pub fn radici(&self) -> Vec<PathBuf> {
-        let casa = sistema::cartelle::casa();
-        self.cartelle
-            .iter()
-            .map(|c| match c.strip_prefix("~/") {
-                Some(resto) => casa.join(resto),
-                None if c == "~" => casa.clone(),
-                None => PathBuf::from(c),
-            })
-            .filter(|p| p.is_absolute())
-            .collect()
+        sistema::cartelle::radici_progetti(&self.cartelle, &sistema::cartelle::casa())
     }
 
     /// Riporta i valori nei loro limiti (un file modificato a mano può contenere di tutto).
