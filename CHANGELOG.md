@@ -32,6 +32,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Codex non si ferma più a chiedere il permesso per ogni comando: le sessioni e il coordinatore Codex partono con `--approve-for-me` e valutano da soli le richieste, sempre dentro la cartella del progetto. Le sessioni in sola lettura restano in sola lettura.
 - Quando blocchi una sessione di Claude Code, gli hook di avvio possono salvare il proprio ambiente e su Mac il socket dei messaggi resta nella cartella temporanea privata.
 - Se la pulizia di una cartella temporanea fallisce mentre parte un altro processo, il custode può riprovarla già al primo riavvio.
 - Su Windows una sessione in sola lettura non può modificare o cancellare le memorie del progetto di Claude, nemmeno quelle create dopo l’avvio.

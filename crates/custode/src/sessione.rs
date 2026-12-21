@@ -264,6 +264,8 @@ pub enum Ruolo {
 pub fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
     let mut v = argomenti_codex_mcp(regia, istruzioni, "[\"mcp\",\"--coordinatore\"]");
+    // Il coordinatore non resta fermo su una richiesta di permesso (vedi le sessioni).
+    v.push("--approve-for-me".into());
     v.push("-c".into());
     v.push(format!("notify=[{},\"notifica-codex\"]", s(&regia.display().to_string())));
     v
@@ -322,7 +324,13 @@ pub fn argomenti_sessione_codex(regia: &Path, istruzioni: &str, cartella: &Path,
     v.extend(["-c".to_string(), "check_for_update_on_startup=false".to_string()]);
     // Il sandbox di Codex è il confine: in sola lettura non scrive niente, altrimenti solo nella
     // cartella del progetto (più le temporanee), anche se la configurazione dell'utente dice altro.
-    v.extend(["-s".to_string(), if sola_lettura { "read-only" } else { "workspace-write" }.to_string()]);
+    // `--approve-for-me` vale workspace-write e fa valutare le richieste di permesso a Codex
+    // stesso: senza, ogni comando fermava la sessione. Non si combina con `-s`.
+    if sola_lettura {
+        v.extend(["-s".to_string(), "read-only".to_string()]);
+    } else {
+        v.push("--approve-for-me".to_string());
+    }
     if let Some(id) = riprendi.filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
         v.extend(["resume".to_string(), id.to_string()]);
     }
@@ -861,7 +869,23 @@ mod prove_colori {
             v[i + 1].clone()
         };
         assert_eq!(sandbox(true), "read-only");
-        assert_eq!(sandbox(false), "workspace-write");
+    }
+
+    /// Fuori dalla sola lettura Codex non chiede permessi: le richieste le valuta da solo
+    /// (`--approve-for-me`), nel sandbox del progetto. Con `-s` Codex lo rifiuterebbe.
+    #[test]
+    fn codex_approva_da_solo_fuori_dalla_sola_lettura() {
+        let d = tempfile::tempdir().unwrap();
+        let v = argomenti_sessione_codex(Path::new("/x/regia"), "", d.path(), false, Some("0199-ab"));
+        assert!(v.iter().any(|a| a == "--approve-for-me"), "{v:?}");
+        assert!(!v.iter().any(|a| a == "-s" || a == "--sandbox"), "{v:?}");
+        // Le opzioni prima di `resume`.
+        assert!(v.iter().position(|a| a == "--approve-for-me") < v.iter().position(|a| a == "resume"), "{v:?}");
+        // In sola lettura resta il sandbox read-only: approve-for-me darebbe la scrittura.
+        let v = argomenti_sessione_codex(Path::new("/x/regia"), "", d.path(), true, None);
+        assert!(!v.iter().any(|a| a == "--approve-for-me"), "{v:?}");
+        // Anche il coordinatore Codex.
+        assert!(argomenti_codex(Path::new("/x/regia"), "").iter().any(|a| a == "--approve-for-me"));
     }
 
     #[test]
