@@ -30,7 +30,7 @@ fn dati() -> PathBuf {
 
 /// Manda una richiesta e restituisce la prima risposta che non sia un aggiornamento.
 fn chiedi(r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
-    chiedi_a(&dati().join("custode.sock"), r, tempo)
+    invia(protocollo::comandi::collega(&dati())?, r, Some(tempo))
 }
 
 fn chiedi_a(socket: &std::path::Path, r: &Richiesta, tempo: Duration) -> std::io::Result<Evento> {
@@ -39,7 +39,10 @@ fn chiedi_a(socket: &std::path::Path, r: &Richiesta, tempo: Duration) -> std::io
 
 /// Come `chiedi_a`; senza `tempo` aspetta finché il custode risponde (una decisione dell'utente).
 fn chiedi_fino(socket: &std::path::Path, r: &Richiesta, tempo: Option<Duration>) -> std::io::Result<Evento> {
-    let mut s = Flusso::connect(socket)?;
+    invia(Flusso::connect(socket)?, r, tempo)
+}
+
+fn invia(mut s: Flusso, r: &Richiesta, tempo: Option<Duration>) -> std::io::Result<Evento> {
     s.set_read_timeout(tempo)?;
     s.set_write_timeout(Some(tempo.unwrap_or(Duration::from_secs(10))))?;
     let mut j = serde_json::to_string(r)?;
@@ -375,7 +378,32 @@ fn strumento(op: custode::comandi::Operazione) {
     }
 }
 
+/// Chiamato dal collegamento `open` della sessione. Non interpreta altri
+/// comandi di regia e non contatta mai la presa dei comandi riservati.
+#[cfg(target_os = "macos")]
+fn open() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let (Some(url), None) = (args.next().and_then(|s| s.into_string().ok()), args.next()) else {
+        return Err(custode::open::USO.into());
+    };
+    custode::open::indirizzo(&url)?;
+    let (id, segreto, socket) = sessione().ok_or("manca la sessione di Jarvis CCode")?;
+    match chiedi_a(&socket, &Richiesta::ApriUrl { id, segreto, url }, Duration::from_secs(10)) {
+        Ok(Evento::Fatto) => Ok(()),
+        Ok(Evento::Errore { messaggio }) => Err(messaggio),
+        _ => Err("il custode non ha confermato l’apertura".into()),
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().next().is_some_and(|p| Path::new(&p).ends_with("open")) {
+        if let Err(messaggio) = open() {
+            eprintln!("open: {messaggio}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parole: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Some(op) = custode::comandi::da_argomenti(&parole) {

@@ -4,7 +4,6 @@
 
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -34,7 +33,7 @@ fn sigterm_chiude_le_sessioni() {
     while !sock.exists() && Instant::now() < fine {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut s = UnixStream::connect(&sock).unwrap();
+    let mut s = protocollo::comandi::collega(&dati).unwrap();
     let mut j = serde_json::to_string(&Richiesta::Apri { cartella: cartella.clone() }).unwrap();
     j.push('\n');
     s.write_all(j.as_bytes()).unwrap();

@@ -11,8 +11,17 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Su Mac puoi ancora usare `open` per aprire nel browser un indirizzo HTTP o HTTPS oppure l’anteprima di un file del tuo progetto. Il custode controlla l’indirizzo.
+- La finestra segnala le cartelle dei progetti mancanti e ti ricorda quando riavviare le sessioni e il coordinatore per applicare le nuove cartelle.
+- La finestra ti avvisa dei limiti di scrittura su Windows e quando Goose parte senza gabbia.
+
 ### Correzioni
 
+- Su Mac e Linux Claude Code, Codex e il coordinatore non partono se manca la gabbia e non possono affidare comandi esterni ai servizi di avvio del sistema. Su Linux il portachiavi di Git e GitHub richiede `xdg-dbus-proxy`.
+- Il custode verifica l’identità della finestra, del ponte del telefono e di `regia` anche quando un processo si stacca dal terminale.
+- Su Mac la protezione degli altri progetti e dei dati del custode comprende anche la creazione di collegamenti fisici ai loro file.
 - Su Linux, come su Mac, le sessioni protette non possono spostare o rinominare le cartelle che contengono i progetti o i dati del custode. La cartella personale resta scrivibile.
 - Su Mac e Linux il custode avvisa nel diario se all’avvio di una sessione in scrittura manca una cartella dei progetti scelta nelle impostazioni.
 

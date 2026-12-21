@@ -18,6 +18,9 @@
 use std::io;
 use std::path::Path;
 
+/// Il protocollo e le gabbie devono concordare su quale file tenere privato.
+pub const CHIAVE_COMANDI: &str = "comandi.chiave";
+
 #[cfg(unix)]
 pub use std::os::unix::net::{UnixListener as Ascolto, UnixStream as Flusso};
 #[cfg(windows)]

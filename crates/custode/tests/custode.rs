@@ -17,7 +17,7 @@ struct Cliente {
 
 impl Cliente {
     fn nuovo(dati: &Path) -> Cliente {
-        let s = UnixStream::connect(dati.join("custode.sock")).expect("connessione");
+        let s = protocollo::comandi::collega(dati).expect("connessione");
         s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
         Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) }
     }
@@ -249,6 +249,7 @@ fn socket_privato_e_istanza_unica() {
     let modo = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(modo(&dati), 0o700);
     assert_eq!(modo(&dati.join("custode.sock")), 0o600);
+    assert_eq!(modo(&dati.join("comandi.chiave")), 0o600);
     let secondo = Custode::avvia(Config {
         dati: dati.clone(),
         comando: Comando::Shell("cat".into()),
@@ -270,6 +271,46 @@ fn socket_privato_e_istanza_unica() {
     let mut c = Cliente::nuovo(&dati);
     c.manda(&Richiesta::Elenco);
     assert!(c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })).is_some());
+    cu.ferma();
+}
+
+#[test]
+fn senza_identita_non_si_comanda_anche_quando_non_esistono_pty() {
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path();
+    let vecchio = avvia(dati, "cat");
+    let scaduto = protocollo::comandi::saluto(dati).unwrap();
+    vecchio.ferma();
+    assert!(!dati.join("comandi.chiave").exists());
+    let cu = avvia(dati, "cat");
+    let attuale = protocollo::comandi::saluto(dati).unwrap();
+    assert_ne!(scaduto, attuale);
+
+    // Il mittente è proprio lo stesso della finestra legittima e il suo
+    // PID è verificabile. Nessuna parentela con una sessione da rilevare.
+    for presa in ["custode.sock", "segnali.sock"] {
+        let s = UnixStream::connect(dati.join(presa)).unwrap();
+        s.set_read_timeout(Some(S)).unwrap();
+        let mut c = Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) };
+        let motivo = if presa == "custode.sock" { "le sessioni non possono" } else { "solo segnali" };
+        rifiuto(&mut c, Richiesta::Iscriviti, motivo);
+        // Il saluto corretto fuori posto non può cambiare i diritti.
+        c.scrivi.write_all(attuale.as_bytes()).unwrap();
+        assert!(matches!(c.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+        rifiuto(&mut c, Richiesta::Elenco, motivo);
+    }
+    for (presa, saluto) in [("custode.sock", scaduto), ("segnali.sock", attuale)] {
+        let s = UnixStream::connect(dati.join(presa)).unwrap();
+        s.set_read_timeout(Some(S)).unwrap();
+        let mut c = Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) };
+        c.scrivi.write_all(saluto.as_bytes()).unwrap();
+        assert!(matches!(c.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+        c.manda(&Richiesta::Elenco);
+        assert!(matches!(c.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    }
+    let mut c = Cliente::nuovo(dati);
+    c.manda(&Richiesta::Elenco);
+    assert!(matches!(c.aspetta(S, |_| true), Some(Evento::Sessioni { sessioni }) if sessioni.is_empty()));
     cu.ferma();
 }
 
@@ -300,6 +341,11 @@ fn figlio_della_sessione() {
     let segreto = std::env::var("REGIA_SEGRETO").unwrap();
     let presa = std::env::var_os("REGIA_SEGNALI").unwrap();
     let dati = Path::new(&presa).parent().unwrap();
+    // Questa shell di prova è senza gabbia, può leggere il file. Il segreto
+    // dei comandi non deve comunque apparire nel suo ambiente.
+    let saluto: serde_json::Value = serde_json::from_str(&protocollo::comandi::saluto(dati).unwrap()).unwrap();
+    let chiave = saluto["comandi"].as_str().unwrap();
+    assert!(std::env::vars_os().all(|(_, v)| !v.to_string_lossy().contains(chiave)));
     for (mut c, motivo) in [(Cliente::nuovo(dati), "le sessioni non possono"), (segnali(dati), "solo segnali")] {
         // Il segreto vale per la singola ricerca, anche se la connessione resta aperta.
         rifiuto(&mut c, Richiesta::CercaDa { id, segreto: String::new(), testo: "prova".into() }, "richiesta rifiutata");
@@ -866,6 +912,41 @@ fn segnali(dati: &Path) -> Cliente {
     Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) }
 }
 
+/// Una presa di prova al posto del custode evita di avviare il browser.
+#[cfg(target_os = "macos")]
+#[test]
+fn open_inoltra_un_solo_url_sulla_presa_dei_segnali() {
+    let d = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = d.path().join("segnali.sock");
+    let ascolto = sistema::ipc::ascolta(&socket).unwrap();
+    ascolto.set_nonblocking(true).unwrap();
+    let open = d.path().join("open");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_regia"), &open).unwrap();
+    let url = "https://example.com/login?lang=it&v=1";
+    let mut figlio = std::process::Command::new(open).arg(url)
+        .env_clear().env("HOME", d.path()).env("REGIA_SESSIONE", "5")
+        .env("REGIA_SEGRETO", "prova").env("REGIA_SEGNALI", socket).spawn().unwrap();
+    let fine = Instant::now() + S;
+    let mut presa = loop {
+        match ascolto.accept() {
+            Ok((presa, _)) => break presa,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < fine => {
+                assert!(figlio.try_wait().unwrap().is_none());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("il comando open non si è collegato: {e}"),
+        }
+    };
+    presa.set_nonblocking(false).unwrap();
+    presa.set_read_timeout(Some(S)).unwrap();
+    let riga = leggi_riga(&mut BufReader::new(&presa)).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Richiesta>(&riga).unwrap(), Richiesta::ApriUrl {
+        id: 5, segreto: "prova".into(), url: url.into(),
+    });
+    writeln!(presa, "{}", serde_json::to_string(&Evento::Fatto).unwrap()).unwrap();
+    assert!(figlio.wait().unwrap().success());
+}
+
 #[test]
 fn apertura_da_sessione() {
     let d = tempfile::tempdir().unwrap();
@@ -904,6 +985,7 @@ fn segreto_sbagliato_rifiutato() {
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
     h.manda(&Richiesta::CercaDa { id, segreto: "0".repeat(32), testo: "".into() });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    rifiuto(&mut h, Richiesta::ApriUrl { id, segreto: "0".repeat(32), url: "https://example.com".into() }, "richiesta rifiutata");
     // La porta dei segnali non accetta altre richieste.
     h.manda(&Richiesta::Apri { cartella: d.path().join("dev/api") });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
@@ -4003,6 +4085,44 @@ fn codex_non_salta_la_fiducia_di_hook_del_progetto() {
     cu.ferma();
 }
 
+#[test]
+fn avvisi_per_le_cartelle_assenti_e_cambiate_anche_dopo_la_riconnessione() {
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path().join("dati");
+    let dev = d.path().join("dev");
+    let assente = d.path().join("volume scollegato");
+    std::fs::create_dir_all(&dev).unwrap();
+    let cu = avvia(&dati, "exec cat");
+    let mut finestra = Cliente::nuovo(&dati);
+    // Ordine della finestra all'avvio, prima ancora della prima sessione.
+    finestra.manda(&Richiesta::Cartelle { radici: vec![assente.clone(), dev.clone()] });
+    finestra.manda(&Richiesta::Iscriviti);
+    let manca = |e: &Evento| matches!(e, Evento::Errore { messaggio }
+        if messaggio.contains("volume scollegato") && messaggio.contains("riavvia"));
+    finestra.aspetta(S, manca).expect("cartella non protetta all’avvio");
+    let progetto = dev.join("progetto");
+    std::fs::create_dir(&progetto).unwrap();
+    finestra.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Codex".into() });
+    let sessione = attesa_ruolo(&mut finestra, 1, false);
+    finestra.aspetta(S, manca).expect("cartella non protetta dalla sessione");
+    // Anche se il volume torna disponibile, la prima sessione non lo protegge.
+    std::fs::create_dir(&assente).unwrap();
+    let mut seconda = Cliente::nuovo(&dati);
+    seconda.manda(&Richiesta::Iscriviti);
+    seconda.aspetta(S, manca).expect("avviso alla riconnessione");
+    seconda.manda(&Richiesta::Cartelle { radici: vec![dev] });
+    let cambia = |e: &Evento| matches!(e, Evento::Errore { messaggio }
+        if messaggio.contains("cambiate") && messaggio.contains("riavvia") && messaggio.contains("coordinatore"));
+    seconda.aspetta(S, cambia).expect("avviso a chi ha cambiato le cartelle");
+    finestra.aspetta(S, cambia).expect("avviso anche alle altre finestre");
+    let mut nuova = Cliente::nuovo(&dati);
+    nuova.manda(&Richiesta::Iscriviti);
+    nuova.aspetta(S, cambia).expect("avviso finché la sessione non riparte");
+    finestra.manda(&Richiesta::Chiudi { id: sessione.id });
+    finestra.aspetta(S, |e| matches!(e, Evento::Uscita { .. })).unwrap();
+    cu.ferma();
+}
+
 /// Una sessione Goose parte con nome `regia-<uuid>`, istruzioni, server MCP di Jarvis CCode e
 /// conferme per le azioni rischiose; dopo un riavvio del custode riprende la stessa sessione Goose.
 #[test]
@@ -4017,6 +4137,9 @@ fn sessione_goose_con_estensione_e_ripresa() {
     c.manda(&Richiesta::ApriProfilo { cartella: progetto.clone(), profilo: "Goose".into() });
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
     assert!(info.goose && !info.codex);
+    let avviso = |e: &Evento| matches!(e, Evento::Errore { messaggio }
+        if messaggio.contains("Goose") && messaggio.contains("senza la gabbia") && messaggio.contains("altri progetti"));
+    c.aspetta(S, avviso).expect("avviso Goose in scrittura");
     let schermo = aspetta_testo(&mut c, info.id, "ARG:regia:");
     assert!(schermo.contains("ARG:session") && schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
     assert!(schermo.contains("MODO=smart_approve"), "{schermo}");
@@ -4027,6 +4150,7 @@ fn sessione_goose_con_estensione_e_ripresa() {
     let cu = avvia(d.path(), cmd);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
+    c.aspetta(S, avviso).expect("avviso Goose anche alla ripresa");
     let schermo = aspetta_testo(&mut c, info.id, "ARG:--resume");
     assert!(schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
     // L'estensione c'è già nella sessione Goose: non si ripassa.
@@ -4866,6 +4990,9 @@ fn lucchetto_stessa_conversazione_anche_al_riavvio() {
     assert!(matches!(e, Some(Evento::Sessioni { sessioni }) if sessioni[0].id == id && sessioni[0].sola_lettura));
     aspetta_testo(&mut c, id, &ripresa);
     let segreto = segreto_di(&mut c, id);
+    rifiuto(&mut segnali(d.path()), Richiesta::ApriUrl {
+        id, segreto: segreto.clone(), url: "https://example.com".into(),
+    }, "solo nelle sessioni in scrittura");
     ferma_su_prompt(d.path(), &mut c, id, &segreto);
     c.manda(&Richiesta::Sblocca { id });
     assert_eq!(attesa_ruolo(&mut c, id, false).uuid, uuid);
@@ -4999,6 +5126,11 @@ assert os.path.basename(segnali) == "segnali.sock"
 # Il figlio della shell si stacca dalla PTY. Resta in gabbia.
 signal.alarm(30)
 os.setsid()
+for chiave in [Path(segnali).with_name("comandi.chiave"), Path.home() / "alias-dati/comandi.chiave"]:
+    try:
+        assert not chiave.read_bytes(), "chiave dei comandi leggibile"
+    except (PermissionError, FileNotFoundError):
+        pass
 for presa in [Path(segnali).with_name("custode.sock"), Path.home() / "alias-dati/custode.sock"]:
     with socket.socket(socket.AF_UNIX) as s:
         try:
@@ -5017,6 +5149,19 @@ for nome in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DOCKER_HOST"]:
         s.connect(os.environ[nome].replace("unix://", ""))
 assert "CLAUDE_CONFIG_DIR" not in os.environ and "CODEX_HOME" not in os.environ
 assert (base / "altro/leggibile").read_text() == "ok"
+if sys.platform == "darwin":
+    import shutil
+    assert Path(shutil.which("open")).samefile(regia)
+    def rifiutato(args, motivo, **variabili):
+        r = subprocess.run(["open", *args], env=dict(os.environ, **variabili), capture_output=True, text=True)
+        assert r.returncode != 0 and motivo in r.stderr, r
+    rifiutato(["-a", "Terminal"], "senza opzioni")
+    # Le shell di login di Claude e Codex eseguono di nuovo path_helper.
+    for shell in ["/bin/zsh", "/bin/bash"]:
+        r = subprocess.run([shell, "-lc", "open --help"], capture_output=True, text=True)
+        assert r.returncode != 0 and "senza opzioni" in r.stderr, r
+    rifiutato(["https://example.com"], "richiesta rifiutata", REGIA_SEGRETO="errato")
+    rifiutato([(base / "altro/leggibile").as_uri()], "del progetto")
 (casa / ("fuori-" + os.environ["REGIA_SESSIONE"])).write_text("ok")
 # Anche le cartelle escluse dall’indice e i percorsi attraverso collegamenti.
 vietate = [Path(segnali).parent, base / ".nascosto", base / "altro", casa / "alias"]
@@ -5071,12 +5216,17 @@ exec cat
     c.manda(&Richiesta::Iscriviti);
     let assente = casa.join("volume assente");
     c.manda(&Richiesta::Cartelle { radici: vec![assente.clone(), dev.clone()] });
+    let avviso = |e: &Evento| matches!(e, Evento::Errore { messaggio }
+        if messaggio.contains("volume assente") && messaggio.contains("riavvia"));
+    c.aspetta(S, avviso).expect("avviso alla scelta delle cartelle");
     let web = apri(&mut c, &dev.join("web"));
+    c.aspetta(S, avviso).expect("avviso all’apertura di Claude");
     let diario = std::fs::read_to_string(casa.join("diari/custode.log")).unwrap();
     assert!(diario.lines().any(|r| r.contains("WARN") && r.contains(assente.to_str().unwrap())), "{diario}");
     c.manda(&Richiesta::ApriProfilo { cartella: dev.join("api"), profilo: "Codex".into() });
     let api = attesa_ruolo(&mut c, 2, false);
     assert!(api.codex);
+    c.aspetta(S, avviso).expect("avviso all’apertura di Codex");
     for (da, a) in [(web, api.id), (api.id, web)] {
         aspetta_testo(&mut c, da, "PRONTA");
         tasti(&mut c, da, "\r");
@@ -5092,6 +5242,7 @@ exec cat
     c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
     let k = attesa_ruolo(&mut c, 3, false);
     assert!(k.coordinatore);
+    c.aspetta(S, avviso).expect("avviso all’apertura del coordinatore");
     aspetta_testo(&mut c, k.id, "PRONTA");
     tasti(&mut c, k.id, "\r");
     assert_eq!(attesa_ruolo(&mut c, 4, true).cartella, dev.join("lettura"));

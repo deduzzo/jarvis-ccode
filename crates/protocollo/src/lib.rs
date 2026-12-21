@@ -2,6 +2,7 @@
 
 #[cfg(feature = "tokio")]
 pub mod asincrono;
+pub mod comandi;
 pub mod diario;
 pub mod nome;
 pub mod notifica;
@@ -86,6 +87,8 @@ pub enum Richiesta {
     Cerca { testo: String },
     /// Da una sessione (porta dei segnali): cerca fra i progetti.
     CercaDa { id: u64, segreto: String, testo: String },
+    /// Da una sessione in scrittura su macOS: apre un URL nel browser.
+    ApriUrl { id: u64, segreto: String, url: String },
     /// Da una sessione: chiede di aprire un progetto, per nome. Risponde `Apertura`.
     ChiediApertura { id: u64, segreto: String, progetto: String, motivo: String },
     /// Da un hook (porta dei segnali): apre una richiesta e aspetta la risposta dell'utente.

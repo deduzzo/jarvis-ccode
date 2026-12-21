@@ -99,6 +99,8 @@ pub enum Ordine {
     Guarda(Arc<Cliente>, u64),
     /// Sessione appena aperta; il cliente che l'ha chiesta riceve `Aperta` anche se non è iscritto.
     Aperta(Arc<Sessione>, Option<Arc<Cliente>>),
+    /// La finestra comunica la scelta delle cartelle prima di iscriversi.
+    AvvisoCartelle(Arc<Cliente>, Evento),
     /// Un evento per tutti gli iscritti.
     Tutti(Evento),
     Pila(u64, bool),
@@ -243,6 +245,8 @@ fn chiedi_apertura(st: &Condiviso, origine: &Sessione, nome: &str, motivo: &str)
 type Aperte = (Vec<crate::richieste::Salvata>, Vec<protocollo::InfoMockup>);
 
 pub struct Condiviso {
+    /// Nuova a ogni avvio, distinta dai segreti degli hook e del telefono.
+    pub(crate) chiave_comandi: protocollo::Segreto,
     /// Il ponte del telefono.
     pub telefono: Arc<crate::telefono::Telefono>,
     /// Le modifica solo il regista; gli altri le leggono.
@@ -1505,7 +1509,7 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
                 crate::revisioni::lancia(
                     info.revisore, p, &info.cartella, &testo, &rapporto, &sistema::cartelle::casa(),
                     &st.cfg.revisori.codex_home, scadenza, &st.fine, &st.revisori_vivi,
-                    #[cfg(windows)] &st.cfg.dati,
+                    &st.cfg.dati,
                 )
             }
         };
@@ -2109,6 +2113,21 @@ fn errore(m: impl Into<String>) -> Evento {
     Evento::Errore { messaggio: m.into() }
 }
 
+/// La finestra mostra un solo avviso alla volta. Alla riconnessione conserva
+/// anche il promemoria per le PTY che usano ancora la vecchia configurazione.
+fn avviso_gabbia(sessioni: &[Arc<Sessione>], radici: &[PathBuf], assenti: Option<&str>) -> Option<Evento> {
+    let mut avvisi = Vec::new();
+    if sessioni.iter().any(|s| s.radici_scrittura.as_deref().is_some_and(|r| r != radici)) {
+        avvisi.push("Cartelle dei progetti cambiate. Per applicare i nuovi limiti, riavvia le sessioni in scrittura già aperte e il coordinatore.");
+    }
+    for m in assenti.into_iter().chain(sessioni.iter().filter_map(|s| s.avviso_gabbia.as_deref())) {
+        if !avvisi.contains(&m) {
+            avvisi.push(m);
+        }
+    }
+    (!avvisi.is_empty()).then(|| errore(avvisi.join("\n")))
+}
+
 /// Differenza tra l'ultimo schermo mandato e quello nuovo, in pezzi; vuota se uguali.
 fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Vec<Evento> {
     let completo = prima.is_none_or(|p| p.cols != ora.cols || p.righe != ora.righe);
@@ -2150,8 +2169,8 @@ pub(crate) fn stessa_cartella(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y)
 }
 
-/// Il sistema identifica il mittente all'apertura. La provenienza del telefono
-/// e il segreto di una singola richiesta non cambiano mai i diritti del flusso.
+/// Solo il saluto iniziale su custode.sock può autorizzare il flusso.
+/// La provenienza del telefono e il segreto di una sessione non lo fanno.
 #[derive(Clone, Copy, Debug)]
 enum Accesso {
     Esterno,
@@ -2160,21 +2179,10 @@ enum Accesso {
 }
 
 impl Accesso {
-    fn nuovo(st: &Condiviso, f: &Flusso, porta: Porta) -> Self {
-        if porta == Porta::Segnali {
-            return Self::Segnali;
-        }
-        let pid = sistema::ipc::pid_compagno(f);
-        if puo_comandare(pid, &st.pty.pid()) {
-            Self::Esterno
-        } else {
-            Self::Limitato(pid)
-        }
-    }
-
     fn rifiuto(self, r: &Richiesta) -> Option<&'static str> {
-        // Elenco chiuso. I sei gestori verificano sempre id e segreto.
+        // Elenco chiuso. I gestori verificano sempre id e segreto.
         if matches!(r, Richiesta::Segnale { .. } | Richiesta::CercaDa { .. }
+            | Richiesta::ApriUrl { .. }
             | Richiesta::ChiediApertura { .. } | Richiesta::Attendi { .. }
             | Richiesta::Mockup { .. } | Richiesta::Strumento { .. })
         {
@@ -2188,9 +2196,9 @@ impl Accesso {
     }
 }
 
-/// Il mittente non deve essere una PTY né un suo discendente. Un PID mancante
-/// (anche di una PTY su Windows) non dà mai accesso ai comandi riservati.
-fn puo_comandare(pid: Option<i32>, pty: &HashSet<u32>) -> bool {
+/// Veto aggiuntivo per i processi privi di gabbia. Non basta mai per
+/// autorizzare un comando: un figlio staccato può aver perso gli antenati.
+fn mittente_esterno(pid: Option<i32>, pty: &HashSet<u32>) -> bool {
     let Some(pid) = pid.filter(|p| *p > 0) else { return false };
     if pty.contains(&0) {
         return false;
@@ -2553,6 +2561,19 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             Some(_) => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
             None => Some(errore("richiesta rifiutata")),
         },
+        Richiesta::ApriUrl { id, segreto, url } => {
+            let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
+            #[cfg(target_os = "macos")]
+            if let Some(open) = &s.open {
+                return Some(match open.apri(id, &url) {
+                    Ok(()) => Evento::Fatto,
+                    Err(motivo) => errore(motivo),
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (s, url);
+            Some(errore("open è disponibile solo nelle sessioni in scrittura su macOS"))
+        }
         Richiesta::ChiediApertura { id, segreto, progetto, motivo } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
             Some(Evento::Apertura { esito: chiedi_apertura(st, &s, &progetto, &motivo) })
@@ -2824,12 +2845,17 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
         Richiesta::Cartelle { radici } => {
             let radici: Vec<std::path::PathBuf> = radici.into_iter().filter(|r| r.is_absolute()).take(16).collect();
             st.indice.lock().unwrap().aggiorna(&radici);
+            // Controlla già all'avvio della finestra, anche senza sessioni aperte.
+            let assenti: Vec<_> = radici.iter().filter(|r| !r.is_dir()).cloned().collect();
+            let avviso = crate::sessione::avviso_assenti(&assenti);
             let precedenti = std::mem::replace(&mut *blocca(&st.radici), radici.clone());
             if precedenti != radici {
                 st.salva();
-                if st.tutte().iter().any(|s| !s.sola_lettura && !s.libera && !s.goose) {
-                    return Some(errore("Cartelle dei progetti cambiate. Per applicare i nuovi limiti alle sessioni in scrittura già aperte e al coordinatore, riavviali."));
+                if let Some(e) = avviso_gabbia(&st.tutte(), &radici, avviso.as_deref()) {
+                    st.ordina(Ordine::AvvisoCartelle(cliente.clone(), e));
                 }
+            } else {
+                return avviso.map(errore);
             }
             None
         }
@@ -3165,7 +3191,15 @@ pub fn pulisci_richieste(st: &Condiviso) {
 }
 
 pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
-    let accesso = Accesso::nuovo(&st, &flusso, porta);
+    // Verifica il PID prima della lettura, mentre il mittente è ancora
+    // riconoscibile. Anche senza alcuna PTY viva è obbligatoria la chiave.
+    let (mut accesso, esterno) = match porta {
+        Porta::Comandi => {
+            let pid = sistema::ipc::pid_compagno(&flusso);
+            (Accesso::Limitato(pid), mittente_esterno(pid, &st.pty.pid()))
+        }
+        Porta::Segnali => (Accesso::Segnali, false),
+    };
     let (Ok(lettura), Ok(scrittura)) = (flusso.try_clone(), flusso.try_clone()) else { return };
     let _ = scrittura.set_write_timeout(Some(SCRITTURA_MAX));
     // Lo stesso buffer su tutti i sistemi: un cliente lento si chiude dopo lo stesso tempo.
@@ -3196,11 +3230,21 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
     });
     st.clienti.lock().unwrap().push(cliente.clone());
     let mut r = BufReader::new(lettura);
+    let mut prima = true;
     while !st.fine.load(Ordering::Acquire)
         && let Ok(Some(riga)) = leggi_riga(&mut r)
     {
         if riga.trim().is_empty() {
             continue;
+        }
+        if prima {
+            prima = false;
+            if porta == Porta::Comandi && riga == *st.chiave_comandi {
+                if esterno {
+                    accesso = Accesso::Esterno;
+                }
+                continue;
+            }
         }
         let risposta = match serde_json::from_str::<Richiesta>(&riga) {
             Ok(q) => rispondi(&st, &cliente, accesso, q),
@@ -3238,7 +3282,7 @@ fn registri_iniziali(st: &Condiviso) -> Vec<Evento> {
     eventi.extend(blocca(&st.revisioni).tutte.iter().cloned().map(|info| Evento::Revisione { info }));
     eventi.extend(blocca(&st.discussioni).tutte().into_iter().map(|info| Evento::Discussione { info }));
     eventi.push(blocca(&st.coord).evento());
-    eventi.extend(st.sessioni().iter().filter_map(|s| s.avviso_gabbia.as_ref().map(errore)));
+    eventi.extend(avviso_gabbia(&st.sessioni(), &blocca(&st.radici), None));
     eventi
 }
 
@@ -3321,8 +3365,10 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);
-                if let Some(avviso) = &s.avviso_gabbia {
-                    a_tutti(&iscritti, &errore(avviso));
+                // La scelta può essere cambiata durante l'avvio del processo.
+                let avviso = avviso_gabbia(std::slice::from_ref(&s), &blocca(&st.radici), None);
+                if let Some(e) = avviso {
+                    a_tutti(&iscritti, &e);
                 }
                 for evento in ripristinate {
                     a_tutti(&iscritti, &evento);
@@ -3330,6 +3376,12 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 if let Some(chi) = chi
                     && !chi.iscritto.load(Ordering::Acquire)
                 {
+                    chi.manda(&e);
+                }
+            }
+            Ok(Ordine::AvvisoCartelle(chi, e)) => {
+                a_tutti(&iscritti, &e);
+                if !chi.iscritto.load(Ordering::Acquire) {
                     chi.manda(&e);
                 }
             }
@@ -3545,7 +3597,7 @@ mod prove_accesso {
     #[test]
     fn senza_pid_valido_non_si_comanda() {
         for pid in [None, Some(-1), Some(0)] {
-            assert!(!puo_comandare(pid, &HashSet::new()));
+            assert!(!mittente_esterno(pid, &HashSet::new()));
         }
     }
 
@@ -3553,10 +3605,10 @@ mod prove_accesso {
     fn riconosce_il_processo_della_pty_e_i_suoi_figli() {
         let pid = std::process::id();
         let padre = sistema::processi::info(pid as i32).unwrap().padre;
-        assert!(!puo_comandare(Some(pid as i32), &HashSet::from([0])));
-        assert!(!puo_comandare(Some(pid as i32), &HashSet::from([pid])));
-        assert!(!puo_comandare(Some(pid as i32), &HashSet::from([padre as u32])));
-        assert!(puo_comandare(Some(pid as i32), &HashSet::new()));
+        assert!(!mittente_esterno(Some(pid as i32), &HashSet::from([0])));
+        assert!(!mittente_esterno(Some(pid as i32), &HashSet::from([pid])));
+        assert!(!mittente_esterno(Some(pid as i32), &HashSet::from([padre as u32])));
+        assert!(mittente_esterno(Some(pid as i32), &HashSet::new()));
     }
 }
 
@@ -3595,7 +3647,7 @@ mod prove_regista {
     }
 
     fn iscriviti(dati: &Path) -> BufReader<Flusso> {
-        let mut s = Flusso::connect(dati.join("custode.sock")).unwrap();
+        let mut s = protocollo::comandi::collega(dati).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         writeln!(s, "{}", serde_json::to_string(&Richiesta::Iscriviti).unwrap()).unwrap();
         let mut r = BufReader::new(s);

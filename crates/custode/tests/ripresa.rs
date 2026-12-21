@@ -6,12 +6,11 @@ use custode::{Comando, Config, Custode};
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn chiedi(dati: &Path, r: &Richiesta, f: impl Fn(&Evento) -> bool) -> Option<Evento> {
-    let s = UnixStream::connect(dati.join("custode.sock")).unwrap();
+    let s = protocollo::comandi::collega(dati).unwrap();
     s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
     let mut w = s.try_clone().unwrap();
     let mut j = serde_json::to_string(r).unwrap();

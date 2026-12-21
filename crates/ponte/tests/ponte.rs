@@ -706,7 +706,7 @@ async fn righe_solo_della_sessione_aperta() {
 /// senza sosta per `per`: lo schermo cambia tutto a ogni fotogramma.
 fn rumore(dati: &Path, id: u64, per: Duration) {
     use std::io::Write;
-    let mut s = std::os::unix::net::UnixStream::connect(dati.join("custode.sock")).unwrap();
+    let mut s = protocollo::comandi::collega(dati).unwrap();
     let riga = |r: &Richiesta| serde_json::to_string(r).unwrap() + "\n";
     s.write_all(riga(&Richiesta::Dimensione { id, cols: 400, righe: 150 }).as_bytes()).unwrap();
     let fino = std::time::Instant::now() + per;
@@ -818,7 +818,9 @@ struct Finestra {
 
 impl Finestra {
     async fn nuova(dati: &Path) -> Finestra {
-        let s = tokio::net::UnixStream::connect(dati.join("custode.sock")).await.unwrap();
+        use tokio::io::AsyncWriteExt;
+        let mut s = tokio::net::UnixStream::connect(dati.join("custode.sock")).await.unwrap();
+        s.write_all(protocollo::comandi::saluto(dati).unwrap().as_bytes()).await.unwrap();
         let (r, w) = s.into_split();
         Finestra { scrivi: w, leggi: protocollo::asincrono::LettoreRighe::nuovo(r, protocollo::RIGA_MAX) }
     }

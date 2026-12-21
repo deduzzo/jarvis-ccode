@@ -1,13 +1,9 @@
 //! Linux conserva i montaggi dell'utente, inclusi /run, /tmp e i dispositivi della PTY.
 
-use crate::sola_lettura::{BWRAP_FIDATI, bwrap_fidato};
+use crate::sola_lettura::{BWRAP_FIDATI, bwrap_fidato, testo};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn testo(p: &Path) -> io::Result<&str> {
-    p.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "percorso non UTF-8 nella gabbia di sistema"))
-}
 
 pub(super) fn comando(
     basi: &[PathBuf], progetto: Option<&Path>, dati: &Path, programma: &Path, args: Vec<String>,
@@ -45,10 +41,14 @@ pub(super) fn comando(
         }
     }
     // La sola lettura impedisce di modificare i dati ma permette connect().
-    // Copri il solo socket dei comandi, lasciando disponibile segnali.sock.
+    // Copri la presa dei comandi e la chiave, lasciando disponibile segnali.sock.
     let custode = dati.join("custode.sock");
-    let dati = testo(dati)?;
-    opzioni.extend(["--ro-bind", dati, dati, "--ro-bind", "/dev/null", testo(&custode)?].map(String::from));
+    let chiave = dati.join(crate::ipc::CHIAVE_COMANDI);
+    opzioni.extend(["--ro-bind", testo(dati)?, testo(dati)?, "--ro-bind", "/dev/null", testo(&custode)?].map(String::from));
+    if chiave.try_exists()? {
+        opzioni.extend(["--ro-bind", "/dev/null", testo(&chiave)?].map(String::from));
+    }
+    super::bus::isola(dati, &mut opzioni)?;
     // Monta per ultimo il /proc privato. Nessun bind dell'ospite deve
     // ripristinare i riferimenti ai processi e ai montaggi esterni.
     opzioni.extend(["--proc", "/proc", "--"].map(String::from));

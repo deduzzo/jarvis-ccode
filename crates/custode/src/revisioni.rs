@@ -170,7 +170,7 @@ pub fn lancia(
     scadenza: Instant,
     fermo: &AtomicBool,
     vivi: &Mutex<HashSet<i32>>,
-    #[cfg(windows)] dati: &Path,
+    dati: &Path,
 ) -> Result<(), String> {
     #[cfg(windows)]
     if r == Revisore::Glm {
@@ -210,7 +210,7 @@ pub fn lancia(
         if r == Revisore::Codex {
             visibili.push(programma.parent().unwrap_or(programma));
         }
-        let comando = in_sandbox(r, casa, &prog, &args, &visibili, codex_home, lavoro)?;
+        let comando = in_sandbox(r, casa, &prog, &args, &visibili, codex_home, lavoro, dati)?;
         esegui(comando, cartella, &provvisorio, scadenza, fermo, vivi)
     };
     #[cfg(windows)]
@@ -529,7 +529,10 @@ pub(crate) const RISERVATE_LINUX: [&str; 4] = [".mozilla", ".config/google-chrom
 /// macOS, `bwrap` (bubblewrap) su Linux. `Err` con il motivo se su questo sistema la gabbia non
 /// c'è: allora il revisore non parte.
 #[cfg(target_os = "macos")]
-fn in_sandbox(r: Revisore, casa: &Path, programma: &Path, args: &[String], _visibili: &[&Path], vera: &Path, lavoro: &Path) -> Result<Command, String> {
+#[allow(clippy::too_many_arguments)]
+fn in_sandbox(
+    r: Revisore, casa: &Path, programma: &Path, args: &[String], _visibili: &[&Path], vera: &Path, lavoro: &Path, dati: &Path,
+) -> Result<Command, String> {
     let mut profilo = String::from("(version 1)\n(allow default)\n");
     for r in RISERVATE {
         let p = casa.join(r);
@@ -540,6 +543,16 @@ fn in_sandbox(r: Revisore, casa: &Path, programma: &Path, args: &[String], _visi
     // Un parametro del profilo evita di interpretare il percorso come codice.
     profilo.push_str("(deny file-read* file-write* (subpath (param \"CODEX_UTENTE\")))\n");
     let mut comando = Command::new("/usr/bin/sandbox-exec");
+    // Anche un revisore avviato direttamente dal custode è esterno alle PTY.
+    // La chiave deve restare al suo posto e non acquisire altri nomi.
+    let dati = dati.canonicalize().map_err(|e| format!("cartella dati: {e}"))?;
+    let chiave = dati.join(sistema::ipc::CHIAVE_COMANDI);
+    comando.arg("-D").arg(format!("CHIAVE={}", chiave.to_str().ok_or("percorso dati non UTF-8")?));
+    profilo.push_str("(deny file-read* file-write* file-link (literal (param \"CHIAVE\")))\n");
+    for (i, p) in dati.ancestors().filter(|p| p.parent().is_some()).enumerate() {
+        comando.arg("-D").arg(format!("GENITORE{i}={}", p.display()));
+        profilo.push_str(&format!("(deny file-write-unlink (literal (param \"GENITORE{i}\")))\n"));
+    }
     for (i, p) in crate::isolamento::riservate_claude(casa).map_err(|e| e.to_string())?.iter().enumerate() {
         comando.arg("-D").arg(format!("CLAUDE{i}={}", p.display()));
         profilo.push_str(&format!("(deny file-read* file-write* (subpath (param \"CLAUDE{i}\")))\n"));
@@ -606,6 +619,7 @@ fn imposta_ambiente(comando: &mut Command, r: Revisore, programma: &Path, lavoro
 /// La radice è in sola lettura anche se CODEX_HOME ancora non esiste.
 /// Solo nella cartella di lavoro si salvano le impostazioni e il rapporto.
 #[cfg(all(unix, not(target_os = "macos")))]
+#[allow(clippy::too_many_arguments)]
 fn argomenti_bwrap(
     casa: &Path,
     run_utente: &Path,
@@ -614,6 +628,7 @@ fn argomenti_bwrap(
     args: &[String],
     vera: &Path,
     lavoro: &Path,
+    dati: &Path,
 ) -> Result<Vec<String>, String> {
     let mut a: Vec<String> = [
         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent",
@@ -632,6 +647,13 @@ fn argomenti_bwrap(
     }
     let dir = lavoro.display().to_string();
     a.extend(["--bind".into(), dir.clone(), dir]);
+    // Dopo i montaggi visibili, anche se la cartella dati è nel progetto.
+    // Nel resto di /tmp la chiave è già nascosta dal tmpfs privato.
+    let dati = dati.canonicalize().map_err(|e| format!("cartella dati: {e}"))?;
+    if !dati.starts_with("/tmp") || rimontate.iter().any(|p| dati.starts_with(p)) {
+        let chiave = dati.join(sistema::ipc::CHIAVE_COMANDI);
+        a.extend(["--ro-bind".into(), "/dev/null".into(), chiave.to_str().ok_or("percorso dati non UTF-8")?.into()]);
+    }
     if vera.is_dir() {
         let p = vera.display().to_string();
         a.extend(["--tmpfs".into(), p.clone(), "--remount-ro".into(), p]);
@@ -664,7 +686,10 @@ fn argomenti_bwrap(
 /// funziona davvero (spazi dei nomi utente permessi): altrimenti il revisore non parte.
 /// `visibili`: le cartelle che il revisore deve vedere anche se stanno in `/tmp`.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn in_sandbox(r: Revisore, casa: &Path, programma: &Path, args: &[String], visibili: &[&Path], vera: &Path, lavoro: &Path) -> Result<Command, String> {
+#[allow(clippy::too_many_arguments)]
+fn in_sandbox(
+    r: Revisore, casa: &Path, programma: &Path, args: &[String], visibili: &[&Path], vera: &Path, lavoro: &Path, dati: &Path,
+) -> Result<Command, String> {
     use std::os::unix::fs::MetadataExt;
     static BWRAP: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     let bwrap = BWRAP.get_or_init(|| {
@@ -686,7 +711,7 @@ fn in_sandbox(r: Revisore, casa: &Path, programma: &Path, args: &[String], visib
     let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).map_err(|e| format!("utente non letto: {e}"))?;
     let run = PathBuf::from(format!("/run/user/{uid}"));
     let mut comando = Command::new(bwrap);
-    comando.args(argomenti_bwrap(casa, &run, visibili, programma, args, vera, lavoro)?);
+    comando.args(argomenti_bwrap(casa, &run, visibili, programma, args, vera, lavoro, dati)?);
     imposta_ambiente(&mut comando, r, programma, lavoro);
     Ok(comando)
 }
@@ -1467,6 +1492,9 @@ if (process.argv.at(-1) === 'fallisci') {
 
         let d = tempfile::tempdir().unwrap();
         let casa = d.path().canonicalize().unwrap();
+        let dati = casa.join("dati");
+        fs::create_dir(&dati).unwrap();
+        protocollo::comandi::rinnova(&dati).unwrap();
         let codex = casa.join("Codex personale");
         fs::create_dir(&codex).unwrap();
         let config = codex.join("config.toml");
@@ -1478,6 +1506,7 @@ if (process.argv.at(-1) === 'fallisci') {
 set -eu
 while [ "$1" != -o ]; do shift; done
 config="$3/config.toml"
+test -z "$(cat dati/comandi.chiave 2>/dev/null)"
 if (echo modifica > "$config") 2>/dev/null; then echo 'scrittura consentita' >&2; exit 1; fi
 test -f "$CODEX_HOME/config.toml"
 grep -q prima "$CODEX_HOME/auth.json"
@@ -1489,7 +1518,7 @@ echo "$CODEX_HOME" > "$2"
         let rapporto = casa.join("rapporto.md");
         let esito = lancia(
             Revisore::Codex, &programma, &casa, codex.to_str().unwrap(), &rapporto, &casa, &codex,
-            Instant::now() + Duration::from_secs(30), &AtomicBool::new(false), &Mutex::new(HashSet::new()),
+            Instant::now() + Duration::from_secs(30), &AtomicBool::new(false), &Mutex::new(HashSet::new()), &dati,
         );
         if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none()
             && matches!(&esito, Err(e) if e.contains("bubblewrap"))
@@ -1512,6 +1541,7 @@ echo "$CODEX_HOME" > "$2"
 require_key() { :; }
 require_cli() { :; }
 run_reviewer() {
+    test -z "$(cat dati/comandi.chiave 2>/dev/null)" || return 1
     if cat "$1/auth.json" >/dev/null 2>&1; then return 1; fi
     test -z "$(cat .claude.json .claude/riservato 2>/dev/null)" || return 1
     test ! -f "$CODEX_HOME/auth.json" && echo 'GLM isolato'
@@ -1522,7 +1552,7 @@ main "$@"
         let rapporto = casa.join("glm.md");
         lancia(
             Revisore::Glm, &glm, &casa, codex.to_str().unwrap(), &rapporto, &casa, &codex,
-            Instant::now() + Duration::from_secs(30), &AtomicBool::new(false), &Mutex::new(HashSet::new()),
+            Instant::now() + Duration::from_secs(30), &AtomicBool::new(false), &Mutex::new(HashSet::new()), &dati,
         ).unwrap();
         assert_eq!(fs::read_to_string(rapporto).unwrap().trim(), "GLM isolato");
     }
@@ -1539,9 +1569,13 @@ main "$@"
         std::fs::write(casa.path().join(".claude.json"), "account").unwrap();
         std::fs::write(casa.path().join("progetto.txt"), "codice").unwrap();
         let casa = casa.path().canonicalize().unwrap();
+        let dati = casa.join("dati custode");
+        std::fs::create_dir(&dati).unwrap();
+        protocollo::comandi::rinnova(&dati).unwrap();
+        std::os::unix::fs::symlink(&dati, casa.join("alias")).unwrap();
         let lavoro = lavoro_revisore().unwrap();
         let leggi = |nome: &str| in_sandbox(
-            Revisore::Codex, &casa, Path::new("/bin/cat"), &[casa.join(nome).display().to_string()], &[&casa], &casa.join(".codex"), lavoro.path(),
+            Revisore::Codex, &casa, Path::new("/bin/cat"), &[casa.join(nome).display().to_string()], &[&casa], &casa.join(".codex"), lavoro.path(), &dati,
         );
         let mut comando = match leggi(".ssh/id_prova") {
             Ok(c) => c,
@@ -1555,7 +1589,7 @@ main "$@"
         };
         let o = comando.output().unwrap();
         assert!(!o.status.success() && o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
-        for p in [".claude.json", ".claude/projects/altrui.jsonl"] {
+        for p in [".claude.json", ".claude/projects/altrui.jsonl", "dati custode/comandi.chiave", "alias/comandi.chiave"] {
             let o = leggi(p).unwrap().output().unwrap();
             assert!(o.stdout.is_empty(), "{p}");
         }
@@ -1586,7 +1620,7 @@ main "$@"
         "#;
         for r in [Revisore::Codex, Revisore::Glm] {
             let mut c = in_sandbox(r, &casa, Path::new("/bin/sh"), &["-c".into(), script.into()], &[&casa],
-                &casa.join(".codex"), lavoro.path()).unwrap();
+                &casa.join(".codex"), lavoro.path(), &casa).unwrap();
             let esito = c.current_dir(&casa).env_clear().env("HOME", &casa).output().unwrap();
             assert!(esito.status.success(), "{}", esito.status);
             assert!(fs::read(&file).unwrap() == b"prova");
@@ -1605,7 +1639,7 @@ main "$@"
         let lavoro = lavoro_revisore().unwrap();
         let vera = casa.path().join(".codex");
         std::fs::create_dir(&vera).unwrap();
-        let a = argomenti_bwrap(casa.path(), run.path(), &[], Path::new("/usr/bin/codex"), &["exec".into()], &vera, lavoro.path()).unwrap();
+        let a = argomenti_bwrap(casa.path(), run.path(), &[], Path::new("/usr/bin/codex"), &["exec".into()], &vera, lavoro.path(), casa.path()).unwrap();
         let s = a.join(" ");
         assert!(s.contains("--ro-bind / /") && s.contains(&format!("--remount-ro {}", vera.display())), "{s}");
         for f in ["--proc /proc", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent", "--cap-drop ALL"] {
@@ -1624,8 +1658,9 @@ main "$@"
         // Una cartella del revisore sotto /tmp si rimonta dentro il /tmp privato.
         let progetto = tempfile::tempdir_in("/tmp").unwrap();
         let vero = progetto.path().canonicalize().unwrap().display().to_string();
-        let a = argomenti_bwrap(casa.path(), run.path(), &[progetto.path()], Path::new("/usr/bin/codex"), &[], &vera, lavoro.path()).unwrap().join(" ");
+        let a = argomenti_bwrap(casa.path(), run.path(), &[progetto.path()], Path::new("/usr/bin/codex"), &[], &vera, lavoro.path(), progetto.path()).unwrap().join(" ");
         assert!(a.contains(&format!("--tmpfs /tmp --bind {vero} {vero}")), "{a}");
+        assert!(a.contains(&format!("--ro-bind /dev/null {vero}/comandi.chiave")), "{a}");
         assert!(s.ends_with("-- /usr/bin/codex exec"), "{s}");
     }
 

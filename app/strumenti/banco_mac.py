@@ -32,6 +32,9 @@ def scrivi(nome, testo):
 def collega(porta):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.connect(os.path.join(dati, porta))
+    if porta == "custode.sock":
+        with open(os.path.join(dati, "comandi.chiave"), "rb") as chiave:
+            s.sendall(chiave.read())
     return s, s.makefile("r", encoding="utf-8")
 
 

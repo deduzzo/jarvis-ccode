@@ -111,9 +111,9 @@ Su macOS e Linux, **Approva** spegne il server locale della variante scelta se l
 
 ### Permessi
 
-Per approvare un permesso serve una tua azione. Anche quando autorizzi un comando della shell in una sessione con scrittura, il custode rifiuta i tentativi della sessione, del coordinatore e dei loro processi figli di rispondere al posto tuo, inviare tasti o sbloccare una sessione. Puoi controllare i rifiuti nel diario del custode.
+Per approvare un permesso serve una tua azione. Anche quando autorizzi un comando della shell in una sessione in gabbia, il custode rifiuta i tentativi della sessione, del coordinatore e dei loro processi figli di rispondere al posto tuo, inviare tasti o sbloccare una sessione. Puoi controllare i rifiuti nel diario del custode.
 
-La gabbia separa i comandi della finestra dai segnali delle sessioni. Anche un programma che si stacca dal terminale di Claude Code o Codex resta nella stessa gabbia. I programmi esterni del tuo account, compreso `regia` lanciato dal Terminale, mantengono i loro permessi.
+La gabbia separa i comandi della finestra dai segnali delle sessioni. Anche un programma che si stacca dal terminale di Claude Code o Codex resta nella stessa gabbia. La finestra, il ponte del telefono e `regia` lanciato dal Terminale si identificano con una chiave che cambia a ogni avvio del custode. La gabbia nasconde questa chiave anche ai processi che si staccano dal terminale. Se sostituisci a mano i programmi, aggiornali e riavviali insieme al custode.
 
 ### Quando serve un altro progetto
 
@@ -161,11 +161,17 @@ Il **coordinatore** usa una cartella temporanea, svuotata alla chiusura. Può le
 
 **Login e strumenti.** Con il lucchetto aperto gli agenti e il coordinatore usano il profilo reale, il portachiavi e gli agenti SSH e GPG. Puoi usare `git push`, `gh`, `ssh` e `docker` con le tue credenziali abituali. Claude Code mantiene le sue richieste di permesso. Codex in gabbia può eseguire comandi senza conferma (nel terminale vedi **YOLO mode**). Se `.git` rimanda a un’altra cartella protetta, come in alcuni worktree, la scrittura lì resta vietata.
 
-**Usa sessioni in scrittura solo per lavori di cui ti fidi.** Anche i comandi e i plugin possono leggere le tue chiavi, le altre conversazioni e i dati di Jarvis CCode. Servizi esterni come Docker e altre applicazioni possono modificare file con i propri permessi, anche negli altri progetti. Per limitare l’accesso ai segreti usa il lucchetto chiuso.
+**Su Mac**, per aprire un login o un’anteprima nel browser, usa per esempio `open https://example.com` oppure `open http://localhost:3000`. Il comando `open` della sessione accetta un solo indirizzo, senza opzioni. Puoi anche aprire in Safari un file esistente del tuo progetto con un URL come `file:///Users/anna/dev/api/anteprima.html`. Il custode verifica la richiesta e apre l’indirizzo. I percorsi semplici, `open -a`, i comandi diretti a `/usr/bin/open`, `launchctl` e `osascript` sono bloccati.
 
-I limiti riguardano tutte le cartelle dei progetti disponibili all’avvio della sessione. Se cambi la scelta o ricolleghi un disco, riavvia le sessioni interessate e il coordinatore. Se non scegli nessuna base, restano solo le protezioni del custode. Scegli come base la cartella che contiene i tuoi progetti. Se scegli tutta la casa, anche i profili dei programmi al suo interno possono diventare di sola lettura.
+**Su Linux** installa `bubblewrap` e, per il portachiavi usato da Git e `gh`, `xdg-dbus-proxy` (su Ubuntu, `sudo apt install bubblewrap xdg-dbus-proxy`). Riavvia il custode dopo l’installazione. Il filtro D-Bus lascia passare il servizio delle credenziali e impedisce di avviare unità tramite `systemd --user`. Senza il filtro la sessione perde l’accesso al portachiavi D-Bus. Su Mac e Linux, se la gabbia non è disponibile, Claude Code, Codex e il coordinatore non partono.
 
-**Su Windows e se la gabbia di sistema manca** la finestra e il diario ti avvisano. In scrittura Claude Code usa i propri permessi abituali. Codex usa `workspace-write` con rete e senza richieste di conferma. Git può ricevere un errore su `.git/index.lock`. Jarvis CCode non può garantire il blocco delle modifiche agli altri progetti o ai propri dati. Su Linux verifica che **bubblewrap** sia disponibile. Le sessioni bloccate richiedono sempre la gabbia.
+**Cartelle mancanti o cambiate.** La finestra ti avvisa se una cartella dei progetti non è disponibile all’avvio. Le altre restano protette. Se cambi la scelta o ricolleghi un disco, **riavvia le sessioni in scrittura già aperte e il coordinatore** per applicare i nuovi limiti. Se non scegli nessuna cartella, restano solo le protezioni del custode. Scegli la cartella che contiene i progetti. Se scegli tutta la casa, anche i profili dei programmi al suo interno possono diventare di sola lettura.
+
+**Su Windows** la finestra ti avvisa che Jarvis CCode non impedisce a Claude Code e al coordinatore di modificare gli altri progetti o i dati del custode. Claude Code usa i propri permessi abituali. Codex usa `workspace-write` con rete e senza richieste di conferma. Git può ricevere un errore su `.git/index.lock`.
+
+**Goose in scrittura** parte senza gabbia su tutti i sistemi. La finestra ti avvisa che può modificare anche gli altri progetti e i dati del custode. Il lucchetto chiuso richiede sempre la gabbia.
+
+**Limiti da tenere presenti.** Usa sessioni in scrittura solo per lavori di cui ti fidi. I comandi e i plugin possono leggere le tue credenziali e le altre conversazioni. Docker può modificare i file delle cartelle montate nei container. Le sessioni possono anche cambiare i file di avvio del tuo account, come `~/.zshrc` e le voci in `~/Library/LaunchAgents`. Quando in seguito apri un altro terminale o accedi al Mac, il sistema può eseguirli fuori dalla gabbia. Per limitare l’accesso ai segreti usa il lucchetto chiuso.
 
 ## Il coordinatore
 

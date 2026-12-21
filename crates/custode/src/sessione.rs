@@ -223,7 +223,11 @@ pub struct Sessione {
     /// La sessione del coordinatore.
     pub coordinatore: bool,
     pub sola_lettura: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) open: Option<crate::open::Open>,
     pub(crate) avviso_gabbia: Option<String>,
+    /// La gabbia non cambia dopo l'avvio della PTY.
+    pub(crate) radici_scrittura: Option<Vec<PathBuf>>,
     pub locale: Option<crate::locale::Locale>,
 }
 
@@ -383,7 +387,7 @@ fn argomenti_sessione_codex(
     v
 }
 
-/// Il ripiego riguarda solo una gabbia non supportata dal sistema o dal volume.
+/// Solo Windows prevede un ripiego se AppContainer non supporta il profilo.
 /// Un percorso rifiutato o una sessione bloccata non possono allentare la protezione.
 fn esito_gabbia(
     protetto: std::io::Result<(PathBuf, Vec<String>)>,
@@ -393,17 +397,17 @@ fn esito_gabbia(
 ) -> std::io::Result<(PathBuf, Vec<String>, Option<String>)> {
     match protetto {
         Ok((p, args)) => Ok((p, args, None)),
-        Err(e) if matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex)) && e.kind() == std::io::ErrorKind::Unsupported => {
+        Err(e) if cfg!(windows) && matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex))
+            && e.kind() == std::io::ErrorKind::Unsupported => {
             let avviso = if matches!(ripiego_per, Some(Fornitore::Claude)) {
                 format!(
-                    "Claude Code in {} parte senza la gabbia di sistema. Comandi e hook possono scrivere anche negli altri progetti e nei dati di Jarvis CCode. Restano i permessi di Claude Code.",
+                    "Su Windows Claude Code ({}) parte senza la gabbia di sistema. Comandi e hook possono scrivere anche negli altri progetti e nei dati di Jarvis CCode. Restano i permessi di Claude Code.",
                     nome_di(cartella)
                 )
             } else {
                 format!(
-                    "Codex in {} usa solo il sandbox workspace-write, con rete e senza conferme. Senza la gabbia di sistema Jarvis CCode non può proteggere gli altri progetti e i propri dati.{} Git potrebbe non riuscire a scrivere in .git.",
+                    "Su Windows Codex ({}) usa solo il sandbox workspace-write, con rete e senza conferme. Jarvis CCode non può proteggere gli altri progetti e i propri dati. Su volumi senza ACL anche i limiti di scrittura potrebbero non funzionare. Git potrebbe non riuscire a scrivere in .git.",
                     nome_di(cartella),
-                    if cfg!(windows) { " Su volumi senza ACL anche i limiti di scrittura potrebbero non funzionare." } else { "" },
                 )
             };
             protocollo::diario::scrivi("WARN", &format!("{avviso} {e}"));
@@ -421,6 +425,16 @@ fn esito_gabbia(
         }
         Err(e) => Err(e),
     }
+}
+
+pub(crate) fn avviso_assenti(assenti: &[PathBuf]) -> Option<String> {
+    if assenti.is_empty() {
+        return None;
+    }
+    let nomi = assenti.iter().map(|p| format!("«{}»", p.display())).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "Cartelle dei progetti non disponibili all’avvio e senza protezione ({nomi}). Quando tornano disponibili, riavvia le sessioni in scrittura e il coordinatore."
+    ))
 }
 
 /// Come avviare un terminale libero.
@@ -627,22 +641,32 @@ impl Sessione {
             a.cartella.to_path_buf()
         };
         let cartella = cartella_sessione.as_path();
+        #[cfg(target_os = "macos")]
+        let open = (in_gabbia && !sola && matches!(a.comando, Comando::Claude))
+            .then(|| crate::open::Open::prepara(cartella, a.segnali, a.regia)).transpose()?;
+        let avvia = |nome: &str, argomenti| {
+            #[cfg(target_os = "macos")]
+            if let Some(open) = &open {
+                return open.nella_shell(nome, argomenti);
+            }
+            programma(a.comando, nome, argomenti, sola)
+        };
         let codex = |permessi| {
             let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, cartella, permessi, a.riprendi.then_some(a.uuid), coordinatore_codex);
             if let Some(g) = &isolamento {
                 let tmp = serde_json::Value::from(g.tmp.display().to_string());
                 v.splice(0..0, ["-c".into(), format!("sqlite_home={tmp}"), "-c".into(), format!("log_dir={tmp}")]);
             }
-            programma(a.comando, "codex", v, sola)
+            avvia("codex", v)
         };
         let (p, args) = if let Some(l) = &a.libero {
             (l.shell.to_path_buf(), vec!["-il".into()])
         } else if a.goose.is_some() {
-            programma(a.comando, "goose", argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi), sola)?
+            avvia("goose", argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi))?
         } else if usa_codex {
             codex(if sola { PermessiCodex::SolaLettura } else { PermessiCodex::GabbiaProgetto })?
         } else {
-            programma(a.comando, "claude", argomenti.clone(), isolamento.is_some())?
+            avvia("claude", argomenti.clone())?
         };
         #[cfg(windows)]
         let mut gabbia = None;
@@ -663,20 +687,31 @@ impl Sessione {
             let (p, args) = protetto?;
             (p, args, None)
         } else if in_gabbia {
+            let mut assenti = Vec::new();
             let protetto = sistema::scrittura::comando(a.radici, (!coordinatore).then_some(cartella), a.segnali, &p, args, |radice| {
-                protocollo::diario::scrivi("WARN", &format!(
-                    "Sessione {}. La cartella dei progetti {radice:?} non esiste e resta fuori dalla gabbia.", a.id
-                ));
+                assenti.push(radice.to_owned());
             });
+            let avviso = avviso_assenti(&assenti);
+            if let Some(m) = &avviso {
+                protocollo::diario::scrivi("WARN", &format!("Sessione {}. {m}", a.id));
+            }
             // Ricostruisci l'intero comando, senza recuperare argomenti del bypass.
             let fornitore = if usa_codex { Fornitore::Codex } else { Fornitore::Claude };
-            esito_gabbia(protetto, Some(fornitore), cartella, || {
+            let (p, args, ripiego) = esito_gabbia(protetto, Some(fornitore), cartella, || {
                 if usa_codex {
                     codex(PermessiCodex::SenzaGabbia)
                 } else {
-                    programma(a.comando, "claude", argomenti, false)
+                    avvia("claude", argomenti)
                 }
-            })?
+            })?;
+            (p, args, ripiego.or(avviso))
+        } else if a.goose.is_some() {
+            let avviso = format!(
+                "Goose ({}) parte senza la gabbia di sistema. Può scrivere anche negli altri progetti e nei dati di Jarvis CCode.",
+                nome_di(cartella)
+            );
+            protocollo::diario::scrivi("WARN", &avviso);
+            (p, args, Some(avviso))
         } else {
             (p, args, None)
         };
@@ -733,7 +768,10 @@ impl Sessione {
             id: a.id,
             nome: nome_di(&cartella_sessione),
             cartella: cartella_sessione,
+            #[cfg(target_os = "macos")]
+            open,
             avviso_gabbia,
+            radici_scrittura: (cfg!(unix) && a.libero.is_none() && !sola && a.goose.is_none()).then(|| a.radici.to_vec()),
             uuid: a.uuid.to_string(),
             segreto: a.segreto.to_string(),
             pid,
@@ -1124,6 +1162,18 @@ mod prove_colori {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn scrittura_senza_gabbia_non_si_avvia() {
+        use std::io::ErrorKind;
+        for fornitore in [Fornitore::Claude, Fornitore::Codex] {
+            let errore = esito_gabbia(Err(ErrorKind::Unsupported.into()), Some(fornitore), Path::new("repo"),
+                || panic!("non deve avviare l'agente senza gabbia")).unwrap_err();
+            assert_eq!(errore.kind(), ErrorKind::Unsupported);
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn codex_ricade_solo_se_manca_il_motore_e_avvisa() {
         use std::io::{Error, ErrorKind};
@@ -1134,25 +1184,25 @@ mod prove_colori {
             let regia = Path::new("/x/regia");
             Ok(("C:/Program Files/codex.exe".into(), argomenti_sessione_codex(regia, "", &cartella, PermessiCodex::SenzaGabbia, None, false)))
         };
-        let manca = || Err(Error::new(ErrorKind::Unsupported, "bubblewrap assente"));
+        let manca = || Err(Error::new(ErrorKind::Unsupported, "AppContainer non supportato"));
         let (_, args, avviso) = esito_gabbia(manca(), Some(Fornitore::Codex), &cartella, ripiego).unwrap();
-        #[cfg(windows)]
         assert_eq!(&args[..3], ["--programma-sessione", "scrittura", "C:/Program Files/codex.exe"]);
         assert!(args.contains(&"workspace-write".into()));
         assert!(!args.iter().any(|a| a.contains("bypass-approvals") || a.contains("trust_level")));
         let avviso = avviso.unwrap();
         assert!(avviso.contains("repo") && avviso.contains("workspace-write"));
         assert!(avviso.contains("altri progetti"));
-        assert_eq!(avviso.contains("senza ACL"), cfg!(windows));
+        assert!(avviso.contains("Windows") && avviso.contains("senza ACL"));
         assert!(esito_gabbia(manca(), None, &cartella, ripiego).is_err());
         for fornitore in [Fornitore::Claude, Fornitore::Codex] {
             assert!(esito_gabbia(Err(ErrorKind::PermissionDenied.into()), Some(fornitore), &cartella, ripiego).is_err());
         }
-        let (_, args, avviso) = esito_gabbia(manca(), Some(Fornitore::Claude), &cartella,
+        let (_, args, avviso) = esito_gabbia(manca(), Some(Fornitore::Claude), &cartella.join("coordinatore"),
             || Ok(("claude".into(), vec!["--resume".into()]))).unwrap();
         assert_eq!(args.last().unwrap(), "--resume");
         let avviso = avviso.unwrap();
-        assert!(avviso.contains("Claude Code") && avviso.contains("senza la gabbia") && avviso.contains("altri progetti"));
+        assert!(avviso.contains("Windows") && avviso.contains("Claude Code") && avviso.contains("coordinatore"));
+        assert!(avviso.contains("senza la gabbia") && avviso.contains("altri progetti"));
         let (p, _, avviso) = esito_gabbia(Ok(("gabbia".into(), vec![])), Some(Fornitore::Codex), &cartella, || panic!()).unwrap();
         assert!(p.ends_with("gabbia") && avviso.is_none());
     }

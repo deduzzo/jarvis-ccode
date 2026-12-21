@@ -67,6 +67,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Attendi { .. }
         | R::Mockup { .. }
         | R::CercaDa { .. }
+        | R::ApriUrl { .. }
         | R::ChiediApertura { .. }
         | R::Dimensione { .. }
         | R::Blocca { .. }
@@ -227,6 +228,7 @@ mod tests {
             R::Attendi { id: 1, segreto: s(), evento: serde_json::json!({}) },
             R::Mockup { id: 1, segreto: s(), varianti: vec![], domanda: s() },
             R::CercaDa { id: 1, segreto: s(), testo: s() },
+            R::ApriUrl { id: 1, segreto: s(), url: s() },
             R::ChiediApertura { id: 1, segreto: s(), progetto: s(), motivo: s() },
             R::Dimensione { id: 1, cols: 80, righe: 24 },
             R::Blocca { id: 1 },

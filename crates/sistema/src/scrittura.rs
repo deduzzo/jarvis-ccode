@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod bus;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub use bus::Portachiavi;
 
 /// Solo gli antenati dei percorsi fisici, esclusa la radice. L'ordine di
 /// Path mette ciascun genitore prima dei figli, come richiede bubblewrap.
@@ -87,19 +91,17 @@ fn macos(
     basi: &[PathBuf], progetto: Option<&Path>, dati: &Path, programma: &Path, args: Vec<String>,
 ) -> io::Result<(PathBuf, Vec<String>)> {
     use std::process::Command;
-    fn testo(p: &Path) -> io::Result<&str> {
-        p.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "percorso non UTF-8 nella gabbia"))
-    }
+    use crate::sola_lettura::testo;
     // Parametri separati dal codice SBPL, anche con spazi e virgolette.
     let mut v = Vec::new();
-    let mut profilo = String::from("(version 1)\n(allow default)\n");
+    let mut profilo = String::from(crate::sola_lettura::PROFILO_BASE);
     for (i, base) in basi.iter().enumerate() {
         v.extend(["-D".into(), format!("BASE{i}={}", testo(base)?)]);
-        profilo.push_str(&format!("(deny file-write* (subpath (param \"BASE{i}\")))\n"));
+        profilo.push_str(&format!("(deny file-write* file-link (subpath (param \"BASE{i}\")))\n"));
     }
     if let Some(p) = progetto {
         v.extend(["-D".into(), format!("PROGETTO={}", testo(p)?)]);
-        profilo.push_str("(allow file-write* (subpath (param \"PROGETTO\")))\n");
+        profilo.push_str("(allow file-write* file-link (subpath (param \"PROGETTO\")))\n");
     }
     // Spostare un genitore cambierebbe il percorso fisico protetto.
     for (i, p) in genitori(basi, dati).into_iter().enumerate() {
@@ -108,9 +110,14 @@ fn macos(
     }
     v.extend([
         "-D".into(), format!("DATI={}", testo(dati)?),
+        "-D".into(), format!("CHIAVE={}", testo(&dati.join(crate::ipc::CHIAVE_COMANDI))?),
         "-D".into(), format!("COMANDI={}", testo(&dati.join("custode.sock"))?),
     ]);
-    profilo.push_str(r#"(deny file-write* (subpath (param "DATI")))
+    profilo.push_str(r#"(deny file-write* file-link (subpath (param "DATI")))
+; Nelle shell di login path_helper rimette /usr/bin davanti al nostro
+; open. Anche bash deve superarlo durante la ricerca nel PATH.
+(deny file-read-metadata (literal "/usr/bin/open"))
+(deny file-read* (literal (param "CHIAVE")))
 (deny network-outbound (remote unix-socket (path-literal (param "COMANDI"))))
 "#);
     v.extend(["-p".into(), profilo]);
@@ -145,6 +152,104 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
     use std::{fs, process::Command};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nega_i_programmi_di_lancio_ma_conserva_security_e_git() {
+        let t = tempfile::tempdir_in("/tmp").unwrap();
+        let casa = t.path().canonicalize().unwrap();
+        let dati = casa.join("dati");
+        fs::create_dir(&dati).unwrap();
+        let _prese = ["custode.sock", "segnali.sock"].map(|p| UnixListener::bind(dati.join(p)).unwrap());
+        let script = r#"
+            for p in /bin/launchctl /usr/bin/osascript /usr/bin/open; do
+                "$p" -h
+                test "$?" = 126 || exit 1
+            done
+            /usr/bin/security help || exit 2
+            /usr/bin/git --version || exit 3
+        "#;
+        let (p, args) = comando(&[], None, &dati.join("segnali.sock"), Path::new("/bin/sh"),
+            vec!["-c".into(), script.into()], |_| {}).unwrap();
+        let o = Command::new(p).args(args).current_dir(&casa).env_clear().env("HOME", &casa).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+    }
+
+    #[test]
+    fn solo_segnali_anche_con_alias_e_percorsi_relativi() {
+        use std::os::unix::net::UnixStream;
+        const FIGLIO: &str = "REGIA_PROVA_PRESE_SCRITTURA";
+        if let Some(radice) = std::env::var_os(FIGLIO) {
+            let radice = Path::new(&radice);
+            for p in [radice.join("dati/custode.sock"), radice.join("mio/alias"), "custode.sock".into()] {
+                assert!(UnixStream::connect(&p).is_err(), "{p:?}");
+            }
+            UnixStream::connect("segnali.sock").unwrap();
+            UnixStream::connect(radice.join("agente.sock")).unwrap();
+            assert_ne!(fs::read("comandi.chiave").ok().as_deref(), Some(&b"riservata"[..]));
+            assert_eq!(fs::read("ordinario").unwrap(), b"pubblico");
+            return;
+        }
+        let t = tempfile::tempdir_in("/tmp").unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let dati = root.join("dati");
+        let mio = root.join("mio");
+        fs::create_dir(&dati).unwrap();
+        fs::create_dir(&mio).unwrap();
+        fs::write(dati.join("comandi.chiave"), "riservata").unwrap();
+        fs::write(dati.join("ordinario"), "pubblico").unwrap();
+        let _prese = ["dati/custode.sock", "dati/segnali.sock", "agente.sock"]
+            .map(|p| UnixListener::bind(root.join(p)).unwrap());
+        symlink(dati.join("custode.sock"), mio.join("alias")).unwrap();
+        for progetto in [Some(mio.as_path()), None] {
+            let nome = std::thread::current().name().unwrap().to_string();
+            let c = comando(&[], progetto, &dati.join("segnali.sock"), &std::env::current_exe().unwrap(),
+                vec!["--exact".into(), nome], |_| {});
+            let Some((exe, args)) = per_prova(c) else { return };
+            let o = Command::new(exe).args(args).current_dir(&dati)
+                .env_clear().env("SSH_AUTH_SOCK", root.join("agente.sock")).env(FIGLIO, &root).output().unwrap();
+            assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
+        }
+    }
+
+    #[test]
+    fn i_collegamenti_fisici_rispettano_il_confine_di_scrittura() {
+        let t = tempfile::tempdir_in("/tmp").unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let base = root.join("progetti");
+        let mio = base.join("mio");
+        let dati = root.join("dati");
+        for p in [&mio, &base.join("altro"), &dati] {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("file"), "originale").unwrap();
+        }
+        let _prese = ["custode.sock", "segnali.sock"].map(|p| UnixListener::bind(dati.join(p)).unwrap());
+        for progetto in [Some(mio.as_path()), None] {
+            let script = r#"
+                if test "$1" = si; then
+                    cd progetti/mio || exit 1
+                    ln file locale || exit 2
+                    printf ok > locale || exit 3
+                fi
+                for origine in "$HOME/progetti/altro/file" "$HOME/dati/file"; do
+                    if ln "$origine" x; then
+                        printf no > x && exit 4
+                        exit 5
+                    fi
+                done
+                exit 0
+            "#;
+            let c = comando(std::slice::from_ref(&base), progetto, &dati.join("segnali.sock"),
+                Path::new("/bin/sh"), vec![], |_| {});
+            let Some((exe, args)) = per_prova(c) else { return };
+            let o = Command::new(exe).args(args).args(["-c", script, "sh"])
+                .arg(if progetto.is_some() { "si" } else { "no" }).current_dir(&root)
+                .env_clear().env("HOME", &root).env("PATH", "/bin:/usr/bin").output().unwrap();
+            assert_eq!(fs::read(base.join("altro/file")).unwrap(), b"originale", "{o:?}");
+            assert_eq!(fs::read(dati.join("file")).unwrap(), b"originale", "{o:?}");
+            assert!(o.status.success(), "{o:?}");
+        }
+    }
 
     #[test]
     fn i_genitori_dei_progetti_e_dei_dati_restano_scrivibili_ma_non_si_spostano() {

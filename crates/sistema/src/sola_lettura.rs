@@ -7,7 +7,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn testo(p: &Path) -> io::Result<&str> {
+pub(crate) fn testo(p: &Path) -> io::Result<&str> {
     p.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "percorso non UTF-8 nella gabbia di sistema"))
 }
 
@@ -112,12 +112,10 @@ pub fn protezione_login() -> String {
 "##)
 }
 
-/// I percorsi sono parametri, mai codice del profilo. Le scritture sui dispositivi servono
-/// alle redirezioni della shell e alla PTY. Il socket dei segnali resta raggiungibile.
+/// Entrambi i profili devono tenere i comandi figli nella PTY protetta.
+/// Servizi ammessi per rete, portachiavi e risoluzione dei nomi.
 #[cfg(target_os = "macos")]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
-    let mut profilo = String::from(
-        r#"(version 1)
+pub(crate) const PROFILO_BASE: &str = r#"(version 1)
 (allow default)
 (deny job-creation appleevent-send)
 (deny process-exec
@@ -136,6 +134,14 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
                  "com.apple.system.opendirectoryd.libinfo" "com.apple.system.opendirectoryd.membership"
                  "com.apple.system.notification_center" "com.apple.bsd.dirhelper"
                  "com.apple.cfprefsd.agent" "com.apple.cfprefsd.daemon"))
+"#;
+
+/// I percorsi sono parametri, mai codice del profilo. Le scritture sui dispositivi servono
+/// alle redirezioni della shell e alla PTY. Il socket dei segnali resta raggiungibile.
+#[cfg(target_os = "macos")]
+fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+    let mut profilo = String::from(PROFILO_BASE);
+    profilo.push_str(r#"(deny file-link)
 (deny file-write*)
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
 ; Anche Docker e gli agenti SSH/GPG con percorsi non standard. La sola
@@ -170,7 +176,7 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
     }
     for (i, p) in permesse.iter().enumerate() {
         args.extend(["-D".into(), format!("CARTELLA{i}={}", testo(p)?)]);
-        profilo.push_str(&format!("(allow file-write* (subpath (param \"CARTELLA{i}\")))\n"));
+        profilo.push_str(&format!("(allow file-write* file-link (subpath (param \"CARTELLA{i}\")))\n"));
     }
     for (i, p) in file.iter().enumerate() {
         args.extend(["-D".into(), format!("FILE{i}={}", testo(p)?)]);
@@ -182,7 +188,7 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
     }
     for (i, p) in escluse.iter().enumerate() {
         args.extend(["-D".into(), format!("ESCLUSA{i}={}", testo(p)?)]);
-        profilo.push_str(&format!("(deny file-write* (subpath (param \"ESCLUSA{i}\")))\n"));
+        profilo.push_str(&format!("(deny file-write* file-link (subpath (param \"ESCLUSA{i}\")))\n"));
     }
     if !permesse.iter().any(|p| p == progetto) {
         profilo.push_str(r#"(deny file-write* (subpath (param "PROGETTO")))"#);
@@ -677,11 +683,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let segnali = d.path().join("segnali.sock");
         let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        let _comandi = crate::ipc::ascolta(&d.path().join("custode.sock")).unwrap();
         let nome = std::thread::current().name().unwrap().to_string();
-        for scrivi in [false, true] {
-            let scritture = Scritture { progetto: scrivi, ..Default::default() };
-            let (p, args) = comando(progetto.path(), tmp.path(), &scritture, &segnali,
-                &std::env::current_exe().unwrap(), vec!["--exact".into(), nome.clone()]).unwrap();
+        for scrivi in [Some(false), Some(true), None] {
+            let exe = std::env::current_exe().unwrap();
+            let args = vec!["--exact".into(), nome.clone()];
+            let (p, args) = if let Some(progetto_scrivibile) = scrivi {
+                let scritture = Scritture { progetto: progetto_scrivibile, ..Default::default() };
+                comando(progetto.path(), tmp.path(), &scritture, &segnali, &exe, args)
+            } else {
+                crate::scrittura::comando(&[], None, &segnali, &exe, args, |_| {})
+            }.unwrap();
             let o = Command::new(p).args(args).env(FIGLIO, "1").env("TMPDIR", tmp.path()).current_dir(progetto.path()).output().unwrap();
             assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
         }

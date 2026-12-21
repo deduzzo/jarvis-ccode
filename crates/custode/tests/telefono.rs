@@ -17,7 +17,7 @@ struct Cliente {
 
 impl Cliente {
     fn nuovo(dati: &Path) -> Cliente {
-        let s = UnixStream::connect(dati.join("custode.sock")).expect("connessione");
+        let s = protocollo::comandi::collega(dati).expect("connessione");
         s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
         Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) }
     }

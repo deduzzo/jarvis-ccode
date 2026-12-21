@@ -6,7 +6,6 @@ use custode::{Comando, Config, Custode};
 use protocollo::{Evento, Richiesta, leggi_riga};
 use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 struct Cliente {
@@ -15,8 +14,7 @@ struct Cliente {
 }
 
 impl Cliente {
-    fn su(sock: &Path) -> Cliente {
-        let s = UnixStream::connect(sock).expect("connessione");
+    fn su(s: UnixStream) -> Cliente {
         s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
         Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) }
     }
@@ -71,7 +69,7 @@ fn soglia_del_contesto_dalla_finestra() {
         ponte: Default::default(),
     })
     .expect("avvio");
-    let mut c = Cliente::su(&d.path().join("custode.sock"));
+    let mut c = Cliente::su(protocollo::comandi::collega(d.path()).unwrap());
     c.manda(&Richiesta::Iscriviti);
     c.manda(&Richiesta::Apri { cartella: d.path().to_path_buf() });
     let s = match c.aspetta(Duration::from_secs(5), |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. })) {
@@ -89,7 +87,7 @@ fn soglia_del_contesto_dalla_finestra() {
     let trascrizione = d.path().join("trascrizione.jsonl");
     let uso = serde_json::json!({"type": "assistant", "message": {"model": "claude-opus", "usage": {"input_tokens": 150_000}}});
     std::fs::write(&trascrizione, format!("{uso}\n")).unwrap();
-    let mut h = Cliente::su(&d.path().join("segnali.sock"));
+    let mut h = Cliente::su(UnixStream::connect(d.path().join("segnali.sock")).unwrap());
     h.manda(&Richiesta::Segnale { id: s, segreto, evento: serde_json::json!({"hook_event_name": "Stop", "transcript_path": trascrizione}) });
     // 75% sotto l'85% di serie: nessun avviso.
     assert!(c.aspetta(Duration::from_secs(2), |e| matches!(e, Evento::Attenzione { id, contesto_pct: Some(_), .. } if *id == s)).is_none());

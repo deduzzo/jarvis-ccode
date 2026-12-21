@@ -66,10 +66,9 @@ fn avvia_custode(dati: &std::path::Path) {
 }
 
 fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<Arrivo>) {
-    let socket = dati.join("custode.sock");
     let mut tentativi = 0u32;
     loop {
-        let flusso = match sistema::ipc::collega(&socket) {
+        let flusso = match protocollo::comandi::collega(&dati) {
             Ok(f) => f,
             Err(_) => {
                 // Si prova ad avviarlo subito e poi ogni 10 tentativi: se è caduto, riparte.
@@ -155,10 +154,14 @@ mod tests {
     #[test]
     fn richieste_da_scollegati_non_ripartono() {
         let d = tempfile::tempdir().unwrap();
+        let prima = protocollo::comandi::rinnova(d.path()).unwrap();
         let l = sistema::ipc::ascolta(&d.path().join("custode.sock")).unwrap();
         let (c, mut rx) = Collegamento::avvia(d.path().into());
         let (primo, _) = l.accept().unwrap();
         assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));
+        assert!(leggi_riga(&mut BufReader::new(&primo)).unwrap().unwrap() == *prima);
+        let nuova = protocollo::comandi::rinnova(d.path()).unwrap();
+        assert_ne!(prima, nuova);
         drop(primo);
         assert!(matches!(prossimo(&mut rx), Arrivo::Scollegato));
         // Scritto mentre si è scollegati: non deve arrivare al nuovo collegamento.
@@ -167,7 +170,9 @@ mod tests {
         assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));
         c.manda(Richiesta::Elenco);
         let mut riga = String::new();
-        BufReader::new(secondo).read_line(&mut riga).unwrap();
+        let mut r = BufReader::new(secondo);
+        assert!(leggi_riga(&mut r).unwrap().unwrap() == *nuova);
+        r.read_line(&mut riga).unwrap();
         assert!(riga.contains("elenco"), "{riga}");
     }
 }

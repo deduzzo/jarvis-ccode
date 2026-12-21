@@ -618,8 +618,10 @@ fn consegna(c: &Arc<Condiviso>, consegne: &Consegne, collasso: String, cont: Con
 /// La connessione al custode: un socket Unix. Su Windows tokio non ha i socket Unix e il ponte
 /// vero lì non parte (solo `--archivio-di-prova`): la connessione non riesce e il ponte riprova.
 #[cfg(unix)]
-async fn connetti_custode(sock: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
-    tokio::net::UnixStream::connect(sock).await
+async fn connetti_custode(dati: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+    let mut s = tokio::net::UnixStream::connect(dati.join("custode.sock")).await?;
+    s.write_all(protocollo::comandi::saluto(dati)?.as_bytes()).await?;
+    Ok(s)
 }
 
 #[cfg(not(unix))]
@@ -630,12 +632,11 @@ async fn connetti_custode(_sock: &std::path::Path) -> std::io::Result<tokio::io:
 /// La vedetta: una connessione al custode tutta sua, che guarda le attese e manda le notifiche
 /// ai telefoni non collegati. Se il custode cade riprova ogni mezzo secondo.
 async fn veglia(c: Arc<Condiviso>, ritardo: Duration) {
-    let sock = c.dati.join("custode.sock");
     let mut v = Vedetta::nuova(ritardo);
     let consegne: Consegne = Arc::default();
     let mut avvisato = false;
     loop {
-        let s = match connetti_custode(&sock).await {
+        let s = match connetti_custode(&c.dati).await {
             Ok(s) => s,
             Err(e) => {
                 if !avvisato {
@@ -758,7 +759,7 @@ async fn sessione(c: Arc<Condiviso>, conn: Connection, mut send: SendStream, mut
     // Chi è, per il custode: registra da quale telefono arriva ogni risposta.
     let nome = c.archivio.cerca(&chiave).ok().flatten().map(|d| d.nome).unwrap_or_default();
     let provenienza = riga(&Richiesta::Provenienza { chiave: chiave.clone(), nome });
-    let custode = tokio::spawn(collega_custode(c.dati.join("custode.sock"), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone(), provenienza));
+    let custode = tokio::spawn(collega_custode(c.dati.clone(), c.intervallo, rx_cu, tx_tel.clone(), lento.clone(), breve.clone(), ricordo.clone(), provenienza));
 
     let pagine = Arc::new(tokio::sync::Semaphore::new(PAGINE_INSIEME));
     let chiusura = loop {
@@ -1028,7 +1029,7 @@ impl Ricordo {
 /// ogni mezzo secondo, si iscrive di nuovo e torna a guardare la stessa sessione.
 #[allow(clippy::too_many_arguments)]
 async fn collega_custode(
-    sock: PathBuf,
+    dati: PathBuf,
     intervallo: Duration,
     mut rx_cu: Ricevente,
     tx_tel: Mittente,
@@ -1039,7 +1040,7 @@ async fn collega_custode(
 ) {
     let mut avvisato = false;
     loop {
-        let s = match connetti_custode(&sock).await {
+        let s = match connetti_custode(&dati).await {
             Ok(s) => s,
             Err(e) => {
                 if !avvisato {

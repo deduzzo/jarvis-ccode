@@ -4,6 +4,8 @@
 pub mod hook;
 mod ambiente;
 mod isolamento;
+#[cfg(target_os = "macos")]
+pub mod open;
 mod temporanee;
 pub mod locale;
 pub mod profili;
@@ -543,6 +545,8 @@ pub struct Custode {
     st: Arc<Condiviso>,
     socket: [PathBuf; 2],
     fili: Vec<JoinHandle<()>>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    _portachiavi: Option<sistema::scrittura::Portachiavi>,
     _lock: File,
 }
 
@@ -603,6 +607,12 @@ impl Custode {
                 decisioni::Registro::apri(&cfg.dati, decisioni::adesso())?
             }
         };
+        let chiave_comandi = protocollo::comandi::rinnova(&cfg.dati)?;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _portachiavi = sistema::scrittura::Portachiavi::avvia(&cfg.dati).unwrap_or_else(|e| {
+            protocollo::diario::scrivi("WARN", &format!("Portachiavi D-Bus non disponibile nelle sessioni. Verifica xdg-dbus-proxy. {e}"));
+            None
+        });
         let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
         let mut ascolti = Vec::new();
         for s in &socket {
@@ -618,6 +628,7 @@ impl Custode {
         let cfg_dati = cfg.dati.clone();
         let telefono = telefono::Telefono::nuovo(&cfg.dati, cfg.ponte.clone(), tx.clone());
         let st = Arc::new(Condiviso {
+            chiave_comandi,
             telefono,
             sessioni: Mutex::new(Vec::new()),
             clienti: Mutex::new(Vec::new()),
@@ -778,7 +789,11 @@ impl Custode {
         }
         // Il telefono, se l'utente l'aveva acceso: con le porte già aperte, il ponte le trova.
         st.telefono.riprendi();
-        Ok(Custode { st, socket, fili, _lock: lock })
+        Ok(Custode {
+            st, socket, fili, _lock: lock,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            _portachiavi,
+        })
     }
 
     /// Chiude le sessioni e i clienti, toglie i socket.
@@ -834,6 +849,7 @@ impl Custode {
         for s in &self.socket {
             let _ = std::fs::remove_file(s);
         }
+        let _ = std::fs::remove_file(self.st.cfg.dati.join(protocollo::comandi::FILE));
     }
 }
 
