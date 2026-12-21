@@ -4990,6 +4990,7 @@ fn pty_filtra_le_chiavi_in_lettura_e_scrittura() {
         let o = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "pty_filtra_le_chiavi_in_lettura_e_scrittura"])
             .env("REGIA_DATI", d.path()).env("REGIA_DIARI", d.path()).env("REGIA_PROVA_FILTRO", "1")
+            .env("SSH_AUTH_SOCK", "ssh").env("GPG_AGENT_INFO", "gpg")
             .env("OPENAI_PROVA", "oa").env("ANTHROPIC_PROVA", "ant").env("GLM_PROVA", "glm").env("GOOSE_PROVA", "goose")
             .output().unwrap();
         assert!(o.status.success(), "{o:?}");
@@ -4997,6 +4998,7 @@ fn pty_filtra_le_chiavi_in_lettura_e_scrittura() {
     }
     let progetti = tempfile::tempdir().unwrap();
     let cu = avvia(d.path(), r#"
+        test -z "${SSH_AUTH_SOCK+x}${GPG_AGENT_INFO+x}" || exit 1
         echo "CHIAVI=${OPENAI_PROVA--} ${ANTHROPIC_PROVA--} ${GLM_PROVA--} ${GOOSE_PROVA--} ${REGIA_PROVA_FILTRO--}"
         exec cat
     "#);

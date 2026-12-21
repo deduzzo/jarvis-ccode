@@ -64,7 +64,10 @@ pub fn comando(
     if progetto.starts_with(&dati) || permesse.iter().chain(&scritture.file).any(|p| p.starts_with(&dati) || dati.starts_with(p)) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "gabbia di sistema: la cartella dei dati del custode deve restare separata"));
     }
+    #[cfg(target_os = "macos")]
     let (eseguibile, mut args) = gabbia(&progetto, &permesse, scritture, &escluse, &dati)?;
+    #[cfg(not(target_os = "macos"))]
+    let (eseguibile, mut args) = gabbia(&progetto, &permesse, scritture, &escluse, &dati, programma)?;
     // Prova proprio questo profilo prima di annunciare la sessione: per esempio su Linux
     // bubblewrap può essere installato ma gli spazi dei nomi utente vietati dal sistema.
     let esito = Command::new(&eseguibile)
@@ -95,7 +98,7 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
 (deny job-creation appleevent-send)
 (deny process-exec
     (literal "/usr/bin/open" "/usr/bin/osascript" "/usr/bin/automator"
-             "/usr/bin/shortcuts" "/usr/bin/lsappinfo" "/bin/launchctl"
+             "/usr/bin/shortcuts" "/usr/bin/lsappinfo" "/bin/launchctl" "/usr/bin/security"
              "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"))
 ; Anche i client che usano direttamente le API devono restare senza accesso
 ; a LaunchServices, AppleEvents, launchd e ai gestori di attività in background.
@@ -111,7 +114,12 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
                  "com.apple.cfprefsd.agent" "com.apple.cfprefsd.daemon"))
 (deny file-write*)
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
-(deny network-outbound (remote unix-socket (path-literal (param "COMANDI"))))
+; Anche Docker e gli agenti SSH/GPG con percorsi non standard. La sola
+; lettura del filesystem non impedisce di collegarsi a un socket.
+(deny network-outbound (remote unix-socket))
+(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder"))
+                        (remote unix-socket (path-literal (param "SEGNALI")))
+                        (remote unix-socket (path-prefix (param "PRESE_PRIVATE"))))
 (deny file-read* (subpath (param "DATI")))
 (allow file-read* (literal (param "SEGNALI")))
 "#,
@@ -119,7 +127,7 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
     let mut args = vec![
         "-D".into(), format!("PROGETTO={}", testo(progetto)?),
         "-D".into(), format!("DATI={}", testo(dati)?),
-        "-D".into(), format!("COMANDI={}", testo(&dati.join("custode.sock"))?),
+        "-D".into(), format!("PRESE_PRIVATE={}/", testo(&permesse[0])?),
         "-D".into(), format!("SEGNALI={}", testo(&dati.join("segnali.sock"))?),
     ];
     let file = &scritture.file;
@@ -142,8 +150,10 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
     }
     for (i, p) in file.iter().enumerate() {
         args.extend(["-D".into(), format!("FILE{i}={}", testo(p)?)]);
+        // Codex imposta i permessi sul proprio identificativo privato anche se esiste già.
+        let modo = if p.ends_with("installation_id") { " file-write-mode" } else { "" };
         profilo.push_str(&format!(
-            "(allow file-write-create file-write-data (require-all (literal (param \"FILE{i}\")) (vnode-type REGULAR-FILE)))\n"
+            "(allow file-write-create file-write-data{modo} (require-all (literal (param \"FILE{i}\")) (vnode-type REGULAR-FILE)))\n"
         ));
     }
     for (i, p) in escluse.iter().enumerate() {
@@ -176,31 +186,38 @@ pub fn bwrap_fidato(candidati: &[&Path]) -> Option<PathBuf> {
 }
 
 /// Destinazione del collegamento privato che bwrap espone solo al primo avvio.
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn prima_trascrizione(file: &Path) -> PathBuf {
     file.with_extension("").join(".regia-turni.jsonl")
 }
 
-/// Tutta la radice in sola lettura, poi i soli montaggi scrivibili. PID e /proc propri.
-/// La sessione conserva la sua PTY e la rete per le API. /tmp resta leggibile anche quando
-/// contiene il progetto o il socket dei segnali.
 #[cfg(not(target_os = "macos"))]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
-    let runtime = Path::new("/run/user");
-    let dbus = Path::new("/run/dbus");
-    let systemd = Path::new("/run/systemd");
-    // Un bind di /run, di /run/user o dell'intera cartella dell'UID renderebbe
-    // di nuovo raggiungibile il bus di sessione dopo il tmpfs. Non rimontare
-    // neppure i servizi di sistema come cartelle di lavoro.
-    if permesse.iter().any(|p| runtime.starts_with(p) || p.parent() == Some(runtime) || p.starts_with(dbus) || p.starts_with(systemd)) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "la gabbia deve tenere nascosti D-Bus e systemd"));
-    }
+fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse: &[PathBuf], dati: &Path, programma: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+    let args = argomenti_bwrap(progetto, permesse, scritture, escluse, dati, programma)?;
     let bwrap = bwrap_fidato(&BWRAP_FIDATI.map(Path::new)).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
             "la gabbia richiede bubblewrap di sistema (per esempio `sudo apt install bubblewrap`)",
         )
     })?;
+    Ok((bwrap, args))
+}
+
+/// Tutta la radice in sola lettura, poi i soli montaggi scrivibili. PID e /proc propri.
+/// La sessione conserva la sua PTY e la rete per le API.
+#[cfg(any(test, not(target_os = "macos")))]
+fn argomenti_bwrap(
+    progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse: &[PathBuf], dati: &Path, programma: &Path,
+) -> io::Result<Vec<String>> {
+    // Non riaprire i servizi di sistema con un bind, neanche in sola lettura.
+    // Per TMPDIR sotto /run/user/<uid> ammetti solo le sottocartelle private.
+    let protetta = |p: &Path| Path::new("/tmp").starts_with(p)
+        || (p.starts_with("/run") && !p.strip_prefix("/run/user").is_ok_and(|r| r.components().count() > 1));
+    if protetta(progetto) || progetto.starts_with("/run")
+        || permesse.iter().chain(&scritture.leggibili).chain(&scritture.file).any(|p| protetta(p))
+    {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "la gabbia deve tenere nascosti i socket di /run e /tmp"));
+    }
     let mut args = [
         "--ro-bind",
         "/",
@@ -220,32 +237,38 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
         "ALL",
         "--chdir",
         testo(progetto)?,
+        // Il bind in sola lettura non impedisce connect. Copri anche Docker
+        // e gli agenti SSH/GPG prima di ripristinare le sole eccezioni.
+        "--tmpfs",
+        "/run",
+        "--tmpfs",
+        "/tmp",
     ]
     .map(String::from)
     .to_vec();
-    // Un montaggio in sola lettura non impedisce di collegarsi ai socket. Copri
-    // /run/user prima dei bind privati, anche se la cartella dell'UID non esiste
-    // ancora. La rete per le API lascia raggiungibili i socket Unix astratti.
-    let copri_runtime = runtime.try_exists()?;
-    if copri_runtime {
-        args.extend(["--tmpfs".into(), testo(runtime)?.into()]);
+    // /etc/resolv.conf può puntare a systemd-resolved o a NetworkManager.
+    // Conserva il solo file, mai la cartella con le prese del demone.
+    if let Ok(dns) = Path::new("/etc/resolv.conf").canonicalize()
+        && (dns.starts_with("/run") || dns.starts_with("/tmp")) && dns.is_file()
+    {
+        args.extend(["--ro-bind".into(), testo(&dns)?.into(), testo(&dns)?.into()]);
     }
-    // Blocca anche il bus di sistema e la presa privata di systemd. Conserva
-    // systemd-resolved: /etc/resolv.conf può puntare a uno dei suoi file.
-    let dns = systemd.join("resolve");
-    for dir in [dbus, systemd] {
-        if dir.try_exists()? {
-            args.extend(["--tmpfs".into(), testo(dir)?.into()]);
-            if dir == systemd && dns.try_exists()? {
-                args.extend(["--ro-bind".into(), testo(&dns)?.into(), testo(&dns)?.into()]);
-            }
-            args.extend(["--remount-ro".into(), testo(dir)?.into()]);
+    if progetto.starts_with("/tmp") && !scritture.progetto {
+        args.extend(["--ro-bind".into(), testo(progetto)?.into(), testo(progetto)?.into()]);
+    }
+    // Solo il file di avvio, senza rimontare la cartella che lo contiene.
+    if programma.starts_with("/tmp") && !programma.starts_with(progetto) {
+        if !programma.is_file() || programma.canonicalize()? != programma
+            || programma.starts_with(dati) || scritture.nascoste.iter().any(|p| programma.starts_with(p))
+        {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "programma della gabbia non valido"));
         }
+        args.extend(["--ro-bind".into(), testo(programma)?.into(), testo(programma)?.into()]);
     }
     // Evita anche la ricerca automatica del bus tramite il desktop.
     for nome in [
         "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE",
-        "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "SSH_AUTH_SOCK", "GPG_AGENT_INFO",
     ] {
         args.extend(["--unsetenv".into(), nome.into()]);
     }
@@ -299,11 +322,9 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
         "--ro-bind", testo(&segnali)?, testo(&segnali)?,
         "--remount-ro", testo(dati)?,
     ].map(String::from));
-    if copri_runtime {
-        args.extend(["--remount-ro".into(), testo(runtime)?.into()]);
-    }
-    args.push("--".into());
-    Ok((bwrap, args))
+    // Le sole scritture temporanee della sessione restano quelle di TMPDIR.
+    args.extend(["--remount-ro", "/run", "--remount-ro", "/tmp", "--"].map(String::from));
+    Ok(args)
 }
 
 #[cfg(test)]
@@ -405,7 +426,7 @@ mod tests {
         // Solo richieste di aiuto o un calcolo locale, anche in caso di regressione.
         // 126 distingue il rifiuto di exec dagli errori restituiti dai programmi.
         let script = r#"
-            for p in /usr/bin/open /bin/launchctl /usr/bin/automator /usr/bin/shortcuts /usr/bin/lsappinfo; do
+            for p in /usr/bin/open /bin/launchctl /usr/bin/automator /usr/bin/shortcuts /usr/bin/lsappinfo /usr/bin/security; do
                 "$p" -h
                 [ "$?" = 126 ] || exit 1
             done
@@ -415,6 +436,39 @@ mod tests {
         "#;
         for progetto in [false, true] {
             assert!(prova_shell(d.path(), tmp.path(), &Scritture { progetto, ..Default::default() }, script));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_ammette_solo_le_prese_private_e_dei_segnali() {
+        const FIGLIO: &str = "REGIA_PROVA_PRESE";
+        if let Some(base) = std::env::var_os(FIGLIO) {
+            let base = Path::new(&base);
+            for nome in ["docker.sock", "ssh-agent", "S.gpg-agent", "repo/alias"] {
+                assert!(matches!(crate::ipc::collega(&base.join(nome)), Err(e) if e.kind() == io::ErrorKind::PermissionDenied), "{nome}");
+            }
+            for nome in ["dati/segnali.sock", "tmp/privata.sock"] {
+                crate::ipc::collega(&base.join(nome)).unwrap();
+            }
+            return;
+        }
+        let d = tempfile::tempdir_in("/tmp").unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let [repo, tmp, dati] = ["repo", "tmp", "dati"].map(|nome| base.join(nome));
+        for dir in [&repo, &tmp, &dati] {
+            fs::create_dir(dir).unwrap();
+        }
+        let _prese = ["docker.sock", "ssh-agent", "S.gpg-agent", "dati/segnali.sock", "tmp/privata.sock"]
+            .map(|nome| crate::ipc::ascolta(&base.join(nome)).unwrap());
+        symlink(base.join("docker.sock"), repo.join("alias")).unwrap();
+        let nome = std::thread::current().name().unwrap().to_string();
+        for progetto in [false, true] {
+            let s = Scritture { progetto, ..Default::default() };
+            let (p, args) = comando(&repo, &tmp, &s, &dati.join("segnali.sock"), &std::env::current_exe().unwrap(),
+                vec!["--exact".into(), nome.clone()]).unwrap();
+            let o = Command::new(p).args(args).current_dir(&repo).env(FIGLIO, &base).env("TMPDIR", &tmp).output().unwrap();
+            assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
         }
     }
 
@@ -649,13 +703,44 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
         assert_eq!(fs::read_to_string(servizio.join("log")).unwrap(), "servizio\n");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn bwrap_separa_la_sessione_e_nasconde_il_bus_del_desktop() {
-        for p in ["/run", "/run/user", "/run/user/1000", "/run/dbus", "/run/systemd"] {
-            let e = gabbia(Path::new(p), &[p.into()], &Scritture::default(), &[], Path::new("/dati")).unwrap_err();
+    fn bwrap_non_rimonta_le_cartelle_dei_demoni_come_progetto() {
+        for p in ["/tmp", "/run", "/run/user", "/run/user/1000", "/run/dbus", "/run/systemd", "/run/docker"] {
+            let e = argomenti_bwrap(Path::new(p), &[], &Scritture::default(), &[], Path::new("/dati"), Path::new("/bin/sh")).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            let e = argomenti_bwrap(Path::new("/repo"), &[p.into()], &Scritture::default(), &[], Path::new("/dati"), Path::new("/bin/sh")).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[test]
+    fn bwrap_copre_run_e_tmp_prima_di_rimontare_il_progetto_e_le_eccezioni() {
+        let repo = Path::new("/tmp/repo");
+        for scrivi in [false, true] {
+            let mut permesse = vec![PathBuf::from("/tmp/privata")];
+            if scrivi {
+                permesse.push(repo.into());
+            }
+            let s = Scritture { progetto: scrivi, leggibili: vec!["/tmp/profilo".into()], ..Default::default() };
+            let a = argomenti_bwrap(repo, &permesse, &s, &[], Path::new("/tmp/dati"), Path::new("/bin/sh")).unwrap();
+            let posizione = |v: &[&str]| a.windows(v.len()).position(|f| f == v).unwrap_or_else(|| panic!("manca {v:?} in {a:?}"));
+            posizione(&["--tmpfs", "/run"]);
+            let tmp = posizione(&["--tmpfs", "/tmp"]);
+            let modo = if scrivi { "--bind" } else { "--ro-bind" };
+            for v in [
+                [modo, "/tmp/repo", "/tmp/repo"],
+                ["--ro-bind", "/tmp/profilo", "/tmp/profilo"],
+                ["--bind", "/tmp/privata", "/tmp/privata"],
+                ["--ro-bind", "/tmp/dati/segnali.sock", "/tmp/dati/segnali.sock"],
+            ] {
+                assert!(posizione(&v) > tmp);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_separa_la_sessione_e_nasconde_le_prese_dei_demoni() {
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let progetto = d.path().join("progetto");
         let tmp = d.path().join("privata");
@@ -665,6 +750,9 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
         }
         let segnali = dati.join("segnali.sock");
         let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        let agente = d.path().join("agente.sock");
+        let _agente = std::os::unix::net::UnixListener::bind(&agente).unwrap();
+        fs::write(progetto.join("README"), "prova").unwrap();
         let script = r#"
             test -z "${DBUS_SESSION_BUS_ADDRESS+x}${XDG_RUNTIME_DIR+x}${DISPLAY+x}${WAYLAND_DISPLAY+x}" || exit 1
             ipc=$(readlink /proc/self/ns/ipc) && test "$ipc" != "$IPC_ESTERNO" || exit 2
@@ -673,17 +761,13 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
             set -- $(cat /proc/$$/stat)
             test "$6" -gt 0 || exit 3
             test -z "${DBUS_SYSTEM_BUS_ADDRESS+x}${DBUS_STARTER_ADDRESS+x}${DBUS_STARTER_BUS_TYPE+x}" || exit 4
-            for dir in /run/user /run/dbus /run/systemd; do
-                [ -d "$dir" ] || continue
+            for dir in /run /tmp; do
                 grep -q " $dir ro.* - tmpfs " /proc/self/mountinfo || exit 5
-                voci=$(ls -A "$dir") || exit 6
-                if [ "$dir" = /run/systemd ] && [ "$voci" = resolve ]; then
-                    grep -q ' /run/systemd/resolve ro' /proc/self/mountinfo || exit 7
-                else
-                    test -z "$voci" || exit 8
-                fi
             done
-            [ -z "$RESOLVED" ] || [ -d /run/systemd/resolve ] || exit 9
+            test -z "${SSH_AUTH_SOCK+x}${GPG_AGENT_INFO+x}" || exit 6
+            test ! -e ../agente.sock || exit 7
+            test "$(cat README)" = prova || exit 8
+            test -z "$(find /run -type s -print -quit)" || exit 9
             if [ -r /etc/resolv.conf ]; then cat /etc/resolv.conf; fi
         "#;
         for scrivi in [false, true] {
@@ -698,7 +782,8 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
                 .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/inesistente")
                 .env("DBUS_STARTER_ADDRESS", "unix:path=/inesistente")
                 .env("DBUS_STARTER_BUS_TYPE", "system")
-                .env("RESOLVED", if Path::new("/run/systemd/resolve").is_dir() { "1" } else { "" })
+                .env("SSH_AUTH_SOCK", &agente)
+                .env("GPG_AGENT_INFO", &agente)
                 .env("XDG_RUNTIME_DIR", d.path())
                 .env("DISPLAY", ":123")
                 .env("WAYLAND_DISPLAY", "wayland-finto")

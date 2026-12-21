@@ -503,11 +503,12 @@ pub fn oscura(cmd: &str) -> String {
 }
 
 /// Percorsi della casa da nascondere su Unix e da escludere dalle concessioni su Windows.
-const RISERVATE: [&str; 14] = [
+pub(crate) const RISERVATE: [&str; 15] = [
     ".ssh",
     ".aws",
     ".gnupg",
     ".netrc",
+    ".git-credentials",
     ".config/gh",
     ".docker",
     ".kube",
@@ -522,7 +523,7 @@ const RISERVATE: [&str; 14] = [
 
 /// Cartelle riservate che esistono solo su Linux (browser e portachiavi).
 #[cfg(all(unix, not(target_os = "macos")))]
-const RISERVATE_LINUX: [&str; 4] = [".mozilla", ".config/google-chrome", ".config/chromium", ".local/share/keyrings"];
+pub(crate) const RISERVATE_LINUX: [&str; 4] = [".mozilla", ".config/google-chrome", ".config/chromium", ".local/share/keyrings"];
 
 /// Il comando dentro una gabbia che nega la lettura delle cartelle riservate: `sandbox-exec` su
 /// macOS, `bwrap` (bubblewrap) su Linux. `Err` con il motivo se su questo sistema la gabbia non
@@ -773,7 +774,7 @@ enum UsoCartella {
 
 #[cfg(any(windows, test))]
 fn verifica_cartella(cartella: &Path, casa: &Path, uso: UsoCartella, senza_maiuscole: bool) -> Result<(), String> {
-    const RISERVATE_WINDOWS: [&str; 6] = [".config", ".codex", ".claude", ".gitconfig", ".git-credentials", ".npmrc"];
+    const RISERVATE_WINDOWS: [&str; 5] = [".config", ".codex", ".claude", ".gitconfig", ".npmrc"];
     let p = percorso_confrontabile(cartella, senza_maiuscole)?;
     let casa = percorso_confrontabile(casa, senza_maiuscole)?;
     if casa.starts_with(&p) {
@@ -803,6 +804,7 @@ fn letture_programma<'a>(programma: &Path, eseguibile: &'a Path, pacchetto: Opti
     let mut letture = Vec::new();
     // Non cambiare i permessi delle installazioni esterne al profilo.
     if percorso_confrontabile(eseguibile, true)?.starts_with(percorso_confrontabile(casa, true)?) {
+        verifica_cartella(eseguibile, casa, UsoCartella::Pacchetto, true)?;
         letture.push(eseguibile);
     }
     if let Some(p) = pacchetto {
@@ -1277,6 +1279,11 @@ mod tests {
         assert_eq!(letture_programma(&exe, &exe, None, &casa).unwrap(), [exe.as_path()]);
         let esterno = casa.with_file_name("Programmi").join("node.exe");
         assert_eq!(letture_programma(&shim, &esterno, Some(&pacchetto), &casa).unwrap(), [pacchetto.as_path()]);
+        for nome in [".SSH/codex.exe", ".aws/node.exe", ".config/gh/node.exe", ".codex/codex.exe"] {
+            let riservato = casa.join(nome);
+            assert!(letture_programma(&riservato, &riservato, None, &casa).is_err());
+            assert!(letture_programma(&shim, &riservato, Some(&pacchetto), &casa).is_err());
+        }
     }
 
     #[cfg(windows)]

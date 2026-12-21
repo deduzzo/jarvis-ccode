@@ -369,8 +369,8 @@ fn argomenti_sessione_codex(
     v
 }
 
-/// La ricaduta riguarda solo l'indisponibilità del motore. Un percorso
-/// rifiutato, o una sessione bloccata, non possono allentare la protezione.
+/// Il ripiego riguarda solo una gabbia non supportata dal sistema o dal volume.
+/// Un percorso rifiutato o una sessione bloccata non possono allentare la protezione.
 fn esito_gabbia(
     protetto: std::io::Result<(PathBuf, Vec<String>)>,
     scrittura_codex: bool,
@@ -381,11 +381,21 @@ fn esito_gabbia(
         Ok((p, args)) => Ok((p, args, None)),
         Err(e) if scrittura_codex && e.kind() == std::io::ErrorKind::Unsupported => {
             let avviso = format!(
-                "Codex ({}): gabbia di sistema non disponibile. Uso il sandbox workspace-write di Codex con rete e senza richieste. Git potrebbe non riuscire a scrivere in .git.",
+                "Codex in {} usa solo il sandbox workspace-write, con rete e senza conferme. Senza la gabbia di sistema può leggere file riservati fuori dal progetto.{} Git potrebbe non riuscire a scrivere in .git.",
                 nome_di(cartella),
+                if cfg!(windows) { " Su volumi senza ACL anche i limiti di scrittura potrebbero non funzionare." } else { "" },
             );
             protocollo::diario::scrivi("WARN", &format!("{avviso} {e}"));
             let (p, args) = ripiego()?;
+            // ConPTY può aggiungere variabili, ma non toglierle. Anche senza
+            // AppContainer il custode intermedio ricrea l'ambiente da zero.
+            #[cfg(windows)]
+            let (p, args) = {
+                let programma = p.into_os_string().into_string().map_err(|_| std::io::Error::other("percorso del programma non Unicode"))?;
+                let mut v = vec!["--programma-sessione".into(), "codex".into(), programma];
+                v.extend(args);
+                (std::env::current_exe()?, v)
+            };
             Ok((p, args, Some(avviso)))
         }
         Err(e) => Err(e),
@@ -427,7 +437,7 @@ fn shell(programma: String, argomenti: Vec<String>, _filtro: Option<Fornitore<'_
         v.extend(argomenti);
         return Ok(tty::Shell::new("/usr/bin/env".into(), v));
     }
-    // Su Windows filtra il processo intermedio, prima di creare l'AppContainer.
+    // Su Windows filtra il processo intermedio, anche nel ripiego senza AppContainer.
     Ok(tty::Shell::new(programma, argomenti))
 }
 
@@ -440,6 +450,18 @@ pub fn ambiente_sessione(nome: &str) -> std::io::Result<Vec<(String, String)>> {
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .filter(|(k, _)| f.ammette_sessione(k, cfg!(windows)))
         .collect())
+}
+
+/// L'agente dopo la shell di login su Unix o nel ripiego di Codex su Windows.
+pub fn programma_sessione(nome: &str, eseguibile: impl AsRef<std::ffi::OsStr>) -> std::io::Result<std::process::Command> {
+    let mut comando = std::process::Command::new(eseguibile);
+    comando.env_clear().envs(ambiente_sessione(nome)?);
+    // Senza AppContainer Windows non assegna la sua cartella temporanea.
+    #[cfg(windows)]
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        comando.env("TMP", &tmp).env("TEMP", tmp);
+    }
+    Ok(comando)
 }
 
 /// Sceglie il programma prima di applicare la gabbia, che comprende anche la shell di login.
@@ -589,8 +611,7 @@ impl Sessione {
                     // Solo il custode intermedio lo riceve, il filtro dell'agente lo esclude.
                     env.insert(sistema::gabbia::PROFILO_SESSIONE.into(), profilo.autorizzazione_avvio()?);
                     gabbia = Some(profilo);
-                    // ConPTY cita gli argomenti ma non il nome del programma.
-                    Ok((PathBuf::from(format!("\"{}\"", p.display())), args))
+                    Ok((p, args))
                 })
             };
             // Il ripiego ricostruisce il comando senza recuperare alcun argomento del bypass.
@@ -606,18 +627,10 @@ impl Sessione {
         #[cfg(windows)]
         if gabbia.is_some() {
             env.insert("REGIA_PROGRAMMA_SESSIONE".into(), nome.into());
-        } else if let Some(f) = filtro {
-            // Nel ripiego di Codex non c'è il processo intermedio. ConPTY
-            // può solo sovrascrivere le variabili ereditate, quindi le svuota.
-            for (k, _) in std::env::vars_os() {
-                if let Some(k) = k.to_str()
-                    && !f.ammette_sessione(k, true)
-                    && !["TMP", "TEMP"].iter().any(|n| n.eq_ignore_ascii_case(k))
-                {
-                    env.insert(k.into(), String::new());
-                }
-            }
         }
+        // ConPTY cita gli argomenti ma non il percorso del custode intermedio.
+        #[cfg(windows)]
+        let p = if isolamento.is_some() { PathBuf::from(format!("\"{}\"", p.display())) } else { p };
         #[cfg(windows)]
         let cartella = isolamento.as_ref().filter(|_| gabbia.is_some()).map_or(cartella, |g| g.tmp.as_path());
         let opts = tty::Options {
@@ -1062,18 +1075,58 @@ mod prove_colori {
         std::fs::create_dir(&cartella).unwrap();
         let ripiego = || {
             let regia = Path::new("/x/regia");
-            Ok(("codex".into(), argomenti_sessione_codex(regia, "", &cartella, PermessiCodex::SenzaGabbia, None, false)))
+            Ok(("C:/Program Files/codex.exe".into(), argomenti_sessione_codex(regia, "", &cartella, PermessiCodex::SenzaGabbia, None, false)))
         };
         let manca = || Err(Error::new(ErrorKind::Unsupported, "bubblewrap assente"));
         let (_, args, avviso) = esito_gabbia(manca(), true, &cartella, ripiego).unwrap();
+        #[cfg(windows)]
+        assert_eq!(&args[..3], ["--programma-sessione", "codex", "C:/Program Files/codex.exe"]);
         assert!(args.contains(&"workspace-write".into()));
         assert!(!args.iter().any(|a| a.contains("bypass-approvals") || a.contains("trust_level")));
         let avviso = avviso.unwrap();
         assert!(avviso.contains("repo") && avviso.contains("workspace-write"));
+        assert!(avviso.contains("fuori dal progetto"));
+        assert_eq!(avviso.contains("senza ACL"), cfg!(windows));
         assert!(esito_gabbia(manca(), false, &cartella, ripiego).is_err());
         assert!(esito_gabbia(Err(ErrorKind::PermissionDenied.into()), true, &cartella, ripiego).is_err());
         let (p, _, avviso) = esito_gabbia(Ok(("gabbia".into(), vec![])), true, &cartella, || panic!()).unwrap();
         assert!(p.ends_with("gabbia") && avviso.is_none());
+    }
+
+    #[test]
+    fn intermedio_del_ripiego_rimuove_le_variabili_estranee() {
+        // Il processo intermedio parte con una PTY simulata da un ambiente di prova.
+        if std::env::var_os("REGIA_PROVA_RIPIEGO").is_none() {
+            let d = tempfile::tempdir().unwrap();
+            let mut prova = std::process::Command::new(std::env::current_exe().unwrap());
+            prova.args(["--exact", "sessione::prove_colori::intermedio_del_ripiego_rimuove_le_variabili_estranee"])
+                .env_clear().env("REGIA_PROVA_RIPIEGO", "1")
+                .env("REGIA_DATI", d.path()).env("REGIA_DIARI", d.path()).env("TMPDIR", d.path())
+                .env("OPENAI_PROVA", "codex").env("ANTHROPIC_AUTH_TOKEN", "estranea");
+            #[cfg(windows)]
+            prova.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+            let esito = prova.output().unwrap();
+            assert!(esito.status.success(), "{esito:?}");
+            return;
+        }
+        #[cfg(unix)]
+        let esito = programma_sessione("codex", "/usr/bin/env").unwrap().output().unwrap();
+        #[cfg(windows)]
+        let esito = {
+            let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+            programma_sessione("codex", cmd).unwrap().args(["/d", "/c", "set"]).output().unwrap()
+        };
+        assert!(esito.status.success());
+        let ambiente = String::from_utf8_lossy(&esito.stdout);
+        assert!(ambiente.lines().any(|r| r == "OPENAI_PROVA=codex"));
+        assert!(!ambiente.lines().any(|r| r.starts_with("ANTHROPIC_AUTH_TOKEN=") || r.starts_with("REGIA_")));
+        #[cfg(windows)]
+        {
+            let tmp = ambiente.lines().find_map(|r| r.strip_prefix("TMPDIR=")).unwrap();
+            for nome in ["TMP", "TEMP"] {
+                assert!(ambiente.lines().any(|r| r == format!("{nome}={tmp}")));
+            }
+        }
     }
 
     #[test]

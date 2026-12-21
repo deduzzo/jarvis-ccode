@@ -46,6 +46,8 @@ Con il lucchetto chiuso Claude Code parte di proposito in **modalità piano** (`
 
 La gabbia nasconde i dati del custode e la presa dei comandi. Tieni i progetti e le cartelle di servizio degli agenti separati dai dati di Jarvis CCode.
 
+Su Mac e Linux, anche con Codex in scrittura, la gabbia nasconde le cartelle personali di SSH, GPG, Docker, Kubernetes e dei principali servizi cloud, i file delle credenziali Git e i file dei portachiavi. Blocca i socket abituali di Docker e degli agenti SSH e GPG. Altri file fuori dal progetto possono restare leggibili. Le credenziali ammesse per il programma sono accessibili anche ai suoi comandi.
+
 **Limiti degli hook.** Anche i comandi avviati dall’agente ereditano il segreto della sessione (`REGIA_SEGRETO`). Possono usare `segnali.sock` a suo nome, per esempio inviare uno stato di fine turno, chiudere una propria richiesta o proporre l’apertura di un progetto. La finestra richiede comunque la tua conferma per le aperture soggette ad approvazione, i permessi e lo sblocco. Gli strumenti del coordinatore restano riservati al suo ruolo. Questi limiti valgono anche per Codex in scrittura.
 
 **Profilo di Claude.** La gabbia nasconde le altre conversazioni, anche nello stesso progetto, e il file personale `~/.claude.json`. Per evitare di ripetere la configurazione iniziale, il custode può riportare nella cartella temporanea il tema e l’indicazione che hai già completato la prima configurazione. Claude può chiederti di confermare di nuovo la fiducia nel progetto. Le impostazioni e i plugin ammessi sono in sola lettura. Se Claude usa un file per il login, anche i comandi della sessione possono leggerne le credenziali.
@@ -149,9 +151,11 @@ Quando apri una sessione in scrittura, scegli la cartella del singolo progetto. 
 
 Il **coordinatore Codex** lavora in una cartella temporanea vuota fuori dai dati del custode. Per intervenire sui progetti usa le sessioni del mosaico. Alla chiusura perde i file di lavoro temporanei. Le conferme di Jarvis CCode, come quella per sbloccare una sessione, restano a te.
 
-La configurazione e il login personali di Codex sono protetti. Se l’accesso scade, rinnovalo da un terminale esterno e riapri la sessione. Se il progetto o una cartella superiore contiene una configurazione `.codex` propria, la scelta di fiducia per gli hook resta a te. Se `.git` rimanda fuori dalla cartella, come in alcuni worktree, la gabbia può impedire il commit.
+Il profilo temporaneo di Codex conserva l’accesso alla configurazione e al login. Se l’accesso scade, rinnovalo da un terminale esterno e riapri la sessione. Se il progetto o una cartella superiore contiene una configurazione `.codex` propria, la scelta di fiducia per gli hook resta a te. Se `.git` rimanda fuori dalla cartella, come in alcuni worktree, la gabbia può impedire il commit.
 
-**Se la gabbia non è disponibile**, un avviso nella finestra e nel diario segnala il passaggio al sandbox `workspace-write` di Codex. La rete è abilitata. I comandi fuori dai limiti falliscono senza chiedere conferma e Git può ricevere un errore su `.git/index.lock`. Su Linux controlla che **bubblewrap** sia installato e funzionante. La sola lettura richiede sempre la gabbia.
+**Esegui il push da un terminale esterno.** Le credenziali Git personali e gli agenti SSH e GPG restano fuori dalla gabbia. Anche la firma dei commit può richiedere un terminale esterno.
+
+**Se la gabbia non è disponibile**, un avviso nella finestra e nel diario segnala il passaggio al sandbox `workspace-write` di Codex. La rete è abilitata e i comandi partono senza chiedere conferma. Codex può leggere file riservati fuori dal progetto. Su Windows, se il volume non supporta i permessi ACL, anche i limiti di scrittura potrebbero non funzionare. Git può ricevere un errore su `.git/index.lock`. Su Linux controlla che **bubblewrap** sia installato e funzionante. La sola lettura richiede sempre la gabbia.
 
 ## Il coordinatore
 

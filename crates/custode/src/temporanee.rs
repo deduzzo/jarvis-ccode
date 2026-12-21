@@ -357,6 +357,9 @@ mod tests {
             }
             // Come dopo un arresto improvviso, restano la temporanea e la voce.
             let cartella = tmp.dir.take().unwrap().keep();
+            // Un altro test può essere fra fork ed exec e tenere ancora una
+            // copia del descrittore. Simula la fine di tutti i processi.
+            tmp.riserva.unlock().unwrap();
             drop(tmp);
             pulisci(&d.path().canonicalize().unwrap()).unwrap();
             assert_eq!(fs::read_to_string(file).unwrap(), if esistente { "prima" } else { "turno" });

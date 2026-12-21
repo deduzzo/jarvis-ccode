@@ -6,14 +6,30 @@ use custode::{Comando, Config, Custode, dati_predefiniti};
 use std::path::PathBuf;
 
 fn main() {
-    // La shell di login può aver nuovamente esportato variabili di altri fornitori.
-    // Sostituisci questo processo, già in gabbia, senza mettere chiavi negli argomenti.
-    #[cfg(unix)]
+    // Dopo la shell di login su Unix o nel ripiego di ConPTY su Windows,
+    // ricrea l'ambiente senza mettere chiavi negli argomenti.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--programma-sessione")) {
-        use std::os::unix::process::CommandExt;
-        let nome = std::env::args().nth(2).unwrap_or_default();
-        let errore = match custode::sessione::ambiente_sessione(&nome) {
-            Ok(ambiente) => std::process::Command::new(nome).args(std::env::args_os().skip(3)).env_clear().envs(ambiente).exec(),
+        let mut args = std::env::args_os().skip(2);
+        let nome = args.next().and_then(|n| n.into_string().ok()).unwrap_or_default();
+        #[cfg(unix)]
+        let programma = &nome;
+        // Il custode ha già risolto l'eseguibile e l'eventuale script npm.
+        #[cfg(windows)]
+        let programma = args.next().unwrap_or_default();
+        let errore = match custode::sessione::programma_sessione(&nome, programma) {
+            Ok(mut comando) => {
+                comando.args(args);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    comando.exec()
+                }
+                #[cfg(windows)]
+                match comando.status() {
+                    Ok(esito) => std::process::exit(esito.code().unwrap_or(1)),
+                    Err(e) => e,
+                }
+            }
             Err(e) => e,
         };
         eprintln!("Sessione non avviata: {errore}");

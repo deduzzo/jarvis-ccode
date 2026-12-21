@@ -11,6 +11,13 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- Su Mac e Linux le sessioni isolate nascondono chiavi SSH, credenziali Git e cloud, portachiavi e conversazioni degli altri agenti. Codex può ancora creare commit nel progetto. Per il push usa un terminale esterno.
+- Le sessioni isolate su Mac e Linux bloccano anche i collegamenti ai socket di Docker e degli agenti SSH e GPG nei percorsi abituali.
+- Su Windows il revisore rifiuta anche gli eseguibili nelle cartelle riservate. Quando manca la gabbia, Codex non riceve più variabili vuote degli altri fornitori.
+- Se Codex parte senza la gabbia di sistema, l’avviso chiarisce quali file possono restare accessibili e il rischio sui volumi senza permessi di accesso.
+
 ## [v0.5.12] - 2026-12-21 03:13
 
 ### Miglioramenti
