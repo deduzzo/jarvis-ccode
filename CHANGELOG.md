@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.17] - 2026-12-21 11:12
+
 ### Miglioramenti
 
 - Anche Goose, con il lucchetto aperto, lavora nella gabbia come Claude Code e Codex: vede tutto ma non può scrivere negli altri progetti né nei dati di Jarvis CCode. Su Windows e su Linux senza bubblewrap la finestra ti avvisa che manca la protezione.
