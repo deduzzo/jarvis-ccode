@@ -544,6 +544,7 @@ fn in_sandbox(r: Revisore, casa: &Path, programma: &Path, args: &[String], _visi
         comando.arg("-D").arg(format!("CLAUDE{i}={}", p.display()));
         profilo.push_str(&format!("(deny file-read* file-write* (subpath (param \"CLAUDE{i}\")))\n"));
     }
+    profilo.push_str(&sistema::sola_lettura::protezione_login());
     comando.arg("-D").arg(format!("CODEX_UTENTE={}", vera.display()))
         .arg("-p").arg(profilo).arg(programma).args(args);
     imposta_ambiente(&mut comando, r, programma, lavoro);
@@ -1560,6 +1561,36 @@ main "$@"
         }
         let o = leggi("progetto.txt").unwrap().output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "codice");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn il_revisore_non_accede_al_login_delle_sessioni_ne_esegue_security() {
+        use std::fs;
+        let d = tempfile::tempdir().unwrap();
+        let casa = d.path().canonicalize().unwrap();
+        let lavoro = lavoro_revisore().unwrap();
+        let file = casa.join("regia-ABcd_23456-ABCDE/claude/.credentials.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "prova").unwrap();
+        std::os::unix::fs::symlink(&file, casa.join("alias")).unwrap();
+        let script = r#"
+            for p in regia-ABcd_23456-ABCDE/claude/.credentials.json alias; do
+                /bin/cat "$p" >/dev/null && exit 1
+                (echo no > "$p") && exit 2
+            done
+            /bin/mv regia-ABcd_23456-ABCDE/claude spostata && exit 3
+            /bin/mv regia-ABcd_23456-ABCDE spostata && exit 4
+            /usr/bin/security help
+            [ "$?" = 126 ] || exit 5
+        "#;
+        for r in [Revisore::Codex, Revisore::Glm] {
+            let mut c = in_sandbox(r, &casa, Path::new("/bin/sh"), &["-c".into(), script.into()], &[&casa],
+                &casa.join(".codex"), lavoro.path()).unwrap();
+            let esito = c.current_dir(&casa).env_clear().env("HOME", &casa).output().unwrap();
+            assert!(esito.status.success(), "{}", esito.status);
+            assert!(fs::read(&file).unwrap() == b"prova");
+        }
     }
 
     /// Linux: il revisore non vede i processi dell'utente, non ha terminale né capacità, e non

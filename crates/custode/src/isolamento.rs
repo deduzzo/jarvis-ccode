@@ -8,8 +8,14 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
+mod portachiavi;
+
 pub(crate) struct Isolamento {
-    // La radice contiene anche il profilo privato di Codex.
+    // Rust rilascia i campi nell'ordine di dichiarazione. Controlla il
+    // rinnovo alla chiusura della PTY prima di cancellare la temporanea.
+    #[cfg(target_os = "macos")]
+    _accesso: Option<portachiavi::Accesso>,
     _temporanea: crate::temporanee::Temporanea,
     pub tmp: PathBuf,
     pub progetto: PathBuf,
@@ -250,7 +256,7 @@ fn plugin_claude(claude: &Path, progetto: &Path, scritture: &mut Scritture) -> O
 }
 
 /// Claude Code 2.1.353 interattivo torna alla configurazione iniziale senza
-/// queste due preferenze. Mai trasferire account, token o fiducia nei progetti.
+/// queste preferenze. La fiducia vale solo per il percorso fisico corrente.
 fn profilo_claude(claude: &Path, progetto: &Path, originale: &Path, privata: &Path, scritture: &mut Scritture) -> io::Result<bool> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -258,6 +264,8 @@ fn profilo_claude(claude: &Path, progetto: &Path, originale: &Path, privata: &Pa
         #[serde(default)]
         has_completed_onboarding: bool,
         theme: Option<String>,
+        #[serde(default)]
+        projects: serde_json::Value,
     }
     let plugin = plugin_claude(claude, progetto, scritture);
     let pref = if originale.try_exists()? {
@@ -265,7 +273,8 @@ fn profilo_claude(claude: &Path, progetto: &Path, originale: &Path, privata: &Pa
         let pref: Preferenze = serde_json::from_reader(std::io::BufReader::new(file))?;
         pref.has_completed_onboarding.then_some(pref)
     } else { None };
-    if pref.is_none() && plugin.is_none() {
+    // Sul Mac anche un profilo senza preferenze può servire per il login.
+    if !cfg!(target_os = "macos") && pref.is_none() && plugin.is_none() {
         return Ok(false);
     }
     std::fs::create_dir(privata)?;
@@ -303,7 +312,22 @@ fn profilo_claude(claude: &Path, progetto: &Path, originale: &Path, privata: &Pa
         let tema = pref.theme.as_deref().filter(|s| matches!(*s,
             "light" | "dark" | "light-daltonized" | "dark-daltonized" | "light-ansi" | "dark-ansi"
         )).unwrap_or("dark");
-        pubblica(".claude.json", serde_json::json!({"hasCompletedOnboarding": true, "theme": tema}))?;
+        let mut ridotto = serde_json::json!({"hasCompletedOnboarding": true, "theme": tema});
+        // Non ereditare la fiducia da altre cartelle, neppure dal genitore.
+        // La voce intera può contenere comandi MCP e permessi per gli strumenti.
+        if let Some(percorso) = progetto.to_str()
+            && let Some(voce) = pref.projects.get(percorso)
+        {
+            for campo in ["hasTrustDialogAccepted", "hasCompletedProjectOnboarding"] {
+                if let Some(valore) = voce[campo].as_bool() {
+                    ridotto["projects"][percorso][campo] = valore.into();
+                }
+            }
+            if let Some(conteggio) = voce["projectOnboardingSeenCount"].as_u64() {
+                ridotto["projects"][percorso]["projectOnboardingSeenCount"] = conteggio.into();
+            }
+        }
+        pubblica(".claude.json", ridotto)?;
     }
     if let Some(registro) = plugin {
         pubblica("plugins/installed_plugins.json", registro)?;
@@ -535,6 +559,8 @@ impl Isolamento {
         progetti.push(progetto.clone());
         progetti.push(dati.to_owned());
         let mut scritture = Scritture { progetto: scrittura, ..Default::default() };
+        #[cfg(target_os = "macos")]
+        let mut accesso_mac = None;
         #[cfg(windows)]
         let mut leggibili = Vec::new();
         for p in [&progetto, &tmp, dati] {
@@ -576,9 +602,18 @@ impl Isolamento {
                     sistema::file::apri_senza_collegamenti(&accesso)?;
                     scritture.leggibili.push(accesso);
                 }
-                #[cfg(target_os = "macos")]
-                { scritture.login_portachiavi = personale && !su_file; }
                 if profilo_claude(&claude, &progetto, &originale, &privata, &mut scritture)? {
+                    #[cfg(target_os = "macos")]
+                    if personale && !su_file {
+                        #[cfg(not(test))]
+                        let security = Path::new("/usr/bin/security");
+                        #[cfg(test)]
+                        let security = &casa.join("security");
+                        accesso_mac = portachiavi::Accesso::prepara(&privata, security)?;
+                        if let Some(login) = &accesso_mac {
+                            scritture.file.push(login.file.clone());
+                        }
+                    }
                     env.insert("CLAUDE_CONFIG_DIR".into(), privata.display().to_string());
                 }
                 env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
@@ -611,6 +646,8 @@ impl Isolamento {
             }
         }
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            _accesso: accesso_mac,
             _temporanea: temporanea, tmp, progetto, scritture,
             #[cfg(windows)]
             leggibili,
@@ -657,6 +694,45 @@ mod tests {
         assert!(separato(&codex, &riservate).is_ok());
         collega_cartella(&profilo, &codex).unwrap();
         assert!(separato(&codex, &riservate).is_err());
+    }
+
+    #[test]
+    fn profilo_claude_conserva_solo_la_fiducia_e_la_prima_configurazione_del_progetto_corrente() {
+        use serde_json::{Value, json};
+        let d = tempfile::tempdir().unwrap();
+        let casa = d.path().canonicalize().unwrap();
+        let claude = casa.join(".claude");
+        let config = casa.join(".claude.json");
+        let progetto = casa.join("progetto corrente");
+        std::fs::create_dir_all(progetto.join(".git")).unwrap();
+        let percorso = progetto.to_str().unwrap();
+        let copia = |voce: Value| {
+            let originale = json!({
+                "hasCompletedOnboarding": true,
+                "theme": "dark",
+                "projects": {
+                    (casa.to_str().unwrap()): {"hasTrustDialogAccepted": true},
+                    (percorso): voce,
+                    (casa.join("altro").to_str().unwrap()): {"hasTrustDialogAccepted": true}
+                }
+            });
+            std::fs::write(&config, originale.to_string()).unwrap();
+            let privata = casa.join(uuid::Uuid::new_v4().to_string());
+            let mut s = servizi_claude(&claude, &progetto, &progetto, &[], UUID).unwrap();
+            assert!(profilo_claude(&claude, &progetto, &config, &privata, &mut s).unwrap());
+            serde_json::from_slice::<Value>(&std::fs::read(privata.join(".claude.json")).unwrap()).unwrap()
+        };
+        let vista = copia(json!({
+            "hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true, "projectOnboardingSeenCount": 3,
+            "mcpServers": {"privato": {}}, "allowedTools": ["Bash"], "hasClaudeMdExternalIncludesApproved": true,
+            "lastSessionId": "altra"
+        }));
+        assert_eq!(vista["projects"], json!({(percorso): {
+            "hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true, "projectOnboardingSeenCount": 3
+        }}));
+        let negata = copia(json!({"hasTrustDialogAccepted": false}));
+        assert_eq!(negata["projects"], json!({(percorso): {"hasTrustDialogAccepted": false}}));
+        assert!(copia(json!({"hasTrustDialogAccepted": "true", "projectOnboardingSeenCount": -1})).get("projects").is_none());
     }
 
     #[test]
@@ -911,19 +987,31 @@ mod tests {
             assert!(o.status.success(), "{ruolo:?}, codex={codex}: {o:?}");
             #[cfg(target_os = "macos")]
             {
-                let prova_security = |g: &Isolamento, consentito: bool| {
-                    // Chiedi solo l'aiuto. Non aprire mai il portachiavi personale.
+                let prova_security = |g: &Isolamento| {
                     let (p, args) = sistema::sola_lettura::comando(&repo, &g.tmp, &g.scritture, &segnali, Path::new("/bin/sh"),
                         vec!["-c".into(), "/usr/bin/security -h".into()]).unwrap();
                     let o = Command::new(p).args(args).current_dir(&repo).env_clear().env("HOME", &casa).output().unwrap();
-                    assert_eq!(o.status.code(), Some(if consentito { 0 } else { 126 }), "{o:?}");
+                    assert_eq!(o.status.code(), Some(126));
                 };
-                prova_security(&g, false);
+                prova_security(&g);
                 if !codex {
                     fs::remove_file(base.join("claude/.credentials.json")).unwrap();
-                    prova_security(&Isolamento::prepara(&avvio, &mut HashMap::new()).unwrap(), true);
+                    fs::write(casa.join("security"), r#"#!/bin/sh
+[ "$1" = find-generic-password ] || exit 1
+echo '{"claudeAiOauth":{"accessToken":"fittizio"}}'
+"#).unwrap();
+                    sistema::file::eseguibile(&casa.join("security")).unwrap();
+                    let mut ambiente = HashMap::new();
+                    let login = Isolamento::prepara(&avvio, &mut ambiente).unwrap();
+                    prova_security(&login);
+                    let file = Path::new(&ambiente["CLAUDE_CONFIG_DIR"]).join(".credentials.json");
+                    assert!(file.is_file() && login.scritture.file.contains(&file));
+                    drop(login);
+                    assert!(!file.exists());
                     let mut chiave = HashMap::from([("ANTHROPIC_API_KEY".into(), "prova".into())]);
-                    prova_security(&Isolamento::prepara(&avvio, &mut chiave).unwrap(), false);
+                    let senza_login = Isolamento::prepara(&avvio, &mut chiave).unwrap();
+                    prova_security(&senza_login);
+                    assert!(!Path::new(&chiave["CLAUDE_CONFIG_DIR"]).join(".credentials.json").exists());
                 }
             }
         }

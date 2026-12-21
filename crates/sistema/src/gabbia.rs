@@ -28,9 +28,6 @@ pub struct Scritture {
     pub leggibili: Vec<PathBuf>,
     #[cfg(unix)]
     pub nascoste: Vec<PathBuf>,
-    /// Claude Code usa il comando security per il login tramite portachiavi.
-    #[cfg(target_os = "macos")]
-    pub login_portachiavi: bool,
 }
 
 impl Scritture {

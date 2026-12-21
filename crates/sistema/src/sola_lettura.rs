@@ -88,6 +88,26 @@ pub fn comando(
     Ok((eseguibile, args))
 }
 
+/// Anche per i revisori. I custodi possono avere TMPDIR diversi e creare
+/// nuove temporanee dopo l'avvio della gabbia. Proteggi il percorso fisico
+/// anche sui volumi insensibili alle maiuscole e impedisci di spostare i
+/// genitori per cambiare il percorso del file.
+#[cfg(target_os = "macos")]
+pub fn protezione_login() -> String {
+    let regia = "[rR][eE][gG][iI][aA]-";
+    let claude = "[cC][lL][aA][uU][dD][eE]";
+    let file = "[.][cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS][.][jJ][sS][oO][nN]";
+    // Per le cartelle limita il divieto al formato di Temporanea::nuova.
+    // Le espressioni regolari di sandbox-exec non interpretano {16}.
+    let id = "[^/]".repeat(16);
+    format!(r##"
+(deny process-exec file-read-data (literal "/usr/bin/security"))
+(deny file-write-unlink (require-all (vnode-type DIRECTORY)
+    (regex #"/{regia}{id}(/{claude})?$")))
+(deny file-read* file-write* (regex #"/{regia}[^/]+/{claude}/{file}$"))
+"##)
+}
+
 /// I percorsi sono parametri, mai codice del profilo. Le scritture sui dispositivi servono
 /// alle redirezioni della shell e alla PTY. Il socket dei segnali resta raggiungibile.
 #[cfg(target_os = "macos")]
@@ -124,9 +144,6 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
 (allow file-read* (literal (param "SEGNALI")))
 "#,
     );
-    if !scritture.login_portachiavi || scritture.progetto {
-        profilo.push_str("(deny process-exec (literal \"/usr/bin/security\"))\n");
-    }
     let mut args = vec![
         "-D".into(), format!("PROGETTO={}", testo(progetto)?),
         "-D".into(), format!("DATI={}", testo(dati)?),
@@ -165,6 +182,24 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
     }
     if !permesse.iter().any(|p| p == progetto) {
         profilo.push_str(r#"(deny file-write* (subpath (param "PROGETTO")))"#);
+    }
+    // Il divieto prevale anche su un progetto scrivibile. Solo il file già
+    // preparato per questa sessione si può aggiornare sul posto, mai sostituire.
+    profilo.push_str(&protezione_login());
+    if permesse[0].ends_with("t") {
+        let login = permesse[0].with_file_name("claude").join(".credentials.json");
+        if let Some(i) = file.iter().position(|p| *p == login) {
+            profilo.push_str(&format!(
+                "(allow file-read* file-write-data file-write-mode (require-all (literal (param \"FILE{i}\")) (vnode-type REGULAR-FILE)))\n"
+            ));
+        } else if let Ok(originale) = login.read_link()
+            && scritture.leggibili.contains(&originale)
+        {
+            // Il login già su file resta un collegamento in sola lettura
+            // verso il file personale autorizzato sopra.
+            args.extend(["-D".into(), format!("LINK_LOGIN={}", testo(&login)?)]);
+            profilo.push_str("(allow file-read* (require-all (literal (param \"LINK_LOGIN\")) (vnode-type SYMLINK)))\n");
+        }
     }
     args.extend(["-p".into(), profilo]);
     Ok(("/usr/bin/sandbox-exec".into(), args))
@@ -429,7 +464,7 @@ mod tests {
         // Solo richieste di aiuto o un calcolo locale, anche in caso di regressione.
         // 126 distingue il rifiuto di exec dagli errori restituiti dai programmi.
         let script = r#"
-            for p in /usr/bin/open /bin/launchctl /usr/bin/automator /usr/bin/shortcuts /usr/bin/lsappinfo /usr/bin/security; do
+            for p in /usr/bin/open /bin/launchctl /usr/bin/automator /usr/bin/shortcuts /usr/bin/lsappinfo; do
                 "$p" -h
                 [ "$?" = 126 ] || exit 1
             done
@@ -440,6 +475,104 @@ mod tests {
         for progetto in [false, true] {
             assert!(prova_shell(d.path(), tmp.path(), &Scritture { progetto, ..Default::default() }, script));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_nega_security_anche_tramite_collegamento() {
+        let repo = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        symlink("/usr/bin/security", repo.path().join("alias")).unwrap();
+        // Il codice 126 indica il rifiuto di exec. Anche se il divieto viene
+        // a mancare, il comando help non consulta il portachiavi.
+        let script = r#"
+            for p in /usr/bin/security ./alias; do
+                HOME="$TMPDIR" "$p" help
+                [ "$?" = 126 ] || exit 1
+                /bin/cat "$p" >/dev/null && exit 2
+            done
+            exit 0
+        "#;
+        for progetto in [false, true] {
+            let s = Scritture { progetto, ..Default::default() };
+            assert!(prova_shell(repo.path(), tmp.path(), &s, script));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_nasconde_il_login_di_sessioni_avviate_piu_tardi() {
+        use std::io::Read;
+        use std::process::Stdio;
+
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let [repo, tmp, dati] = ["repo", "tmp", "dati"].map(|p| base.join(p));
+        for dir in [&repo, &tmp, &dati] {
+            fs::create_dir(dir).unwrap();
+        }
+        let segnali = dati.join("segnali.sock");
+        let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        let script = r#"
+            printf x
+            read fine
+            test -f ordinario || exit 1
+            for p in altro/regia-abCD_123-45/claude/.credentials.json alias altro/REGIA-ABCD_123-45/CLAUDE/.CREDENTIALS.JSON; do
+                cat "$p" >/dev/null && exit 2
+                (echo no > "$p") && exit 3
+            done
+            ln altro/regia-abCD_123-45/claude/.credentials.json copia && exit 4
+            mkdir "$TMPDIR/regia-pubblica" && rmdir "$TMPDIR/regia-pubblica" || exit 5
+            exit 0
+        "#;
+        let altra = repo.join("altro/regia-abCD_123-45/claude/.credentials.json");
+        for progetto in [false, true] {
+            let s = Scritture { progetto, ..Default::default() };
+            let (p, args) = comando(&repo, &tmp, &s, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]).unwrap();
+            let mut figlio = Command::new(p).args(args).current_dir(&repo).env_clear().env("PATH", "/bin:/usr/bin").env("TMPDIR", &tmp)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            // Prepara l'altra sessione solo quando la shell è già nella gabbia.
+            let mut pronto = [0];
+            figlio.stdout.as_mut().unwrap().read_exact(&mut pronto).unwrap();
+            fs::create_dir_all(altra.parent().unwrap()).unwrap();
+            fs::write(&altra, "prova").unwrap();
+            fs::write(repo.join("ordinario"), "").unwrap();
+            symlink(&altra, repo.join("alias")).unwrap();
+            let esito = figlio.wait_with_output().unwrap();
+            assert!(esito.status.success(), "{}", esito.status);
+            assert!(fs::read(&altra).unwrap() == b"prova");
+            fs::remove_file(repo.join("alias")).unwrap();
+            fs::remove_file(&altra).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_solo_la_sessione_autorizzata_puo_rinnovare_il_proprio_login() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let [repo, tmp, privata] = ["repo", "regia-123/t", "regia-123/claude"].map(|p| base.join(p));
+        for p in [&repo, &tmp, &privata] {
+            fs::create_dir_all(p).unwrap();
+        }
+        let file = privata.join(".credentials.json");
+        fs::write(&file, "prova").unwrap();
+        let mut s = Scritture { leggibili: vec![file.clone()], ..Default::default() };
+        assert!(prova_shell(&repo, &tmp, &s, "! cat ../regia-123/claude/.credentials.json >/dev/null"));
+        s.file.push(file.clone());
+        let script = r#"
+            file=../regia-123/claude/.credentials.json
+            cat "$file" >/dev/null || exit 1
+            printf rinnovo > "$file" || exit 2
+            chmod 600 "$file" || exit 3
+            rm -f "$file" && exit 4
+            echo no > "$TMPDIR/altro" || exit 5
+            mv -f "$TMPDIR/altro" "$file" && exit 6
+            exit 0
+        "#;
+        assert!(prova_shell(&repo, &tmp, &s, script));
+        assert!(fs::read(&file).unwrap() == b"rinnovo");
+        assert_eq!(crate::file::bit(&file), 0o600);
     }
 
     #[cfg(target_os = "macos")]
