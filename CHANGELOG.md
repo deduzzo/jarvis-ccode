@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- La tessera attiva non copre più la barra del titolo di quelle sopra e sotto: nome, lucchetto e stato restano interi.
+
 ## [v0.5.13] - 2026-12-21 05:12
 
 ### Correzioni

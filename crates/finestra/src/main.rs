@@ -259,14 +259,24 @@ pub struct Finestra {
 }
 
 /// Stato «sollevato» della tessera attiva, con `e` da 0 a 1.
-fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
+/// Il riquadro della tessera sollevata: di lato cresce di `SOLLEVO`, in verticale solo fino al
+/// bordo del suo posto (lo spazio fra le tessere), così non copre la barra del titolo di quella
+/// sopra o sotto.
+fn riquadro_sollevato(r: Rett, e: f32) -> (Rett, f32, f32) {
     let d = SOLLEVO * e;
+    let dv = SOLLEVO.min(2.) * e;
+    (Rett { x: r.x + 2. - d, y: r.y + 2. - dv, w: r.w - 4. + 2. * d, h: r.h - 4. + 2. * dv }, d, dv)
+}
+
+fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
+    let (q, d, dv) = riquadro_sollevato(r, e);
     let nero = |a: f32| gpui::hsla(0., 0., 0., a * e);
-    el.left(px(r.x + 2. - d))
-        .top(px(r.y + 2. - d))
-        .w(px(r.w - 4. + 2. * d))
-        .h(px(r.h - 4. + 2. * d))
-        .p(px(d))
+    el.left(px(q.x))
+        .top(px(q.y))
+        .w(px(q.w))
+        .h(px(q.h))
+        .px(px(d))
+        .py(px(dv))
         .shadow(vec![
             // Luce dall'alto a sinistra. Ombra di contatto, vicina e netta.
             BoxShadow { color: nero(0.55), offset: point(px(3. * e), px(4. * e)), blur_radius: px(8.), spread_radius: px(0.), inset: false },
@@ -3114,6 +3124,16 @@ impl Finestra {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La tessera sollevata non esce in verticale dal suo posto: la barra del titolo della
+    /// tessera sopra o sotto resta intera.
+    #[test]
+    fn la_tessera_sollevata_non_copre_le_barre_vicine() {
+        let r = Rett { x: 0., y: 100., w: 400., h: 300. };
+        let (q, _, _) = riquadro_sollevato(r, 1.);
+        assert!(q.y >= r.y && q.y + q.h <= r.y + r.h, "{q:?}");
+        assert!(q.w > r.w - 4., "di lato si solleva ancora");
+    }
     use protocollo::{Linea, Tratto};
 
     #[gpui::test]
