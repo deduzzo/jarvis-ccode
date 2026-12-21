@@ -70,7 +70,7 @@ Les nouvelles versions arrivent toutes seules : la barre du haut affiche « Jarv
 
 ## Depuis le code source
 
-Nécessite Rust (édition 2024).
+Nécessite Rust 1.100 ou plus récent (édition 2024) : `rustup update stable`. Avec un Rust plus ancien, la compilation s'arrête tout de suite. Sur Mac, il faut aussi Xcode avec le Metal Toolchain, qui compile les shaders de la fenêtre : `xcodebuild -downloadComponent MetalToolchain`.
 
 ```sh
 cargo test --workspace              # tous les tests
