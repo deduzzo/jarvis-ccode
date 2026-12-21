@@ -397,16 +397,18 @@ fn esito_gabbia(
 ) -> std::io::Result<(PathBuf, Vec<String>, Option<String>)> {
     match protetto {
         Ok((p, args)) => Ok((p, args, None)),
-        Err(e) if cfg!(windows) && matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex))
+        // Senza gabbia la sessione parte lo stesso, con un avviso nella finestra: su Linux
+        // manca bubblewrap, su Windows AppContainer non regge il profilo o il volume.
+        Err(e) if matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex))
             && e.kind() == std::io::ErrorKind::Unsupported => {
             let avviso = if matches!(ripiego_per, Some(Fornitore::Claude)) {
                 format!(
-                    "Su Windows Claude Code ({}) parte senza la gabbia di sistema. Comandi e hook possono scrivere anche negli altri progetti e nei dati di Jarvis CCode. Restano i permessi di Claude Code.",
+                    "Claude Code ({}) parte senza la gabbia di sistema. Comandi e hook possono scrivere anche negli altri progetti e nei dati di Jarvis CCode. Restano i permessi di Claude Code.",
                     nome_di(cartella)
                 )
             } else {
                 format!(
-                    "Su Windows Codex ({}) usa solo il sandbox workspace-write, con rete e senza conferme. Jarvis CCode non può proteggere gli altri progetti e i propri dati. Su volumi senza ACL anche i limiti di scrittura potrebbero non funzionare. Git potrebbe non riuscire a scrivere in .git.",
+                    "Codex ({}) usa solo il proprio sandbox workspace-write, con rete e senza conferme. Jarvis CCode non può proteggere gli altri progetti e i propri dati. Su Windows, su volumi senza ACL, anche questi limiti potrebbero non funzionare. Git potrebbe non riuscire a scrivere in .git.",
                     nome_di(cartella),
                 )
             };
@@ -1162,14 +1164,25 @@ mod prove_colori {
         }
     }
 
+    /// Senza gabbia (es. Linux senza bubblewrap) Claude e Codex partono lo stesso, con un
+    /// avviso; Codex senza il bypass. Un errore diverso da «non supportato» blocca l'avvio.
     #[cfg(unix)]
     #[test]
-    fn scrittura_senza_gabbia_non_si_avvia() {
+    fn scrittura_senza_gabbia_parte_con_avviso() {
         use std::io::ErrorKind;
+        let d = tempfile::tempdir().unwrap();
+        let cartella = d.path().join("repo");
+        std::fs::create_dir(&cartella).unwrap();
+        let (_, args, avviso) = esito_gabbia(Err(ErrorKind::Unsupported.into()), Some(Fornitore::Codex), &cartella, || {
+            Ok(("codex".into(), argomenti_sessione_codex(Path::new("/x/regia"), "", &cartella, PermessiCodex::SenzaGabbia, None, false)))
+        })
+        .unwrap();
+        assert!(!args.iter().any(|a| a.contains("bypass-approvals")), "{args:?}");
+        assert!(avviso.unwrap().contains("altri progetti"));
+        let (_, _, avviso) = esito_gabbia(Err(ErrorKind::Unsupported.into()), Some(Fornitore::Claude), &cartella, || Ok(("claude".into(), vec![]))).unwrap();
+        assert!(avviso.unwrap().contains("senza la gabbia"));
         for fornitore in [Fornitore::Claude, Fornitore::Codex] {
-            let errore = esito_gabbia(Err(ErrorKind::Unsupported.into()), Some(fornitore), Path::new("repo"),
-                || panic!("non deve avviare l'agente senza gabbia")).unwrap_err();
-            assert_eq!(errore.kind(), ErrorKind::Unsupported);
+            assert!(esito_gabbia(Err(ErrorKind::PermissionDenied.into()), Some(fornitore), &cartella, || panic!()).is_err());
         }
     }
 
@@ -1201,7 +1214,7 @@ mod prove_colori {
             || Ok(("claude".into(), vec!["--resume".into()]))).unwrap();
         assert_eq!(args.last().unwrap(), "--resume");
         let avviso = avviso.unwrap();
-        assert!(avviso.contains("Windows") && avviso.contains("Claude Code") && avviso.contains("coordinatore"));
+        assert!(avviso.contains("Claude Code") && avviso.contains("coordinatore"));
         assert!(avviso.contains("senza la gabbia") && avviso.contains("altri progetti"));
         let (p, _, avviso) = esito_gabbia(Ok(("gabbia".into(), vec![])), Some(Fornitore::Codex), &cartella, || panic!()).unwrap();
         assert!(p.ends_with("gabbia") && avviso.is_none());

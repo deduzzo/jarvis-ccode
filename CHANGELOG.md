@@ -19,6 +19,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Se il sistema non offre la gabbia (per esempio Linux senza bubblewrap), Claude Code e Codex partono lo stesso con un avviso nella finestra; Codex in quel caso usa il proprio sandbox e non salta le conferme.
 - Su Mac e Linux Claude Code, Codex e il coordinatore non partono se manca la gabbia e non possono affidare comandi esterni ai servizi di avvio del sistema. Su Linux il portachiavi di Git e GitHub richiede `xdg-dbus-proxy`.
 - Il custode verifica l’identità della finestra, del ponte del telefono e di `regia` anche quando un processo si stacca dal terminale.
 - Su Mac la protezione degli altri progetti e dei dati del custode comprende anche la creazione di collegamenti fisici ai loro file.
