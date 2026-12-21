@@ -663,7 +663,11 @@ impl Sessione {
             let (p, args) = protetto?;
             (p, args, None)
         } else if in_gabbia {
-            let protetto = sistema::scrittura::comando(a.radici, (!coordinatore).then_some(cartella), a.segnali, &p, args);
+            let protetto = sistema::scrittura::comando(a.radici, (!coordinatore).then_some(cartella), a.segnali, &p, args, |radice| {
+                protocollo::diario::scrivi("WARN", &format!(
+                    "Sessione {}. La cartella dei progetti {radice:?} non esiste e resta fuori dalla gabbia.", a.id
+                ));
+            });
             // Ricostruisci l'intero comando, senza recuperare argomenti del bypass.
             let fornitore = if usa_codex { Fornitore::Codex } else { Fornitore::Claude };
             esito_gabbia(protetto, Some(fornitore), cartella, || {
@@ -1160,7 +1164,7 @@ mod prove_colori {
         let eliminate: std::collections::BTreeSet<_> = comando.get_envs()
             .map(|(k, v)| { assert!(v.is_none()); k.to_str().unwrap() }).collect();
         assert_eq!(eliminate, VARIABILI_DEL_CUSTODE.into_iter().collect());
-        let errore = sistema::scrittura::comando(&[], None, Path::new(""), Path::new("codex.exe"), vec![]).unwrap_err();
+        let errore = sistema::scrittura::comando(&[], None, Path::new(""), Path::new("codex.exe"), vec![], |_| {}).unwrap_err();
         assert_eq!(errore.kind(), std::io::ErrorKind::Unsupported);
     }
 

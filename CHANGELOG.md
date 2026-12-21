@@ -11,6 +11,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- Su Linux, come su Mac, le sessioni protette non possono spostare o rinominare le cartelle che contengono i progetti o i dati del custode. La cartella personale resta scrivibile.
+- Su Mac e Linux il custode avvisa nel diario se all’avvio di una sessione in scrittura manca una cartella dei progetti scelta nelle impostazioni.
+
 ## [v0.5.15] - 2026-12-21 07:39
 
 ### Miglioramenti

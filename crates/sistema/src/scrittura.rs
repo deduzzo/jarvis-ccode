@@ -8,12 +8,24 @@ use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux;
 
+/// Solo gli antenati dei percorsi fisici, esclusa la radice. L'ordine di
+/// Path mette ciascun genitore prima dei figli, come richiede bubblewrap.
+#[cfg(unix)]
+fn genitori<'a>(basi: &'a [PathBuf], dati: &'a Path) -> std::collections::BTreeSet<&'a Path> {
+    basi.iter().map(PathBuf::as_path).chain([dati])
+        .flat_map(|p| p.ancestors().skip(1))
+        .filter(|p| p.parent().is_some())
+        .collect()
+}
+
 /// Una base è l'intero albero scelto dalla finestra, comprese le cartelle
 /// nascoste, quelle appena create e quelle che l'indice non ha ancora visto.
 /// Un progetto esterno non richiede eccezioni. Il coordinatore passa None.
+/// Segnala al chiamante ogni radice assente e continua con quelle disponibili.
 #[cfg(unix)]
 pub fn comando(
     radici: &[PathBuf], progetto: Option<&Path>, segnali: &Path, programma: &Path, args: Vec<String>,
+    mut radice_assente: impl FnMut(&Path),
 ) -> io::Result<(PathBuf, Vec<String>)> {
     use std::os::unix::fs::FileTypeExt;
     let err = |msg| io::Error::new(io::ErrorKind::InvalidInput, msg);
@@ -37,7 +49,10 @@ pub fn comando(
         // La finestra propone ~/dev anche quando ancora non esiste.
         // Un volume assente non deve bloccare il lavoro sugli altri.
         let base = match cartella(radice) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                radice_assente(radice);
+                continue;
+            }
             altro => altro?,
         };
         if progetto.as_ref().is_some_and(|p| base.starts_with(p)) {
@@ -62,7 +77,7 @@ pub fn comando(
 // locale. Il chiamante ricostruisce il comando senza bypass e avvisa.
 #[cfg(windows)]
 pub fn comando(
-    _: &[PathBuf], _: Option<&Path>, _: &Path, _: &Path, _: Vec<String>,
+    _: &[PathBuf], _: Option<&Path>, _: &Path, _: &Path, _: Vec<String>, _: impl FnMut(&Path),
 ) -> io::Result<(PathBuf, Vec<String>)> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "AppContainer non supporta la gabbia di scrittura"))
 }
@@ -87,11 +102,7 @@ fn macos(
         profilo.push_str("(allow file-write* (subpath (param \"PROGETTO\")))\n");
     }
     // Spostare un genitore cambierebbe il percorso fisico protetto.
-    let mut genitori = std::collections::BTreeSet::new();
-    for p in basi.iter().map(PathBuf::as_path).chain([dati]) {
-        genitori.extend(p.ancestors().skip(1).filter(|a| a.parent().is_some()));
-    }
-    for (i, p) in genitori.into_iter().enumerate() {
+    for (i, p) in genitori(basi, dati).into_iter().enumerate() {
         v.extend(["-D".into(), format!("GENITORE{i}={}", testo(p)?)]);
         profilo.push_str(&format!("(deny file-write-unlink (literal (param \"GENITORE{i}\")))\n"));
     }
@@ -114,12 +125,78 @@ fn macos(
     Ok((exe, v))
 }
 
+/// Solo fuori dalla CI si può saltare la prova se manca bubblewrap.
+#[cfg(all(test, unix))]
+fn per_prova<T>(esito: io::Result<T>) -> Option<T> {
+    match esito {
+        Ok(c) => Some(c),
+        Err(e) if !cfg!(target_os = "macos") && e.kind() == io::ErrorKind::Unsupported
+            && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
+            eprintln!("bubblewrap non disponibile: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
     use std::{fs, process::Command};
+
+    #[test]
+    fn i_genitori_dei_progetti_e_dei_dati_restano_scrivibili_ma_non_si_spostano() {
+        const FIGLIO: &str = "REGIA_PROVA_GENITORI";
+        if let Some(dati) = std::env::var_os(FIGLIO) {
+            let dati = Path::new(&dati);
+            let casa = Path::new("casa");
+            let dev = casa.join("dev");
+            let mio = dev.join("progetti/mio");
+            let servizio = dati.parent().unwrap();
+            for p in [casa, &dev, &mio, servizio] {
+                fs::write(p.join("prova"), "ok").unwrap();
+                fs::rename(p.join("prova"), p.join("scritto")).unwrap();
+            }
+            fs::create_dir(casa.join("libera")).unwrap();
+            fs::rename(casa.join("libera"), casa.join("spostata")).unwrap();
+            // rename diretto, senza il ripiego di mv sulla copia fra montaggi.
+            for p in [dev.as_path(), servizio, casa] {
+                let fuori = p.with_file_name("fuori");
+                fs::create_dir_all(&fuori).unwrap();
+                for dest in [p.with_file_name("rinominata"), fuori.join("spostata")] {
+                    let e = fs::rename(p, &dest).expect_err("cartella spostata");
+                    assert!(matches!(e.raw_os_error(), Some(libc::EBUSY | libc::EPERM | libc::EACCES)), "{p:?} → {dest:?}: {e}");
+                }
+            }
+            assert!(fs::write(dev.join("progetti/altro/no"), "no").is_err());
+            assert!(fs::write(dati.join("no"), "no").is_err());
+            return;
+        }
+        for servizio in ["casa/servizio", "casa/dev/progetti/mio/servizio"] {
+            let t = tempfile::tempdir_in("/tmp").unwrap();
+            let root = t.path().canonicalize().unwrap();
+            let base = root.join("casa/dev/progetti");
+            let mio = base.join("mio");
+            let dati = root.join(servizio).join("dati");
+            for dir in [&mio, &base.join("altro"), &dati] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            let segnali = dati.join("segnali.sock");
+            let _s = UnixListener::bind(&segnali).unwrap();
+            let _c = UnixListener::bind(dati.join("custode.sock")).unwrap();
+            let nome = std::thread::current().name().unwrap().to_string();
+            let c = comando(&[base], Some(&mio), &segnali, &std::env::current_exe().unwrap(),
+                vec!["--exact".into(), nome], |_| {});
+            let Some((exe, args)) = per_prova(c) else { return };
+            let o = Command::new(exe).args(args).current_dir(&root)
+                .env_clear().env("HOME", root.join("casa")).env(FIGLIO, &dati).output().unwrap();
+            assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
+            assert_eq!(fs::read(mio.join("scritto")).unwrap(), b"ok");
+            assert_eq!(fs::read(root.join("casa/scritto")).unwrap(), b"ok");
+        }
+    }
 
     #[test]
     fn protegge_tutte_le_basi_e_i_dati_anche_per_il_coordinatore() {
@@ -136,16 +213,11 @@ mod tests {
         let _s = UnixListener::bind(&segnali).unwrap();
         let _c = UnixListener::bind(casa.join("dati/custode.sock")).unwrap();
         let basi = [casa.join("alias"), casa.join("b")];
-        let prepara = |p: Option<&Path>| comando(&basi, p, &segnali, Path::new("/bin/sh"), vec![]);
+        let prepara = |p: Option<&Path>| comando(&basi, p, &segnali, Path::new("/bin/sh"), vec![], |_| {});
         assert!(prepara(Some(&casa.join("a"))).is_err());
         assert!(prepara(Some(&casa)).is_err());
         for progetto in [Some(casa.join("alias/mio")), None, Some(casa.join(".ssh"))] {
-            let c = prepara(progetto.as_deref());
-            if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none()
-                && c.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Unsupported) {
-                return;
-            }
-            let (exe, args) = c.unwrap();
+            let Some((exe, args)) = per_prova(prepara(progetto.as_deref())) else { return };
             let script = r#"
                 test "$(cat .ssh/prova)" = finto || exit 1
                 test "$(cat a/.altro/file)" = altro || exit 2

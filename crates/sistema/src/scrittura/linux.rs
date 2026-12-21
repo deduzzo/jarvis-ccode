@@ -15,10 +15,17 @@ pub(super) fn comando(
     let bwrap = bwrap_fidato(&BWRAP_FIDATI.map(Path::new)).ok_or_else(|| {
         io::Error::new(io::ErrorKind::Unsupported, "la gabbia richiede bubblewrap di sistema")
     })?;
-    // I riferimenti di /proc ai processi esterni darebbero accesso ai montaggi
-    // originali, compresi i progetti scrivibili e la presa dei comandi.
-    let mut opzioni = ["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"]
-        .map(String::from).to_vec();
+    let mut opzioni = ["--dev-bind", "/", "/", "--unshare-pid"].map(String::from).to_vec();
+    // Il kernel rifiuta rename e rmdir sui punti di montaggio (EBUSY).
+    // Rimonta ogni genitore su sé stesso con gli stessi diritti della radice,
+    // prima dei figli, senza riaprire percorsi già coperti dalla sola lettura.
+    let genitori = super::genitori(basi, dati);
+    for p in &genitori {
+        if !p.starts_with(dati) && !basi.iter().any(|b| p.starts_with(b)) {
+            let p = testo(p)?;
+            opzioni.extend(["--dev-bind", p, p].map(String::from));
+        }
+    }
     for base in basi {
         let p = testo(base)?;
         opzioni.extend(["--ro-bind", p, p].map(String::from));
@@ -28,12 +35,23 @@ pub(super) fn comando(
     if let Some(progetto) = progetto {
         let p = testo(progetto)?;
         opzioni.extend(["--bind", p, p].map(String::from));
+        // Anche i dati del custode possono trovarsi dentro il progetto.
+        // Fissa i loro genitori solo dopo aver rimontato il progetto.
+        for g in genitori {
+            if g != progetto && g.starts_with(progetto) {
+                let g = testo(g)?;
+                opzioni.extend(["--bind", g, g].map(String::from));
+            }
+        }
     }
     // La sola lettura impedisce di modificare i dati ma permette connect().
     // Copri il solo socket dei comandi, lasciando disponibile segnali.sock.
     let custode = dati.join("custode.sock");
     let dati = testo(dati)?;
-    opzioni.extend(["--ro-bind", dati, dati, "--ro-bind", "/dev/null", testo(&custode)?, "--"].map(String::from));
+    opzioni.extend(["--ro-bind", dati, dati, "--ro-bind", "/dev/null", testo(&custode)?].map(String::from));
+    // Monta per ultimo il /proc privato. Nessun bind dell'ospite deve
+    // ripristinare i riferimenti ai processi e ai montaggi esterni.
+    opzioni.extend(["--proc", "/proc", "--"].map(String::from));
 
     // Prova i montaggi effettivi prima di affidare a bwrap il comando della PTY.
     let prova = Command::new(&bwrap).args(&opzioni).arg("/usr/bin/true").output()
@@ -76,12 +94,7 @@ mod tests {
             exit 0
         "#;
         let c = comando(&[base], Some(&repo), &dati, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
-        if std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none()
-            && c.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Unsupported)
-        {
-            return;
-        }
-        let (p, args) = c.unwrap();
+        let Some((p, args)) = crate::scrittura::per_prova(c) else { return };
         let o = Command::new(p).args(args).current_dir(&repo)
             .env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &casa)
             .env("SSH_AUTH_SOCK", &agente).output().unwrap();

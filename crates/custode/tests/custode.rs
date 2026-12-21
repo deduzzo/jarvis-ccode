@@ -5069,8 +5069,11 @@ exec cat
     }
     let mut c = Cliente::nuovo(&dati);
     c.manda(&Richiesta::Iscriviti);
-    c.manda(&Richiesta::Cartelle { radici: vec![dev.clone()] });
+    let assente = casa.join("volume assente");
+    c.manda(&Richiesta::Cartelle { radici: vec![assente.clone(), dev.clone()] });
     let web = apri(&mut c, &dev.join("web"));
+    let diario = std::fs::read_to_string(casa.join("diari/custode.log")).unwrap();
+    assert!(diario.lines().any(|r| r.contains("WARN") && r.contains(assente.to_str().unwrap())), "{diario}");
     c.manda(&Richiesta::ApriProfilo { cartella: dev.join("api"), profilo: "Codex".into() });
     let api = attesa_ruolo(&mut c, 2, false);
     assert!(api.codex);
