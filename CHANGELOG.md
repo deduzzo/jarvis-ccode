@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.12] - 2026-12-21 03:13
+
 ### Miglioramenti
 
 - Nel mosaico la tessera su cui fai clic diventa sempre la più grande, anche quando le altre sono ferme. Dopo vengono le sessioni che aspettano te, poi quelle che lavorano, poi quelle ferme su un prompt.
