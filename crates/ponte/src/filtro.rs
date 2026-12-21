@@ -25,7 +25,6 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         R::Iscriviti
         | R::Elenco
         | R::Schermo { .. }
-        | R::Scorri { .. }
         | R::Cerca { .. }
         | R::ModelliLocali
         // Sola lettura: la chat del coordinatore (il custode la dà solo per la sua sessione) e il
@@ -46,7 +45,10 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::ConfermaRevisione { .. }
         // La scelta su un mockup è dell'utente, come nella finestra: il telefono è l'utente.
         | R::RispondiMockup { .. }
-        | R::Riprendi { .. } => Livello::Risponde,
+        | R::Riprendi { .. }
+        // Con un programma che usa il mouse lo scorrimento diventa un evento della rotella scritto
+        // nel terminale (può muovere la selezione di un menu): non è più sola lettura.
+        | R::Scorri { .. } => Livello::Risponde,
         R::Tasti { .. }
         | R::Incolla { .. }
         | R::Ferma { .. }
@@ -173,7 +175,6 @@ mod tests {
             R::Iscriviti,
             R::Elenco,
             R::Schermo { id: 1 },
-            R::Scorri { id: 1, righe: 3, punto: None },
             R::Cerca { testo: "x".into() },
             R::ModelliLocali,
             R::UltimeRisposte { id: 1 },
@@ -184,6 +185,7 @@ mod tests {
     fn risponde() -> Vec<R> {
         vec![
             R::RispondiPermesso { richiesta: 1, consenti: false },
+            R::Scorri { id: 1, righe: 3, punto: None },
             R::ConsentiLetto { richiesta: 1, impronta: "x".into() },
             R::RispondiDomanda { richiesta: 1, risposte: vec![] },
             R::Rispondi { domanda: 1, si: true },

@@ -17,6 +17,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Un telefono abbinato in sola osservazione non può più scorrere i terminali: nei programmi che usano il mouse lo scorrimento arriva come rotella e potrebbe muovere la selezione di un menu.
 - Puoi selezionare il testo trascinando anche su una tessera non ancora attiva: lo stesso clic la attiva e comincia la selezione.
 - Con il trackpad o la rotella ora scorri anche le sessioni di Claude Code a tutto schermo (`"tui": "fullscreen"`) e gli altri programmi che usano il mouse: lo scorrimento arriva al programma nel punto in cui si trova il puntatore.
 
