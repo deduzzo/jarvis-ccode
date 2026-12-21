@@ -70,7 +70,7 @@ Le versioni nuove arrivano da sole: nella barra in alto compare «Jarvis CCode X
 
 ## Dal codice sorgente
 
-Serve Rust (edizione 2024).
+Serve Rust 1.100 o successivo (edizione 2024): `rustup update stable`. Con un Rust più vecchio la compilazione si ferma subito. Sul Mac serve anche Xcode con il Metal Toolchain, che compila gli shader della finestra: `xcodebuild -downloadComponent MetalToolchain`.
 
 ```sh
 cargo test --workspace              # tutti i test

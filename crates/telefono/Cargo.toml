@@ -1,6 +1,7 @@
 [package]
 name = "telefono"
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 # Non si pubblica su crates.io (e per cargo-deny è un crate privato: la licenza non è ancora scelta).
 publish = false

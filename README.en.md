@@ -70,7 +70,7 @@ New versions arrive by themselves: the top bar shows «Jarvis CCode X disponibil
 
 ## From source
 
-Requires Rust (2024 edition).
+Requires Rust 1.100 or later (2024 edition): `rustup update stable`. With an older Rust the build stops right away. On the Mac you also need Xcode with the Metal Toolchain, which compiles the window's shaders: `xcodebuild -downloadComponent MetalToolchain`.
 
 ```sh
 cargo test --workspace              # all tests
