@@ -63,7 +63,7 @@ void main() {
     expect(find.byType(SchermataNuova), findsNothing);
   });
 
-  testWidgets('progetto già aperto porta al terminale', (t) async {
+  testWidgets('progetto già aperto restituisce la sessione', (t) async {
     final (nuc, c, esiti) = await mostra(t);
     c.applica(const NotiziaApp.profili(profili: profili));
     c.applica(NotiziaApp.progetti(progetti: [ProgettoApp(nome: 'alfa', cartella: '/p/alfa', descrizione: '', sessione: BigInt.from(4))]));

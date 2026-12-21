@@ -15,6 +15,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Sul telefono puoi leggere i messaggi delle sessioni e risalire nella cronologia anche con il livello Osserva. Il Mac invia solo la pagina richiesta e abbrevia i risultati degli strumenti.
 - Quando scrivi dalla conversazione, il Mac verifica che la sessione sia ancora la stessa e che non ci siano richieste aperte, anche prima di premere Invio.
+- Sul telefono le sessioni si aprono nella vista Conversazione. Tocca uno strumento per vedere il risultato, rispondi alle richieste nelle schede e scrivi o detta un messaggio. Regola il testo con A− e A+ e ritrova il terminale nel menu ⋯.
+
+### Miglioramenti
+
+- Anche nella chat del coordinatore puoi leggere elenchi e grassetto e scorrere in orizzontale i blocchi di codice.
+
+### Correzioni
+
+- Sul telefono, se il Mac cambia una domanda o le sue opzioni, la scheda cancella le scelte precedenti per evitare di inviare una risposta sbagliata.
 
 ## [v0.5.18] - 2026-12-21 11:27
 

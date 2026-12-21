@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../collegamento.dart';
@@ -29,7 +30,26 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
   @override
   void didUpdateWidget(SchedaAttesa vecchia) {
     super.didUpdateWidget(vecchia);
-    if (firmaAttesa(vecchia.attesa) != firmaAttesa(widget.attesa)) _lettoTutto = false;
+    if (identical(vecchia.attesa, widget.attesa)) return;
+    if (firmaAttesa(vecchia.attesa) != firmaAttesa(widget.attesa)) {
+      _lettoTutto = false;
+      _scelte.clear();
+    } else if (_scelte.isNotEmpty && !_stesseDomande(vecchia.attesa, widget.attesa)) {
+      _scelte.clear();
+    }
+  }
+
+  // La firma non include il contenuto di DomandaApp e la stessa lista di
+  // opzioni viene ricreata ogni volta che il Mac rimanda le attese.
+  bool _stesseDomande(Attesa prima, Attesa ora) {
+    if (prima is! Attesa_Domanda || ora is! Attesa_Domanda || prima.domande.length != ora.domande.length) return false;
+    for (final (i, a) in prima.domande.indexed) {
+      final b = ora.domande[i];
+      if (a.testo != b.testo || a.intestazione != b.intestazione || a.multipla != b.multipla || !listEquals(a.opzioni, b.opzioni)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Nucleo get n => widget.collegamento.nucleo;
@@ -58,18 +78,24 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
   @override
   Widget build(BuildContext context) {
     final a = widget.attesa;
-    return Vetro(
-      bordo: Colori.ambra.withValues(alpha: 0.45),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (widget.collegamento.nomeMac != null) EtichettaMac(widget.collegamento),
-        Row(children: [
-          Icon(_icona(a), color: Colori.ambra, size: 20),
-          const SizedBox(width: 8),
-          Expanded(child: Text(titoloAttesa(a), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
+    final titolo = titoloAttesa(a);
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      label: titolo,
+      child: Vetro(
+        bordo: Colori.ambra.withValues(alpha: 0.45),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (widget.collegamento.nomeMac != null) EtichettaMac(widget.collegamento),
+          ExcludeSemantics(child: Row(children: [
+            Icon(_icona(a), color: Colori.ambra, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text(titolo, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
+          ])),
+          const SizedBox(height: 10),
+          ..._corpo(a),
         ]),
-        const SizedBox(height: 10),
-        ..._corpo(a),
-      ]),
+      ),
     );
   }
 
@@ -95,7 +121,7 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
           if (completo && !_lettoTutto)
             const Padding(
               padding: EdgeInsets.only(top: 6),
-              child: Text('Scorri fino in fondo per poter consentire', style: TextStyle(color: Colori.tenue, fontSize: 12)),
+              child: Text('Scorri fino in fondo per poter consentire', style: TextStyle(color: Colori.testo, fontSize: 12)),
             ),
           if (!completo)
             const Padding(
@@ -109,7 +135,7 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
                 testo: 'Consenti',
                 onPressed: _occupata || !_lettoTutto ? null : () => _consenti(a),
               ),
-            PulsanteVetro(testo: 'Nega', colore: Colori.rosso, onPressed: () => n.nega(richiesta)),
+            PulsanteVetro(testo: 'Nega', colore: const Color(0xFFFF96AA), onPressed: () => n.nega(richiesta)),
             PulsanteVetro(testo: 'Al terminale', onPressed: () => n.lascia(richiesta)),
           ]),
         ];
@@ -119,21 +145,13 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
         return [
           for (final (i, d) in domande.indexed) ...[
             if (d.intestazione.isNotEmpty)
-              Text(d.intestazione.toUpperCase(), style: const TextStyle(color: Colori.tenue, fontSize: 11, letterSpacing: 1)),
+              Text(d.intestazione.toUpperCase(), style: const TextStyle(color: Colori.testo, fontSize: 12, letterSpacing: 1)),
             Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Text(d.testo)),
             Wrap(spacing: 8, runSpacing: 8, children: [
               for (final o in d.opzioni)
                 semplice
-                    ? ActionChip(label: Text(o), onPressed: () => n.rispondiDomanda(richiesta, [o]))
-                    : FilterChip(
-                        label: Text(o),
-                        selected: _scelte[i]?.contains(o) ?? false,
-                        onSelected: (si) => setState(() {
-                          final s = _scelte.putIfAbsent(i, () => <String>{});
-                          if (!d.multipla) s.clear();
-                          si ? s.add(o) : s.remove(o);
-                        }),
-                      ),
+                    ? PulsanteVetro(testo: o, onPressed: () => n.rispondiDomanda(richiesta, [o]))
+                    : _opzione(i, d, o),
             ]),
             const SizedBox(height: 8),
           ],
@@ -154,10 +172,10 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
           if (!_lettoTutto)
             const Padding(
               padding: EdgeInsets.only(top: 6),
-              child: Text('Scorri fino in fondo per poter inviare', style: TextStyle(color: Colori.tenue, fontSize: 12)),
+              child: Text('Scorri fino in fondo per poter inviare', style: TextStyle(color: Colori.testo, fontSize: 12)),
             ),
           if (motivo.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 8), child: Text(motivo, style: const TextStyle(color: Colori.tenue, fontSize: 13))),
+            Padding(padding: const EdgeInsets.only(top: 8), child: Text(motivo, style: const TextStyle(color: Colori.testo, fontSize: 13))),
           const SizedBox(height: 12),
           _Pulsanti([
             PulsanteNeon(testo: 'Invia', onPressed: _lettoTutto ? () => n.inviaProposta(proposta) : null),
@@ -173,8 +191,27 @@ class _SchedaAttesaState extends State<SchedaAttesa> {
     }
   }
 
+  // Le opzioni possono essere frasi lunghe: un chip le ridurrebbe a una riga.
+  Widget _opzione(int i, DomandaApp d, String testo) {
+    final scelta = _scelte[i]?.contains(testo) ?? false;
+    return OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size.square(48),
+        visualDensity: VisualDensity.standard,
+        foregroundColor: scelta ? Colori.azzurro : Colori.testo,
+      ),
+      icon: Icon(scelta ? Icons.check_circle_rounded : Icons.circle_outlined),
+      label: Semantics(selected: scelta, child: Text(testo)),
+      onPressed: () => setState(() {
+        final s = _scelte.putIfAbsent(i, () => <String>{});
+        if (!d.multipla) s.clear();
+        scelta ? s.remove(testo) : s.add(testo);
+      }),
+    );
+  }
+
   List<Widget> _siNo(String testo, void Function(bool) rispondi) => [
-        if (testo.trim().isNotEmpty) Text(testo, style: const TextStyle(color: Colori.tenue)),
+        if (testo.trim().isNotEmpty) Text(testo, style: const TextStyle(color: Colori.testo)),
         const SizedBox(height: 12),
         _Pulsanti([
           PulsanteNeon(testo: 'Sì', onPressed: () => rispondi(true)),

@@ -335,7 +335,7 @@ void ultimoEvento() {
     expect(find.textContaining('ferma da'), findsNothing);
   });
 
-  testWidgets('mosaico: anteprime chieste mentre si vede, tocco apre il terminale', (t) async {
+  testWidgets('mosaico: anteprime chieste mentre si vede, tocco apre la conversazione', (t) async {
     final (nuc, c, _) = await mostra(t);
     expect(nuc.chiamate.where((x) => x == 'anteprime'), isEmpty, reason: 'nell\'elenco non si chiedono');
     await t.tap(find.byKey(const ValueKey('vista-mosaico')));
@@ -361,8 +361,8 @@ void ultimoEvento() {
     expect(find.byKey(const ValueKey('tessera-1')), findsNothing);
     await t.tap(find.byKey(const ValueKey('tessera-2')));
     await t.pumpAndSettle();
-    expect(nuc.chiamate, contains('guarda(2)'));
-    // Con il terminale sopra non si chiede niente.
+    expect(nuc.chiamate, contains('conversazione(2,null,null)'));
+    // Con la conversazione sopra non si chiede niente.
     final prima = nuc.chiamate.where((x) => x == 'anteprime').length;
     await t.pump(const Duration(seconds: 9));
     expect(nuc.chiamate.where((x) => x == 'anteprime').length, prima);

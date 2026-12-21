@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../collegamento.dart';
+import '../custodia.dart';
 import '../dettatura.dart';
 import '../lettore.dart';
 import '../nucleo.dart';
@@ -12,12 +13,12 @@ import '../sblocco.dart';
 import '../tema.dart';
 import '../terminale_pittore.dart';
 import 'attese.dart';
+import 'conversazione.dart';
 import 'coordinatore.dart';
 import 'mac.dart';
 import 'mockup.dart';
 import 'nuova.dart';
 import 'revisioni.dart';
-import 'terminale.dart';
 
 /// Identità e dati viaggiano insieme anche dopo una ricerca o un riordino.
 typedef SessioneMac = (Collegamento, SessioneApp);
@@ -42,6 +43,7 @@ class SchermataSessioni extends StatefulWidget {
     required this.onAbbinaAltro,
     this.onRelay,
     this.relay,
+    this.custodia,
     this.dettatura,
     this.lettore,
     this.vistaWeb = true,
@@ -52,6 +54,7 @@ class SchermataSessioni extends StatefulWidget {
   final List<Collegamento> collegamenti;
   final String? filtro;
   final ValueChanged<String?> onFiltro;
+  final Custodia? custodia;
   final Dettatura? dettatura;
   final Lettore? lettore;
   final Future<String?> Function(Collegamento, String)? onRelay;
@@ -192,16 +195,16 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
     if (mounted && scelto != null && widget.collegamenti.contains(scelto)) azione(scelto);
   }
 
-  void _apriTerminale(Collegamento c, SessioneApp s) {
+  void _apriSessione(Collegamento c, SessioneApp s) {
     if (s.inStandby) return c.nucleo.riprendi(s.id);
     if (s.tipo == 'coordinatore') return _apriCoordinatore(c);
-    _vaiAlTerminale(c, s.id);
+    _vaiAllaConversazione(c, s.id);
   }
 
-  void _vaiAlTerminale(Collegamento c, BigInt id) {
+  void _vaiAllaConversazione(Collegamento c, BigInt id) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => SchermataTerminale(id: id, collegamento: c, dettatura: widget.dettatura),
+        builder: (_) => SchermataConversazione(sblocco: widget.sblocco, custodia: widget.custodia, id: id, collegamento: c, dettatura: widget.dettatura),
       ),
     );
   }
@@ -275,7 +278,7 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
       ),
     );
     // Un progetto già aperto: dritti alla sua sessione.
-    if (aperta != null && mounted) _vaiAlTerminale(c, aperta);
+    if (aperta != null && mounted) _vaiAllaConversazione(c, aperta);
   }
 
   Future<void> _dimentica(Collegamento c) async {
@@ -336,7 +339,7 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
     child: SchedaSessione(
       collegamento: c,
       sessione: s,
-      onTap: () => _apriTerminale(c, s),
+      onTap: () => _apriSessione(c, s),
       onRiprendi: s.inPila || s.inStandby ? () => c.nucleo.riprendi(s.id) : null,
     ),
   );
@@ -463,7 +466,7 @@ class _SchermataSessioniState extends State<SchermataSessioni> {
                           duration: durata,
                           transitionBuilder: passaggio,
                           child: _mosaico
-                              ? GrigliaMosaico(key: const ValueKey('mosaico'), sessioni: vive, onTap: _apriTerminale)
+                              ? GrigliaMosaico(key: const ValueKey('mosaico'), sessioni: vive, onTap: _apriSessione)
                               : Column(
                                   key: const ValueKey('elenco'),
                                   crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -60,6 +60,12 @@ class CustodiaFinta implements Custodia {
   @override
   Future<void> dimentica() async => macSalvato = null;
 
+  int passi = 0;
+  @override
+  Future<int> scalaConversazione() async => passi;
+  @override
+  Future<void> salvaScalaConversazione(int valore) async => passi = valore;
+
   String? scelto;
   @override
   Future<String?> filtro() async => scelto;

@@ -138,26 +138,33 @@ class PulsanteNeon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final attivo = onPressed != null;
-    return AnimatedOpacity(
-      duration: durata,
-      opacity: attivo ? 1 : 0.4,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: Colori.neon,
-          borderRadius: BorderRadius.circular(14),
-          boxShadow: attivo ? [BoxShadow(color: Colori.azzurro.withValues(alpha: 0.35), blurRadius: 18)] : null,
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: onPressed,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-              child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
-                if (icona != null) ...[Icon(icona, color: Colori.fondo, size: 20), const SizedBox(width: 8)],
-                Text(testo, style: const TextStyle(color: Colori.fondo, fontWeight: FontWeight.w700, fontSize: 16)),
-              ]),
+    return Semantics(
+      button: true,
+      enabled: attivo,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+        child: AnimatedOpacity(
+          duration: durata,
+          opacity: attivo ? 1 : 0.4,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: Colori.neon,
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: attivo ? [BoxShadow(color: Colori.azzurro.withValues(alpha: 0.35), blurRadius: 18)] : null,
+            ),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: onPressed,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
+                    if (icona != null) ...[Icon(icona, color: Colori.fondo, size: 20), const SizedBox(width: 8)],
+                    Flexible(child: Text(testo, textAlign: TextAlign.center, style: const TextStyle(color: Colori.fondo, fontWeight: FontWeight.w700, fontSize: 16))),
+                  ]),
+                ),
+              ),
             ),
           ),
         ),
@@ -178,6 +185,7 @@ class PulsanteVetro extends StatelessWidget {
   Widget build(BuildContext context) => OutlinedButton(
         onPressed: onPressed,
         style: OutlinedButton.styleFrom(
+          minimumSize: const Size(48, 48),
           foregroundColor: colore,
           side: BorderSide(color: colore.withValues(alpha: 0.4)),
           backgroundColor: Colori.vetro,

@@ -67,6 +67,10 @@ abstract class Custodia {
   /// Il nodo da mostrare, oppure null per «Tutti».
   Future<String?> filtro();
   Future<void> salvaFiltro(String? nodo);
+
+  /// Passi di ingrandimento rispetto alla dimensione scelta nel sistema.
+  Future<int> scalaConversazione();
+  Future<void> salvaScalaConversazione(int passi);
 }
 
 /// Il portachiavi del telefono: su iOS solo su questo dispositivo e mai in iCloud, su Android
@@ -86,6 +90,14 @@ class CustodiaPortachiavi implements Custodia {
   String get _segreto => '${_prefisso}identita';
   String get _mac => '${_prefisso}mac';
   String get _macs => '${_prefisso}macs';
+  String get _scala => '${_prefisso}scalaConversazione';
+
+  @override
+  Future<int> scalaConversazione() async => int.tryParse(await _p.read(key: _scala) ?? '') ?? 0;
+
+  @override
+  Future<void> salvaScalaConversazione(int passi) => _p.write(key: _scala, value: passi.toString());
+
   String get _filtro => '${_prefisso}filtroMac';
 
   @override

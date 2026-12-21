@@ -258,11 +258,29 @@ Con l'app aperta, il telefono si collega a tutti i Mac abbinati. Una riga per Ma
 
 - **Tutti** mostra nella stessa schermata permessi, domande, mockup, stato dei coordinatori e sessioni con i rispettivi allarmi. Le sessioni che aspettano te vengono prima, raggruppate per Mac. Il nome colorato indica da dove arriva ogni voce.
 - **Solo Mac mini**, per esempio, limita l'elenco, la ricerca e il mosaico a quel Mac. L'app ricorda il filtro al prossimo avvio. Con un solo Mac i filtri e le etichette spariscono.
-- Tocca una sessione per aprirne il terminale o un coordinatore per scrivergli. Le risposte vanno al Mac della scheda. Per **+**, **Revisioni**, il pulsante **Coordinatore**, **Relay** e **Dimentica il Mac**, con **Tutti** scegli su quale Mac agire. Con un filtro l'app usa il Mac selezionato.
+- Tocca una sessione per aprire la **Conversazione** o un coordinatore per scrivergli nella sua chat, anche a voce. Le risposte vanno al Mac della scheda. Per **+**, **Revisioni**, il pulsante **Coordinatore**, **Relay** e **Dimentica il Mac**, con **Tutti** scegli su quale Mac agire. Con un filtro l'app usa il Mac selezionato.
 
 In sottofondo i collegamenti si chiudono e puoi ricevere notifiche se le hai configurate sui Mac. Una notifica con una sessione apre quella del Mac che l'ha inviata, anche se il filtro la nasconde. Per **Consenti** devi leggere il comando e confermare con la biometria o il codice del telefono. Il riquadro e la Live Activity mostrano l'ultimo totale noto delle attese di tutti i Mac, indipendentemente dal filtro.
 
 Per esplorare la schermata scegli **Prova senza Mac** all'abbinamento o dal menu. Puoi provare i filtri con un Mac mini e un MacBook finti. Durante la prova i Mac reali rimangono scollegati. **Esci** ripristina i collegamenti e il filtro che avevi scelto.
+
+### Conversazione
+
+Nell'elenco e nel mosaico, tocca una sessione per leggere i tuoi messaggi a destra e le risposte dell'agente a sinistra. Con **A−** e **A+** regoli il testo a partire dalla dimensione scelta nel sistema. L'app ricorda la regolazione. Puoi scorrere in orizzontale i blocchi di codice. I link mostrano la destinazione e restano inattivi.
+
+Tocca la riga di uno strumento per vedere il comando o il file, l'esito e un estratto del risultato, se disponibile. Tocca di nuovo per richiuderla. Il Mac abbrevia i testi lunghi e filtra le variabili d'ambiente riconoscibili negli estratti. Evita di scrivere segreti in chat.
+
+Con la vista aperta l'app controlla ogni due secondi se ci sono novità. In fondo segui i nuovi messaggi automaticamente. Se risali, mantieni il punto di lettura. Usa **Messaggi precedenti** per andare più indietro. Se nel frattempo è arrivata più di una pagina, **Nuovi messaggi** ti porta all'ultima.
+
+Il livello scelto sul Mac stabilisce cosa puoi fare dal telefono.
+
+- **Osserva** permette di leggere la conversazione. Il Mac manda sul collegamento cifrato fino a 40 messaggi per pagina, entro 64 KiB.
+- **Risponde** permette anche di rispondere alle domande e ai permessi nelle schede. Per **Consenti** leggi il comando fino in fondo e conferma con la biometria o il codice del telefono.
+- **Completo** permette anche di scrivere o dettare. Con **Detta** prepari una bozza, poi tocca **Invia**. Lo stato sopra il campo indica se l'agente lavora, aspetta un prompt o ha una richiesta aperta. L'invio si ferma se manca il collegamento, lo stato è sconosciuto o devi prima rispondere. Se si interrompe dopo l'inserimento del testo, controlla il terminale prima di riprovare.
+
+Se il programma sul Mac non supporta l'incolla protetto, la conversazione sostituisce gli a capo con spazi per evitare di inviare il messaggio a metà.
+
+Per vedere lo schermo originale apri **⋯ → Terminale**. Se il Mac non riesce a leggere la trascrizione, puoi usare direttamente **Apri il terminale**. Per Goose serve un file JSONL della singola sessione. Con il solo archivio condiviso usa il terminale.
 
 ## Docker
 

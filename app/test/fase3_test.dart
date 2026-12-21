@@ -27,7 +27,7 @@ void main() {
   testWidgets('bolle dalla conversazione del coordinatore', (t) async {
     final (nuc, c, _, _) = await coordinatore(t);
     expect(nuc.chiamate, contains('risposte(9)'));
-    c.applica(NotiziaApp.risposte(id: BigInt.from(9), voci: [v('utente', 'fai il punto'), v('coordinatore', 'Tre sessioni al lavoro')]));
+    c.applica(NotiziaApp.risposte(id: BigInt.from(9), voci: [v('utente', 'fai il punto'), v('coordinatore', '**Tre** sessioni al lavoro')]));
     await t.pumpAndSettle();
     expect(find.text('fai il punto'), findsOneWidget);
     expect(find.text('Tre sessioni al lavoro'), findsOneWidget);

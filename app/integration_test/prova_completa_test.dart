@@ -121,6 +121,11 @@ void main() {
     await foto(t, '05-sessione');
 
     await t.tap(find.text(nome));
+    await aspetta(t, find.byTooltip('Altre opzioni'), cosa: 'la conversazione');
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Altre opzioni'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Terminale'));
     await aspetta(t, schermo, cosa: 'lo schermo del terminale');
     // Il Mac può già aver mandato lo schermo mentre l’elenco sta ancora uscendo di scena.
     await t.pumpAndSettle();
@@ -137,6 +142,8 @@ void main() {
     }
     FocusManager.instance.primaryFocus?.unfocus();
     await foto(t, '06-terminale');
+    await t.pageBack();
+    await t.pumpAndSettle();
 
     await t.pageBack();
     await aspetta(t, find.widgetWithText(PulsanteNeon, 'Consenti'), cosa: 'il permesso');
