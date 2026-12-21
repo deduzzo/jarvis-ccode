@@ -20,6 +20,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Miglioramenti
 
 - Anche nella chat del coordinatore puoi leggere elenchi e grassetto e scorrere in orizzontale i blocchi di codice.
+- Nella documentazione dell'app per Android e iOS trovi le foto della vista Conversazione, anche con uno strumento aperto e con i caratteri ingranditi.
 
 ### Correzioni
 
