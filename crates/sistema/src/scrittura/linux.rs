@@ -9,7 +9,9 @@ pub(super) fn comando(
     basi: &[PathBuf], progetto: Option<&Path>, dati: &Path, programma: &Path, args: Vec<String>,
 ) -> io::Result<(PathBuf, Vec<String>)> {
     let bwrap = bwrap_fidato(&BWRAP_FIDATI.map(Path::new)).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::Unsupported, "la gabbia richiede bubblewrap di sistema")
+        // Solo questo caso (bubblewrap non installato) ammette il ripiego con avviso: ogni
+        // altro errore della gabbia ferma l'avvio.
+        io::Error::new(io::ErrorKind::NotFound, "la gabbia richiede bubblewrap di sistema")
     })?;
     let mut opzioni = ["--dev-bind", "/", "/", "--unshare-pid"].map(String::from).to_vec();
     // Il kernel rifiuta rename e rmdir sui punti di montaggio (EBUSY).

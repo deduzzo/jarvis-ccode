@@ -137,7 +137,7 @@ fn macos(
 fn per_prova<T>(esito: io::Result<T>) -> Option<T> {
     match esito {
         Ok(c) => Some(c),
-        Err(e) if !cfg!(target_os = "macos") && e.kind() == io::ErrorKind::Unsupported
+        Err(e) if !cfg!(target_os = "macos") && matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::NotFound)
             && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none() => {
             eprintln!("bubblewrap non disponibile: {e}");
             None

@@ -397,10 +397,11 @@ fn esito_gabbia(
 ) -> std::io::Result<(PathBuf, Vec<String>, Option<String>)> {
     match protetto {
         Ok((p, args)) => Ok((p, args, None)),
-        // Senza gabbia la sessione parte lo stesso, con un avviso nella finestra: su Linux
-        // manca bubblewrap, su Windows AppContainer non regge il profilo o il volume.
-        Err(e) if matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex))
-            && e.kind() == std::io::ErrorKind::Unsupported => {
+        // Senza gabbia la sessione parte lo stesso, con un avviso nella finestra, solo se il
+        // motore manca davvero: su Linux bubblewrap non installato (NotFound), su Windows
+        // AppContainer che non regge il profilo o il volume (Unsupported). Su macOS mai.
+        // Un errore della prova della gabbia ferma l'avvio.
+        Err(e) if matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex)) && ripiego_ammesso(e.kind()) => {
             let avviso = if matches!(ripiego_per, Some(Fornitore::Claude)) {
                 format!(
                     "Claude Code ({}) parte senza la gabbia di sistema. Comandi e hook possono scrivere anche negli altri progetti e nei dati di Jarvis CCode. Restano i permessi di Claude Code.",
@@ -426,6 +427,17 @@ fn esito_gabbia(
             Ok((p, args, Some(avviso)))
         }
         Err(e) => Err(e),
+    }
+}
+
+/// Il ripiego senza gabbia vale solo quando il motore della gabbia non c'è.
+fn ripiego_ammesso(k: std::io::ErrorKind) -> bool {
+    if cfg!(windows) {
+        k == std::io::ErrorKind::Unsupported
+    } else if cfg!(target_os = "macos") {
+        false
+    } else {
+        k == std::io::ErrorKind::NotFound
     }
 }
 
@@ -1166,23 +1178,29 @@ mod prove_colori {
 
     /// Senza gabbia (es. Linux senza bubblewrap) Claude e Codex partono lo stesso, con un
     /// avviso; Codex senza il bypass. Un errore diverso da «non supportato» blocca l'avvio.
+    /// Su Linux senza bubblewrap Claude e Codex partono con un avviso (Codex senza bypass);
+    /// una prova della gabbia fallita ferma l'avvio; su macOS nessun ripiego.
     #[cfg(unix)]
     #[test]
-    fn scrittura_senza_gabbia_parte_con_avviso() {
+    fn scrittura_senza_gabbia_solo_se_manca_bubblewrap() {
         use std::io::ErrorKind;
         let d = tempfile::tempdir().unwrap();
         let cartella = d.path().join("repo");
         std::fs::create_dir(&cartella).unwrap();
-        let (_, args, avviso) = esito_gabbia(Err(ErrorKind::Unsupported.into()), Some(Fornitore::Codex), &cartella, || {
-            Ok(("codex".into(), argomenti_sessione_codex(Path::new("/x/regia"), "", &cartella, PermessiCodex::SenzaGabbia, None, false)))
-        })
-        .unwrap();
-        assert!(!args.iter().any(|a| a.contains("bypass-approvals")), "{args:?}");
-        assert!(avviso.unwrap().contains("altri progetti"));
-        let (_, _, avviso) = esito_gabbia(Err(ErrorKind::Unsupported.into()), Some(Fornitore::Claude), &cartella, || Ok(("claude".into(), vec![]))).unwrap();
-        assert!(avviso.unwrap().contains("senza la gabbia"));
+        let manca = || Err(ErrorKind::NotFound.into());
+        let ripiego = || Ok(("codex".into(), argomenti_sessione_codex(Path::new("/x/regia"), "", &cartella, PermessiCodex::SenzaGabbia, None, false)));
+        let esito = esito_gabbia(manca(), Some(Fornitore::Codex), &cartella, ripiego);
+        if cfg!(target_os = "macos") {
+            assert!(esito.is_err());
+        } else {
+            let (_, args, avviso) = esito.unwrap();
+            assert!(!args.iter().any(|a| a.contains("bypass-approvals")), "{args:?}");
+            assert!(avviso.unwrap().contains("altri progetti"));
+        }
         for fornitore in [Fornitore::Claude, Fornitore::Codex] {
-            assert!(esito_gabbia(Err(ErrorKind::PermissionDenied.into()), Some(fornitore), &cartella, || panic!()).is_err());
+            for k in [ErrorKind::Unsupported, ErrorKind::PermissionDenied] {
+                assert!(esito_gabbia(Err(k.into()), Some(fornitore), &cartella, || panic!("non deve partire senza gabbia")).is_err());
+            }
         }
     }
 
