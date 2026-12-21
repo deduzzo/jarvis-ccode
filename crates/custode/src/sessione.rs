@@ -1095,38 +1095,42 @@ mod prove_colori {
 
     #[test]
     fn intermedio_del_ripiego_rimuove_le_variabili_estranee() {
-        // Il processo intermedio parte con una PTY simulata da un ambiente di prova.
-        if std::env::var_os("REGIA_PROVA_RIPIEGO").is_none() {
-            let d = tempfile::tempdir().unwrap();
-            let mut prova = std::process::Command::new(std::env::current_exe().unwrap());
-            prova.args(["--exact", "sessione::prove_colori::intermedio_del_ripiego_rimuove_le_variabili_estranee"])
-                .env_clear().env("REGIA_PROVA_RIPIEGO", "1")
-                .env("REGIA_DATI", d.path()).env("REGIA_DIARI", d.path()).env("TMPDIR", d.path())
-                .env("OPENAI_PROVA", "codex").env("ANTHROPIC_AUTH_TOKEN", "estranea");
+        use std::env::{current_exe, var_os};
+        // Leggi le variabili direttamente nel figlio. Anche una variabile
+        // vuota sarebbe presente, senza dipendere dalla shell o dalla sua codifica.
+        if var_os("REGIA_PROVA_FIGLIO_RIPIEGO").is_some() {
+            assert_eq!(var_os("OPENAI_PROVA").unwrap(), "codex");
+            for nome in ["ANTHROPIC_AUTH_TOKEN", "REGIA_DATI", "REGIA_DIARI", "REGIA_PROVA_RIPIEGO"] {
+                assert!(var_os(nome).is_none(), "{nome}");
+            }
             #[cfg(windows)]
-            prova.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
-            let esito = prova.output().unwrap();
-            assert!(esito.status.success(), "{esito:?}");
+            for nome in ["TMP", "TEMP"] {
+                assert_eq!(var_os(nome).unwrap(), var_os("TMPDIR").unwrap());
+            }
             return;
         }
-        #[cfg(unix)]
-        let esito = programma_sessione("codex", "/usr/bin/env").unwrap().output().unwrap();
-        #[cfg(windows)]
-        let esito = {
-            let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
-            programma_sessione("codex", cmd).unwrap().args(["/d", "/c", "set"]).output().unwrap()
+        let d;
+        let eseguibile = current_exe().unwrap();
+        let mut prova = if var_os("REGIA_PROVA_RIPIEGO").is_some() {
+            let mut figlio = programma_sessione("codex", eseguibile).unwrap();
+            figlio.env("REGIA_PROVA_FIGLIO_RIPIEGO", "1");
+            figlio
+        } else {
+            // Simula le variabili ereditate dalla PTY senza cambiare quelle degli altri test.
+            d = tempfile::tempdir().unwrap();
+            let privata = d.path().join("privata");
+            std::fs::create_dir(&privata).unwrap();
+            let mut intermedio = std::process::Command::new(eseguibile);
+            intermedio.env_clear().env("REGIA_PROVA_RIPIEGO", "1")
+                .env("REGIA_DATI", d.path()).env("REGIA_DIARI", d.path()).env("TMPDIR", privata)
+                .env("OPENAI_PROVA", "codex").env("ANTHROPIC_AUTH_TOKEN", "estranea");
+            #[cfg(windows)]
+            intermedio.env("SystemRoot", var_os("SystemRoot").unwrap()).env("TEMP", d.path()).env("TMP", d.path());
+            intermedio
         };
-        assert!(esito.status.success());
-        let ambiente = String::from_utf8_lossy(&esito.stdout);
-        assert!(ambiente.lines().any(|r| r == "OPENAI_PROVA=codex"));
-        assert!(!ambiente.lines().any(|r| r.starts_with("ANTHROPIC_AUTH_TOKEN=") || r.starts_with("REGIA_")));
-        #[cfg(windows)]
-        {
-            let tmp = ambiente.lines().find_map(|r| r.strip_prefix("TMPDIR=")).unwrap();
-            for nome in ["TMP", "TEMP"] {
-                assert!(ambiente.lines().any(|r| r == format!("{nome}={tmp}")));
-            }
-        }
+        let nome = std::thread::current().name().unwrap().to_string();
+        let esito = prova.args(["--exact", &nome]).output().unwrap();
+        assert!(esito.status.success() && String::from_utf8_lossy(&esito.stdout).contains("1 passed"), "{esito:?}");
     }
 
     #[test]
