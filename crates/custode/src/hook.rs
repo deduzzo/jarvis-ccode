@@ -46,6 +46,8 @@ pub struct Confini<'a> {
     /// Le cartelle della memoria automatica consentite (`memorie_di_claude`), calcolate una
     /// volta alla creazione della sessione e riusate alla ripresa.
     pub memorie: &'a [String],
+    /// Il profilo originale, prima che CLAUDE_CONFIG_DIR indichi la copia privata.
+    pub profilo_claude: Option<&'a Path>,
 }
 
 /// Le regole di permesso che negano, nel formato di Claude Code.
@@ -90,6 +92,10 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], co
             let mut confine = format!("{} confine {}", tra_apici(regia), tra_apici(cartella));
             if confini.sola_lettura {
                 confine.push_str(" --sola-lettura");
+            } else if let Some(p) = confini.profilo_claude.filter(|p| p.is_absolute())
+                && let Ok(fisico) = p.canonicalize()
+            {
+                confine.push_str(&format!(" --profilo-claude {}", tra_apici(&fisico)));
             }
             // Solo lettere, cifre e `-`: niente da proteggere per la shell.
             for m in confini.memorie.iter().filter(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
@@ -206,12 +212,14 @@ pub fn memorie_di_claude(cartella: &Path) -> Vec<String> {
 
 /// I file che Claude Code scrive per sé fuori dal progetto: i piani e la memoria automatica di
 /// questo progetto (`memorie`, da `memorie_di_claude`), non quella degli altri.
-fn proprio_di_claude(p: &Path, memorie: &[String], casa: &Path) -> bool {
+fn proprio_di_claude(p: &Path, memorie: &[String], casa: &Path, profilo: Option<&Path>) -> bool {
     let claude = risolvi(&casa.join(".claude")).unwrap_or_else(|| casa.join(".claude"));
     if p.starts_with(claude.join("plans")) {
         return true;
     }
-    let Ok(r) = p.strip_prefix(claude.join("projects")) else { return false };
+    // Solo le memorie seguono il profilo fissato dal custode. Non fidarsi
+    // di CLAUDE_CONFIG_DIR nell'ambiente della sessione o di un suo alias.
+    let Ok(r) = p.strip_prefix(profilo.unwrap_or(&claude).join("projects")) else { return false };
     let mut c = r.components();
     let (Some(nome), Some(memoria)) = (c.next(), c.next()) else { return false };
     memoria.as_os_str() == "memory" && memorie.iter().any(|m| nome.as_os_str() == m.as_str())
@@ -220,6 +228,12 @@ fn proprio_di_claude(p: &Path, memorie: &[String], casa: &Path) -> bool {
 /// L'esito di `regia confine` per un evento `PreToolUse`: un JSON che nega, oppure niente.
 /// Mai un consenso: dentro la cartella decide Claude Code come sempre.
 pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: bool, memorie: &[String], casa: &Path) -> Option<serde_json::Value> {
+    esito_confine_con(evento, cartella, sola_lettura, memorie, casa, None)
+}
+
+pub fn esito_confine_con(
+    evento: &serde_json::Value, cartella: &Path, sola_lettura: bool, memorie: &[String], casa: &Path, profilo: Option<&Path>,
+) -> Option<serde_json::Value> {
     if evento["hook_event_name"] != "PreToolUse" {
         return None;
     }
@@ -228,6 +242,7 @@ pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: 
         return None;
     }
     let nega = |motivo: String| {
+        let motivo = format!("{motivo} Non riprovare né aggirare la gabbia. Chiedi con chiedi_a_sessione alla sessione del progetto o a @coordinatore.");
         Some(serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": motivo } }))
     };
     if sola_lettura {
@@ -249,11 +264,11 @@ pub fn esito_confine(evento: &serde_json::Value, cartella: &Path, sola_lettura: 
         return nega(format!("{}: «..» in una cartella che non esiste, Jarvis CCode non sa dove finirebbe: modifica negata.", p.display()));
     };
     let radice = risolvi(cartella).unwrap_or_else(|| cartella.to_path_buf());
-    if vero.starts_with(&radice) || proprio_di_claude(&vero, memorie, casa) {
+    if vero.starts_with(&radice) || proprio_di_claude(&vero, memorie, casa, profilo) {
         return None;
     }
     nega(format!(
-        "{} è fuori dalla cartella del progetto ({}): Jarvis CCode non permette a questa sessione di modificarlo. Per un altro progetto serve un'altra sessione.",
+        "{} è fuori dalla cartella del progetto ({}). Jarvis CCode ha negato la modifica.",
         vero.display(),
         cartella.display()
     ))
@@ -394,7 +409,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let progetto = d.path().join("progetto");
         let m = vec!["-tmp-progetto".to_string(), "x; rm".to_string()];
-        let c = Confini { cartella: Some(&progetto), sola_lettura: false, memorie: &m };
+        let profilo = d.path().join("profilo dell'utente");
+        std::fs::create_dir(&profilo).unwrap();
+        let c = Confini { cartella: Some(&progetto), memorie: &m, profilo_claude: Some(&profilo), ..Default::default() };
         let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &["mcp__regia__mostra_mockup"], c).unwrap());
         assert_eq!(v["permissions"]["blockWritesOutsideWorkingDirectories"], true);
         assert!(v["permissions"].get("deny").is_none(), "{v}");
@@ -403,7 +420,8 @@ mod tests {
         assert_eq!(h["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
         let cmd = h["hooks"][0]["command"].as_str().unwrap();
         // Un nome che non è solo lettere, cifre e `-` non arriva alla shell.
-        assert_eq!(cmd, format!("'/x/regia' confine '{}' --memoria -tmp-progetto", progetto.display()));
+        let radice = tra_apici(&profilo.canonicalize().unwrap());
+        assert_eq!(cmd, format!("'/x/regia' confine '{}' --profilo-claude {radice} --memoria -tmp-progetto", progetto.display()));
         // Il coordinatore resta com'era.
         let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &["mcp__regia"], Confini::default()).unwrap());
         assert!(v["permissions"].get("blockWritesOutsideWorkingDirectories").is_none());
@@ -413,7 +431,7 @@ mod tests {
     #[test]
     fn sola_lettura_nega_gli_strumenti_di_modifica() {
         let d = tempfile::tempdir().unwrap();
-        let c = Confini { cartella: Some(d.path()), sola_lettura: true, memorie: &[] };
+        let c = Confini { cartella: Some(d.path()), sola_lettura: true, ..Default::default() };
         let v = leggi(scrivi_impostazioni_con(d.path(), Path::new("/x/regia"), &[], c).unwrap());
         let deny: Vec<&str> = v["permissions"]["deny"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
         for r in ["Edit", "Write", "NotebookEdit", "Edit(//**)"] {
@@ -446,7 +464,11 @@ mod tests {
         assert_eq!(e("NotebookEdit", "notebook_path", &p.join("n.ipynb")), None);
         assert_eq!(esito_confine(&evento("Write", serde_json::json!({"file_path": "src/rel.rs"}), &p), &p, false, &m, &casa), None);
         // Fuori: negato, anche con un nome che comincia come la cartella o con `..`.
-        assert!(negato(&e("Edit", "file_path", &altro.join("a.rs"))));
+        let fuori = e("Edit", "file_path", &altro.join("a.rs"));
+        assert!(negato(&fuori));
+        let v = fuori.unwrap();
+        let motivo = v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        assert!(motivo.contains("chiedi_a_sessione") && motivo.contains("@coordinatore"), "{motivo}");
         assert!(negato(&e("Write", "file_path", &p.join("../progetto-altro/b.rs"))));
         assert!(negato(&e("MultiEdit", "file_path", Path::new("/etc/hosts"))));
         assert!(negato(&e("NotebookEdit", "notebook_path", &altro.join("n.ipynb"))));

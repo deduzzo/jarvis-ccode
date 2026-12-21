@@ -11,6 +11,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Anche con il lucchetto aperto Claude Code può scrivere nel progetto, compresa la cartella Git, e aggiornare le sue memorie. Un avviso ti segnala se manca la gabbia di sistema.
+- Se hanno dubbi o serve un altro progetto, Claude Code e Codex sanno come chiedere aiuto alla sessione giusta o al coordinatore e come chiedere di aprirne una.
+
+### Correzioni
+
+- Nella gabbia di sistema anche i processi che si staccano da Claude Code restano esclusi dai comandi riservati alla finestra.
+
 ## [v0.5.13] - 2026-12-21 05:12
 
 ### Correzioni

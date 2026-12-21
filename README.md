@@ -38,6 +38,7 @@ Con un modello locale o aziendale **il codice lo scrive la sessione e il coordin
 - **Chi ha bisogno di te viene avanti**: permessi e domande si sollevano con i pulsanti delle risposte; ogni tessera mostra lo stato (lavora, aspetta un prompt, chiede un permesso), i sottoagenti attivi e quelli appesi.
 - **Sessioni sempre vive**: le tiene un processo separato, il custode, anche se chiudi la finestra. Quelle ferme escono dal mosaico, vanno nella pila e dopo un po' in standby per liberare memoria.
 - **Progetti a portata di mano**: ⌘K cerca tra progetti e sessioni; ogni progetto può descriversi in un file `REGIA.md`, e una sessione può chiedere di aprire un altro progetto quando il lavoro lo richiede.
+- **Scrittura nel progetto**. La gabbia di sistema limita le modifiche di Claude Code e Codex anche con il lucchetto aperto. Per lavorare su un altro progetto le sessioni chiedono aiuto fra loro o al coordinatore. Se la gabbia non è disponibile, la finestra ti avvisa.
 - **Caratteri che si adattano** al numero di tessere e alla finestra, con un fattore regolabile.
 
 ### Sopra il mosaico

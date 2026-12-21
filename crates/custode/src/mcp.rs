@@ -73,6 +73,7 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
         )
     };
     vec![
+        rispondi_a_sessione(),
         json!({ "name": "elenca_sessioni", "description": "Le sessioni aperte e in standby: id, nome, cartella, stato, attesa (da quanti secondi aspetta un prompt o l'utente; null se lavora), scheda (compito, attività, consiglio, tag), richieste aperte.", "inputSchema": schema(json!({}), &[]) }),
         json!({ "name": "leggi_schermo", "description": "Le ultime righe del terminale di una sessione, senza la riga del prompt (quello che l'utente sta scrivendo non si legge).", "inputSchema": schema(json!({ "id": id, "righe": { "type": "integer", "description": "Quante righe (al più 200, predefinito 60)" } }), &["id"]) }),
         json!({ "name": "aggiorna_scheda", "description": "Aggiorna compito, attività, consiglio e tag di una sessione: il consiglio compare nella sua tessera, i tag filtrano il mosaico. Solo i campi dati cambiano.", "inputSchema": schema(json!({ "id": id, "compito": { "type": "string" }, "attivita": { "type": "string" }, "consiglio": { "type": "string" }, "tag": { "type": "array", "items": { "type": "string" }, "maxItems": 8 } }), &["id"]) }),
@@ -106,12 +107,16 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
     ]
 }
 
+fn rispondi_a_sessione() -> Value {
+    json!({ "name": "rispondi_a_sessione", "description": "Risponde a una domanda arrivata da un'altra sessione («[Jarvis CCode] Domanda N dalla sessione …»).", "inputSchema": schema(json!({ "domanda": { "type": "integer", "description": "Il numero della domanda" }, "risposta": { "type": "string" } }), &["domanda", "risposta"]) })
+}
+
 /// Gli strumenti di una sessione di lavoro.
 pub fn strumenti_sessione() -> Vec<Value> {
     vec![
         strumento(),
-        json!({ "name": "chiedi_a_sessione", "description": "Fa una domanda a un'altra sessione di Jarvis CCode (un altro progetto aperto, o da aprire in sola lettura) e aspetta la sua risposta. La prima domanda fra due sessioni la conferma l'utente. Usalo quando ti serve un'informazione che sta in un altro progetto (un'interfaccia, un formato, un nome).", "inputSchema": schema(json!({ "sessione": { "type": ["string", "integer"], "description": "Nome del progetto o id della sessione" }, "domanda": { "type": "string" } }), &["sessione", "domanda"]) }),
-        json!({ "name": "rispondi_a_sessione", "description": "Risponde a una domanda arrivata da un'altra sessione («[Jarvis CCode] Domanda N dalla sessione …»).", "inputSchema": schema(json!({ "domanda": { "type": "integer", "description": "Il numero della domanda" }, "risposta": { "type": "string" } }), &["domanda", "risposta"]) }),
+        json!({ "name": "chiedi_a_sessione", "description": "Per dubbi o per informazioni fuori dal progetto, fa una domanda a un'altra sessione di Jarvis CCode o al coordinatore e aspetta la risposta. La prima domanda fra due sessioni la conferma l'utente.", "inputSchema": schema(json!({ "sessione": { "type": ["string", "integer"], "description": "Id della sessione, nome del progetto o @coordinatore" }, "domanda": { "type": "string" } }), &["sessione", "domanda"]) }),
+        rispondi_a_sessione(),
     ]
 }
 
@@ -341,6 +346,8 @@ mod tests {
         }
         assert!(!nomi.contains(&"mostra_mockup"));
         assert!(!nomi.contains(&"sblocca_sessione"));
+        assert!(nomi.contains(&"rispondi_a_sessione"));
+        assert!(!nomi.contains(&"chiedi_a_sessione"));
         let revisione = strumenti.iter().find(|t| t["name"] == "chiedi_revisione").unwrap();
         let proprieta = &revisione["inputSchema"]["properties"];
         let descrizione = revisione["description"].as_str().unwrap().to_lowercase();

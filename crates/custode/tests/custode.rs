@@ -4044,6 +4044,18 @@ fn regia_confine_nega_fuori() {
     let v: serde_json::Value = serde_json::from_str(fuori.trim()).unwrap();
     assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(prova(&p.join("a.rs"), &["--sola-lettura"]).contains("\"deny\""));
+    // Il profilo privato di Claude punta alle memorie del profilo personalizzato.
+    let profilo = d.path().canonicalize().unwrap().join("profilo dell'utente");
+    let privato = d.path().join("privato");
+    std::fs::create_dir_all(profilo.join("projects/-mio/memory")).unwrap();
+    std::fs::create_dir(&privato).unwrap();
+    std::os::unix::fs::symlink(profilo.join("projects"), privato.join("projects")).unwrap();
+    let arg = ["--profilo-claude", profilo.to_str().unwrap(), "--memoria", "-mio"];
+    assert_eq!(prova(&privato.join("projects/-mio/memory/MEMORY.md"), &arg), "");
+    for altro in ["projects/-altro/memory/file", "projects/-mio/file", "plans/file"] {
+        assert!(prova(&profilo.join(altro), &arg).contains("\"deny\""));
+    }
+    assert!(prova(&d.path().join(".claude/projects/-mio/memory/file"), &arg).contains("\"deny\""));
 }
 
 /// `leggi_schermo` non restituisce il riquadro di input di Claude Code con la bozza dell'utente.
@@ -4879,6 +4891,127 @@ fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
     rifiuto(&mut c, Richiesta::Sblocca { id }, "già la scrittura");
     assert_eq!(segreto_di(&mut c, id), seg);
     cu.ferma();
+}
+
+/// Avvio ordinario, compresi la shell di login, il secondo filtro dell'ambiente
+/// e la configurazione MCP. Solo i due programmi interattivi sono simulati.
+#[test]
+fn strumenti_jarvis_dalle_gabbie_di_claude_e_codex() {
+    struct Prova(std::process::Child);
+    impl Drop for Prova {
+        fn drop(&mut self) {
+            // SAFETY: solo il custode figlio della prova, anche in caso di panic.
+            unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
+            let _ = self.0.wait();
+        }
+    }
+
+    let d = tempfile::tempdir_in("/tmp").unwrap();
+    let casa = d.path().canonicalize().unwrap();
+    let dati = casa.join("dati");
+    let dev = casa.join("dev");
+    for nome in ["api", "web", "altro", "lettura"] {
+        std::fs::create_dir_all(dev.join(nome)).unwrap();
+    }
+    let scrivi = |nome: &str, testo: &str| {
+        let p = casa.join(nome);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, testo).unwrap();
+        sistema::file::eseguibile(&p).unwrap();
+    };
+    // Ignora -il e conserva il PATH di prova. Le skill sono visibili anche
+    // su Linux, dove il resto di /tmp è nascosto.
+    scrivi("sh", "#!/bin/sh\nshift\nexec /bin/sh -c \"$@\"\n");
+    scrivi("docker", "#!/bin/sh\nexit 0\n");
+    for nome in [".claude/skills/claude", ".codex/skills/codex"] {
+        scrivi(nome, r#"#!/bin/sh
+test "$1" != --version || exit 0
+python3 -I -c '
+import json, os, signal, socket, subprocess, sys
+if "--permission-mode" in sys.argv and "plan" in sys.argv:
+    sys.exit(0)  # La sessione in sola lettura aperta dal coordinatore.
+if "--mcp-config" in sys.argv:
+    mcp = json.loads(sys.argv[sys.argv.index("--mcp-config") + 1])["mcpServers"]["regia"]
+    env = os.environ
+else:
+    prefisso = "mcp_servers.regia."
+    mcp = {a[len(prefisso):].split("=", 1)[0]: json.loads(a.split("=", 1)[1])
+           for a in sys.argv if a.startswith(prefisso)}
+    env = {k: os.environ[k] for k in mcp["env_vars"]}
+regia = mcp["command"]
+segnali = env["REGIA_SEGNALI"]
+assert os.path.basename(segnali) == "segnali.sock"
+# Il figlio della shell si stacca dalla PTY. Resta in gabbia.
+signal.alarm(30)
+os.setsid()
+with socket.socket(socket.AF_UNIX) as s:
+    try:
+        s.connect(os.path.join(os.path.dirname(segnali), "custode.sock"))
+    except (PermissionError, FileNotFoundError):
+        pass
+    else:
+        sys.exit("presa dei comandi raggiungibile")
+with open("prova", "x") as f:
+    f.write("ok")
+input("PRONTA\n")
+coord = "--coordinatore" in mcp["args"]
+if coord:
+    nome, arg = "apri_sessione", dict(progetto="lettura", sola_lettura=True)
+else:
+    altro = "api" if os.path.basename(os.getcwd()) == "web" else "web"
+    rifiuto = subprocess.run([regia, "progetti", altro], env=dict(os.environ, REGIA_SEGRETO="errato"), capture_output=True)
+    assert rifiuto.returncode != 0 and b"rifiutata" in rifiuto.stderr
+    voci = subprocess.check_output([regia, "progetti", altro], text=True)
+    assert voci.startswith(altro + " [aperto nella sessione "), voci
+    id_altra = int(voci.split()[-1].rstrip("]\n"))
+    # Senza motivo la richiesta resta in attesa della decisione della finestra.
+    subprocess.run([regia, "apri-progetto", "altro"], check=True)
+    nome, arg = "chiedi_a_sessione", dict(sessione=id_altra, domanda="Quale formato?")
+with subprocess.Popen([regia, *mcp["args"]], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+    p.stdin.write(json.dumps(dict(jsonrpc="2.0", method="tools/call", id=1, params=dict(name=nome, arguments=arg))) + "\n")
+    p.stdin.flush()
+    r = json.loads(p.stdout.readline())["result"]
+    assert r["isError"] == (not coord), r
+print("RISPOSTA MCP")
+' "$@"
+exec cat
+"#);
+    }
+    std::fs::write(casa.join(".claude/.credentials.json"), "{}").unwrap();
+    let _custode = Prova(std::process::Command::new(env!("CARGO_BIN_EXE_regia-custode"))
+        .env_clear().env("HOME", &casa).env("SHELL", casa.join("sh"))
+        .env("PATH", format!("{0}/.claude/skills:{0}/.codex/skills:{0}:/usr/bin:/bin", casa.display()))
+        .env("REGIA_DATI", &dati).env("REGIA_DIARI", casa.join("diari")).env("REGIA_IMPOSTAZIONI", casa.join("imp.json"))
+        .arg("--dati").arg(&dati).spawn().unwrap());
+    let fine = Instant::now() + S;
+    while !dati.join("custode.sock").exists() && Instant::now() < fine {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut c = Cliente::nuovo(&dati);
+    c.manda(&Richiesta::Iscriviti);
+    let web = apri(&mut c, &dev.join("web"));
+    c.manda(&Richiesta::ApriProfilo { cartella: dev.join("api"), profilo: "Codex".into() });
+    let api = attesa_ruolo(&mut c, 2, false);
+    assert!(api.codex);
+    for (da, a) in [(web, api.id), (api.id, web)] {
+        aspetta_testo(&mut c, da, "PRONTA");
+        tasti(&mut c, da, "\r");
+        let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. }));
+        assert!(matches!(e, Some(Evento::Domanda { id, progetto, .. }) if id == da && progetto == "altro"), "{}", schermo_ora(&mut c, da));
+        let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else {
+            panic!("{}", schermo_ora(&mut c, da));
+        };
+        assert_eq!((info.da, info.a, info.confermata), (da, a, false));
+        c.manda(&Richiesta::ConfermaDiscussione { discussione: info.discussione, si: false });
+        aspetta_testo(&mut c, da, "RISPOSTA MCP");
+    }
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
+    let k = attesa_ruolo(&mut c, 3, false);
+    assert!(k.coordinatore);
+    aspetta_testo(&mut c, k.id, "PRONTA");
+    tasti(&mut c, k.id, "\r");
+    assert_eq!(attesa_ruolo(&mut c, 4, true).cartella, dev.join("lettura"));
+    aspetta_testo(&mut c, k.id, "RISPOSTA MCP");
 }
 
 #[test]

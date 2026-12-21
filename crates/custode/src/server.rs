@@ -603,7 +603,12 @@ impl Condiviso {
         // Ogni sessione di lavoro modifica solo la sua cartella; in sola lettura nemmeno quella.
         // Le memorie si calcolano alla creazione; alla ripresa valgono quelle salvate.
         let memorie = if coordinatore { Vec::new() } else { blocca(&self.memorie).entry(id).or_insert_with(|| hook::memorie_di_claude(cartella)).clone() };
-        let confini = hook::Confini { cartella: (!coordinatore).then_some(cartella), sola_lettura: ruolo == Ruolo::SolaLettura, memorie: &memorie };
+        let confini = hook::Confini {
+            cartella: (!coordinatore).then_some(cartella),
+            sola_lettura: ruolo == Ruolo::SolaLettura,
+            memorie: &memorie,
+            profilo_claude: self.cfg.conversazioni.parent(),
+        };
         let impostazioni = hook::scrivi_impostazioni_con(&dir, &self.cfg.regia, consentiti, confini)?;
         let locale = blocca(&self.locali).get(&id).cloned();
         let goose = if coordinatore { None } else { blocca(&self.goose).get(&id).cloned() };
@@ -637,14 +642,14 @@ impl Condiviso {
         let (istruzioni, mcp) = if coordinatore {
             (crate::strumenti::istruzioni(), configurazione_mcp_con(&self.cfg.regia, &["mcp", "--coordinatore"]))
         } else if locale.is_some() {
-            // Un modello locale paga ogni token del prompt: istruzioni brevi e niente strumenti MCP.
-            (ISTRUZIONI_LOCALE.to_string(), String::new())
+            // Anche senza MCP le sessioni locali possono chiedere e rispondere da shell.
+            (format!("{ISTRUZIONI_LOCALE} Usa i comandi da shell di Jarvis. {}", istruzioni(&self.cfg.regia)), String::new())
         } else {
             (istruzioni(&self.cfg.regia), configurazione_mcp(&self.cfg.regia))
         };
         let codex = !coordinatore && blocca(&self.codex).contains(&id);
         let mut progetti = Vec::new();
-        if ruolo == Ruolo::SolaLettura || codex || ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex) {
+        if ruolo.in_gabbia(&self.cfg.comando, codex, goose.is_some()) {
             progetti.extend(blocca(&self.indice).tutti().iter().map(|p| p.cartella.clone()));
             progetti.extend(self.tutte().iter().map(|s| s.cartella.clone()));
             progetti.extend(blocca(&self.standby).values().map(|v| v.sessione.cartella.clone()));
@@ -653,6 +658,7 @@ impl Condiviso {
             id,
             pty: &self.pty,
             progetti: &progetti,
+            memorie: &memorie,
             cartella,
             uuid,
             segreto: &segreto,
@@ -717,20 +723,28 @@ pub const ISTRUZIONI_LOCALE: &str = "Lavori in Jarvis CCode con un modello local
      tuo turno. Fai passi piccoli. Dopo ogni modifica esegui i test o il programma e riporta l'esito vero. \
      Alla fine del turno scrivi in una riga che cosa hai cambiato e che cosa hai verificato.";
 
-/// Quello che ogni sessione sa di Jarvis CCode: come cercare e chiedere un altro progetto.
-/// Vuoto se il percorso di `regia` non si può scrivere com'è (non UTF-8, caratteri di
-/// controllo, apici inversi): meglio nessuna istruzione che un comando sbagliato.
+/// Se il percorso di regia non si può rappresentare, ometti solo i comandi da shell.
 pub fn istruzioni(regia: &Path) -> String {
+    let confine = "In Jarvis CCode sei confinato al tuo progetto. Se hai dubbi o ti serve qualcosa fuori, \
+        anche solo leggere un altro progetto, chiedi alla sua sessione o al coordinatore. \
+        Se la gabbia nega un'operazione (Permission denied, Operation not permitted), fermati e chiedi. \
+        Non riprovare e non aggirare mai la gabbia. Usa chiedi_a_sessione del server MCP regia \
+        (sessione = id o «@coordinatore», domanda = testo) o il comando equivalente. \
+        Se il coordinatore è spento o il push richiede credenziali, chiedi aiuto all'utente.";
     let Some(p) = regia.to_str().filter(|p| !p.chars().any(|c| c.is_control() || c == '`')) else {
-        return String::new();
+        return format!("{confine} Se non trovi la sessione chiedi al coordinatore di aprirla.");
     };
-    let r = format!("'{}'", p.replace('\'', "'\\''"));
+    let r = if cfg!(windows) {
+        format!("& '{}'", p.replace('\'', "''"))
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    };
     format!(
-        "Questa sessione gira in Jarvis CCode, che tiene aperti più progetti. Se per il lavoro ti serve un altro progetto \
-         della cartella dei progetti: `{r} progetti <parole>` lo cerca (nome e descrizione dal suo REGIA.md); \
-         `{r} apri-progetto <nome> --motivo \"perché ti serve\"` chiede di aprirlo in una nuova sessione di Jarvis CCode \
-         (se è già aperto ti dice quale). Il coordinatore apre da solo quando è chiaro, altrimenti chiede all'utente. \
-         Chiedilo solo se serve davvero."
+        "{confine} Cerca prima la sessione con `{r} progetti <parole>`. Per interpellarla usa `{r} chiedi <id> \"domanda\"` \
+         (per il coordinatore usa '@coordinatore' al posto dell'id). Se manca la sessione, chiedi al coordinatore \
+         di aprirla con `{r} apri-progetto <nome> --motivo \"perché ti serve\"` e attendi l'apertura. \
+         Per modificare un altro progetto proponi il lavoro al coordinatore. Alle domande rispondi \
+         con rispondi_a_sessione o `{r} rispondi N \"risposta\"`."
     )
 }
 
@@ -988,6 +1002,12 @@ fn interpellata(st: &Condiviso, a: &serde_json::Value) -> Result<(Option<Arc<Ses
         return Ok((Some(s.clone()), s.nome.clone()));
     }
     let nome = v.as_str().unwrap_or_default().trim();
+    if nome == "@coordinatore" {
+        let id = blocca(&st.coord).id;
+        let s = id.and_then(|id| st.trova(id)).filter(|s| s.coordinatore && !s.uscita())
+            .ok_or("il coordinatore non è attivo, chiedi all'utente")?;
+        return Ok((Some(s), "coordinatore".into()));
+    }
     let aperte: Vec<Arc<Sessione>> = st.sessioni().into_iter().filter(|s| lavoro(s) && s.nome == nome).collect();
     // Prima quella in lettura e scrittura, che conosce il lavoro in corso.
     if let Some(s) = aperte.iter().find(|s| !s.sola_lettura).or(aperte.first()) {
@@ -1023,8 +1043,11 @@ fn attendi_domanda(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &serde_js
         q
     };
     annuncia_discussione(st, q.discussione);
-    let cosa = if q.stato == crate::discussioni::StatoDomanda::DaConfermare { "vuole chiedere" } else { "chiede" };
-    fatto(st, s.id, &format!("{cosa} a «{progetto}»: {}", crate::schede::riga(testo, 120)));
+    // Se il coordinatore è il destinatario, non anticipargli il testo prima della conferma.
+    if !bersaglio.as_ref().is_some_and(|b| b.coordinatore) {
+        let cosa = if q.stato == crate::discussioni::StatoDomanda::DaConfermare { "vuole chiedere" } else { "chiede" };
+        fatto(st, s.id, &format!("{cosa} a «{progetto}»: {}", crate::schede::riga(testo, 120)));
+    }
     let esito = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(r) => break r,
@@ -2036,6 +2059,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             id,
             pty: &st.pty,
             progetti: &[],
+            memorie: &[],
             cartella: &cartella,
             uuid: "",
             // Casuale e mai dato alla shell: nessuno può parlare a nome suo.
@@ -3557,6 +3581,54 @@ mod prove_regista {
     }
 
     #[test]
+    fn discussione_con_il_coordinatore_solo_se_attivo_e_dopo_conferma() {
+        let d = tempfile::tempdir().unwrap();
+        let cu = avvia(d.path());
+        let st = &cu.st;
+        let domanda = serde_json::json!({"sessione":"@coordinatore", "domanda":"Quale progetto segue le API?"});
+        assert!(interpellata(st, &domanda).is_err());
+        blocca(&st.coord).modo = protocollo::ModoCoordinatore::Claude;
+        let k = avvia_coordinatore(st, None, None).unwrap();
+        let s = st.apri(k.id + 1, d.path(), &uuid::Uuid::new_v4().to_string(), false).unwrap();
+        blocca(&st.sessioni).extend([k.clone(), s.clone()]);
+        assert!(interpellata(st, &serde_json::json!({"sessione":k.id})).is_err());
+        let mut finestra = iscriviti(d.path());
+        let mut h = Flusso::connect(d.path().join("segnali.sock")).unwrap();
+        h.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let r = Richiesta::Strumento { id: s.id, segreto: s.segreto.clone(), nome: "chiedi_a_sessione".into(), argomenti: domanda };
+        writeln!(h, "{}", serde_json::to_string(&r).unwrap()).unwrap();
+        ricevi(&mut finestra, |e| matches!(e, Evento::Discussione { .. }));
+        let info = blocca(&st.discussioni).tutte().pop().unwrap();
+        assert_eq!((info.da, info.a, info.confermata), (s.id, k.id, false));
+        assert!(blocca(&st.discussioni).da_consegnare().is_empty());
+        conferma_discussione(st, info.discussione, false);
+        let riga = leggi_riga(&mut BufReader::new(&mut h)).unwrap().unwrap();
+        assert!(matches!(serde_json::from_str(&riga), Ok(Evento::EsitoStrumento { esito: Err(_) })));
+        // Il testo non deve essere anticipato negli avvisi al coordinatore.
+        let avvisi = blocca(&st.avvisi).pronto(Instant::now(), true, Duration::ZERO);
+        assert!(!avvisi.unwrap_or_default().contains("Quale progetto"));
+
+        // Una seconda discussione confermata dalla finestra di prova.
+        writeln!(h, "{}", serde_json::to_string(&r).unwrap()).unwrap();
+        ricevi(&mut finestra, |e| matches!(e, Evento::Discussione { .. }));
+        let info = blocca(&st.discussioni).tutte().pop().unwrap();
+        conferma_discussione(st, info.discussione, true);
+        ricevi(&mut finestra, |e| matches!(e, Evento::Discussione { .. }));
+        let q = blocca(&st.discussioni).da_consegnare().pop().unwrap();
+        blocca(&k.stato).applica(&serde_json::json!({"hook_event_name":"SessionStart"}));
+        consegna_domande(st);
+        ricevi(&mut finestra, |e| matches!(e, Evento::Discussione { .. }));
+        let mut risposta = Flusso::connect(d.path().join("segnali.sock")).unwrap();
+        let r = Richiesta::Strumento {
+            id: k.id, segreto: k.segreto.clone(), nome: "rispondi_a_sessione".into(),
+            argomenti: serde_json::json!({"domanda":q.n, "risposta":"backend"}),
+        };
+        writeln!(risposta, "{}", serde_json::to_string(&r).unwrap()).unwrap();
+        let riga = leggi_riga(&mut BufReader::new(h)).unwrap().unwrap();
+        assert!(matches!(serde_json::from_str(&riga), Ok(Evento::EsitoStrumento { esito: Ok(v) }) if v["risposta"] == "backend"));
+    }
+
+    #[test]
     fn il_pid_e_riservato_dalla_nascita_fino_all_uscita_della_pty() {
         let d = tempfile::tempdir().unwrap();
         let cu = avvia(d.path());
@@ -3764,11 +3836,19 @@ mod tests {
     }
 
     #[test]
-    fn istruzioni_solo_con_percorso_scrivibile() {
+    fn istruzioni_anche_senza_percorso_scrivibile() {
         use std::path::Path;
-        assert!(super::istruzioni(Path::new("/Applications/Jarvis CCode.app/Contents/MacOS/regia")).contains("'/Applications/Jarvis CCode.app/Contents/MacOS/regia' progetti"));
-        assert!(super::istruzioni(Path::new("/a/l'x/regia")).contains("'/a/l'\\''x/regia'"));
-        assert_eq!(super::istruzioni(Path::new("/a/`x`/regia")), "");
-        assert_eq!(super::istruzioni(Path::new("/a/\nx/regia")), "");
+        let percorso = "/Applications/Jarvis CCode.app/Contents/MacOS/regia";
+        let testo = super::istruzioni(Path::new(percorso));
+        for comando in ["progetti", "chiedi", "apri-progetto"] {
+            assert!(testo.contains(&format!("'{percorso}' {comando}")), "{testo}");
+        }
+        let comando = if cfg!(windows) { "& '/a/l''x/regia'" } else { "'/a/l'\\''x/regia'" };
+        assert!(super::istruzioni(Path::new("/a/l'x/regia")).contains(comando));
+        for p in ["/a/`x`/regia", "/a/\nx/regia"] {
+            let testo = super::istruzioni(Path::new(p));
+            assert!(!testo.contains(p));
+            assert!(testo.contains("chiedi_a_sessione") && testo.contains("@coordinatore"), "{testo}");
+        }
     }
 }

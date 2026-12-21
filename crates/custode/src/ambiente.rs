@@ -61,7 +61,7 @@ impl<'a> Fornitore<'a> {
         base(nome, windows) || self.del_fornitore(nome)
             || matches!(nome, "PATH" | "TERM" | "COLORTERM" | "TERMINFO" | "TERMINFO_DIRS" | "TZ" | "TMPDIR"
                 | "REGIA_SESSIONE" | "REGIA_SEGRETO" | "REGIA_SEGNALI" | "COMPOSE_PROJECT_NAME"
-                | "DISABLE_AUTOUPDATER" | "DISABLE_PROMPT_CACHING" | "NPM_CONFIG_CACHE"
+                | "DISABLE_AUTOUPDATER" | "DISABLE_PROMPT_CACHING" | "NPM_CONFIG_CACHE" | "UV_CACHE_DIR"
                 | "SSL_CERT_FILE" | "SSL_CERT_DIR" | "NODE_EXTRA_CA_CERTS")
             || (!windows && matches!(nome, "SHELL" | "ZDOTDIR" | "PWD" | "TMP" | "TEMP" | "TMPPREFIX"
                 | "XDG_DATA_HOME" | "XDG_CONFIG_HOME" | "XDG_STATE_HOME" | "XDG_CACHE_HOME"))
@@ -87,7 +87,8 @@ mod tests {
     #[test]
     fn chiavi_della_sola_sessione_anche_con_goose() {
         let nomi = ["OPENAI_API_KEY", "CODEX_TOKEN", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GOOSE_MODEL",
-            "OLLAMA_HOST", "GLM_KEY", "ZAI_KEY", "Z_AI_KEY", "ALTRO_TOKEN", "REGIA_DATI", "REGIA_AVVIO_GABBIA"];
+            "OLLAMA_HOST", "GLM_KEY", "ZAI_KEY", "Z_AI_KEY", "ALTRO_TOKEN", "REGIA_DATI", "REGIA_AVVIO_GABBIA",
+            "GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"];
         for (programma, goose, ammessi) in [
             ("codex", "", &[0, 1][..]), ("claude", "", &[2, 3]),
             ("goose", "openai", &[0, 4]), ("goose", "anthropic", &[2, 4]),
