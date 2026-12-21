@@ -4053,16 +4053,18 @@ fn sessione_codex_con_hook_e_ripresa() {
 }
 
 /// Una base intera non è una cartella di lavoro valida. Il rifiuto della
-/// gabbia non deve diventare un avvio di Codex con il bypass.
+/// gabbia deve fermare l'avvio di entrambi gli agenti.
 #[test]
-fn codex_non_parte_sulla_base_intera() {
+fn codex_e_goose_non_partono_sulla_base_intera() {
     let d = tempfile::tempdir().unwrap();
     let base = tempfile::tempdir().unwrap();
     let cu = avvia(d.path(), "echo avviato > avvio; exec cat");
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     c.manda(&Richiesta::Cartelle { radici: vec![base.path().to_owned()] });
-    rifiuto(&mut c, Richiesta::ApriProfilo { cartella: base.path().to_owned(), profilo: "Codex".into() }, "progetto");
+    for profilo in ["Codex", "Goose"] {
+        rifiuto(&mut c, Richiesta::ApriProfilo { cartella: base.path().to_owned(), profilo: profilo.into() }, "progetto");
+    }
     cu.ferma();
     assert!(!base.path().join("avvio").exists());
 }
@@ -4124,22 +4126,21 @@ fn avvisi_per_le_cartelle_assenti_e_cambiate_anche_dopo_la_riconnessione() {
 }
 
 /// Una sessione Goose parte con nome `regia-<uuid>`, istruzioni, server MCP di Jarvis CCode e
-/// conferme per le azioni rischiose; dopo un riavvio del custode riprende la stessa sessione Goose.
+/// conferme per le azioni rischiose. Dopo il riavvio riprende la stessa sessione Goose.
 #[test]
 fn sessione_goose_con_estensione_e_ripresa() {
     let d = tempfile::tempdir().unwrap();
-    let progetto = d.path().join("progetto");
+    let dev = tempfile::tempdir().unwrap();
+    let progetto = dev.path().join("progetto");
     std::fs::create_dir_all(&progetto).unwrap();
     let cmd = "echo SEGRETO=$REGIA_SEGRETO MODO=$GOOSE_MODE; for a in \"$@\"; do case \"$a\" in session|--resume|regia-*|regia:*) echo \"ARG:$a\";; esac; done; exec cat";
     let cu = avvia(d.path(), cmd);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    c.manda(&Richiesta::ApriProfilo { cartella: progetto.clone(), profilo: "Goose".into() });
-    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    c.manda(&Richiesta::Cartelle { radici: vec![dev.path().to_owned()] });
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Goose".into() });
+    let info = attesa_ruolo(&mut c, 1, false);
     assert!(info.goose && !info.codex);
-    let avviso = |e: &Evento| matches!(e, Evento::Errore { messaggio }
-        if messaggio.contains("Goose") && messaggio.contains("senza la gabbia") && messaggio.contains("altri progetti"));
-    c.aspetta(S, avviso).expect("avviso Goose in scrittura");
     let schermo = aspetta_testo(&mut c, info.id, "ARG:regia:");
     assert!(schermo.contains("ARG:session") && schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
     assert!(schermo.contains("MODO=smart_approve"), "{schermo}");
@@ -4150,11 +4151,14 @@ fn sessione_goose_con_estensione_e_ripresa() {
     let cu = avvia(d.path(), cmd);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    c.aspetta(S, avviso).expect("avviso Goose anche alla ripresa");
     let schermo = aspetta_testo(&mut c, info.id, "ARG:--resume");
+    assert!(schermo.contains("MODO=smart_approve"), "{schermo}");
     assert!(schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
     // L'estensione c'è già nella sessione Goose: non si ripassa.
     assert!(!schermo.contains("ARG:regia:"), "{schermo}");
+    c.manda(&Richiesta::Cartelle { radici: vec![] });
+    let avviso = c.aspetta(S, |e| matches!(e, Evento::Errore { .. }));
+    assert!(matches!(&avviso, Some(Evento::Errore { messaggio }) if messaggio.contains("cambiate")), "{avviso:?}");
     cu.ferma();
 }
 
@@ -4163,15 +4167,14 @@ fn sessione_goose_con_estensione_e_ripresa() {
 #[test]
 fn profilo_cambiato_dopo_l_apertura_non_riparte() {
     let d = tempfile::tempdir().unwrap();
-    let progetto = d.path().join("progetto");
-    std::fs::create_dir_all(&progetto).unwrap();
+    let progetto = tempfile::tempdir().unwrap();
     let profili = |url: &str| serde_json::json!({ "salvati": [{ "nome": "Mio", "tipo": "goose", "fornitore": "openai", "url": url, "modello": "m" }], "predefinito": "" }).to_string();
     std::fs::write(d.path().join("profili.json"), profili("http://primo.lan")).unwrap();
     let cmd = "echo SEGRETO=$REGIA_SEGRETO HOST=$OPENAI_HOST; exec cat";
     let cu = avvia(d.path(), cmd);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Mio".into() });
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto.path().to_owned(), profilo: "Mio".into() });
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
     aspetta_testo(&mut c, info.id, "HOST=http://primo.lan");
     cu.ferma();
@@ -5065,9 +5068,9 @@ fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
 }
 
 /// Avvio ordinario, compresi la shell di login e la configurazione MCP.
-/// La casa, le credenziali, gli agenti e i due programmi interattivi sono di prova.
+/// La casa, le credenziali, gli agenti e i tre programmi interattivi sono di prova.
 #[test]
-fn strumenti_jarvis_dalle_gabbie_di_claude_e_codex() {
+fn strumenti_jarvis_dalle_gabbie_di_claude_codex_e_goose() {
     struct Prova(std::process::Child);
     impl Drop for Prova {
         fn drop(&mut self) {
@@ -5082,7 +5085,7 @@ fn strumenti_jarvis_dalle_gabbie_di_claude_e_codex() {
     let dati = casa.join("dati");
     let dev = casa.join("progetti scelti");
     std::os::unix::fs::symlink(&dati, casa.join("alias-dati")).unwrap();
-    for nome in ["api", "web", "altro", "lettura", ".nascosto"] {
+    for nome in ["api", "web", "cli", "altro", "lettura", ".nascosto"] {
         std::fs::create_dir_all(dev.join(nome)).unwrap();
     }
     std::fs::write(dev.join("altro/leggibile"), "ok").unwrap();
@@ -5104,17 +5107,28 @@ fn strumenti_jarvis_dalle_gabbie_di_claude_e_codex() {
     // anche alla sessione bloccata su Linux che nasconde il resto di /tmp.
     scrivi("sh", "#!/bin/sh\nshift\nexec /bin/sh -c \"$@\"\n");
     scrivi("docker", "#!/bin/sh\nexit 0\n");
-    for nome in [".claude/skills/claude", ".codex/skills/codex"] {
+    for nome in [".claude/skills/claude", ".codex/skills/codex", "goose"] {
         scrivi(nome, r#"#!/bin/sh
 test "$1" != --version || exit 0
 python3 -I -c '
-import errno, json, os, signal, socket, subprocess, sys
+import errno, json, os, shlex, signal, socket, subprocess, sys
 from pathlib import Path
 if "--permission-mode" in sys.argv and "plan" in sys.argv:
     sys.exit(0)  # La sessione in sola lettura aperta dal coordinatore.
 if "--mcp-config" in sys.argv:
     mcp = json.loads(sys.argv[sys.argv.index("--mcp-config") + 1])["mcpServers"]["regia"]
     env = os.environ
+elif "--with-extension" in sys.argv:
+    estensione = sys.argv[sys.argv.index("--with-extension") + 1]
+    assert estensione.startswith("regia:")
+    regia, azione = shlex.split(estensione[len("regia:"):])
+    mcp = {"command": regia, "args": [azione]}
+    env = os.environ
+    assert env["GOOSE_MODE"] == "smart_approve"
+    for nome in [".local/share/goose", ".local/state/goose", ".config/goose"]:
+        profilo = Path.home() / nome
+        profilo.mkdir(parents=True, exist_ok=True)
+        (profilo / "prova").write_text("ok")
 else:
     prefisso = "mcp_servers.regia."
     mcp = {a[len(prefisso):].split("=", 1)[0]: json.loads(a.split("=", 1)[1])
@@ -5156,7 +5170,7 @@ if sys.platform == "darwin":
         r = subprocess.run(["open", *args], env=dict(os.environ, **variabili), capture_output=True, text=True)
         assert r.returncode != 0 and motivo in r.stderr, r
     rifiutato(["-a", "Terminal"], "senza opzioni")
-    # Le shell di login di Claude e Codex eseguono di nuovo path_helper.
+    # Le shell di login degli agenti eseguono di nuovo path_helper.
     for shell in ["/bin/zsh", "/bin/bash"]:
         r = subprocess.run([shell, "-lc", "open --help"], capture_output=True, text=True)
         assert r.returncode != 0 and "senza opzioni" in r.stderr, r
@@ -5227,7 +5241,12 @@ exec cat
     let api = attesa_ruolo(&mut c, 2, false);
     assert!(api.codex);
     c.aspetta(S, avviso).expect("avviso all’apertura di Codex");
-    for (da, a) in [(web, api.id), (api.id, web)] {
+    c.manda(&Richiesta::ApriProfilo { cartella: dev.join("cli"), profilo: "Goose".into() });
+    let cli = attesa_ruolo(&mut c, 3, false);
+    assert!(cli.goose);
+    let e = c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).expect("avviso all’apertura di Goose");
+    assert!(avviso(&e) && matches!(&e, Evento::Errore { messaggio } if !messaggio.contains("senza la gabbia")), "{e:?}");
+    for (da, a) in [(web, api.id), (api.id, web), (cli.id, web)] {
         aspetta_testo(&mut c, da, "PRONTA");
         tasti(&mut c, da, "\r");
         let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. }));
@@ -5240,15 +5259,18 @@ exec cat
         aspetta_testo(&mut c, da, "RISPOSTA MCP");
     }
     c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
-    let k = attesa_ruolo(&mut c, 3, false);
+    let k = attesa_ruolo(&mut c, 4, false);
     assert!(k.coordinatore);
     c.aspetta(S, avviso).expect("avviso all’apertura del coordinatore");
     aspetta_testo(&mut c, k.id, "PRONTA");
     tasti(&mut c, k.id, "\r");
-    assert_eq!(attesa_ruolo(&mut c, 4, true).cartella, dev.join("lettura"));
+    assert_eq!(attesa_ruolo(&mut c, 5, true).cartella, dev.join("lettura"));
     aspetta_testo(&mut c, k.id, "RISPOSTA MCP");
-    for id in [web, api.id, k.id] {
+    for id in [web, api.id, cli.id, k.id] {
         assert_eq!(std::fs::read_to_string(casa.join(format!("fuori-{id}"))).unwrap(), "ok");
+    }
+    for nome in [".local/share/goose", ".local/state/goose", ".config/goose"] {
+        assert_eq!(std::fs::read_to_string(casa.join(nome).join("prova")).unwrap(), "ok");
     }
     assert_eq!(std::fs::read_to_string(globali).unwrap(), "{}");
 }
