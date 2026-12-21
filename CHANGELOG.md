@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.13] - 2026-12-21 05:12
+
 ### Correzioni
 
 - Su Mac le sessioni isolate di Claude Code non possono più sostituire il login nel portachiavi. Il custode lo rinnova solo dopo aver verificato che account e organizzazione siano gli stessi.
