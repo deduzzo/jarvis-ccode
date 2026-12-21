@@ -2220,6 +2220,10 @@ impl Render for Finestra {
                                     });
                                 }));
                             }
+                            // Lo stesso clic che attiva la tessera può già cominciare a selezionare.
+                            if nel_corpo {
+                                this.ancora = this.punto_sotto(id, ev.position).map(|p| (id, p));
+                            }
                         } else if nel_corpo {
                             this.ancora = this.punto_sotto(id, ev.position).map(|p| (id, p));
                             // Un clic nel corpo ferma la tessera, come un tasto: ci si sta lavorando.
@@ -3178,6 +3182,64 @@ mod tests {
         assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Tasti { id: 2, .. })));
         // Anche se il sistema lo conta come secondo clic, la barra non deve scattare a sua volta.
         assert_eq!(icona(cx, 2, 2), None);
+    }
+
+    /// Trascinare nel corpo di una tessera seleziona il testo: su quella attiva e anche partendo
+    /// da una che non lo è (il primo clic la attiva e comincia la selezione).
+    #[gpui::test]
+    fn trascinare_seleziona_il_testo(cx: &mut gpui::TestAppContext) {
+        let (coll, _richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            for id in 1..=4 {
+                let info = Info {
+                    id,
+                    cartella: std::env::temp_dir(),
+                    nome: format!("sessione {id}"),
+                    uuid: format!("prova-{id}"),
+                    sintesi: protocollo::Sintesi::AspettaPrompt,
+                    libera: false,
+                    coordinatore: false,
+                    sola_lettura: false,
+                    locale: None,
+                    codex: false,
+                    goose: false,
+                };
+                f.evento(Evento::Aperta { info });
+                let linee = (0..6u16).map(|i| (i, Linea { t: format!("riga {i} della sessione {id} con del testo"), s: vec![] })).collect();
+                f.evento(Evento::Righe { id, cols: 60, righe: 6, cursore: None, completo: true, linee, app_cursore: false, scorrimento: 0 });
+            }
+            f
+        });
+        cx.run_until_parked();
+        let trascina = |cx: &mut gpui::VisualTestContext, da: gpui::Point<Pixels>, a: gpui::Point<Pixels>| {
+            cx.simulate_mouse_move(da, None, Default::default());
+            cx.simulate_event(MouseDownEvent { position: da, button: MouseButton::Left, click_count: 1, ..Default::default() });
+            cx.simulate_mouse_move(a, Some(MouseButton::Left), Default::default());
+            cx.simulate_mouse_up(a, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        let corpo = |cx: &mut gpui::VisualTestContext, id: u64| {
+            vista.update(cx, |f, _| {
+                let r = f.visto[&id];
+                let y = r.y + 3. + f.titolo_h + 4.;
+                (point(px(r.x + 12.), px(y)), point(px(r.x + 90.), px(y + 20.)))
+            })
+        };
+        // Tessera non attiva: il trascinamento la attiva e seleziona.
+        let (da, a) = corpo(cx, 2);
+        trascina(cx, da, a);
+        vista.update(cx, |f, _| {
+            assert_eq!(f.attivo, Some(2));
+            assert!(f.selezione.is_some_and(|s| s.0 == 2), "nessuna selezione partendo da una tessera non attiva");
+            assert!(f.sel_testo.contains("sessione 2"), "{:?}", f.sel_testo);
+        });
+        // Tessera già attiva.
+        let (da, a) = corpo(cx, 2);
+        trascina(cx, da, a);
+        vista.update(cx, |f, _| assert!(f.selezione.is_some_and(|s| s.0 == 2) && f.sel_testo.contains("sessione 2"), "{:?}", f.sel_testo));
     }
 
     #[test]

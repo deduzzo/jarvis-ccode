@@ -32,6 +32,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Puoi selezionare il testo trascinando anche su una tessera non ancora attiva: lo stesso clic la attiva e comincia la selezione.
 - Su Mac e Linux il lucchetto impedisce alla sessione di chiedere al desktop di avviare programmi fuori dalla sola lettura.
 - In sola lettura Claude Code può salvare la propria conversazione senza modificare le trascrizioni o il registro delle altre sessioni, anche nello stesso progetto.
 - Il custode impedisce alle sessioni e al coordinatore di sbloccare una sessione, rispondere ai permessi o inviare tasti al posto tuo. In sola lettura restano inaccessibili anche i dati e la presa dei comandi del custode.
