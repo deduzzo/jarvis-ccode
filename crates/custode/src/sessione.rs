@@ -401,7 +401,7 @@ fn esito_gabbia(
         // motore manca davvero: su Linux bubblewrap non installato (NotFound), su Windows
         // AppContainer che non regge il profilo o il volume (Unsupported). Su macOS mai.
         // Un errore della prova della gabbia ferma l'avvio.
-        Err(e) if matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex)) && ripiego_ammesso(e.kind()) => {
+        Err(e) if matches!(ripiego_per, Some(Fornitore::Claude | Fornitore::Codex)) && ripiego_ammesso(&e) => {
             let avviso = if matches!(ripiego_per, Some(Fornitore::Claude)) {
                 format!(
                     "Claude Code ({}) parte senza la gabbia di sistema. Comandi e hook possono scrivere anche negli altri progetti e nei dati di Jarvis CCode. Restano i permessi di Claude Code.",
@@ -430,15 +430,10 @@ fn esito_gabbia(
     }
 }
 
-/// Il ripiego senza gabbia vale solo quando il motore della gabbia non c'è.
-fn ripiego_ammesso(k: std::io::ErrorKind) -> bool {
-    if cfg!(windows) {
-        k == std::io::ErrorKind::Unsupported
-    } else if cfg!(target_os = "macos") {
-        false
-    } else {
-        k == std::io::ErrorKind::NotFound
-    }
+/// Il ripiego senza gabbia vale solo quando il motore della gabbia non c'è, segnalato da
+/// `sistema::scrittura::MotoreAssente`; mai su macOS.
+fn ripiego_ammesso(e: &std::io::Error) -> bool {
+    !cfg!(target_os = "macos") && sistema::scrittura::motore_assente(e)
 }
 
 pub(crate) fn avviso_assenti(assenti: &[PathBuf]) -> Option<String> {
@@ -1187,7 +1182,7 @@ mod prove_colori {
         let d = tempfile::tempdir().unwrap();
         let cartella = d.path().join("repo");
         std::fs::create_dir(&cartella).unwrap();
-        let manca = || Err(ErrorKind::NotFound.into());
+        let manca = || Err(std::io::Error::new(ErrorKind::NotFound, sistema::scrittura::MotoreAssente("bwrap assente")));
         let ripiego = || Ok(("codex".into(), argomenti_sessione_codex(Path::new("/x/regia"), "", &cartella, PermessiCodex::SenzaGabbia, None, false)));
         let esito = esito_gabbia(manca(), Some(Fornitore::Codex), &cartella, ripiego);
         if cfg!(target_os = "macos") {
@@ -1198,7 +1193,8 @@ mod prove_colori {
             assert!(avviso.unwrap().contains("altri progetti"));
         }
         for fornitore in [Fornitore::Claude, Fornitore::Codex] {
-            for k in [ErrorKind::Unsupported, ErrorKind::PermissionDenied] {
+            // Lo stesso tipo di errore senza il marcatore (es. un percorso mancante) non basta.
+            for k in [ErrorKind::Unsupported, ErrorKind::PermissionDenied, ErrorKind::NotFound] {
                 assert!(esito_gabbia(Err(k.into()), Some(fornitore), &cartella, || panic!("non deve partire senza gabbia")).is_err());
             }
         }
@@ -1215,7 +1211,7 @@ mod prove_colori {
             let regia = Path::new("/x/regia");
             Ok(("C:/Program Files/codex.exe".into(), argomenti_sessione_codex(regia, "", &cartella, PermessiCodex::SenzaGabbia, None, false)))
         };
-        let manca = || Err(Error::new(ErrorKind::Unsupported, "AppContainer non supportato"));
+        let manca = || Err(Error::new(ErrorKind::Unsupported, sistema::scrittura::MotoreAssente("AppContainer non supportato")));
         let (_, args, avviso) = esito_gabbia(manca(), Some(Fornitore::Codex), &cartella, ripiego).unwrap();
         assert_eq!(&args[..3], ["--programma-sessione", "scrittura", "C:/Program Files/codex.exe"]);
         assert!(args.contains(&"workspace-write".into()));

@@ -79,11 +79,30 @@ pub fn comando(
 
 // AppContainer concede percorsi espliciti e limita anche agenti e rete
 // locale. Il chiamante ricostruisce il comando senza bypass e avvisa.
+/// Segnala che il motore della gabbia di scrittura non c'è (bubblewrap non installato su
+/// Linux, gabbia di scrittura non disponibile su Windows). È l'unico errore che ammette il
+/// ripiego con avviso: ogni altro errore, anche dello stesso `ErrorKind`, ferma l'avvio.
+#[derive(Debug)]
+pub struct MotoreAssente(pub &'static str);
+
+impl std::fmt::Display for MotoreAssente {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for MotoreAssente {}
+
+/// `e` dice che manca il motore della gabbia (vedi [`MotoreAssente`])?
+pub fn motore_assente(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|x| x.downcast_ref::<MotoreAssente>().is_some())
+}
+
 #[cfg(windows)]
 pub fn comando(
     _: &[PathBuf], _: Option<&Path>, _: &Path, _: &Path, _: Vec<String>, _: impl FnMut(&Path),
 ) -> io::Result<(PathBuf, Vec<String>)> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "AppContainer non supporta la gabbia di scrittura"))
+    Err(io::Error::new(io::ErrorKind::Unsupported, MotoreAssente("AppContainer non supporta la gabbia di scrittura")))
 }
 
 #[cfg(target_os = "macos")]
