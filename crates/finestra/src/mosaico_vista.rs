@@ -34,7 +34,7 @@ impl PrimoPiano {
     }
 }
 
-/// Il primo piano sospende i pesi per stato. In automatico chi scrive pesa almeno 7, chi è
+/// Il primo piano sospende i pesi per stato. In automatico chi scrive pesa almeno 12, chi è
 /// in una discussione confermata almeno 4, quella che il coordinatore vuole mostrare quanto una che aspetta.
 pub fn pesi(
     sessioni: &[(u64, Sintesi)],
@@ -284,6 +284,29 @@ mod tests {
 
     const AREA: Rett = Rett { x: 0., y: 0., w: 1600., h: 1000. };
 
+    /// Con quattro tessere ferme quella attiva si ingrandisce; una che lavora è più grande di
+    /// una ferma su un prompt.
+    #[test]
+    fn attiva_e_chi_lavora_piu_grandi() {
+        let area = |p: &[(u64, Posto)], id| {
+            let r = rett(p, id);
+            r.w * r.h
+        };
+        let ferme = [(1, Sintesi::AspettaPrompt), (2, Sintesi::AspettaPrompt), (3, Sintesi::AspettaPrompt), (4, Sintesi::AspettaPrompt)];
+        for attiva in 1..=4 {
+            let p = disponi(AREA, &pesi(&ferme, Some(attiva), None, &[], None), None);
+            for altra in (1..=4).filter(|&x| x != attiva) {
+                assert!(area(&p, attiva) > 1.5 * area(&p, altra), "attiva {attiva} contro {altra}: {p:?}");
+            }
+        }
+        let miste = [(1, Sintesi::InProduzione), (2, Sintesi::AspettaPrompt), (3, Sintesi::AspettaPrompt), (4, Sintesi::InProduzione)];
+        let p = disponi(AREA, &pesi(&miste, None, None, &[], None), None);
+        assert!(area(&p, 1) > area(&p, 2) && area(&p, 4) > area(&p, 3), "{p:?}");
+        // Anche con la tastiera su una che lavora, l'attiva resta la più grande.
+        let p = disponi(AREA, &pesi(&miste, Some(2), None, &[], None), None);
+        assert!(area(&p, 2) > area(&p, 1) && area(&p, 2) > area(&p, 4), "{p:?}");
+    }
+
     fn rett(p: &[(u64, Posto)], id: u64) -> Rett {
         p.iter()
             .find_map(|(i, p)| match p {
@@ -393,12 +416,12 @@ mod tests {
         let s = [(1, Sintesi::AspettaTe), (2, Sintesi::InProduzione), (3, Sintesi::Sconosciuto), (4, Sintesi::AspettaPrompt)];
         let p = pesi(&s, Some(2), None, &[], None);
         let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
-        assert_eq!((di(1), di(2), di(3), di(4)), (8., 7., 2., 7.));
-        // Una sessione che aspetta resta a 8 anche quando ci si scrive.
-        assert_eq!(pesi(&s, Some(1), None, &[], None).iter().find(|t| t.id == 1).unwrap().peso, 8.);
+        assert_eq!((di(1), di(2), di(3), di(4)), (8., 12., 5., 3.));
+        // Anche una sessione che aspetta, quando ci si scrive, diventa la più grande.
+        assert_eq!(pesi(&s, Some(1), None, &[], None).iter().find(|t| t.id == 1).unwrap().peso, 12.);
     }
 
-    /// Chi è in una discussione confermata pesa 4; una discussione da confermare non conta.
+    /// Chi è in una discussione confermata pesa almeno 4; una discussione da confermare non conta.
     #[test]
     fn pesi_in_discussione() {
         let d = |da, a, confermata| protocollo::InfoDiscussione {
@@ -410,15 +433,15 @@ mod tests {
             confermata,
             attesa: None,
         };
-        let s = [(1, Sintesi::InProduzione), (2, Sintesi::InProduzione), (3, Sintesi::InProduzione), (4, Sintesi::AspettaTe)];
+        let s = [(1, Sintesi::AspettaPrompt), (2, Sintesi::AspettaPrompt), (3, Sintesi::AspettaPrompt), (4, Sintesi::AspettaTe)];
         let p = pesi(&s, None, None, &[d(1, 2, true), d(3, 4, false), d(4, 1, true)], None);
         let di = |id| p.iter().find(|t| t.id == id).unwrap().peso;
-        assert_eq!((di(1), di(2), di(3), di(4)), (4., 4., 2., 8.));
-        // La sessione che aspetta un prompt sta sopra quella in discussione, sotto la richiesta.
+        assert_eq!((di(1), di(2), di(3), di(4)), (4., 4., 3., 8.));
+        // Chi lavora resta sopra la discussione, sotto la richiesta; chi aspetta un prompt in fondo.
         let s = [(1, Sintesi::AspettaTe), (2, Sintesi::AspettaPrompt), (3, Sintesi::InProduzione)];
         let p = pesi(&s, None, None, &[d(3, 9, true)], None);
         let ordine: Vec<f32> = p.iter().map(|t| t.peso).collect();
-        assert_eq!(ordine, [8., 7., 4.]);
+        assert_eq!(ordine, [8., 3., 5.]);
     }
 
     #[test]
