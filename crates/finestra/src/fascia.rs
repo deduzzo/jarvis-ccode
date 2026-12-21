@@ -1,15 +1,16 @@
-//! La fascia del coordinatore in basso, e ciò che il coordinatore aggiunge alle tessere:
+//! Il terminale del coordinatore, e ciò che il coordinatore aggiunge alle tessere:
 //! consiglio, prompt proposto, discussioni.
 
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, StyledText, Window, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, StyledText, div, prelude::*, px,
     rgb,
 };
+use mosaico::Rett;
 use protocollo::{ModoCoordinatore, Richiesta};
 
-use crate::{Finestra, MARGINE, Suggerimento, mosaico_vista, richieste};
+use crate::{Finestra, MARGINE, Suggerimento, impostazioni::Preset, mosaico_vista, richieste};
 
 const VIOLA: u32 = 0xb59cff;
 const FONDO_FASCIA: u32 = 0x0b1222;
@@ -22,6 +23,30 @@ fn bottone(testo: &str, colore: u32) -> gpui::Div {
 pub const SPENTA_H: f32 = 30.;
 
 impl Finestra {
+    pub(crate) fn zoom_coord(&mut self, verso: i32, cx: &mut Context<Self>) {
+        let attuale = self.imp.coordinatore.carattere.unwrap_or(self.carattere_coord).max(self.imp.minima);
+        self.imp.coordinatore.carattere = (verso != 0)
+            .then(|| (attuale + verso as f32).clamp(self.imp.minima, crate::impostazioni::FISSA.1));
+        self.salva_impostazioni();
+        cx.notify();
+    }
+
+    fn pulsanti_zoom(&self, cx: &Context<Self>) -> impl IntoElement {
+        let auto = self.imp.coordinatore.carattere.is_none();
+        let pulsante = |testo, nome: &'static str, verso| {
+            bottone(testo, if auto && verso == 0 { 0x523e92 } else { 0x30285b })
+                .debug_selector(move || nome.into())
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                    this.zoom_coord(verso, cx);
+                    cx.stop_propagation();
+                }))
+        };
+        div().flex_none().flex().gap_1()
+            .child(pulsante("A−", "coord-meno", -1))
+            .child(pulsante("Auto", "coord-auto", 0))
+            .child(pulsante("A+", "coord-piu", 1))
+    }
+
     /// Il coordinatore non c'è: una barra sottile lo dice e lo riaccende con un clic. Se era scelto
     /// ed è caduto (il custode lo riapre da solo, al più tre volte in due minuti) offre «Riapri».
     pub(crate) fn fascia_spenta(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -85,26 +110,95 @@ impl Finestra {
         self.tessera(id).map_or_else(|| riserva.to_string(), |t| t.info.nome.clone())
     }
 
-    /// La fascia del coordinatore: il suo terminale, il suo stato e i tag del mosaico.
-    #[allow(clippy::too_many_arguments)]
+    pub fn menu_disposizione(&self, r: Rett, vw: f32, vh: f32, cx: &Context<Self>) -> AnyElement {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Scelta {
+            Posizione(Preset),
+            Livello,
+            Azzera,
+        }
+        use Scelta::*;
+        let c = self.imp.coordinatore;
+        let mut voci = vec![
+            ("coord-fascia", "Fascia in basso", Posizione(Preset::Fascia)),
+            ("coord-sinistra", "Colonna a sinistra", Posizione(Preset::Sinistra)),
+            ("coord-destra", "Colonna a destra", Posizione(Preset::Destra)),
+            ("coord-riquadro", "Riquadro in basso a destra", Posizione(Preset::Riquadro)),
+            ("coord-separata", "Finestra separata", Posizione(Preset::Separata)),
+        ];
+        if c.preset == Preset::Separata {
+            voci.push(("coord-sopra", "Sempre in primo piano", Livello));
+        }
+        voci.push(("coord-azzera", "Disposizione automatica", Azzera));
+        let larghezza = 226_f32.min(vw);
+        let altezza = 10. + 27. * voci.len() as f32;
+        let x = (r.x + 8.).min(vw - larghezza);
+        let y = if r.y + 30. + altezza <= vh { r.y + 30. } else { (r.y - altezza).max(0.) };
+        let menu = div().absolute().left(px(x)).top(px(y)).w(px(larghezza)).max_h(px(vh))
+            .id("menu-disposizione").overflow_y_scroll()
+            .bg(rgb(0x171831)).rounded_md().border_1().border_color(rgb(0x60528f)).shadow_lg()
+            .p_1().font_family(".SystemUIFont").text_size(px(13.)).text_color(rgb(0xe8ecff))
+            .children(voci.into_iter().map(|(nome, testo, scelta)| {
+                let attuale = scelta == Posizione(c.preset) || (scelta == Livello && c.in_primo_piano);
+                div().flex().items_center().h(px(27.)).px_2().rounded_sm().cursor_pointer()
+                    .debug_selector(move || nome.into())
+                    .when(scelta == Azzera, |d| d.border_t_1().border_color(rgb(0x453769)))
+                    .hover(|d| d.bg(rgb(0x39315d)))
+                    .child(div().w(px(18.)).text_color(rgb(VIOLA)).child(if attuale { "✓" } else { "" }))
+                    .child(testo)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                        this.menu_coord = None;
+                        match scelta {
+                            Posizione(p) => {
+                                let c = &mut this.imp.coordinatore;
+                                if p == Preset::Separata && c.preset != p {
+                                    c.precedente = c.preset;
+                                }
+                                c.preset = p;
+                                this.salva_impostazioni();
+                            }
+                            Livello => this.alterna_livello(window, cx),
+                            Azzera => this.azzera_proporzioni(),
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+            }));
+        div().absolute().inset_0().occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.menu_coord = None;
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(menu).into_any_element()
+    }
+
+    /// Lo stesso terminale e gli stessi comandi in tutte le posizioni.
     pub(crate) fn fascia(
         &mut self,
         id: u64,
-        vw: f32,
-        vh: f32,
-        h: f32,
-        f: f32,
+        r: Rett,
         rapporto: f32,
         tag: Vec<String>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let attivo = self.attivo == Some(id);
+        let attivo = self.attivo == Some(id) || self.imp.coordinatore.preset == Preset::Separata;
+        // Lasciamo quattro punti sul lato che confina con le tessere sollevate.
+        let (sx, dx, su) = match self.imp.coordinatore.preset {
+            Preset::Fascia => (0., 0., 4.),
+            Preset::Sinistra => (0., 4., 0.),
+            Preset::Destra => (4., 0., 0.),
+            Preset::Riquadro => (4., 0., 4.),
+            Preset::Separata => (0., 0., 0.),
+        };
+        let (w, h) = ((r.w - sx - dx).max(0.), (r.h - su).max(0.));
+        let stretta = w < 760. || self.spegni_coord;
+        let testa_h = if stretta { 48. } else { 24. };
+        let f = self.imp.carattere_coordinatore(w - 16., rapporto);
+        self.carattere_coord = f;
         let (cw, ch) = (rapporto * f, (f * 1.3).round());
-        let testa_h = 24.;
-        let w = vw - 2. * MARGINE;
-        let cols = (((w - 16.) / cw) as u16).max(10);
-        let righe = (((h - testa_h - 12.) / ch) as u16).max(2);
+        let cols = (((w - 16.) / cw) as u16).max(2);
+        let righe = (((h - testa_h - 8.) / ch) as u16).max(1);
         self.celle.insert(id, (cw, ch));
         // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
         let tema = crate::temi::notte();
@@ -153,14 +247,37 @@ impl Finestra {
                     }),
                 )
         });
-        let _ = window;
+        let titolo = bottone(if w < 360. { "◆ Menu ▾" } else { "◆ Coordinatore ▾" }, 0x30285b)
+            .debug_selector(|| "coord-menu".into())
+            .text_color(rgb(VIOLA)).font_weight(FontWeight::SEMIBOLD)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.menu_coord = Some(window.window_handle());
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let dettagli = div().id("coord-dettagli").flex_1().min_w_0().flex().items_center().gap_2().overflow_x_scroll()
+            .child(div().flex_none().text_color(rgb(VIOLA)).child(chi))
+            .children(self.coord.1.then(|| div().flex_none().text_color(rgb(0x9fb3d1)).child("voce")))
+            .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
+            .children(tags);
+        let comandi = div().id("coord-comandi").flex().min_w_0().flex_1().gap_2().items_center().overflow_x_scroll()
+            .when(!self.spegni_coord, |d| d.child(dettagli).child(self.scambia_coordinatore(cx)))
+            .child(self.spegni_coordinatore(cx));
+        let mut barra = div().flex().items_center().gap_2().h(px(24.)).child(titolo).child(self.pulsanti_zoom(cx));
+        let seconda = if stretta {
+            Some(div().flex().items_center().h(px(24.)).child(comandi))
+        } else {
+            barra = barra.child(comandi);
+            None
+        };
         Some(
             div()
                 .absolute()
-                .left(px(MARGINE))
-                .top(px(vh - MARGINE - h + 4.))
+                .debug_selector(|| "terminale-coord".into())
+                .left(px(r.x + sx))
+                .top(px(r.y + su))
                 .w(px(w))
-                .h(px(h - 4.))
+                .h(px(h))
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(if attivo { VIOLA } else { 0x3b3466 }))
@@ -171,9 +288,11 @@ impl Finestra {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         // Un clic dà la tastiera al coordinatore.
-                        this.ricerca = None;
-                        this.da_fare_aperto = false;
-                        this.attiva(id);
+                        if !this.nella_separata(window) {
+                            this.ricerca = None;
+                            this.da_fare_aperto = false;
+                            this.attiva(id);
+                        }
                         this.fuoco.focus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
@@ -183,21 +302,13 @@ impl Finestra {
                     div()
                         .h(px(testa_h))
                         .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_2()
                         .font_family(".SystemUIFont")
                         .text_size(px(12.))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .bg(rgb(0x17133a))
-                        .child(div().flex_none().text_color(rgb(VIOLA)).font_weight(FontWeight::SEMIBOLD).child(format!("◆ Coordinatore · {chi}")))
-                        .children(self.coord.1.then(|| div().flex_none().text_color(rgb(0x9fb3d1)).child("voce")))
-                        .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
-                        .child(div().flex_1())
-                        .children(tags)
-                        .child(self.scambia_coordinatore(cx))
-                        .child(self.spegni_coordinatore(cx)),
+                        .child(barra)
+                        .children(seconda),
                 )
                 .child(
                     div()

@@ -24,9 +24,39 @@ pub const FISSA: (f32, f32) = (6.0, 28.0);
 pub const CONTESTO_ALTO: (u8, u8) = (50, 99);
 pub const MINUTI_BLOCCATA: (u32, u32) = (1, 240);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    #[default]
+    Fascia,
+    Sinistra,
+    Destra,
+    Riquadro,
+    Separata,
+}
+
+/// Misure in punti. Finché non si trascina un bordo vale la misura automatica.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Coordinatore {
+    pub preset: Preset,
+    pub precedente: Preset,
+    pub fascia: Option<f32>,
+    pub sinistra: Option<f32>,
+    pub destra: Option<f32>,
+    pub riquadro: Option<(f32, f32)>,
+    pub separata: Option<(f32, f32)>,
+    pub in_primo_piano: bool,
+    /// Con `None` il carattere segue lo spazio disponibile.
+    pub carattere: Option<f32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Impostazioni {
+    pub coordinatore: Coordinatore,
+    /// Moltiplicatori dei pesi del mosaico, per ID persistente del custode.
+    pub proporzioni: crate::bordi::Proporzioni,
     /// La dimensione dei caratteri si adatta a terminali e finestra.
     pub automatica: bool,
     /// Moltiplica la dimensione automatica (1.0 = 100%).
@@ -76,6 +106,8 @@ pub struct Impostazioni {
 impl Default for Impostazioni {
     fn default() -> Self {
         Self {
+            coordinatore: Coordinatore::default(),
+            proporzioni: Default::default(),
             automatica: true,
             fattore: 1.0,
             minima: 7.0,
@@ -115,6 +147,16 @@ fn entro(v: f32, (min, max): (f32, f32), altrimenti: f32) -> f32 {
 }
 
 impl Impostazioni {
+    /// La scelta del coordinatore è indipendente da quella delle tessere.
+    pub fn carattere_coordinatore(&self, larghezza_testo: f32, rapporto: f32) -> f32 {
+        let rapporto = if rapporto.is_finite() && rapporto > 0.1 { rapporto } else { 0.6 };
+        let f = self.coordinatore.carattere.unwrap_or_else(|| {
+            let punti = larghezza_testo / (COLONNE_MOSAICO * rapporto) * self.fattore;
+            (punti * 2.).round() / 2.
+        });
+        f.clamp(self.minima, FISSA.1)
+    }
+
     /// La cartella dei progetti come si legge in alto: la prima, più quante altre ce ne sono.
     pub fn etichetta_cartelle(&self) -> String {
         match self.cartelle.as_slice() {
@@ -148,9 +190,16 @@ impl Impostazioni {
         self.fattore = (entro(self.fattore, FATTORE, d.fattore) * 20.).round() / 20.;
         self.minima = entro(self.minima, MINIMA, d.minima).round();
         self.fissa = entro(self.fissa, FISSA, d.fissa).round();
+        let c = &mut self.coordinatore;
+        if c.precedente == Preset::Separata {
+            c.precedente = Preset::Fascia;
+        }
+        c.carattere = c.carattere.filter(|v| v.is_finite()).map(|v| v.clamp(FISSA.0, FISSA.1));
+        c.separata = c.separata.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.);
         self.carattere = self.carattere.filter(|c| !c.trim().is_empty());
         self.minuti_pila = self.minuti_pila.clamp(5, 240);
         self.ore_standby = self.ore_standby.clamp(1, 24);
+        crate::bordi::sistema(&mut self.proporzioni);
         self.aspetti.retain(|_, a| !a.vuoto());
         self.ore_sicurezza = self.ore_sicurezza.min(168);
         self.contesto_alto = self.contesto_alto.clamp(CONTESTO_ALTO.0, CONTESTO_ALTO.1);
@@ -258,6 +307,77 @@ mod prove {
     use super::*;
 
     const R: f32 = 0.6;
+
+    #[test]
+    fn coordinatore_automatico_circa_sessanta_colonne_e_accessibilita() {
+        let mut imp = auto();
+        assert_eq!(imp.carattere_coordinatore(360., R), 10.);
+        assert_eq!(imp.carattere_coordinatore(600., 0.5), 20.);
+        imp.fattore = 1.5;
+        imp.minima = 12.;
+        assert_eq!(imp.carattere_coordinatore(360., R), 15.);
+        assert_eq!(imp.carattere_coordinatore(80., R), 12.);
+        assert_eq!(imp.carattere_coordinatore(4000., R), 28.);
+        assert_eq!(imp.carattere_coordinatore(360., f32::NAN), 15.);
+    }
+
+    #[test]
+    fn coordinatore_con_carattere_indipendente_dal_mosaico() {
+        let mut imp = Impostazioni { automatica: false, fissa: 18., ..auto() };
+        imp.coordinatore.carattere = Some(13.);
+        assert_eq!(imp.carattere_coordinatore(600., R), 13.);
+        assert_eq!(imp.carattere_coordinatore(300., R), 13.);
+        imp.coordinatore.carattere = None;
+        assert_eq!(imp.carattere_coordinatore(360., R), 10.);
+        assert_eq!(imp.fissa, 18.);
+    }
+
+    #[test]
+    fn coordinatore_con_valori_non_validi_puo_sempre_rientrare() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        std::fs::write(&f, r#"{"coordinatore":{"precedente":"separata","carattere":420,"separata":[-5,0]},"proporzioni":{"7":0}}"#).unwrap();
+        let imp = Impostazioni::carica(&f);
+        assert_eq!(imp.coordinatore.precedente, Preset::Fascia);
+        assert_eq!(imp.coordinatore.carattere, Some(28.));
+        assert_eq!(imp.coordinatore.separata, None);
+        assert!(imp.proporzioni.is_empty());
+    }
+
+    #[test]
+    fn coordinatore_di_serie_anche_con_il_vecchio_file() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        std::fs::write(&f, r#"{"fattore":1.25,"tema":"Notte"}"#).unwrap();
+        let letta = Impostazioni::carica(&f);
+        assert_eq!(letta.fattore, 1.25);
+        for imp in [letta, auto()] {
+            let v = serde_json::to_value(imp).unwrap();
+            assert_eq!(v["coordinatore"]["preset"], "fascia");
+            assert!(v["coordinatore"]["fascia"].is_null());
+            assert!(v["coordinatore"]["carattere"].is_null());
+            assert_eq!(v["proporzioni"], serde_json::json!({}));
+        }
+    }
+
+    #[test]
+    fn coordinatore_e_proporzioni_sopravvivono_al_riavvio() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("impostazioni.json");
+        let c = serde_json::json!({
+            "preset": "separata", "precedente": "sinistra", "fascia": 240.0,
+            "sinistra": 380.0, "destra": 320.0, "riquadro": [300.0,450.0], "separata": [620.0,410.0],
+            "in_primo_piano": true, "carattere": 13.0
+        });
+        let pesi = serde_json::json!({"12": 1.5, "41": 0.5});
+        std::fs::write(&f, serde_json::json!({"coordinatore": c, "proporzioni": pesi}).to_string()).unwrap();
+        Impostazioni::carica(&f).salva(&f).unwrap();
+        let imp = serde_json::to_value(Impostazioni::carica(&f)).unwrap();
+        for (campo, valore) in c.as_object().unwrap() {
+            assert_eq!(&imp["coordinatore"][campo], valore, "{campo}");
+        }
+        assert_eq!(imp["proporzioni"], pesi);
+    }
 
     /// Un file salvato prima che esistesse l'impostazione la lascia accesa.
     #[test]

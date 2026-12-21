@@ -1913,11 +1913,14 @@ dependencies = [
  "objc2 0.6.5",
  "protocollo",
  "qrcode",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sistema",
  "tempfile",
  "toml 0.8.23",
+ "windows-sys 0.61.2",
+ "xcb",
 ]
 
 [[package]]

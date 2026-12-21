@@ -50,6 +50,12 @@ pub struct Pannello {
 
 
 impl Finestra {
+    pub(crate) fn salva_impostazioni(&self) {
+        if let Err(e) = self.imp.salva(&self.file_imp) {
+            protocollo::guaio!("impostazioni non salvate: {e}");
+        }
+    }
+
     /// Animazioni spente se lo chiede l'utente qui o nelle impostazioni di accessibilità del Mac.
     pub fn movimento_ridotto(&self, cx: &App) -> bool {
         self.imp.riduci_movimento || cx.reduce_motion()
@@ -106,9 +112,7 @@ impl Finestra {
             }
             // Si rimisura da capo con la scelta nuova.
             (self.retro_pesante, self.retro_costo) = (false, 0.);
-            if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
-                protocollo::guaio!("impostazioni non salvate: {e}");
-            }
+            self.salva_impostazioni();
             cx.notify();
             return;
         }
@@ -122,9 +126,7 @@ impl Finestra {
                 for t in self.tessere.iter_mut() {
                     t.cache.clear();
                 }
-                if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
-                    protocollo::guaio!("impostazioni non salvate: {e}");
-                }
+                self.salva_impostazioni();
             }
             cx.notify();
             return;
@@ -203,9 +205,7 @@ impl Finestra {
         if self.imp.spegni_server_mockup != prima.spegni_server_mockup {
             self.coll.manda(protocollo::Richiesta::SpegniServerMockup { attivo: self.imp.spegni_server_mockup });
         }
-        if let Err(e) = self.imp.salva(&impostazioni::percorso()) {
-            protocollo::guaio!("impostazioni non salvate: {e}");
-        }
+        self.salva_impostazioni();
         cx.notify();
     }
 

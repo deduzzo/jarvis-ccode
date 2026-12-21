@@ -11,15 +11,19 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Puoi tenere il coordinatore in basso, di lato, in un riquadro o in una finestra separata anche su un altro schermo. Regola i caratteri con A−, A+ e Auto e trascina i bordi per ridimensionare anche le tessere. Jarvis CCode ricorda le tue scelte.
+
+### Correzioni
+
+- Su Mac e Linux il custode recupera i nuovi turni di una conversazione Codex ripresa anche se nel frattempo si apre un altro terminale.
+
 ## [v0.5.17] - 2026-12-21 11:12
 
 ### Miglioramenti
 
 - Anche Goose, con il lucchetto aperto, lavora nella gabbia come Claude Code e Codex: vede tutto ma non può scrivere negli altri progetti né nei dati di Jarvis CCode. Su Windows e su Linux senza bubblewrap la finestra ti avvisa che manca la protezione.
-
-### Correzioni
-
-- Su Mac e Linux il custode recupera i nuovi turni di una conversazione Codex ripresa anche se nel frattempo si apre un altro terminale.
 
 ## [v0.5.16] - 2026-12-21 10:05
 
