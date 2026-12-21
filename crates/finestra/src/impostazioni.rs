@@ -147,12 +147,15 @@ fn entro(v: f32, (min, max): (f32, f32), altrimenti: f32) -> f32 {
 }
 
 impl Impostazioni {
-    /// La scelta del coordinatore è indipendente da quella delle tessere.
-    pub fn carattere_coordinatore(&self, larghezza_testo: f32, rapporto: f32) -> f32 {
-        let rapporto = if rapporto.is_finite() && rapporto > 0.1 { rapporto } else { 0.6 };
+    /// In automatico si punta a 60 colonne, senza superare il 125% del carattere
+    /// del mosaico. In una colonna stretta ne teniamo almeno 40 se la minima lo consente.
+    pub fn carattere_coordinatore(&self, larghezza_testo: f32, rapporto: f32, mosaico: f32) -> f32 {
         let f = self.coordinatore.carattere.unwrap_or_else(|| {
+            let rapporto = rapporto_valido(rapporto);
             let punti = larghezza_testo / (COLONNE_MOSAICO * rapporto) * self.fattore;
-            (punti * 2.).round() / 2.
+            let tetto = (mosaico * 1.25).min(larghezza_testo / (40. * rapporto));
+            // Arrotonda il tetto per difetto per non perdere l'ultima colonna.
+            (punti * 2.).round().min((tetto * 2.).floor()) / 2.
         });
         f.clamp(self.minima, FISSA.1)
     }
@@ -266,40 +269,37 @@ pub struct Dimensioni {
     pub mosaico: f32,
 }
 
-/// Calcola le dimensioni dei caratteri.
-///
-/// - `finestra`: area del mosaico in punti;
-/// - `terminali`: quanti sono;
-/// - `larghezza_primo`: larghezza della tessera in primo piano, se c'è;
-/// - `rapporto`: larghezza di un carattere divisa per la sua dimensione (dipende dal font).
-///
-/// Il mosaico dipende solo da numero di terminali e finestra, non da quale tessera è in primo
-/// piano: così le tessere a riposo non cambiano dimensione a ogni clic.
-pub fn dimensioni(
-    imp: &Impostazioni,
-    finestra: (f32, f32),
-    terminali: usize,
-    larghezza_primo: Option<f32>,
-    rapporto: f32,
-) -> Dimensioni {
-    if !imp.automatica {
-        return Dimensioni { primo: imp.fissa, mosaico: imp.fissa };
+fn rapporto_valido(rapporto: f32) -> f32 {
+    if rapporto.is_finite() && rapporto > 0.1 { rapporto } else { 0.6 }
+}
+
+impl Impostazioni {
+    fn rifinisci(&self, grezza: f32, min: f32, max: f32) -> f32 {
+        let d = grezza.clamp(min, max) * self.fattore;
+        (d.max(self.minima) * 2.).round() / 2.
     }
-    let rapporto = if rapporto.is_finite() && rapporto > 0.1 { rapporto } else { 0.6 };
-    let n = terminali.max(1) as f32;
-    let quota = if n > 1. { PESO_RIPOSO / (PESO_ATTIVO + PESO_RIPOSO * (n - 1.)) } else { 1. };
-    let area = (finestra.0.max(0.) * finestra.1.max(0.)) * quota;
-    let larghezza_mosaico = (area * FORMATO_MOSAICO).sqrt().min(finestra.0.max(0.));
-    let rifinisci = |grezza: f32, (min, max): (f32, f32)| {
-        let d = grezza.clamp(min, max) * imp.fattore;
-        (d.max(imp.minima) * 2.).round() / 2.
-    };
-    let mosaico = rifinisci(larghezza_mosaico / (COLONNE_MOSAICO * rapporto), (7., 12.));
-    let primo = match larghezza_primo {
-        Some(l) => rifinisci(l / (COLONNE_PRIMO * rapporto), (10., 16.)).max(mosaico),
-        None => mosaico,
-    };
-    Dimensioni { primo, mosaico }
+
+    /// Si calcola prima dei tagli. Dipende solo dall'area del mosaico, dal numero
+    /// di terminali e dal carattere scelto, così resta stabile al cambio di attiva.
+    pub fn carattere_mosaico(&self, area: (f32, f32), terminali: usize, rapporto: f32) -> f32 {
+        if !self.automatica {
+            return self.fissa;
+        }
+        let n = terminali.max(1) as f32;
+        let quota = if n > 1. { PESO_RIPOSO / (PESO_ATTIVO + PESO_RIPOSO * (n - 1.)) } else { 1. };
+        let superficie = area.0.max(0.) * area.1.max(0.) * quota;
+        let larghezza = (superficie * FORMATO_MOSAICO).sqrt().min(area.0.max(0.));
+        self.rifinisci(larghezza / (COLONNE_MOSAICO * rapporto_valido(rapporto)), 7., 12.)
+    }
+
+    /// Dopo i tagli conosciamo anche lo spazio disponibile per ingrandire l'attiva.
+    pub fn dimensioni(&self, mosaico: f32, larghezza_primo: Option<f32>, rapporto: f32) -> Dimensioni {
+        let primo = match larghezza_primo {
+            Some(l) if self.automatica => self.rifinisci(l / (COLONNE_PRIMO * rapporto_valido(rapporto)), 10., 16.).max(mosaico),
+            _ => mosaico,
+        };
+        Dimensioni { primo, mosaico }
+    }
 }
 
 #[cfg(test)]
@@ -308,27 +308,48 @@ mod prove {
 
     const R: f32 = 0.6;
 
+    fn dimensioni(imp: &Impostazioni, area: (f32, f32), n: usize, primo: Option<f32>, rapporto: f32) -> Dimensioni {
+        imp.dimensioni(imp.carattere_mosaico(area, n, rapporto), primo, rapporto)
+    }
+
+    #[test]
+    fn coordinatore_in_fascia_larga_limitato_dal_mosaico() {
+        let mut imp = auto();
+        assert_eq!(imp.carattere_coordinatore(1370., R, 12.), 15.);
+        assert_eq!(imp.carattere_coordinatore(1370., R, 8.), 10.);
+        imp.coordinatore.carattere = Some(25.);
+        assert_eq!(imp.carattere_coordinatore(1370., R, 8.), 25.);
+    }
+
+    #[test]
+    fn coordinatore_stretto_tiene_quaranta_colonne_se_la_minima_lo_consente() {
+        let mut imp = Impostazioni { fattore: 2., ..auto() };
+        assert_eq!(imp.carattere_coordinatore(240., R, 16.), 10.);
+        imp.minima = 12.;
+        assert_eq!(imp.carattere_coordinatore(240., R, 16.), 12.);
+    }
+
     #[test]
     fn coordinatore_automatico_circa_sessanta_colonne_e_accessibilita() {
         let mut imp = auto();
-        assert_eq!(imp.carattere_coordinatore(360., R), 10.);
-        assert_eq!(imp.carattere_coordinatore(600., 0.5), 20.);
+        assert_eq!(imp.carattere_coordinatore(360., R, 12.), 10.);
+        assert_eq!(imp.carattere_coordinatore(600., 0.5, 16.), 20.);
         imp.fattore = 1.5;
         imp.minima = 12.;
-        assert_eq!(imp.carattere_coordinatore(360., R), 15.);
-        assert_eq!(imp.carattere_coordinatore(80., R), 12.);
-        assert_eq!(imp.carattere_coordinatore(4000., R), 28.);
-        assert_eq!(imp.carattere_coordinatore(360., f32::NAN), 15.);
+        assert_eq!(imp.carattere_coordinatore(360., R, 18.), 15.);
+        assert_eq!(imp.carattere_coordinatore(80., R, 18.), 12.);
+        assert_eq!(imp.carattere_coordinatore(4000., R, 24.), 28.);
+        assert_eq!(imp.carattere_coordinatore(360., f32::NAN, 18.), 15.);
     }
 
     #[test]
     fn coordinatore_con_carattere_indipendente_dal_mosaico() {
         let mut imp = Impostazioni { automatica: false, fissa: 18., ..auto() };
         imp.coordinatore.carattere = Some(13.);
-        assert_eq!(imp.carattere_coordinatore(600., R), 13.);
-        assert_eq!(imp.carattere_coordinatore(300., R), 13.);
+        assert_eq!(imp.carattere_coordinatore(600., R, imp.fissa), 13.);
+        assert_eq!(imp.carattere_coordinatore(300., R, imp.fissa), 13.);
         imp.coordinatore.carattere = None;
-        assert_eq!(imp.carattere_coordinatore(360., R), 10.);
+        assert_eq!(imp.carattere_coordinatore(360., R, imp.fissa), 10.);
         assert_eq!(imp.fissa, 18.);
     }
 

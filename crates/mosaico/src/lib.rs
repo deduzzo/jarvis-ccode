@@ -35,115 +35,244 @@ pub const MIN_W: f32 = 160.0;
 pub const MIN_H: f32 = 72.0;
 pub const TITOLO_H: f32 = 18.0;
 
-/// La tessera di peso maggiore in alto, le altre tutte uguali in una striscia in basso.
-/// Se le piccole non stanno su una riga, si conservano i titoli anziché togliere spazio
-/// alla principale per far stare tutti i terminali.
-pub fn con_striscia(area: Rett, tessere: &[Tessera]) -> Vec<(u64, Posto)> {
-    let Some(prima) = tessere.iter().max_by(|a, b| a.peso.total_cmp(&b.peso)) else { return Vec::new() };
-    let mut altre: Vec<_> = tessere.iter().copied().filter(|t| t.id != prima.id).collect();
-    altre.sort_by_key(|t| t.id);
-    let righe = altre.len().div_ceil(colonne(area));
-    let intere = righe == 1 && area.h >= 3. * MIN_H && area.w >= MIN_W;
-    let h = if intere {
-        let peso: f32 = altre.iter().map(|t| t.peso).sum();
-        (area.h * peso / (prima.peso + peso)).max(MIN_H)
-    } else {
-        (righe as f32 * TITOLO_H).min(area.h / 3.)
-    };
-    let grande = Rett { h: area.h - h, ..area };
-    let striscia = Rett { y: area.y + grande.h, h, ..area };
-    // Anche qui la finestra deve sapere se il corpo è visibile prima di inviare tasti.
-    let principale = if grande.w >= MIN_W && grande.h >= MIN_H {
-        Posto::Intera(grande)
-    } else {
-        Posto::SoloTitolo(Rett { h: grande.h.min(TITOLO_H), ..grande })
-    };
-    let mut posti = vec![(prima.id, principale)];
-    for (id, r) in griglia(striscia, &altre) {
-        posti.push((id, if intere { Posto::Intera(r) } else { Posto::SoloTitolo(r) }));
+/// Ingombro minimo di una tessera intera, compresi titolo e margini.
+/// Le barre dei soli titoli conservano invece la loro altezza ridotta.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Minimi {
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Default for Minimi {
+    fn default() -> Self {
+        Self { w: MIN_W, h: MIN_H }
     }
-    posti.sort_by_key(|(id, _)| *id);
-    posti
+}
+
+pub fn con_striscia(area: Rett, tessere: &[Tessera]) -> Vec<(u64, Posto)> {
+    Minimi::default().con_striscia(area, tessere)
 }
 
 pub fn disponi(area: Rett, tessere: &[Tessera], ferma: Option<Ferma>) -> Vec<(u64, Posto)> {
-    // Ordine fisso, indipendente dall'ingresso: peso decrescente, poi id.
-    let mut ord = tessere.to_vec();
-    ord.sort_by(|a, b| b.peso.total_cmp(&a.peso).then(a.id.cmp(&b.id)));
-    let ferma = ferma
-        .filter(|f| ord.iter().any(|t| t.id == f.id))
-        .map(|f| Ferma { id: f.id, rett: ritaglia(f.rett, area) });
-    let mut libere: Vec<Tessera> =
-        ord.iter().filter(|t| ferma.is_none_or(|f| f.id != t.id)).copied().collect();
-    let mut titoli: Vec<Tessera> = Vec::new();
-    if ferma.is_none() {
-        // Quante tessere intere: le più che stanno in una griglia uniforme dell'area che resta
-        // accanto alle barre. Dipende solo dalle dimensioni ed è monotono: una finestra più
-        // grande non ne ha mai meno.
-        while !libere.is_empty() {
-            let (resto, _) = colonna_titoli(area, &titoli, None);
-            if in_griglia(resto) >= libere.len() {
-                break;
+    Minimi::default().disponi(area, tessere, ferma)
+}
+
+impl Minimi {
+    pub fn leggibile(self, r: Rett) -> bool {
+        r.w >= self.w - 0.01 && r.h >= self.h - 0.01
+    }
+
+    /// La tessera di peso maggiore in alto, le altre tutte uguali in una striscia in basso.
+    /// Se le piccole non stanno su una riga, si conservano i titoli anziché togliere spazio
+    /// alla principale per far stare tutti i terminali.
+    pub fn con_striscia(self, area: Rett, tessere: &[Tessera]) -> Vec<(u64, Posto)> {
+        let Some(prima) = tessere.iter().max_by(|a, b| a.peso.total_cmp(&b.peso)) else { return Vec::new() };
+        let mut altre: Vec<_> = tessere.iter().copied().filter(|t| t.id != prima.id).collect();
+        altre.sort_by_key(|t| t.id);
+        let righe = altre.len().div_ceil(self.colonne(area));
+        let intere = righe == 1 && area.h >= 3. * self.h && area.w >= self.w;
+        let h = if intere {
+            let peso: f32 = altre.iter().map(|t| t.peso).sum();
+            (area.h * peso / (prima.peso + peso)).max(self.h)
+        } else {
+            (righe as f32 * TITOLO_H).min(area.h / 3.)
+        };
+        let grande = Rett { h: area.h - h, ..area };
+        let striscia = Rett { y: area.y + grande.h, h, ..area };
+        // Anche qui la finestra deve sapere se il corpo è visibile prima di inviare tasti.
+        let principale = if self.leggibile(grande) {
+            Posto::Intera(grande)
+        } else {
+            Posto::SoloTitolo(Rett { h: grande.h.min(TITOLO_H), ..grande })
+        };
+        let mut posti = vec![(prima.id, principale)];
+        for (id, r) in self.griglia(striscia, &altre) {
+            posti.push((id, if intere { Posto::Intera(r) } else { Posto::SoloTitolo(r) }));
+        }
+        posti.sort_by_key(|(id, _)| *id);
+        posti
+    }
+
+    pub fn disponi(self, area: Rett, tessere: &[Tessera], ferma: Option<Ferma>) -> Vec<(u64, Posto)> {
+        // Ordine fisso, indipendente dall'ingresso: peso decrescente, poi id.
+        let mut ord = tessere.to_vec();
+        ord.sort_by(|a, b| b.peso.total_cmp(&a.peso).then(a.id.cmp(&b.id)));
+        let ferma = ferma
+            .filter(|f| ord.iter().any(|t| t.id == f.id))
+            .map(|f| Ferma { id: f.id, rett: ritaglia(f.rett, area) })
+            .filter(|f| self.leggibile(f.rett));
+        let mut libere: Vec<Tessera> =
+            ord.iter().filter(|t| ferma.is_none_or(|f| f.id != t.id)).copied().collect();
+        let mut titoli: Vec<Tessera> = Vec::new();
+        loop {
+            let (resto, barre) = self.spazio_titoli(area, &titoli, ferma);
+            let posti = match ferma {
+                Some(f) => self.attorno(resto, &libere, f.rett),
+                None if self.capacita(resto) >= libere.len() => Some(self.taglia(resto, &libere)),
+                None => None,
+            };
+            if let Some(posti) = posti {
+                let mut out: Vec<(u64, Posto)> = Vec::with_capacity(tessere.len());
+                out.extend(ferma.map(|f| (f.id, Posto::Intera(f.rett))));
+                out.extend(posti.into_iter().map(|(id, r)| (id, Posto::Intera(r))));
+                out.extend(barre.into_iter().map(|(id, r)| (id, Posto::SoloTitolo(r))));
+                out.sort_by_key(|(id, _)| *id);
+                return out;
             }
+            // Solo se neanche una griglia uniforme basta, resta il titolo della più leggera.
             titoli.push(libere.pop().expect("libere non vuota"));
         }
-        let (resto, barre) = colonna_titoli(area, &titoli, None);
-        let mut posti = taglia(resto, &libere);
-        if !posti.iter().all(|(_, r)| r.w >= MIN_W - 0.01 && r.h >= MIN_H - 0.01) {
-            // Il taglio pesato non ci riesce: griglia uniforme, che per costruzione ci sta.
-            posti = griglia(resto, &libere);
-        }
-        let mut out: Vec<(u64, Posto)> = Vec::with_capacity(tessere.len());
-        out.extend(posti.into_iter().map(|(id, r)| (id, Posto::Intera(r))));
-        out.extend(barre.into_iter().map(|(id, r)| (id, Posto::SoloTitolo(r))));
-        out.sort_by_key(|(id, _)| *id);
-        return out;
     }
-    loop {
-        let (resto, barre) = colonna_titoli(area, &titoli, ferma);
-        let posti = match ferma {
-            Some(f) => attorno(resto, &libere, f.rett),
-            None => taglia(resto, &libere),
+
+    fn spazio_titoli(self, area: Rett, titoli: &[Tessera], ferma: Option<Ferma>) -> (Rett, Vec<(u64, Rett)>) {
+        let laterale = colonna_titoli(area, titoli, ferma);
+        if titoli.is_empty() {
+            return laterale;
+        }
+        // In una finestra stretta la colonna dei titoli può togliere spazio
+        // anche all'ultimo terminale. Se conviene, metti i titoli sotto.
+        let h = titoli.len().div_ceil(self.colonne(area)) as f32 * TITOLO_H;
+        let sopra = Rett { h: area.h - h, ..area };
+        let y = sopra.y + sopra.h;
+        if self.capacita(sopra) > self.capacita(laterale.0) && ferma.is_none_or(|f| f.rett.y + f.rett.h <= y + 0.01) {
+            let mut per_id = titoli.to_vec();
+            per_id.sort_by_key(|t| t.id);
+            return (sopra, self.griglia(Rett { y, h, ..area }, &per_id));
+        }
+        laterale
+    }
+
+    /// Quante tessere leggibili stanno in `r` in una griglia uniforme.
+    pub fn capacita(self, r: Rett) -> usize {
+        ((r.w + 0.01) / self.w).floor().max(0.) as usize * ((r.h + 0.01) / self.h).floor().max(0.) as usize
+    }
+
+    /// Colonne disponibili, almeno una anche se resta solo il titolo.
+    fn colonne(self, r: Rett) -> usize {
+        (((r.w + 0.01) / self.w).floor() as usize).max(1)
+    }
+
+    /// Griglia uniforme per `ts` in `r`: righe quante servono, colonne il più larghe possibile.
+    fn griglia(self, r: Rett, ts: &[Tessera]) -> Vec<(u64, Rett)> {
+        if ts.is_empty() {
+            return Vec::new();
+        }
+        let righe = ts.len().div_ceil(self.colonne(r));
+        let colonne = ts.len().div_ceil(righe);
+        let (cw, ch) = (r.w / colonne as f32, r.h / righe as f32);
+        ts.iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let (c, g) = (i % colonne, i / colonne);
+                (t.id, Rett { x: r.x + c as f32 * cw, y: r.y + g as f32 * ch, w: cw, h: ch })
+            })
+            .collect()
+    }
+
+    /// Dispone le tessere nelle fasce libere attorno al rettangolo fermo.
+    fn attorno(self, area: Rett, ts: &[Tessera], f: Rett) -> Option<Vec<(u64, Rett)>> {
+        let (ax1, ay1) = (area.x + area.w, area.y + area.h);
+        let (fx0, fx1) = (f.x.clamp(area.x, ax1), (f.x + f.w).clamp(area.x, ax1));
+        let (fy0, fy1) = (f.y.clamp(area.y, ay1), (f.y + f.h).clamp(area.y, ay1));
+        let fasce: Vec<Rett> = [
+            Rett { x: area.x, y: area.y, w: fx0 - area.x, h: area.h },
+            Rett { x: fx1, y: area.y, w: ax1 - fx1, h: area.h },
+            Rett { x: fx0, y: area.y, w: fx1 - fx0, h: fy0 - area.y },
+            Rett { x: fx0, y: fy1, w: fx1 - fx0, h: ay1 - fy1 },
+        ]
+        .into_iter()
+        .filter(|r| self.leggibile(*r))
+        .collect();
+        let capacita: Vec<_> = fasce.iter().map(|&r| self.capacita(r)).collect();
+        if capacita.iter().sum::<usize>() < ts.len() {
+            return None;
+        }
+        let superficie: f32 = fasce.iter().map(|r| r.w * r.h).sum();
+        let peso: f32 = ts.iter().map(|t| t.peso).sum();
+        let mut gruppi: Vec<Vec<Tessera>> = vec![Vec::new(); fasce.len()];
+        let mut dato = vec![0f32; fasce.len()];
+        for t in ts {
+            // Alla fascia più lontana dalla sua quota di peso, tra quelle con spazio.
+            let i = (0..fasce.len())
+                .filter(|&i| gruppi[i].len() < capacita[i])
+                .max_by(|a, b| {
+                    let manca = |i: usize| fasce[i].w * fasce[i].h / superficie * peso - dato[i];
+                    manca(*a).total_cmp(&manca(*b)).then(b.cmp(a))
+                })
+                .expect("almeno una fascia");
+            dato[i] += t.peso;
+            gruppi[i].push(*t);
+        }
+        Some(fasce.iter().zip(&gruppi).flat_map(|(r, g)| self.taglia(*r, g)).collect())
+    }
+
+    /// Lunghezza minima, lungo il taglio, per contenere `n` tessere leggibili.
+    fn minimo(self, n: usize, lungo_larghezza: bool, altra: f32) -> f32 {
+        let (passo, altro_passo) = if lungo_larghezza { (self.w, self.h) } else { (self.h, self.w) };
+        let per_fila = (((altra + 0.01) / altro_passo) as usize).max(1);
+        n.div_ceil(per_fila) as f32 * passo
+    }
+
+    /// Divisione binaria pesata: due gruppi di peso simile, taglio in proporzione.
+    /// A ogni livello prova i due versi del taglio e tiene la disposizione migliore.
+    fn taglia(self, r: Rett, ts: &[Tessera]) -> Vec<(u64, Rett)> {
+        let (posti, piccole, _) = self.migliore(r, ts);
+        // Se la divisione pesata non ci riesce, la griglia uniforme ci sta per costruzione.
+        if piccole == 0 { posti } else { self.griglia(r, ts) }
+    }
+
+    /// Disposizione, numero di tessere sotto la dimensione minima, scarto dai pesi.
+    fn migliore(self, r: Rett, ts: &[Tessera]) -> (Vec<(u64, Rett)>, usize, f32) {
+        match ts.len() {
+            0 => return (Vec::new(), 0, 0.),
+            1 => {
+                let piccola = !self.leggibile(r);
+                return (vec![(ts[0].id, r)], piccola as usize, 0.);
+            }
+            _ => {}
+        }
+        let totale: f32 = ts.iter().map(|t| t.peso).sum();
+        let (mut k, mut prima, mut corrente, mut scarto) = (1, ts[0].peso, 0f32, f32::MAX);
+        for (i, t) in ts.iter().enumerate().take(ts.len() - 1) {
+            corrente += t.peso;
+            let d = (corrente - totale / 2.).abs();
+            if d < scarto {
+                (k, prima, scarto) = (i + 1, corrente, d);
+            }
+        }
+        let quota = prima / totale;
+        let prova = |larghezza: bool| -> Option<f32> {
+            let (lungo, altra) = if larghezza { (r.w, r.h) } else { (r.h, r.w) };
+            let (a, b) = (self.minimo(k, larghezza, altra), self.minimo(ts.len() - k, larghezza, altra));
+            // Niente clamp: con la tolleranza può essere a > lungo - b di un soffio, e clamp andrebbe in panico.
+            (a + b <= lungo + 0.01).then(|| (quota * lungo).min(lungo - b).max(a))
         };
-        let leggibili = posti.iter().all(|(_, r)| r.w >= MIN_W - 0.01 && r.h >= MIN_H - 0.01);
-        if leggibili || libere.is_empty() {
-            let mut out: Vec<(u64, Posto)> = Vec::with_capacity(tessere.len());
-            out.extend(ferma.map(|f| (f.id, Posto::Intera(f.rett))));
-            out.extend(posti.into_iter().map(|(id, r)| (id, Posto::Intera(r))));
-            out.extend(barre.into_iter().map(|(id, r)| (id, Posto::SoloTitolo(r))));
-            out.sort_by_key(|(id, _)| *id);
-            return out;
+        let preferita = r.w >= r.h * 1.3;
+        let mut tagli: Vec<(bool, f32)> =
+            [preferita, !preferita].into_iter().filter_map(|l| prova(l).map(|t| (l, t))).collect();
+        if tagli.is_empty() {
+            tagli.push((preferita, quota * if preferita { r.w } else { r.h }));
         }
-        // Lo spazio non basta: la tessera di peso minore resta con il solo titolo.
-        titoli.push(libere.pop().expect("libere non vuota"));
+        let area = r.w * r.h;
+        tagli
+            .into_iter()
+            .map(|(larghezza, taglio)| {
+                let (uno, due) = if larghezza {
+                    (Rett { w: taglio, ..r }, Rett { x: r.x + taglio, w: r.w - taglio, ..r })
+                } else {
+                    (Rett { h: taglio, ..r }, Rett { y: r.y + taglio, h: r.h - taglio, ..r })
+                };
+                let (mut v, c1, s1) = self.migliore(uno, &ts[..k]);
+                let (v2, c2, s2) = self.migliore(due, &ts[k..]);
+                v.extend(v2);
+                // Scarto dai pesi di questo taglio: quanto la prima parte si allontana dalla sua quota.
+                let parte = if larghezza { taglio / r.w } else { taglio / r.h };
+                let s = s1 + s2 + (parte - quota).powi(2) * area;
+                (v, c1 + c2, s)
+            })
+            .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
+            .expect("almeno un taglio")
     }
-}
-
-/// Quante tessere leggibili stanno in `r` in una griglia uniforme.
-fn in_griglia(r: Rett) -> usize {
-    ((r.w + 0.01) / MIN_W).floor().max(0.) as usize * ((r.h + 0.01) / MIN_H).floor().max(0.) as usize
-}
-
-/// Colonne disponibili, almeno una anche se resta solo il titolo.
-fn colonne(r: Rett) -> usize {
-    (((r.w + 0.01) / MIN_W).floor() as usize).max(1)
-}
-
-/// Griglia uniforme per `ts` in `r`: righe quante servono, colonne il più larghe possibile.
-fn griglia(r: Rett, ts: &[Tessera]) -> Vec<(u64, Rett)> {
-    if ts.is_empty() {
-        return Vec::new();
-    }
-    let righe = ts.len().div_ceil(colonne(r));
-    let colonne = ts.len().div_ceil(righe);
-    let (cw, ch) = (r.w / colonne as f32, r.h / righe as f32);
-    ts.iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let (c, g) = (i % colonne, i / colonne);
-            (t.id, Rett { x: r.x + c as f32 * cw, y: r.y + g as f32 * ch, w: cw, h: ch })
-        })
-        .collect()
 }
 
 /// Tiene fermo l'angolo in alto a sinistra e taglia ciò che esce dall'area.
@@ -180,108 +309,6 @@ fn colonna_titoli(area: Rett, titoli: &[Tessera], ferma: Option<Ferma>) -> (Rett
         })
         .collect();
     (resto, barre)
-}
-
-/// Dispone le tessere nelle fasce libere attorno al rettangolo fermo.
-fn attorno(area: Rett, ts: &[Tessera], f: Rett) -> Vec<(u64, Rett)> {
-    let (ax1, ay1) = (area.x + area.w, area.y + area.h);
-    let (fx0, fx1) = (f.x.clamp(area.x, ax1), (f.x + f.w).clamp(area.x, ax1));
-    let (fy0, fy1) = (f.y.clamp(area.y, ay1), (f.y + f.h).clamp(area.y, ay1));
-    let fasce: Vec<Rett> = [
-        Rett { x: area.x, y: area.y, w: fx0 - area.x, h: area.h },
-        Rett { x: fx1, y: area.y, w: ax1 - fx1, h: area.h },
-        Rett { x: fx0, y: area.y, w: fx1 - fx0, h: fy0 - area.y },
-        Rett { x: fx0, y: fy1, w: fx1 - fx0, h: ay1 - fy1 },
-    ]
-    .into_iter()
-    .filter(|r| r.w >= MIN_W && r.h >= MIN_H)
-    .collect();
-    if fasce.is_empty() {
-        // Nessuno spazio: rettangoli nulli, così chi chiama le riduce a titoli.
-        return ts.iter().map(|t| (t.id, Rett { x: area.x, y: area.y, w: 0., h: 0. })).collect();
-    }
-    let superficie: f32 = fasce.iter().map(|r| r.w * r.h).sum();
-    let peso: f32 = ts.iter().map(|t| t.peso).sum();
-    let mut gruppi: Vec<Vec<Tessera>> = vec![Vec::new(); fasce.len()];
-    let mut dato = vec![0f32; fasce.len()];
-    for t in ts {
-        // Alla fascia più lontana dalla sua quota di peso.
-        let i = (0..fasce.len())
-            .max_by(|a, b| {
-                let manca = |i: usize| fasce[i].w * fasce[i].h / superficie * peso - dato[i];
-                manca(*a).total_cmp(&manca(*b)).then(b.cmp(a))
-            })
-            .expect("almeno una fascia");
-        dato[i] += t.peso;
-        gruppi[i].push(*t);
-    }
-    fasce.iter().zip(&gruppi).flat_map(|(r, g)| taglia(*r, g)).collect()
-}
-
-/// Lunghezza minima, lungo il taglio, per contenere `n` tessere leggibili.
-fn minimo(n: usize, lungo_larghezza: bool, altra: f32) -> f32 {
-    let (passo, altro_passo) = if lungo_larghezza { (MIN_W, MIN_H) } else { (MIN_H, MIN_W) };
-    let per_fila = ((altra / altro_passo) as usize).max(1);
-    n.div_ceil(per_fila) as f32 * passo
-}
-
-/// Divisione binaria pesata: due gruppi di peso simile, taglio in proporzione.
-/// A ogni livello prova i due versi del taglio e tiene la disposizione migliore.
-fn taglia(r: Rett, ts: &[Tessera]) -> Vec<(u64, Rett)> {
-    migliore(r, ts).0
-}
-
-/// Disposizione, numero di tessere sotto la dimensione minima, scarto dai pesi.
-fn migliore(r: Rett, ts: &[Tessera]) -> (Vec<(u64, Rett)>, usize, f32) {
-    match ts.len() {
-        0 => return (Vec::new(), 0, 0.),
-        1 => {
-            let piccola = r.w < MIN_W - 0.01 || r.h < MIN_H - 0.01;
-            return (vec![(ts[0].id, r)], piccola as usize, 0.);
-        }
-        _ => {}
-    }
-    let totale: f32 = ts.iter().map(|t| t.peso).sum();
-    let (mut k, mut prima, mut corrente, mut scarto) = (1, ts[0].peso, 0f32, f32::MAX);
-    for (i, t) in ts.iter().enumerate().take(ts.len() - 1) {
-        corrente += t.peso;
-        let d = (corrente - totale / 2.).abs();
-        if d < scarto {
-            (k, prima, scarto) = (i + 1, corrente, d);
-        }
-    }
-    let quota = prima / totale;
-    let prova = |larghezza: bool| -> Option<f32> {
-        let (lungo, altra) = if larghezza { (r.w, r.h) } else { (r.h, r.w) };
-        let (a, b) = (minimo(k, larghezza, altra), minimo(ts.len() - k, larghezza, altra));
-        // Niente clamp: con la tolleranza può essere a > lungo - b di un soffio, e clamp andrebbe in panico.
-        (a + b <= lungo + 0.01).then(|| (quota * lungo).min(lungo - b).max(a))
-    };
-    let preferita = r.w >= r.h * 1.3;
-    let mut tagli: Vec<(bool, f32)> =
-        [preferita, !preferita].into_iter().filter_map(|l| prova(l).map(|t| (l, t))).collect();
-    if tagli.is_empty() {
-        tagli.push((preferita, quota * if preferita { r.w } else { r.h }));
-    }
-    let area = r.w * r.h;
-    tagli
-        .into_iter()
-        .map(|(larghezza, taglio)| {
-            let (uno, due) = if larghezza {
-                (Rett { w: taglio, ..r }, Rett { x: r.x + taglio, w: r.w - taglio, ..r })
-            } else {
-                (Rett { h: taglio, ..r }, Rett { y: r.y + taglio, h: r.h - taglio, ..r })
-            };
-            let (mut v, c1, s1) = migliore(uno, &ts[..k]);
-            let (v2, c2, s2) = migliore(due, &ts[k..]);
-            v.extend(v2);
-            // Scarto dai pesi di questo taglio: quanto la prima parte si allontana dalla sua quota.
-            let parte = if larghezza { taglio / r.w } else { taglio / r.h };
-            let s = s1 + s2 + (parte - quota).powi(2) * area;
-            (v, c1 + c2, s)
-        })
-        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
-        .expect("almeno un taglio")
 }
 
 #[cfg(test)]
@@ -402,6 +429,46 @@ mod tests {
         let a = |id| rett(&di(&v, id)).w * rett(&di(&v, id)).h;
         let media: f32 = (1..12).map(a).sum::<f32>() / 11.;
         assert!(a(0) >= 6. * media, "grande {} media {}", a(0), media);
+    }
+
+    #[test]
+    fn i_pesi_non_tolgono_posti_attorno_alla_ferma() {
+        let minimi = Minimi { w: 230., h: 125. };
+        let area = Rett { w: 690., h: 250., ..AREA };
+        let ferma = Ferma { id: 1, rett: Rett { w: 230., h: 125., ..AREA } };
+        let mut t = misti(6);
+        t[0].peso = 1200.;
+        let posti = minimi.disponi(area, &t, Some(ferma));
+        assert!(posti.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if r.w >= 230. && r.h >= 125.)), "{posti:?}");
+        nessuna_sovrapposizione(&posti);
+    }
+
+    #[test]
+    fn se_entra_una_sola_tessera_in_colonna_il_titolo_resta_sotto() {
+        let minimi = Minimi { w: 230., h: 125. };
+        let area = Rett { w: 300., h: 240., ..AREA };
+        let posti = minimi.disponi(area, &misti(2), None);
+        assert!(matches!(di(&posti, 0), Posto::Intera(r) if r.w >= 230. && r.h >= 125.), "{posti:?}");
+        assert!(matches!(di(&posti, 1), Posto::SoloTitolo(_)));
+        nessuna_sovrapposizione(&posti);
+        let ferma = Ferma { id: 0, rett: rett(&di(&posti, 0)) };
+        let fissi = minimi.disponi(area, &misti(2), Some(ferma));
+        assert_eq!(di(&fissi, 0), di(&posti, 0));
+        nessuna_sovrapposizione(&fissi);
+    }
+
+    #[test]
+    fn un_titolo_fermo_non_diventa_un_terminale_di_una_riga() {
+        let vecchia = Rett { h: TITOLO_H, ..AREA };
+        let posti = disponi(AREA, &misti(2), Some(Ferma { id: 1, rett: vecchia }));
+        assert!(posti.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if r.h >= MIN_H)), "{posti:?}");
+    }
+
+    #[test]
+    fn il_minimo_della_striscia_dipende_dai_caratteri() {
+        let t = [Tessera { id: 1, peso: 9. }, Tessera { id: 2, peso: 1. }];
+        let posti = Minimi { w: 230., h: 125. }.con_striscia(AREA, &t);
+        assert!(matches!(di(&posti, 2), Posto::Intera(r) if r.h >= 125.), "{posti:?}");
     }
 
     #[test]

@@ -70,7 +70,7 @@ use protocollo::{Evento, Info, Richiesta, TipoRichiesta};
 
 use collegamento::{Arrivo, Collegamento};
 use griglia::{Griglia, Punto};
-use impostazioni::{Impostazioni, dimensioni};
+use impostazioni::Impostazioni;
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
@@ -238,7 +238,7 @@ pub struct Finestra {
     rett: HashMap<u64, Rett>,
     /// Dove ogni tessera è disegnata ora (durante uno spostamento non coincide con `rett`).
     visto: HashMap<u64, Rett>,
-    /// Ultima disposizione: si ricalcola solo se cambiano area, pesi o ferma.
+    /// La disposizione tiene conto anche dei minimi legati al testo.
     disposizione: Option<disposizione::Disposizione>,
     gesto: Option<disposizione::Gesto>,
     menu_coord: Option<gpui::AnyWindowHandle>,
@@ -261,6 +261,8 @@ pub struct Finestra {
     file_imp: PathBuf,
     /// Misura effettiva da cui partono A− e A+ anche in automatico.
     carattere_coord: f32,
+    /// Riferimento per il coordinatore anche quando è nella finestra separata.
+    carattere_mosaico: f32,
     pub(crate) pannello: Option<Pannello>,
     pub(crate) aperture: usize,
     fuoco: FocusHandle,
@@ -1921,16 +1923,29 @@ impl Render for Finestra {
         let primo_piano = self.primo_piano.aggiorna(&visibili);
         let pesi = mosaico_vista::pesi(&stati, self.attivo, evidenziata, &discussioni, primo_piano);
         let area = aree.mosaico;
-        let posti = self.disponi(aree, pesi, primo_piano);
-        let largo_primo = self.attivo.and_then(|a| {
+        // Il carattere del mosaico è indipendente dai pesi e serve già per i tagli.
+        let mosaico = self.imp.carattere_mosaico((area.w, area.h), stati.len(), rapporto);
+        let titolo_font = mosaico.clamp(11., 16.);
+        let titolo_h = (titolo_font * 1.6).round();
+        let (consiglio, curvatura) = self.ingombri_mosaico(&visibili);
+        let ingombro = |f| mosaico_vista::minimi(f, rapporto, titolo_h, consiglio, curvatura);
+        let minimi = ingombro(mosaico);
+        let posti = self.disponi(aree, pesi, primo_piano, minimi);
+        let attiva = self.attivo.and_then(|a| {
             posti.iter().find_map(|(id, p)| match p {
-                Posto::Intera(r) if *id == a => Some(r.w),
+                Posto::Intera(r) if *id == a => Some(*r),
                 _ => None,
             })
         });
-        // Il carattere si adatta alle sessioni nel mosaico, non a quelle nella pila.
-        let dim = dimensioni(&self.imp, (area.w, area.h), stati.len().max(1), largo_primo, rapporto);
-        self.attivo_visibile = largo_primo.is_some() || (self.attivo.is_some() && self.attivo == coord_id);
+        let mut dim = self.imp.dimensioni(mosaico, attiva.map(|r| r.w), rapporto);
+        // Ingrandisci il testo dell'attiva solo finché rimangono sei righe e trenta colonne.
+        if let Some(r) = attiva {
+            while dim.primo > mosaico && !ingombro(dim.primo).leggibile(r) {
+                dim.primo -= 0.5;
+            }
+        }
+        self.carattere_mosaico = dim.mosaico;
+        self.attivo_visibile = attiva.is_some() || (self.attivo.is_some() && self.attivo == coord_id);
         self.rett_generazione = self.generazione;
         if primo_piano.is_none() {
             self.fermo.disposta(|a| {
@@ -1953,8 +1968,6 @@ impl Render for Finestra {
         let adesso = Instant::now();
         let mut in_corsa = false;
         self.corsa.retain(|id, _| stati.iter().any(|(i, _)| i == id));
-        let titolo_font = dim.mosaico.clamp(11., 16.);
-        let titolo_h = (titolo_font * 1.6).round();
         self.titolo_h = titolo_h;
         let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(self.tessere.len());
         let mut sopra = None;
@@ -1975,16 +1988,16 @@ impl Render for Finestra {
                 let t = |inizio: Instant| (adesso - inizio).as_secs_f32() / DURATA_CORSA;
                 let c = self.corsa.entry(id).or_insert((r, r, adesso));
                 if c.1 != r {
-                    *c = (mosaico_vista::tra(c.0, c.1, t(c.2)), r, adesso);
+                    *c = (mosaico_vista::tra(c.0, c.1, t(c.2), minimi), r, adesso);
                 }
-                let d = mosaico_vista::tra(c.0, c.1, t(c.2));
+                let d = mosaico_vista::tra(c.0, c.1, t(c.2), minimi);
                 in_corsa |= d != r;
                 d
             };
             self.visto.insert(id, d);
             let attivo = self.attivo == Some(id);
             let f = if attivo { dim.primo } else { dim.mosaico };
-            let (cw, ch) = (rapporto * f, (f * 1.3).round());
+            let (cw, ch) = mosaico_vista::cella(f, rapporto);
             self.celle.insert(id, (cw, ch));
             // Effetto retrò: spento nella pila, più lento sulle tessere piccole.
             // Tema ed effetto di questo terminale: i suoi, se li ha, altrimenti quelli generali.
@@ -2014,7 +2027,8 @@ impl Render for Finestra {
                 div().absolute().left_0().top(px(titolo_h)).child(retro::strato(imm, &profilo, r, d.w - 4., schermo_h, ms_retro, luce_retro))
             });
             // Il testo non si curva: rientra quanto basta per stare tutto dentro lo schermo.
-            let (rientro_x, rientro_y) = if resa.is_some() { retro::rientro(profilo.curvatura, d.w - 4., schermo_h) } else { (0., 0.) };
+            let curvatura = if resa.is_some() { profilo.curvatura } else { 0. };
+            let (rientro_x, rientro_y) = retro::rientro(curvatura, d.w - 4., schermo_h);
             let sincronismo = resa.and_then(|r| retro::sincronismo(&profilo, r, ms_retro));
             let (tremolio_x, tremolio_y) = resa.map_or((0., 0.), |r| retro::tremolio(&profilo, r, ms_retro, d.w, d.h));
             let mut copie: Vec<gpui::AnyElement> = Vec::new();
@@ -2029,8 +2043,7 @@ impl Render for Finestra {
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             if intera {
-                let cols = (((r.w - 14. - 2. * rientro_x) / cw) as u16).max(2);
-                let righe = (((r.h - titolo_h - 10. - extra_h - 2. * rientro_y) / ch) as u16).max(1);
+                let (cols, righe) = mosaico_vista::griglia(r, (cw, ch), titolo_h, extra_h, curvatura);
                 if t.inviate != (cols, righe) {
                     t.inviate = (cols, righe);
                     dimensioni_nuove.push(Richiesta::Dimensione { id, cols, righe });
@@ -3136,6 +3149,7 @@ impl Finestra {
             tessere: Vec::new(),
             file_imp: impostazioni::percorso(),
             carattere_coord: imp.minima,
+            carattere_mosaico: imp.minima,
             coll,
             collegato: false,
             attivo: None,

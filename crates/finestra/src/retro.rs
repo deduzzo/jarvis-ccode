@@ -329,13 +329,8 @@ fn distorci(u: f32, v: f32, k: f32) -> (f32, f32) {
     (u + cx * (1. + d) * d, v + cy * (1. + d) * d)
 }
 
-/// Quanto rientrare il testo (orizzontale, verticale, in pixel) perché stia tutto dentro lo
-/// schermo curvo: il testo non si deforma, quindi si restringe nel rettangolo che ci entra.
-pub fn rientro(curvatura: f32, w: f32, h: f32) -> (f32, f32) {
+fn quota_rientro(curvatura: f32) -> f32 {
     let k = curvatura * 0.6;
-    if k <= 0. {
-        return (0., 0.);
-    }
     let dentro = |t: f32| {
         let (u, v) = distorci(t, t, k);
         u >= 0. && v >= 0.
@@ -345,7 +340,26 @@ pub fn rientro(curvatura: f32, w: f32, h: f32) -> (f32, f32) {
         let m = (a + b) / 2.;
         if dentro(m) { b = m } else { a = m }
     }
-    (b * w + 3., b * h + 3.)
+    b
+}
+
+/// Quanto rientrare il testo (orizzontale, verticale, in pixel) perché stia tutto dentro lo
+/// schermo curvo: il testo non si deforma, quindi si restringe nel rettangolo che ci entra.
+pub fn rientro(curvatura: f32, w: f32, h: f32) -> (f32, f32) {
+    if curvatura <= 0. {
+        return (0., 0.);
+    }
+    let quota = quota_rientro(curvatura);
+    (quota * w + 3., quota * h + 3.)
+}
+
+/// Inverso di `rientro`: schermo necessario per lasciare liberi w × h punti.
+pub fn ingombro(curvatura: f32, w: f32, h: f32) -> (f32, f32) {
+    if curvatura <= 0. {
+        return (w, h);
+    }
+    let utile = 1. - 2. * quota_rientro(curvatura);
+    ((w + 6.) / utile, (h + 6.) / utile)
 }
 
 pub fn curvatura_rgba(w: u32, h: u32, curvatura: f32) -> Vec<u8> {

@@ -87,6 +87,16 @@ fn trascina(cx: &mut VisualTestContext, selettore: &'static str, dx: f32, dy: f3
 }
 
 #[gpui::test]
+fn il_clic_sul_bordo_del_coordinatore_non_fissa_la_fascia_automatica(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, _) = banco(cx, file.clone());
+    trascina(cx, "presa-coord", 1., 1.);
+    vista.update(cx, |f, _| assert_eq!(f.imp.coordinatore.fascia, None));
+    assert_eq!(Impostazioni::carica(&file).coordinatore.fascia, None);
+}
+
+#[gpui::test]
 fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
     use impostazioni::Preset;
     let d = tempfile::tempdir().unwrap();
@@ -151,6 +161,64 @@ fn ridimensiona_tessere_e_azzera_col_doppio_clic_o_dal_menu(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn il_clic_non_riscrive_le_proporzioni_e_lo_zoom_conserva_sei_righe(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let imp = Impostazioni { automatica: false, fissa: 12., proporzioni: [(1, 2.)].into(), ..Default::default() };
+    imp.salva(&file).unwrap();
+    let (vista, cx, _) = banco(cx, file.clone());
+    cx.simulate_resize(size(px(416.), px(537.)));
+    cx.run_until_parked();
+    let p = cx.debug_bounds("presa-tessera").unwrap().center();
+    cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
+    let fine = p + point(px(1.), px(1.));
+    cx.simulate_mouse_move(fine, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(fine, MouseButton::Left, Default::default());
+    cx.simulate_click(point(px(120.), px(110.)), Default::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(550));
+    cx.run_until_parked();
+    for fissa in [12., 16.] {
+        vista.update(cx, |f, cx| {
+            assert_eq!(f.attivo, Some(1));
+            f.imp.fissa = fissa;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        vista.update(cx, |f, _| {
+            assert_eq!(f.imp.proporzioni, imp.proporzioni);
+            for id in [1, 2] {
+                let (cols, righe) = f.tessera(id).unwrap().inviate;
+                assert!(cols >= 30 && righe >= 6, "tessera {id} a {fissa} pt: {cols}×{righe}");
+            }
+        });
+    }
+    assert_eq!(Impostazioni::carica(&file).proporzioni, imp.proporzioni);
+}
+
+#[gpui::test]
+fn la_tessera_attiva_al_minimo_mantiene_il_testo_anche_con_consiglio_e_retro(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    Impostazioni { proporzioni: [(2, 0.01)].into(), ..Default::default() }.salva(&file).unwrap();
+    let (vista, cx, _) = banco(cx, file);
+    cx.simulate_resize(size(px(300.), px(537.)));
+    for (attiva, consiglio, retro) in [(true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+        vista.update(cx, |f, cx| {
+            f.attiva(if attiva { 2 } else { 1 });
+            f.schede.entry(2).or_default().consiglio = if consiglio { "Un consiglio".into() } else { String::new() };
+            f.imp.retro = if retro { retro::Modo::Tutte } else { retro::Modo::Spento };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        vista.update(cx, |f, _| {
+            let (cols, righe) = f.tessera(2).unwrap().inviate;
+            assert!(cols >= 30 && righe >= 6, "attiva {attiva}, consiglio {consiglio}, retrò {retro}: {cols}×{righe}");
+        });
+    }
+}
+
+#[gpui::test]
 fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
@@ -170,6 +238,23 @@ fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppConte
     cx.simulate_mouse_up(fine, MouseButton::Left, Default::default());
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_ne!(f.rett[&1], durante));
+}
+
+#[gpui::test]
+fn il_cambio_di_carattere_lascia_ferma_la_bozza_se_entra_ancora(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    let prima = vista.update(cx, |f, cx| {
+        let r = f.rett[&1];
+        f.attiva(1);
+        f.fermo.tasto(1, Some(r), false);
+        f.imp.automatica = false;
+        f.imp.fissa = 12.;
+        cx.notify();
+        r
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!(f.rett[&1], prima));
 }
 
 #[gpui::test]

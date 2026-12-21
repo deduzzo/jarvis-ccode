@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- In automatico il testo del coordinatore resta proporzionato al mosaico anche nella fascia larga. Le tessere conservano spazio per almeno sei righe di testo e circa trenta colonne, anche quando cambi sessione o trascini un bordo. Un clic semplice lascia intatte le proporzioni salvate.
+
 ## [v0.5.18] - 2026-12-21 11:27
 
 ### Novità
