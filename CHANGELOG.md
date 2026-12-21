@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.16] - 2026-12-21 10:05
+
 ### Miglioramenti
 
 - Su Mac puoi ancora usare `open` per aprire nel browser un indirizzo HTTP o HTTPS oppure l’anteprima di un file del tuo progetto. Il custode controlla l’indirizzo.
