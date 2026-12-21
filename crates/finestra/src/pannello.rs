@@ -23,6 +23,7 @@ pub enum Voce {
     SpegniServerMockup,
     Pila,
     Standby,
+    Uscita,
     Sicurezza,
     ContestoAlto,
     Bloccata,
@@ -37,9 +38,9 @@ pub enum Voce {
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Uscita, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     } else {
-        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
+        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Uscita, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     }
 }
 
@@ -157,6 +158,12 @@ impl Finestra {
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::SpegniServerMockup => self.imp.spegni_server_mockup = !self.imp.spegni_server_mockup,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
+            Voce::Uscita => {
+                use impostazioni::Uscita::*;
+                let giro = [Chiedi, Iberna, Background];
+                let i = giro.iter().position(|u| *u == self.imp.uscita).unwrap() as i32;
+                self.imp.uscita = giro[(i + verso).rem_euclid(giro.len() as i32) as usize];
+            }
             Voce::Standby => self.imp.ore_standby = (self.imp.ore_standby as i32 + verso).max(1) as u32,
             Voce::ContestoAlto => self.imp.contesto_alto = (self.imp.contesto_alto as i32 + 5 * verso).clamp(0, 255) as u8,
             Voce::Bloccata => {
@@ -223,6 +230,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
         Voce::SpegniServerMockup => "Spegni il server del mockup dopo la decisione",
         Voce::Pila => "Minuti prima della pila",
+        Voce::Uscita => "All’uscita",
         Voce::Standby => "Ore nella pila prima dello standby",
         Voce::Sicurezza => "Revisioni di sicurezza",
         Voce::ContestoAlto => "Avviso di contesto alto",
@@ -327,7 +335,7 @@ impl Finestra {
         let (su, giu) = (cx.entity().downgrade(), cx.entity().downgrade());
         let mut valore_el = div()
             .id(("valore", voce as usize))
-            .role(if voce == Voce::Carattere { gpui::Role::ComboBox } else { gpui::Role::SpinButton })
+            .role(if matches!(voce, Voce::Carattere | Voce::Uscita) { gpui::Role::ComboBox } else { gpui::Role::SpinButton })
             .aria_label(etichetta(voce))
             .aria_value(valore.clone())
             .on_a11y_action(gpui::AccessibleAction::Increment, move |_, _, cx| {
@@ -398,6 +406,15 @@ impl Finestra {
                     "Il primo piano e il pannello compaiono senza animazione".into(),
                     self.interruttore(voce, imp.riduci_movimento, cx),
                 ),
+                Voce::Uscita => {
+                    let valore = match imp.uscita {
+                        impostazioni::Uscita::Chiedi => "Chiedi",
+                        impostazioni::Uscita::Iberna => "Iberna",
+                        impostazioni::Uscita::Background => "Lascia lavorare in background",
+                    };
+                    (etichetta(voce), "Con «Iberna» le sessioni hanno fino a 60 secondi per finire il turno".into(),
+                        self.passi(voce, valore.into(), "‹", "›", cx))
+                }
                 Voce::Standby => (
                     etichetta(voce),
                     "Una sessione ferma nella pila da tanto si chiude e libera memoria; si riprende scegliendola".into(),

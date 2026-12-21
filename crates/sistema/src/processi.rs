@@ -8,7 +8,7 @@
 //! | memoria del computer | `sysctl` | `/proc/meminfo` | `GlobalMemoryStatusEx` |
 //! | segnali | `kill` | `kill` | `TerminateProcess` (ogni segnale chiude) |
 //! | gruppo di processi | `process_group(0)` | uguale | l'albero dei discendenti |
-//! | arresto ordinato | `sigwait` | uguale | evento della console |
+//! | arresto ordinato | `signal-hook` | uguale | evento della console |
 
 use std::process::Command;
 
@@ -144,8 +144,8 @@ pub fn prepara_arresto() -> Arresto {
 
 impl Arresto {
     /// Aspetta l'arresto e dice quale (il numero del segnale, o dell'evento su Windows).
-    pub fn aspetta(&self) -> i32 {
-        imp::aspetta(&self.0)
+    pub fn aspetta(&mut self) -> i32 {
+        imp::aspetta(&mut self.0)
     }
 }
 
@@ -184,28 +184,17 @@ mod unix {
         true
     }
 
-    pub struct Arresto(libc::sigset_t);
+    pub type Arresto = signal_hook::iterator::Signals;
 
     pub fn prepara_arresto() -> Arresto {
-        // I segnali di arresto si bloccano prima di creare i thread (che ereditano la maschera)
-        // e si aspettano con `sigwait`.
-        // SAFETY: maschera dei segnali del processo, impostata prima di qualunque altro thread.
-        unsafe {
-            let mut i: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut i);
-            for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-                libc::sigaddset(&mut i, s);
-            }
-            libc::pthread_sigmask(libc::SIG_BLOCK, &i, std::ptr::null_mut());
-            Arresto(i)
-        }
+        // Una maschera con SIG_BLOCK verrebbe ereditata dalle PTY anche dopo
+        // exec: non riceverebbero SIGHUP e perderebbero la chiusura ordinata.
+        Arresto::new([libc::SIGTERM, libc::SIGINT, libc::SIGHUP])
+            .expect("impossibile ascoltare i segnali di arresto")
     }
 
-    pub fn aspetta(a: &Arresto) -> i32 {
-        let mut segnale = 0;
-        // SAFETY: attesa di uno dei segnali bloccati in `prepara_arresto`.
-        unsafe { libc::sigwait(&a.0, &mut segnale) };
-        segnale
+    pub fn aspetta(a: &mut Arresto) -> i32 {
+        a.forever().next().expect("ascolto dei segnali terminato")
     }
 }
 
@@ -640,7 +629,7 @@ mod imp {
         Arresto
     }
 
-    pub fn aspetta(_a: &Arresto) -> i32 {
+    pub fn aspetta(_a: &mut Arresto) -> i32 {
         let mut g = CHIESTO.0.lock().unwrap();
         loop {
             if let Some(e) = *g {

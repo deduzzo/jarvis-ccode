@@ -21,6 +21,7 @@ mod separata;
 mod livello;
 mod editor;
 mod griglia;
+mod ibernazione;
 mod impostazioni;
 mod mockup;
 mod mosaico_vista;
@@ -196,6 +197,9 @@ pub struct Finestra {
     retro_passo: Option<u32>,
     /// ⌘Q in attesa della scelta sull'editor modificato.
     pub(crate) uscendo: bool,
+    dialogo: Option<ibernazione::Dialogo>,
+    interrotte: std::collections::HashSet<u64>,
+    bozze: HashMap<u64, String>,
     /// Il pannello «Pulizia Docker», se aperto.
     pulizia: Option<pulizia_vista::PuliziaVista>,
     decisioni: Option<decisioni_vista::DecisioniVista>,
@@ -1089,7 +1093,7 @@ impl Finestra {
         }
     }
 
-    fn arrivo(&mut self, a: Arrivo) {
+    fn arrivo(&mut self, a: Arrivo, cx: &mut Context<Self>) {
         match &a {
             // Gli errori li scrive `evento`, una volta sola.
             Arrivo::Evento(e) => {
@@ -1128,6 +1132,8 @@ impl Finestra {
             Arrivo::Scollegato => {
                 // Ciò che era a metà (conferme, selezioni, testo composto) non vale più.
                 self.collegato = false;
+                self.interrotte.clear();
+                self.bozze.clear();
                 self.da_chiudere = None;
                 self.selezione = None;
                 self.marcato = None;
@@ -1149,6 +1155,18 @@ impl Finestra {
                 self.telefono.togli_qr();
             }
             Arrivo::Evento(e) => self.evento(e),
+        }
+        // Anche il sistema o un'altra finestra possono aver chiesto l'ibernazione.
+        // Se all'arresto manca l'ultimo evento, il socket chiuso termina l'attesa.
+        if let Some(ibernazione::Dialogo::Attesa { restano, confermata }) = self.dialogo
+            && (restano == Some(0) || !self.collegato)
+        {
+            if !confermata && self.da_salvare(cx) {
+                self.dialogo = None;
+                self.avviso = Some(("Sessioni chiuse. Copia le modifiche dell’editor prima di uscire.".into(), Instant::now()));
+            } else {
+                cx.quit();
+            }
         }
     }
 
@@ -1374,6 +1392,25 @@ impl Finestra {
             }
             Evento::Apertura { .. } => {}
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
+            Evento::Ibernazione { restano } => {
+                let confermata = matches!(self.dialogo, Some(ibernazione::Dialogo::Attesa { confermata: true, .. }));
+                self.dialogo = Some(ibernazione::Dialogo::Attesa { restano: Some(restano), confermata });
+            }
+            Evento::IbernazioneFallita { messaggio } => self.ibernazione_fallita(messaggio),
+            Evento::Interruzione { id, interrotta } => {
+                if interrotta {
+                    self.interrotte.insert(id);
+                } else {
+                    self.interrotte.remove(&id);
+                }
+            }
+            Evento::Bozza { id, testo } => {
+                if testo.is_empty() {
+                    self.bozze.remove(&id);
+                } else {
+                    self.bozze.insert(id, testo);
+                }
+            }
             Evento::Fatto => {}
             // Per il telefono: la finestra non le chiede, e mostra già da sé uscite e coordinatore.
             Evento::Risposte { .. } | Evento::Rapporto { .. } | Evento::UscitaConErrore { .. } | Evento::CoordinatoreFermo { .. } | Evento::Anteprime { .. } => {}
@@ -1887,6 +1924,9 @@ impl Render for Finestra {
         if self.prova_affianca.is_none() && std::env::var_os("REGIA_PROVA_AFFIANCA").is_some() {
             self.prova_confronto(window, cx);
         }
+        if let Some(dialogo) = self.dialogo {
+            return self.dialogo_uscita(dialogo, cx);
+        }
         let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
         self.sincronizza_separata(coord_id.is_some(), window, cx);
         // Nel confronto non si disegna la stessa vista web due volte e non si
@@ -2035,7 +2075,9 @@ impl Render for Finestra {
             let selezione = self.selezione.filter(|s| s.0 == id);
             // Dal coordinatore: proposta o consiglio sotto il terminale, discussione nel titolo.
             let riga_coord = if intera { self.riga_coordinatore(id, ch, cx) } else { None };
-            let extra_h = if riga_coord.is_some() { ch } else { 0. };
+            let (avvisi_ibernazione, avvisi_h) = if intera { self.avvisi_ibernazione(id, cx) } else { (None, 0.) };
+            let riga_h = if riga_coord.is_some() { ch } else { 0. };
+            let extra_h = riga_h + avvisi_h;
             let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
             let segno_revisione = self.segno_revisione(id, cx);
@@ -2396,6 +2438,7 @@ impl Render for Finestra {
                         .children(corpo),
                 )
                 .children(strato)
+                .children(avvisi_ibernazione.map(|c| div().absolute().left_0().right_0().bottom(px(riga_h)).child(c)))
                 .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)))
                 .children(scelta_aspetto);
             if attivo {
@@ -3048,7 +3091,7 @@ fn main() {
                             }
                             let vivo = this.update(cx, |this: &mut Finestra, cx| {
                                 for a in lotto {
-                                    this.arrivo(a);
+                                    this.arrivo(a, cx);
                                 }
                                 cx.notify();
                             });
@@ -3197,6 +3240,9 @@ impl Finestra {
             verifica: None,
             retro_era_in_uso: false,
             uscendo: false,
+            dialogo: None,
+            interrotte: Default::default(),
+            bozze: HashMap::new(),
             tema: temi.iter().find(|t| Some(&t.nome) == imp.tema.as_ref()).cloned().unwrap_or_else(temi::notte),
             temi,
             retro_imm: Vec::new(),

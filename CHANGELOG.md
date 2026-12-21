@@ -11,9 +11,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Con ⌘Q puoi ibernare le sessioni o lasciarle al lavoro in background e ricordare la scelta. Alla riapertura recuperi le bozze e scegli se continuare i turni interrotti, anche dopo un riavvio del Mac.
+
 ### Correzioni
 
 - In automatico il testo del coordinatore resta proporzionato al mosaico anche nella fascia larga. Le tessere conservano spazio per almeno sei righe di testo e circa trenta colonne, anche quando cambi sessione o trascini un bordo. Un clic semplice lascia intatte le proporzioni salvate.
+- Dopo l’ibernazione anche il coordinatore Codex riprende la sua conversazione quando Codex ne ha comunicato l’identificativo.
+- Su Mac e Linux le sessioni ricevono il segnale di chiusura del custode e hanno il tempo di salvare la conversazione prima dell’uscita.
 
 ## [v0.5.18] - 2026-12-21 11:27
 

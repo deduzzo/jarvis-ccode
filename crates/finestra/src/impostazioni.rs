@@ -35,6 +35,15 @@ pub enum Preset {
     Separata,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Uscita {
+    #[default]
+    Chiedi,
+    Iberna,
+    Background,
+}
+
 /// Misure in punti. Finché non si trascina un bordo vale la misura automatica.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,6 +63,7 @@ pub struct Coordinatore {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Impostazioni {
+    pub uscita: Uscita,
     pub coordinatore: Coordinatore,
     /// Moltiplicatori dei pesi del mosaico, per ID persistente del custode.
     pub proporzioni: crate::bordi::Proporzioni,
@@ -106,6 +116,7 @@ pub struct Impostazioni {
 impl Default for Impostazioni {
     fn default() -> Self {
         Self {
+            uscita: Uscita::Chiedi,
             coordinatore: Coordinatore::default(),
             proporzioni: Default::default(),
             automatica: true,
@@ -598,5 +609,17 @@ mod prove {
         assert!(vecchie.unsloth_indirizzo.is_empty() && vecchie.unsloth_variabili.is_empty());
         imp.salva(&f).unwrap();
         assert_eq!(Impostazioni::carica(&f), imp);
+    }
+
+    #[test]
+    fn ibernazione_chiedi_per_default_e_ricorda_entrambe_le_scelte() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("impostazioni.json");
+        for (prima, dopo) in [("{}", "chiedi"), (r#"{"uscita":"iberna"}"#, "iberna"), (r#"{"uscita":"background"}"#, "background")] {
+            std::fs::write(&file, prima).unwrap();
+            Impostazioni::carica(&file).salva(&file).unwrap();
+            let impostazioni: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(impostazioni["uscita"], dopo);
+        }
     }
 }

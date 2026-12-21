@@ -29,6 +29,11 @@ impl Render for Separata {
 
 impl Finestra {
     pub fn osserva_chiusura(window: &Window, cx: &Context<Self>) {
+        // Il pulsante di chiusura della principale equivale a Esci.
+        let vista = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            vista.update(cx, |f, cx| f.esci(window, cx)).is_err()
+        });
         let principale = window.window_handle().window_id();
         let vista = cx.weak_entity();
         cx.on_window_closed(move |cx, id| {
@@ -173,6 +178,11 @@ impl Finestra {
     fn vista_separata(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.nella_separata(window) || self.imp.coordinatore.preset != Preset::Separata {
             return div().into_any_element();
+        }
+        if self.dialogo.is_some() {
+            return div().size_full().flex().items_center().justify_center()
+                .bg(rgb(0x0b1222)).text_color(rgb(0xe8f0ff)).text_size(px(13.))
+                .child("Uscita in corso nella finestra principale").into_any_element();
         }
         let v = window.viewport_size();
         let r = Rett { x: 0., y: 0., w: v.width.into(), h: v.height.into() };

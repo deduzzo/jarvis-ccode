@@ -96,6 +96,28 @@ fn apri(dati: &Path, cartella: &Path) -> u64 {
 }
 
 #[test]
+fn ibernazione_recupera_la_bozza_senza_inviarla_e_permette_di_scartarla() {
+    use custode::stato_file::{SessioneSalvata, StatoFile};
+    let d = tempfile::tempdir().unwrap();
+    let dati = d.path().join("dati");
+    std::fs::create_dir(&dati).unwrap();
+    let file = dati.join("stato.json");
+    StatoFile {
+        sessioni: vec![SessioneSalvata { id: 8, uuid: uuid::Uuid::new_v4().to_string(), cartella: d.path().into(), ..Default::default() }],
+        bozze: [(8, "bozza privata".into())].into(),
+        ..Default::default()
+    }.salva(&file).unwrap();
+    let cu = avvia(&dati, &finto(d.path()));
+    let e = chiedi(&dati, &Richiesta::Iscriviti, |e| matches!(e, Evento::Bozza { .. } | Evento::StatoCoordinatore { .. }));
+    assert_eq!(e, Some(Evento::Bozza { id: 8, testo: "bozza privata".into() }));
+    let e = chiedi(&dati, &Richiesta::Schermo { id: 8 }, |e| matches!(e, Evento::Righe { .. })).unwrap();
+    assert!(!format!("{e:?}").contains("bozza privata"));
+    assert_eq!(chiedi(&dati, &Richiesta::ScartaBozza { id: 8 }, |_| true), Some(Evento::Fatto));
+    cu.ferma();
+    assert!(StatoFile::carica(&file).bozze.is_empty());
+}
+
+#[test]
 fn ripresa_dopo_riavvio() {
     let d = tempfile::tempdir().unwrap();
     let dati = d.path().join("dati");

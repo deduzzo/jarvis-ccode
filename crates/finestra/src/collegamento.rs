@@ -3,7 +3,7 @@
 
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -92,12 +92,32 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
             return;
         }
         // Lettore: eventi verso l'interfaccia finché il socket vive.
+        // Se il sistema termina il custode durante l’attesa può mancare l’ultimo evento.
+        // In quel caso non riavviarlo proprio mentre la finestra si sta chiudendo.
+        let iberna = Arc::new(AtomicBool::new(false));
+        let in_attesa = iberna.clone();
         let a = arrivi.clone();
         let lettore = thread::spawn(move || {
             let mut r = BufReader::new(lettura);
+            let mut confermata = false;
             while let Ok(Some(riga)) = leggi_riga(&mut r) {
                 match serde_json::from_str::<Evento>(&riga) {
-                    Ok(e) => {
+                    Ok(mut e) => {
+                        match e {
+                            Evento::Ibernazione { .. } => {
+                                confermata = true;
+                                in_attesa.store(true, Ordering::Release);
+                            }
+                            Evento::IbernazioneFallita { .. } => {
+                                confermata = false;
+                                in_attesa.store(false, Ordering::Release);
+                            }
+                            // Un custode di una versione precedente rifiuta il comando.
+                            Evento::Errore { messaggio } if !confermata && in_attesa.swap(false, Ordering::AcqRel) => {
+                                e = Evento::IbernazioneFallita { messaggio };
+                            }
+                            _ => {}
+                        }
                         if a.unbounded_send(Arrivo::Evento(e)).is_err() {
                             return;
                         }
@@ -115,6 +135,9 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
             }
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(r) => {
+                    if matches!(r, Richiesta::Iberna { .. }) {
+                        iberna.store(true, Ordering::Release);
+                    }
                     let mut j = serde_json::to_string(&r).expect("richiesta serializzabile");
                     j.push('\n');
                     if w.write_all(j.as_bytes()).is_err() {
@@ -127,7 +150,7 @@ fn ciclo(dati: PathBuf, rx: mpsc::Receiver<Richiesta>, arrivi: UnboundedSender<A
         }
         let _ = w.shutdown(std::net::Shutdown::Both);
         let _ = lettore.join();
-        if arrivi.unbounded_send(Arrivo::Scollegato).is_err() {
+        if arrivi.unbounded_send(Arrivo::Scollegato).is_err() || iberna.load(Ordering::Acquire) {
             return;
         }
         tentativi = 0;
@@ -149,6 +172,43 @@ mod tests {
             assert!(std::time::Instant::now() < fine, "nessun arrivo");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn ibernazione_non_riavvia_il_custode_quando_cade_il_socket() {
+        for restano in [0, 2] {
+            let d = tempfile::tempdir().unwrap();
+            let chiave = protocollo::comandi::rinnova(d.path()).unwrap();
+            let l = sistema::ipc::ascolta(&d.path().join("custode.sock")).unwrap();
+            let (_c, mut rx) = Collegamento::avvia(d.path().into());
+            let (mut primo, _) = l.accept().unwrap();
+            assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));
+            assert_eq!(leggi_riga(&mut BufReader::new(&primo)).unwrap().unwrap(), *chiave);
+            writeln!(primo, r#"{{"ev":"ibernazione","restano":{restano}}}"#).unwrap();
+            drop(primo);
+            assert!(matches!(prossimo(&mut rx), Arrivo::Evento(_)));
+            assert!(matches!(prossimo(&mut rx), Arrivo::Scollegato));
+            assert!(futures::executor::block_on(futures::StreamExt::next(&mut rx)).is_none());
+        }
+    }
+
+    #[test]
+    fn ibernazione_rifiutata_da_un_custode_vecchio_non_blocca_la_riconnessione() {
+        let d = tempfile::tempdir().unwrap();
+        let chiave = protocollo::comandi::rinnova(d.path()).unwrap();
+        let l = sistema::ipc::ascolta(&d.path().join("custode.sock")).unwrap();
+        let (c, mut rx) = Collegamento::avvia(d.path().into());
+        let (mut primo, _) = l.accept().unwrap();
+        assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));
+        c.manda(Richiesta::Iberna { subito: false });
+        let mut r = BufReader::new(&primo);
+        assert_eq!(leggi_riga(&mut r).unwrap().unwrap(), *chiave);
+        assert!(leggi_riga(&mut r).unwrap().unwrap().contains("iberna"));
+        writeln!(primo, r#"{{"ev":"errore","messaggio":"richiesta non valida"}}"#).unwrap();
+        assert!(matches!(prossimo(&mut rx), Arrivo::Evento(Evento::IbernazioneFallita { .. })));
+        drop(primo);
+        assert!(matches!(prossimo(&mut rx), Arrivo::Scollegato));
+        assert!(matches!(prossimo(&mut rx), Arrivo::Collegato));
     }
 
     #[test]

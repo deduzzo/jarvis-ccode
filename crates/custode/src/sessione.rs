@@ -1,5 +1,7 @@
 //! Una sessione: PTY, terminale e stato ricavato dagli hook.
 
+mod bozza;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -167,6 +169,8 @@ enum Trattenuto {
 
 #[derive(Default)]
 struct Consegna {
+    /// La bozza segue lo stesso ordine dei tasti diretti alla PTY.
+    bozza: bozza::Bozza,
     /// Durante la consegna i tasti della persona aspettano, così un annullamento non li cancella.
     trattenuti: Option<Vec<Trattenuto>>,
     /// Invii già scritti nella PTY che l'agente non ha ancora confermato con UserPromptSubmit.
@@ -270,6 +274,8 @@ pub struct Avvio<'a> {
     pub locale: Option<(&'a [(String, String)], &'a crate::locale::Locale)>,
     /// Sessione Codex al posto di Claude Code: stessi hook, stesso server MCP.
     pub codex: bool,
+    /// Per il coordinatore la conversazione è distinta dalla cartella temporanea.
+    pub id_coordinatore_codex: Option<&'a str>,
     /// Sessione Goose: il suo ambiente (fornitore, modello). Hook dal plugin di Jarvis CCode.
     pub goose: Option<&'a [(String, String)]>,
 }
@@ -300,6 +306,7 @@ impl Ruolo {
 fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
     let mut v = argomenti_codex_mcp(regia, istruzioni, "[\"mcp\",\"--coordinatore\"]");
+    v.extend(crate::hook::avvio_codex(regia));
     v.push("-c".into());
     v.push(format!("notify=[{},\"notifica-codex\"]", s(&regia.display().to_string())));
     v
@@ -658,7 +665,8 @@ impl Sessione {
             let argomenti = if a.goose.is_some() {
                 argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi)
             } else if usa_codex {
-                let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, cartella, permessi_codex, a.riprendi.then_some(a.uuid), coordinatore_codex);
+                let ripresa = if coordinatore_codex { a.id_coordinatore_codex } else { a.riprendi.then_some(a.uuid) };
+                let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, cartella, permessi_codex, ripresa, coordinatore_codex);
                 if let Some(g) = &isolamento {
                     let tmp = serde_json::Value::from(g.tmp.display().to_string());
                     v.splice(0..0, ["-c".into(), format!("sqlite_home={tmp}"), "-c".into(), format!("log_dir={tmp}")]);
@@ -865,9 +873,14 @@ impl Sessione {
 
     /// Tasti di una persona: subito, o dopo la consegna in corso.
     pub fn tasti_persona(&self, b: Vec<u8>) -> bool {
+        // Come negli hook, si legge lo stato prima di prendere il lucchetto della consegna.
+        let raccogli = self.accetta_bozza();
         let mut c = blocca(&self.consegna);
         if self.chiusa_da_noi.load(Ordering::Acquire) {
             return false;
+        }
+        if raccogli {
+            c.bozza.tasti(&b);
         }
         match c.trattenuti.as_mut() {
             Some(v) => v.push(Trattenuto::Tasti(b)),
@@ -878,9 +891,13 @@ impl Sessione {
 
     /// Incolla di una persona: subito, o dopo la consegna in corso.
     pub fn incolla_persona(&self, testo: &str) -> bool {
+        let raccogli = self.accetta_bozza();
         let mut c = blocca(&self.consegna);
         if self.chiusa_da_noi.load(Ordering::Acquire) {
             return false;
+        }
+        if raccogli {
+            c.bozza.incolla(testo);
         }
         match c.trattenuti.as_mut() {
             Some(v) => v.push(Trattenuto::Incolla(testo.to_string())),
@@ -921,6 +938,9 @@ impl Sessione {
 
     pub(crate) fn conferma_prompt(&self) {
         let mut c = blocca(&self.consegna);
+        let da_jarvis = c.pendenti != 0;
+        let resta = c.bozza.conferma(da_jarvis);
+        self.bozza.store(resta, Ordering::Release);
         // Anche un prompt scritto direttamente dall'utente genera l'hook.
         c.pendenti = c.pendenti.saturating_sub(1);
     }

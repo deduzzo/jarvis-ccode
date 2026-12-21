@@ -198,7 +198,8 @@ impl Finestra {
         self.carattere_coord = f;
         let (cw, ch) = mosaico_vista::cella(f, rapporto);
         let cols = (((w - 16.) / cw) as u16).max(2);
-        let righe = (((h - testa_h - 8.) / ch) as u16).max(1);
+        let (avvisi, avvisi_h) = self.avvisi_ibernazione(id, cx);
+        let righe = (((h - testa_h - avvisi_h - 8.) / ch) as u16).max(1);
         self.celle.insert(id, (cw, ch));
         // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
         let tema = crate::temi::notte();
@@ -319,6 +320,7 @@ impl Finestra {
                         .when(!attivo, |d| d.opacity(0.85))
                         .children(linee),
                 )
+                .children(avvisi.map(|el| div().absolute().bottom_0().left_0().right_0().child(el)))
                 .into_any_element(),
         )
     }

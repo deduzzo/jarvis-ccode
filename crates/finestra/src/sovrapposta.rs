@@ -131,7 +131,7 @@ impl Finestra {
     }
 
     /// Modifiche dell'editor non salvate?
-    fn da_salvare(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn da_salvare(&self, cx: &Context<Self>) -> bool {
         match &self.sopra {
             Some(Sopra::Editor { stato, originale, .. }) => stato.read(cx).value().as_ref() != originale.as_str(),
             _ => false,
@@ -156,11 +156,27 @@ impl Finestra {
 
     /// ⌘Q: con modifiche non salvate nell'editor chiede «Salva / Non salvare / Annulla», come ⌘W.
     pub(crate) fn esci(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialogo.is_some() {
+            return;
+        }
         if self.da_salvare(cx) {
             self.uscendo = true;
             self.chiudi_sopra(false, window, cx);
         } else {
-            cx.quit();
+            self.esci_dopo_editor(window, cx);
+        }
+    }
+
+    fn chiudi_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.uscendo) {
+            // Se poi si annulla l’uscita o il custode non riesce a salvare lo stato,
+            // l’editor deve ritrovare anche le modifiche che si era deciso di scartare.
+            if let Some(Sopra::Editor { chiudendo, .. }) = &mut self.sopra {
+                *chiudendo = false;
+            }
+            self.esci_dopo_editor(window, cx);
+        } else {
+            self.chiudi_sopra(true, window, cx);
         }
     }
 
@@ -175,10 +191,7 @@ impl Finestra {
         let chiudi = matches!(&self.sopra, Some(Sopra::Editor { conflitto: Some(true), .. }));
         self.salva_editor_con(true, cx);
         if chiudi && !self.da_salvare(cx) {
-            if self.uscendo {
-                cx.quit();
-            }
-            self.chiudi_sopra(true, window, cx);
+            self.chiudi_editor(window, cx);
         }
     }
 
@@ -356,21 +369,15 @@ impl Finestra {
                                 this.salva_editor(cx);
                                 // Se il salvataggio non riesce l'errore resta in vista e non si esce.
                                 if !this.da_salvare(cx) {
-                                    if this.uscendo {
-                                        cx.quit();
-                                    }
-                                    this.chiudi_sopra(true, window, cx);
+                                    this.chiudi_editor(window, cx);
                                 }
                             }),
                         )))
-                        .child(bottone(if esce { "Esci senza salvare" } else { "Chiudi senza salvare" }.into(), 0x5a2a33).on_mouse_down(
+                        .child(bottone(if esce { "Esci senza salvare" } else { "Chiudi senza salvare" }.into(), 0x5a2a33).debug_selector(|| "esci-senza-salvare".into()).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                if this.uscendo {
-                                    cx.quit();
-                                }
-                                this.chiudi_sopra(true, window, cx);
+                                this.chiudi_editor(window, cx);
                             }),
                         ))
                         .child(bottone("Annulla".into(), 0x2a3346).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {

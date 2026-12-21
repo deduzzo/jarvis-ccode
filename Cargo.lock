@@ -7235,6 +7235,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "rustix",
+ "signal-hook",
  "tempfile",
  "uds_windows",
  "uuid",

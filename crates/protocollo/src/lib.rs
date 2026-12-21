@@ -21,6 +21,11 @@ pub const RIGA_MAX: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Richiesta {
+    /// Dalla finestra. Una seconda richiesta con subito=true abbrevia l'attesa.
+    Iberna { subito: bool },
+    Continua { id: u64 },
+    IgnoraInterruzione { id: u64 },
+    ScartaBozza { id: u64 },
     Iscriviti,
     Elenco,
     /// Apre una sessione in scrittura in `cartella`. Se la cartella ne ha già una in scrittura,
@@ -770,6 +775,12 @@ pub struct Linea {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum Evento {
+    /// Turni ancora al lavoro. Zero conferma il salvataggio e lo spegnimento.
+    Ibernazione { restano: usize },
+    IbernazioneFallita { messaggio: String },
+    Interruzione { id: u64, interrotta: bool },
+    /// Testo da recuperare nella finestra. Vuoto quando viene scartato.
+    Bozza { id: u64, testo: String },
     /// I modelli locali disponibili, i caricati per primi; `errore` se il fornitore non risponde.
     ModelliLocali {
         modelli: Vec<ModelloLocale>,
@@ -1149,6 +1160,28 @@ mod tests {
             "http://localhost:0/",
         ] {
             assert_eq!(porta_locale(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn ibernazione_sul_socket() {
+        for riga in [
+            r#"{"op":"iberna","subito":false}"#,
+            r#"{"op":"continua","id":9}"#,
+            r#"{"op":"ignora_interruzione","id":9}"#,
+            r#"{"op":"scarta_bozza","id":9}"#,
+        ] {
+            let r = serde_json::from_str::<Richiesta>(riga).unwrap();
+            assert_eq!(serde_json::to_string(&r).unwrap(), riga);
+        }
+        for riga in [
+            r#"{"ev":"ibernazione","restano":2}"#,
+            r#"{"ev":"ibernazione_fallita","messaggio":"spazio esaurito"}"#,
+            r#"{"ev":"interruzione","id":9,"interrotta":true}"#,
+            r#"{"ev":"bozza","id":9,"testo":"è qui"}"#,
+        ] {
+            let e = serde_json::from_str::<Evento>(riga).unwrap();
+            assert_eq!(serde_json::to_string(&e).unwrap(), riga);
         }
     }
 
