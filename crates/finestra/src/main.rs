@@ -1421,6 +1421,37 @@ impl Finestra {
             .into_any_element()
     }
 
+    /// «×» nella barra: come Cmd+W sulla tessera, il primo clic chiede conferma, il secondo chiude.
+    fn pulsante_chiudi(id: u64, in_conferma: bool, tema: &temi::Tema, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let aiuto = if in_conferma { "Clic ancora per chiudere la sessione (Esc annulla)" } else { "Chiudi la sessione (chiede conferma)" };
+        div()
+            .id(("chiudi", id))
+            .flex_none()
+            .w(px(PULSANTE_PRIMO_PIANO_W))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_size(px(16.))
+            .text_color(rgb(if in_conferma { 0xff8f8f } else { tema.titolo_testo }))
+            .hover(|d| d.bg(rgb(0xc44b4b)).text_color(rgb(0xffffff)))
+            .child("×")
+            .tooltip(move |_, cx| cx.new(|_| Suggerimento(aiuto.into())).into())
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.chiedi_chiusura(id, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Il primo clic su «×» attiva la tessera e chiede conferma; il secondo la chiude.
+    fn chiedi_chiusura(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.attiva(id);
+        self.chiudi_sessione(cx);
+    }
+
     /// Dà la tastiera alla tessera, libera la ferma e fa ripartire il sollevamento.
     fn attiva(&mut self, id: u64) {
         if self.evidenza.di(Instant::now()) == Some(id) {
@@ -2030,7 +2061,7 @@ impl Render for Finestra {
             };
             let sintesi = t.info.sintesi;
             let (etichetta, colore_etichetta) = if self.da_chiudere == Some(id) {
-                ("Cmd+W ancora per chiudere, Esc per annullare", 0xff8f8f)
+                ("× o Cmd+W ancora per chiudere, Esc per annullare", 0xff8f8f)
             } else {
                 mosaico_vista::stato(sintesi, protocollo::stato::in_discussione(id, self.discussioni.values()))
             };
@@ -2076,7 +2107,7 @@ impl Render for Finestra {
                 None
             };
             // Una barra stretta mostra il tipo di richiesta senza troncare comandi e pulsanti.
-            let spazio_barra = d.w - PULSANTE_PRIMO_PIANO_W;
+            let spazio_barra = d.w - 2. * PULSANTE_PRIMO_PIANO_W;
             let breve = avviso.filter(|_| spazio_barra < 600. && self.da_chiudere != Some(id));
             // Permesso o domanda di Claude: si risponde da qui o dal terminale.
             let richiesta = richiesta.filter(|_| breve.is_none()).cloned().map(|info| {
@@ -2280,7 +2311,8 @@ impl Render for Finestra {
                         .line_height(px(titolo_h))
                         .bg(rgb(tema.titolo))
                         .child(barra)
-                        .child(Self::pulsante_primo_piano(id, primo_piano == Some(id), tema, cx)),
+                        .child(Self::pulsante_primo_piano(id, primo_piano == Some(id), tema, cx))
+                        .child(Self::pulsante_chiudi(id, self.da_chiudere == Some(id), tema, cx)),
                 )
                 // Le tessere in secondo piano si attenuano nel corpo, non nel titolo: nome e stato restano leggibili.
                 .child(
@@ -3208,6 +3240,40 @@ mod tests {
 
     /// Trascinare nel corpo di una tessera seleziona il testo: su quella attiva e anche partendo
     /// da una che non lo è (il primo clic la attiva e comincia la selezione).
+    /// «×» nella barra: il primo clic chiede conferma sulla tessera, il secondo la chiude.
+    #[gpui::test]
+    fn la_x_chiude_la_sessione_dopo_la_conferma(cx: &mut gpui::TestAppContext) {
+        let (coll, richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            for id in 1..=2 {
+                let info = Info {
+                    id,
+                    cartella: std::env::temp_dir(),
+                    nome: format!("sessione {id}"),
+                    uuid: format!("prova-{id}"),
+                    sintesi: protocollo::Sintesi::AspettaPrompt,
+                    libera: false,
+                    coordinatore: false,
+                    sola_lettura: false,
+                    locale: None,
+                    codex: false,
+                    goose: false,
+                };
+                f.evento(Evento::Aperta { info });
+            }
+            f
+        });
+        cx.run_until_parked();
+        vista.update(cx, |f, cx| f.chiedi_chiusura(2, cx));
+        assert!(!richieste.try_iter().any(|r| matches!(r, Richiesta::Chiudi { .. })), "il primo clic chiede solo conferma");
+        vista.update(cx, |f, _| assert_eq!((f.attivo, f.da_chiudere), (Some(2), Some(2))));
+        vista.update(cx, |f, cx| f.chiedi_chiusura(2, cx));
+        assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Chiudi { id: 2 })));
+    }
+
     #[gpui::test]
     fn trascinare_seleziona_il_testo(cx: &mut gpui::TestAppContext) {
         let (coll, _richieste) = Collegamento::di_prova();

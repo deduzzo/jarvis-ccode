@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
+- Ogni tessera ha nella barra un pulsante «×» per chiudere la sessione: il primo clic chiede conferma, il secondo chiude (come Cmd+W).
 - Con il lucchetto aperto Claude Code, Codex e il coordinatore usano il tuo login, il portachiavi, SSH, GitHub e Docker. Possono leggere tutti i file accessibili al tuo account.
 - Su Mac e Linux, nelle cartelle dei progetti che hai scelto ogni sessione può modificare solo il proprio progetto. Il coordinatore affida le modifiche alle sessioni. Fuori da queste cartelle restano i normali permessi del tuo account, salvo le protezioni di Jarvis CCode.
 - Se serve lavorare su un altro progetto, Claude Code e Codex sanno chiedere aiuto alla sessione giusta o al coordinatore e chiedere di aprirne una.
