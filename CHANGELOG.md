@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.11] - 2026-12-21 01:48
+
 ### Novità
 
 - Sul telefono vedi insieme le sessioni, le richieste e gli allarmi di tutti i Mac abbinati. Puoi filtrare per Mac senza scollegare gli altri e provare la vista con due Mac finti.
