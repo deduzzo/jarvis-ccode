@@ -86,7 +86,7 @@ jobs:
       - name: Prove
         run: cargo test -p sistema -p protocollo -p mosaico
       - name: Gabbia delle sessioni, avvio di Codex e ripresa
-        run: cargo test -p custode --lib -- isolamento::tests sessione::prove_colori temporanee::tests
+        run: cargo test -p custode --lib -- ambiente::tests isolamento::tests profili::tests::fornitore_goose sessione::prove_colori temporanee::tests
       - name: Accesso ai comandi del custode
         run: cargo test -p custode --lib server::prove_accesso
       - name: Prove della gabbia dei revisori

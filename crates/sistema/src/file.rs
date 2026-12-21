@@ -209,7 +209,7 @@ mod tests {
         assert!(sostituisci_con_permessi(&originale, &temporaneo).is_err());
         assert!(!originale.exists());
         fs::write(&originale, "vecchio").unwrap();
-        let mut gabbia = Gabbia::nuova(false).unwrap();
+        let mut gabbia = Gabbia::nuova(false, d.path()).unwrap();
         gabbia.concedi(&originale, Accesso::Lettura).unwrap();
         let sid = gabbia.sid();
         assert_eq!(voci_per(&temporaneo, &sid).unwrap(), 0);

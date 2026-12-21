@@ -64,7 +64,7 @@ pub fn comando(
     if progetto.starts_with(&dati) || permesse.iter().chain(&scritture.file).any(|p| p.starts_with(&dati) || dati.starts_with(p)) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "gabbia di sistema: la cartella dei dati del custode deve restare separata"));
     }
-    let (eseguibile, mut args) = gabbia(&progetto, &permesse, &scritture.file, &escluse, &dati)?;
+    let (eseguibile, mut args) = gabbia(&progetto, &permesse, scritture, &escluse, &dati)?;
     // Prova proprio questo profilo prima di annunciare la sessione: per esempio su Linux
     // bubblewrap può essere installato ma gli spazi dei nomi utente vietati dal sistema.
     let esito = Command::new(&eseguibile)
@@ -88,7 +88,7 @@ pub fn comando(
 /// I percorsi sono parametri, mai codice del profilo. Le scritture sui dispositivi servono
 /// alle redirezioni della shell e alla PTY. Il socket dei segnali resta raggiungibile.
 #[cfg(target_os = "macos")]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
     let mut profilo = String::from(
         r#"(version 1)
 (allow default)
@@ -122,6 +122,20 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[Pa
         "-D".into(), format!("COMANDI={}", testo(&dati.join("custode.sock"))?),
         "-D".into(), format!("SEGNALI={}", testo(&dati.join("segnali.sock"))?),
     ];
+    let file = &scritture.file;
+    for (i, p) in scritture.nascoste.iter().enumerate() {
+        args.extend(["-D".into(), format!("NASCOSTA{i}={}", testo(p)?)]);
+        profilo.push_str(&format!("(deny file-read* (subpath (param \"NASCOSTA{i}\")))\n"));
+        profilo.push_str(&format!("(allow file-read-metadata (require-all (vnode-type DIRECTORY) (subpath (param \"NASCOSTA{i}\"))))\n"));
+    }
+    // La sessione può attraversare i genitori del suo UUID senza leggere
+    // le altre conversazioni. Le eccezioni usano solo percorsi fisici.
+    for (i, p) in scritture.leggibili.iter().chain(&scritture.consentite).chain(file).enumerate() {
+        if scritture.nascoste.iter().any(|q| p.starts_with(q)) {
+            args.extend(["-D".into(), format!("LETTURA{i}={}", testo(p)?)]);
+            profilo.push_str(&format!("(allow file-read* (subpath (param \"LETTURA{i}\")))\n"));
+        }
+    }
     for (i, p) in permesse.iter().enumerate() {
         args.extend(["-D".into(), format!("CARTELLA{i}={}", testo(p)?)]);
         profilo.push_str(&format!("(allow file-write* (subpath (param \"CARTELLA{i}\")))\n"));
@@ -171,7 +185,7 @@ pub fn prima_trascrizione(file: &Path) -> PathBuf {
 /// La sessione conserva la sua PTY e la rete per le API. /tmp resta leggibile anche quando
 /// contiene il progetto o il socket dei segnali.
 #[cfg(not(target_os = "macos"))]
-fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
+fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse: &[PathBuf], dati: &Path) -> io::Result<(PathBuf, Vec<String>)> {
     let runtime = Path::new("/run/user");
     let dbus = Path::new("/run/dbus");
     let systemd = Path::new("/run/systemd");
@@ -235,11 +249,24 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[Pa
     ] {
         args.extend(["--unsetenv".into(), nome.into()]);
     }
+    // Le sorgenti dei bind restano nell'host. Ricostruisci il profilo in un
+    // tmpfs vuoto anche alla ripresa e per gli altri agenti (senza eccezioni).
+    let mut coperte = Vec::new();
+    for p in &scritture.nascoste {
+        if p.is_dir() {
+            args.extend(["--tmpfs".into(), testo(p)?.into()]);
+            coperte.push(p.as_path());
+        } else {
+            args.extend(["--ro-bind".into(), "/dev/null".into(), testo(p)?.into()]);
+        }
+    }
+    for p in &scritture.leggibili {
+        args.extend(["--ro-bind".into(), testo(p)?.into(), testo(p)?.into()]);
+    }
     // Un file esistente si monta singolarmente. Per una sessione nuova Claude
     // richiede che il file non esista ancora. Solo nella gabbia, un collegamento
     // su tmpfs in sola lettura dirige la creazione dentro la cartella dell'UUID.
-    let mut coperte = Vec::new();
-    for p in file {
+    for p in &scritture.file {
         if p.try_exists()? {
             args.extend(["--bind".into(), testo(p)?.into(), testo(p)?.into()]);
             continue;
@@ -249,13 +276,11 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], file: &[PathBuf], escluse: &[Pa
             return Err(io::Error::other("manca la cartella privata della trascrizione"));
         }
         let padre = p.parent().ok_or_else(|| io::Error::other("trascrizione senza cartella"))?;
-        args.extend(["--tmpfs".into(), testo(padre)?.into()]);
-        let memoria = padre.join("memory");
-        if memoria.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            args.extend(["--ro-bind".into(), testo(&memoria)?.into(), testo(&memoria)?.into()]);
+        if !coperte.iter().any(|q| padre.starts_with(q)) {
+            args.extend(["--tmpfs".into(), testo(padre)?.into()]);
+            coperte.push(padre);
         }
         args.extend(["--symlink".into(), testo(&prima_trascrizione(p))?.into(), testo(p)?.into()]);
-        coperte.push(padre);
     }
     for p in permesse {
         args.extend(["--bind".into(), testo(p)?.into(), testo(p)?.into()]);
@@ -513,6 +538,36 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
     }
 
     #[test]
+    fn un_collegamento_nel_progetto_non_espone_i_dati_del_custode() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let progetto = base.join("progetto");
+        let dati = base.join("dati");
+        let tmp = base.join("tmp");
+        for dir in [&progetto, &dati, &tmp] {
+            fs::create_dir(dir).unwrap();
+        }
+        let segnali = dati.join("segnali.sock");
+        let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+        fs::write(dati.join("privato"), "riservato").unwrap();
+        symlink(&dati, progetto.join("ponte")).unwrap();
+        assert_eq!(fs::read_to_string(progetto.join("ponte/privato")).unwrap(), "riservato");
+        for scrivi in [false, true] {
+            let scritture = Scritture { progetto: scrivi, ..Default::default() };
+            let script = r#"
+                cat ponte/privato && exit 1
+                (echo vietato > ponte/nuovo) && exit 2
+                echo ok > "$TMPDIR/prova"
+            "#;
+            let c = comando(&progetto, &tmp, &scritture, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
+            let Some((p, args)) = per_prova(c) else { return };
+            let o = Command::new(p).args(args).current_dir(&progetto).env_remove("BASH_ENV").env("TMPDIR", &tmp).output().unwrap();
+            assert!(o.status.success() && o.stdout.is_empty(), "{o:?}");
+            assert!(!dati.join("nuovo").exists());
+        }
+    }
+
+    #[test]
     fn scrittura_nel_progetto_compreso_git_e_solo_presa_dei_segnali() {
         const FIGLIO: &str = "REGIA_PROVA_SCRITTURA_PROGETTO";
         if let Some(base) = std::env::var_os(FIGLIO) {
@@ -598,7 +653,7 @@ X' > ../.claude/session-env/{uuid}/sessionstart-hook-2.sh || exit 1
     #[test]
     fn bwrap_separa_la_sessione_e_nasconde_il_bus_del_desktop() {
         for p in ["/run", "/run/user", "/run/user/1000", "/run/dbus", "/run/systemd"] {
-            let e = gabbia(Path::new(p), &[p.into()], &[], &[], Path::new("/dati")).unwrap_err();
+            let e = gabbia(Path::new(p), &[p.into()], &Scritture::default(), &[], Path::new("/dati")).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
         }
         let d = tempfile::tempdir_in("/tmp").unwrap();

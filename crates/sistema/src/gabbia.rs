@@ -24,6 +24,10 @@ pub struct Scritture {
     pub consentite: Vec<PathBuf>,
     pub file: Vec<PathBuf>,
     pub escluse: Vec<PathBuf>,
+    /// Nelle radici riservate sono visibili solo questi percorsi e quelli di servizio.
+    pub leggibili: Vec<PathBuf>,
+    #[cfg(unix)]
+    pub nascoste: Vec<PathBuf>,
 }
 
 impl Scritture {
@@ -121,6 +125,7 @@ pub fn riga_di_comando(programma: &str, argomenti: &[String]) -> Option<String> 
 #[cfg(any(windows, test))]
 fn blocco_ambiente(ambiente: &[(String, String)], leggi: impl Fn(&str) -> Option<String>) -> Vec<u16> {
     let mut variabili = ambiente.to_vec();
+    // TEMP e TMP li assegna Windows alla cartella AC\Temp del profilo.
     for nome in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
         if !ambiente.iter().any(|(k, _)| k.eq_ignore_ascii_case(nome))
             && let Some(valore) = leggi(nome)
@@ -151,16 +156,17 @@ mod imp {
     use std::marker::PhantomData;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    mod registro;
+    pub use registro::recupera_gabbie;
+    use registro::{Registro, attivo, segnala, sid_del_profilo};
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, GetLastError, HANDLE, LocalFree, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
         REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
-    use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, INHERIT_ONLY_ACE, NO_INHERITANCE,
         NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
@@ -436,6 +442,10 @@ mod imp {
     fn conta_voci(p: &Path, sid: &str, accetta: impl Fn(&ACE_HEADER, u32) -> bool) -> io::Result<usize> {
         let sid = sid_da_testo(sid)?;
         let file = apri_per_acl(p, false)?;
+        conta_voci_file(p, &file, &sid, accetta)
+    }
+
+    fn conta_voci_file(p: &Path, file: &std::fs::File, sid: &Sid, accetta: impl Fn(&ACE_HEADER, u32) -> bool) -> io::Result<usize> {
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: come in `modifica_acl`.
@@ -453,7 +463,9 @@ mod imp {
                 for i in 0..(*dacl).AceCount as u32 {
                     let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
                     if GetAce(dacl, i, &mut ace) == 0 {
-                        continue;
+                        let e = GetLastError();
+                        LocalFree(sd);
+                        return Err(da_win32(e, &format!("voce dei permessi di {} non letta", p.display())));
                     }
                     let h = &*(ace as *const ACE_HEADER);
                     if !matches!(h.AceType, ACE_CONSENTITA | ACE_NEGATA) {
@@ -472,13 +484,11 @@ mod imp {
         Ok(n)
     }
 
-    static CONTA: AtomicU64 = AtomicU64::new(0);
-
     /// Un AppContainer con un nome nuovo, le cartelle che gli sono state concesse e la rete verso
     /// Internet. Quando la gabbia finisce (`Drop`) le concessioni si tolgono e il profilo si cancella.
     pub struct Gabbia {
         /// Solo chi ha creato il profilo lo elimina. Il processo nella PTY ne usa il SID.
-        nome: Option<Vec<u16>>,
+        registro: Option<Registro>,
         sid: Sid,
         rete: Option<Sid>,
         concesse: Vec<(PathBuf, std::fs::File)>,
@@ -491,27 +501,17 @@ mod imp {
 
     impl Gabbia {
         /// Un container nuovo. `rete`: connessioni in uscita verso Internet (`internetClient`).
-        pub fn nuova(rete: bool) -> io::Result<Gabbia> {
-            let ora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            // Al più 64 caratteri: lettere, cifre e punti.
-            let nome = format!("JarvisCCode.Revisore.{}.{}.{:x}", std::process::id(), CONTA.fetch_add(1, Ordering::Relaxed), ora & 0xffff_ffff_ffff);
-            let w = largo(std::ffi::OsStr::new(&nome));
-            let mut p: PSID = std::ptr::null_mut();
-            // SAFETY: stringhe terminate da zero, nessuna capacità registrata nel profilo (quelle
-            // vere si danno all'avvio); il SID si libera con FreeSid.
-            let hr = unsafe { CreateAppContainerProfile(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut p) };
-            if hr == (0x8007_0000u32 | ERROR_ALREADY_EXISTS) as i32 {
-                // SAFETY: come sopra.
-                let hr = unsafe { DeriveAppContainerSidFromAppContainerName(w.as_ptr(), &mut p) };
-                if hr < 0 {
-                    return Err(da_hresult(hr, "container della gabbia non trovato"));
-                }
-            } else if hr < 0 {
-                return Err(da_hresult(hr, "container della gabbia non creato"));
-            }
-            let sid = Sid { p, locale: false };
+        pub fn nuova(rete: bool, dati: &Path) -> io::Result<Gabbia> {
             let rete = if rete { Some(sid_da_testo(INTERNET_CLIENT)?) } else { None };
-            Ok(Gabbia { nome: Some(w), sid, rete, concesse: Vec::new(), da_creare: Vec::new(), create: Vec::new() })
+            let (registro, sid) = Registro::nuovo(dati)?;
+            Ok(Gabbia { registro: Some(registro), sid, rete, concesse: Vec::new(), da_creare: Vec::new(), create: Vec::new() })
+        }
+
+        /// Solo per la PTY. Il nome del profilo può comparire nel TEMP di
+        /// Windows, il secondo UUID rimane tra custode e processo intermedio.
+        pub fn autorizzazione_avvio(&self) -> io::Result<String> {
+            let r = self.registro.as_ref().ok_or_else(|| io::Error::other("gabbia senza registro"))?;
+            Ok(format!("{}:{}", r.nome, r.segreto))
         }
 
         /// Il SID del container, in testo (`S-1-15-2-…`).
@@ -542,9 +542,7 @@ mod imp {
                 let nuovo = std::fs::File::options().write(true).create_new(true)
                     .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES).open(&p)?;
                 self.create.push(nuovo.try_clone()?);
-                let esito = modifica_acl(&p, &nuovo, self.sid.p, Regola::FileDiServizio);
-                self.concesse.push((p, nuovo));
-                esito?;
+                self.applica(&p, nuovo, Regola::FileDiServizio)?;
                 self.da_creare.pop();
             }
             Ok(())
@@ -570,21 +568,26 @@ mod imp {
                     return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("cartella di servizio non valida: {}", p.display())));
                 }
             }
-            let esito = modifica_acl(p, &file, self.sid.p, regola);
-            self.concesse.push((p.to_path_buf(), file));
-            esito
+            self.applica(p, file, regola)
         }
 
-        /// Toglie tutte le concessioni (dall'ultima alla prima). Continua anche dopo un errore e
-        /// restituisce il primo. Chiamata anche da `Drop`.
-        pub fn togli_concessioni(&mut self) -> io::Result<()> {
-            let mut primo = None;
+        fn applica(&mut self, p: &Path, file: std::fs::File, regola: Regola) -> io::Result<()> {
+            let registro = self.registro.as_mut().ok_or_else(|| io::Error::other("gabbia senza registro"))?;
+            registro.annota(&file).map_err(registro::errore_di_scrittura)?;
+            self.concesse.push((p.to_path_buf(), file));
+            modifica_acl(p, &self.concesse.last().unwrap().1, self.sid.p, regola)
+        }
+
+        /// Prosegue anche dopo un errore. In quel caso si conserva il registro per il riavvio.
+        fn togli_concessioni(&mut self) -> bool {
+            let mut revocate = true;
             while let Some((p, file)) = self.concesse.pop() {
                 if let Err(e) = modifica_acl(&p, &file, self.sid.p, Regola::Revoca) {
-                    primo.get_or_insert(e);
+                    segnala(&format!("revoca dei permessi su {}: {e}", p.display()));
+                    revocate = false;
                 }
             }
-            primo.map_or(Ok(()), Err)
+            revocate
         }
 
         /// Avvia `programma` con `argomenti` nel container, nella cartella `cartella`, con
@@ -784,18 +787,18 @@ mod imp {
 
     impl Drop for Gabbia {
         fn drop(&mut self) {
-            let _ = self.togli_concessioni();
+            let revocate = self.togli_concessioni();
             for file in self.create.drain(..) {
                 togli_se_vuota(&file);
             }
-            if let Some(nome) = &self.nome {
-                // SAFETY: nome terminato da zero.
-                unsafe { DeleteAppContainerProfile(nome.as_ptr()) };
+            if let Some(registro) = self.registro.take() {
+                registro.chiudi(revocate);
             }
         }
     }
 
     pub const AVVIO_SESSIONE: &str = "--sessione-in-gabbia";
+    pub const PROFILO_SESSIONE: &str = "REGIA_AVVIO_GABBIA";
 
     /// La PTY di Alacritty avvia il custode con il solo compito di lanciare il programma
     /// nell'AppContainer e aspettarlo. Profilo e ACL restano al custode principale, che li
@@ -818,7 +821,8 @@ mod imp {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "presa dei segnali non valida"));
         }
         let dati = segnali.parent().ok_or_else(|| io::Error::other("manca la cartella dei dati"))?;
-        let dati = confronto(&dati.canonicalize()?)?;
+        let cartella_dati = dati.canonicalize()?;
+        let dati = confronto(&cartella_dati)?;
         let concedibile = |p: &Path| -> io::Result<()> {
             let nome = confronto(p)?;
             // Anche una concessione in sola lettura su una cartella superiore
@@ -847,7 +851,7 @@ mod imp {
         }
         let escluse = scritture.esclusioni(&permesse)?;
         let protette = escluse.iter().map(|p| confronto(p)).collect::<io::Result<Vec<_>>>()?;
-        let mut g = Gabbia::nuova(true).map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e))?;
+        let mut g = Gabbia::nuova(true, &cartella_dati)?;
         g.concedi(&radice, if scritture.progetto { Accesso::Scrittura } else { Accesso::Lettura })?;
         if voci_per(&radice, &g.sid())? == 0 {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "il volume del progetto non conserva i permessi dell'AppContainer"));
@@ -894,7 +898,7 @@ mod imp {
             }
             Ok(())
         };
-        for p in leggibili {
+        for p in leggibili.iter().copied().chain(scritture.leggibili.iter().map(PathBuf::as_path)) {
             if p.try_exists()? {
                 concedi_lettura(&mut g, p)?;
             }
@@ -914,26 +918,52 @@ mod imp {
             concedi_lettura(&mut g, &p)?;
             argomenti.splice(0..0, ["--preserve-symlinks".into(), "--preserve-symlinks-main".into()]);
         }
-        let mut v = vec![AVVIO_SESSIONE.into(), g.sid(), percorso(progetto)?, percorso(programma)?];
+        let mut v = vec![AVVIO_SESSIONE.into(), percorso(progetto)?, percorso(programma)?];
         v.extend(argomenti);
         Ok((std::env::current_exe()?, v, g))
     }
 
-    /// Punto d'ingresso riservato al processo intermedio sulla console. Nessun avvio diretto
-    /// di ripiego se Windows rifiuta l'AppContainer o l'associazione al job.
+    /// ConPTY non eredita handle. Il custode passa una chiave al figlio diretto.
+    /// Verifichiamo padre, registro e concessione sul socket prima di usare il SID
+    /// derivato dal nome del profilo. La riga di comando non sceglie più il SID.
     pub fn esegui_sessione(argomenti: &[String], ambiente: &[(String, String)]) -> io::Result<u32> {
-        let [sid, progetto, programma, args @ ..] = argomenti else {
-            return Err(io::Error::other("argomenti incompleti per la sessione in gabbia"));
-        };
-        if !sid.starts_with("S-1-15-2-") {
-            return Err(io::Error::other("SID dell'AppContainer non valido"));
+        use crate::processi::{eseguibile, padre};
+
+        let negato = || io::Error::new(io::ErrorKind::PermissionDenied, "avvio della gabbia non autorizzato dal custode");
+        let avvio = std::env::var(PROFILO_SESSIONE).map_err(|_| negato())?;
+        let (nome, segreto) = avvio.split_once(':').ok_or_else(negato)?;
+        let pid = std::process::id() as i32;
+        let custode = padre(pid).ok_or_else(negato)?;
+        if !nome.starts_with(&format!("JarvisCCode.{custode}."))
+            || eseguibile(custode).ok_or_else(negato)? != eseguibile(pid).ok_or_else(negato)?
+            || ambiente.iter().any(|(k, _)| k.eq_ignore_ascii_case(PROFILO_SESSIONE))
+        {
+            return Err(negato());
+        }
+        let sid = sid_del_profilo(nome)?;
+        let testo = sid_in_testo(sid.p);
+        let segnali = std::env::var_os("REGIA_SEGNALI").map(PathBuf::from).ok_or_else(negato)?;
+        if !segnali.ends_with("segnali.sock")
+            || !attivo(segnali.parent().ok_or_else(negato)?, &testo, segreto)
+            || voci_per(&segnali, &testo)? == 0
+        {
+            return Err(negato());
         }
         let g = Gabbia {
-            nome: None, sid: sid_da_testo(sid)?, rete: Some(sid_da_testo(INTERNET_CLIENT)?),
+            registro: None, sid, rete: Some(sid_da_testo(INTERNET_CLIENT)?),
             concesse: Vec::new(), da_creare: Vec::new(), create: Vec::new(),
         };
-        let mut figlio = g.avvia_con(Path::new(programma), args, Path::new(progetto), ambiente, None)?;
-        figlio.aspetta()
+        g.esegui_sulla_console(argomenti, ambiente)
+    }
+
+    impl Gabbia {
+        pub(super) fn esegui_sulla_console(&self, argomenti: &[String], ambiente: &[(String, String)]) -> io::Result<u32> {
+            let [progetto, programma, args @ ..] = argomenti else {
+                return Err(io::Error::other("argomenti incompleti per la sessione in gabbia"));
+            };
+            let mut figlio = self.avvia_con(Path::new(programma), args, Path::new(progetto), ambiente, None)?;
+            figlio.aspetta()
+        }
     }
 
     /// Un processo nella gabbia, con il suo job. Non vive più della gabbia; quando finisce
@@ -1000,13 +1030,13 @@ mod tests {
 
     #[test]
     fn ambiente_ordinato_con_le_sole_cartelle_mancanti_del_profilo() {
-        let ambiente = [("TEMP".into(), "lavoro".into()), ("appData".into(), "scelta".into())];
+        let ambiente = [("TMPDIR".into(), "lavoro".into()), ("appData".into(), "scelta".into())];
         let blocco = blocco_ambiente(&ambiente, |nome| Some(match nome {
             "LOCALAPPDATA" => "locale".into(),
             "USERPROFILE" => "casa".into(),
             _ => "da escludere".into(),
         }));
-        assert_eq!(String::from_utf16(&blocco).unwrap(), "appData=scelta\0LOCALAPPDATA=locale\0TEMP=lavoro\0USERPROFILE=casa\0\0");
+        assert_eq!(String::from_utf16(&blocco).unwrap(), "appData=scelta\0LOCALAPPDATA=locale\0TMPDIR=lavoro\0USERPROFILE=casa\0\0");
         let blocco = blocco_ambiente(&[], |nome| (nome == "APPDATA").then(|| "dati".into()));
         assert_eq!(String::from_utf16(&blocco).unwrap(), "APPDATA=dati\0\0");
         assert_eq!(blocco_ambiente(&[], |_| None), [0, 0]);
@@ -1150,8 +1180,7 @@ m""#);
                 ("REGIA_GABBIA_OP".into(), op.into()),
                 ("SystemDrive".into(), std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())),
                 ("SystemRoot".into(), sistema.clone()),
-                ("TEMP".into(), lavoro.display().to_string()),
-                ("TMP".into(), lavoro.display().to_string()),
+                ("TMPDIR".into(), lavoro.display().to_string()),
                 ("windir".into(), sistema),
             ]
         }
@@ -1251,6 +1280,54 @@ m""#);
         }
 
         #[test]
+        fn solo_il_custode_puo_autorizzare_il_processo_intermedio() {
+            use super::super::PROFILO_SESSIONE;
+            const PROVA: &str = "REGIA_PROVA_INTERMEDIO";
+            if let Some(base) = std::env::var_os(PROVA) {
+                let base = PathBuf::from(base);
+                let mut args = vec![
+                    base.join("progetto").display().to_string(),
+                    base.join("programmi/prova-gabbia.exe").display().to_string(),
+                ];
+                args.extend(ARGOMENTI_FIGLIO.map(String::from));
+                let lavoro = base.join("lavoro");
+                let env = ambiente(&lavoro, &format!("scrivi:{}", lavoro.join("prova").display()));
+                match esegui_sessione(&args, &env) {
+                    Ok(codice) => std::process::exit(codice as i32),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => std::process::exit(51),
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            let p = prova();
+            let segnali = p.dati.join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let (exe, args, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro,
+                &Scritture::default(), &[p.programma.parent().unwrap()], &segnali).unwrap();
+            let chiave = g.autorizzazione_avvio().unwrap();
+            let (nome, segreto) = chiave.split_once(':').unwrap();
+            assert!(!args.iter().any(|a| a.contains(segreto) || a.contains(nome) || a.contains(&g.sid())));
+            let avvia = |binario: &Path, autorizzazione: Option<&str>, atteso| {
+                let mut c = std::process::Command::new(binario);
+                c.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env(PROVA, p.d.path()).env("REGIA_SEGNALI", &segnali).env_remove(PROFILO_SESSIONE);
+                if let Some(a) = autorizzazione {
+                    c.env(PROFILO_SESSIONE, a);
+                }
+                let o = c.output().unwrap();
+                assert_eq!(o.status.code(), Some(atteso), "{o:?}");
+            };
+            avvia(&exe, None, 51);
+            avvia(&exe, Some(&g.sid()), 51);
+            avvia(&exe, Some(&format!("{nome}:{}", uuid::Uuid::new_v4())), 51);
+            avvia(&p.programma, Some(&chiave), 51); // Copia in una cartella diversa.
+            assert!(assente(&p.lavoro.join("prova")));
+            avvia(&exe, Some(&chiave), 0);
+            assert_eq!(std::fs::read_to_string(p.lavoro.join("prova")).unwrap(), "scritto");
+            drop(g);
+            avvia(&exe, Some(&chiave), 51);
+        }
+
+        #[test]
         fn scrive_nel_progetto_compreso_git_ma_non_nel_profilo_o_nei_dati() {
             let p = prova();
             let segnali = p.dati.join("segnali.sock");
@@ -1278,7 +1355,7 @@ m""#);
             let esegui = |comando: &str, da: &str, a: &str| {
                 let mut riga = v[1..].to_vec();
                 riga.extend([comando, "/y", da, a].map(String::from));
-                esegui_sessione(&riga, &env).unwrap()
+                g.esegui_sulla_console(&riga, &env).unwrap()
             };
             assert_eq!(esegui("copy", "codice.txt", "nuovo.txt"), 0);
             assert_eq!(esegui("copy", "nuovo.txt", r".git\index.lock"), 0);
@@ -1333,8 +1410,20 @@ m""#);
             std::fs::write(&altrui, "prima").unwrap();
             std::fs::write(sessioni.join("123.json"), "prima").unwrap();
             std::fs::write(memoria.join("MEMORY.md"), "originale").unwrap();
-            let scritture = Scritture { consentite: vec![privata.clone(), ambiente_hook.clone()], file: vec![propria.clone()], ..Default::default() };
-            let leggibili = [claude.as_path(), p.programma.parent().unwrap()];
+            let config = p.casa_finta.join(".claude.json");
+            let altro_progetto = claude.join(r"projects\altro");
+            std::fs::create_dir(&altro_progetto).unwrap();
+            let impostazioni = claude.join("settings.json");
+            for file in [&config, &altro_progetto.join("segreto.jsonl"), &altra.join("hook"), &impostazioni] {
+                std::fs::write(file, "dati di prova").unwrap();
+            }
+            let scritture = Scritture {
+                consentite: vec![privata.clone(), ambiente_hook.clone()],
+                file: vec![propria.clone()],
+                leggibili: vec![memoria.clone(), impostazioni.clone()],
+                ..Default::default()
+            };
+            let leggibili = [p.programma.parent().unwrap()];
             let (_, v, mut g) = sessione(&cmd, args, &p.progetto, &p.lavoro, &scritture, &leggibili, &segnali).unwrap();
             assert_eq!(v[0], AVVIO_SESSIONE);
             assert!(assente(&propria), "Claude con --session-id non deve ancora trovare la trascrizione");
@@ -1342,21 +1431,27 @@ m""#);
             assert_eq!(codice, 5, "{testo}");
             g.prepara_trascrizioni().unwrap();
             g.prepara_trascrizioni().unwrap();
-            let mut env = ambiente(&p.lavoro, "");
-            env.push(("TMPDIR".into(), p.lavoro.display().to_string()));
+            let env = ambiente(&p.lavoro, "");
             let sid = g.sid();
             // Una copia per processo. Un unico batch non distingue una scrittura
             // vietata dalla mancata esecuzione dei comandi che vengono dopo.
             let copia = |da: &str, a: &str| {
                 let mut riga = v[1..].to_vec();
                 riga.extend([da.to_string(), a.to_string()]);
-                esegui_sessione(&riga, &env).unwrap()
+                g.esegui_sulla_console(&riga, &env).unwrap()
             };
             assert_eq!(copia("codice.txt", r"..\lavoro\letto.txt"), 0, "dal progetto alla temporanea");
             let operazione = |op: &str, file: &Path, atteso| {
                 let (codice, testo) = nella_gabbia(&g, &p, &format!("{op}:{}", file.display()));
                 assert_eq!(codice, atteso, "{op} su {}: {testo}", file.display());
             };
+            for file in [&config, &altrui, &altro_progetto.join("segreto.jsonl"), &altra.join("hook"), &sessioni.join("123.json")] {
+                assert_eq!(voci_per(file, &sid).unwrap(), 0, "{}", file.display());
+                operazione("leggi", file, 5);
+            }
+            operazione("leggi", &impostazioni, 0);
+            operazione("aggiorna", &impostazioni, 5);
+            operazione("leggi", &propria, 0);
             operazione("aggiorna", &propria, 0);
             operazione("cancella", &propria, 5);
             operazione("aggiorna", &altrui, 5);
@@ -1483,6 +1578,47 @@ m""#);
         }
 
         #[test]
+        fn una_giunzione_interna_non_estende_le_concessioni_al_bersaglio() {
+            let p = prova();
+            let segnali = p.dati.join("segnali.sock");
+            let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
+            let sotto = p.progetto.join("assets");
+            std::fs::create_dir(&sotto).unwrap();
+            let ponte = sotto.join("ponte");
+            let esterna = p.casa_finta.join(".ssh");
+            let segreto = esterna.join("id_test");
+            let esito = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"]).arg(&ponte).arg(&esterna).output().unwrap();
+            assert!(esito.status.success(), "{esito:?}");
+            let tramite = ponte.join("id_test");
+            assert_eq!(std::fs::read_to_string(&tramite).unwrap(), "chiave privata finta");
+            for progetto in [false, true] {
+                let scritture = Scritture { progetto, ..Default::default() };
+                let leggibili = [p.programma.parent().unwrap()];
+                let (_, _, g) = sessione(&p.programma, vec![], &p.progetto, &p.lavoro, &scritture, &leggibili, &segnali).unwrap();
+                let sid = g.sid();
+                let codice = p.progetto.join("codice.txt");
+                assert!(voci_per(&codice, &sid).unwrap() > 0);
+                assert_eq!(nella_gabbia(&g, &p, &format!("leggi:{}", codice.display())).0, 0);
+                for f in [&esterna, &segreto] {
+                    assert_eq!(voci_per(f, &sid).unwrap(), 0, "{}", f.display());
+                }
+                for f in [&tramite, &segreto] {
+                    let (c, t) = nella_gabbia(&g, &p, &format!("leggi:{}", f.display()));
+                    assert_eq!(c, 5, "{}: {t}", f.display());
+                    assert!(!t.contains("chiave privata finta"));
+                }
+                let (c, t) = nella_gabbia(&g, &p, &format!("scrivi:{}", ponte.join("nuovo").display()));
+                assert_eq!(c, 5, "{t}");
+                drop(g);
+                assert!(assente(&esterna.join("nuovo")));
+                for f in [&esterna, &segreto, &codice] {
+                    assert_eq!(voci_per(f, &sid).unwrap(), 0, "{}", f.display());
+                }
+            }
+        }
+
+        #[test]
         fn rifiuta_una_giunzione_anche_se_punta_a_una_cartella_sorella() {
             let p = prova();
             let dir = p.casa_finta.join(r".claude\projects\esempio");
@@ -1543,7 +1679,7 @@ m""#);
         #[test]
         fn la_gabbia_concede_solo_il_necessario() {
             let p = prova();
-            let mut g = Gabbia::nuova(false).unwrap();
+            let mut g = Gabbia::nuova(false, &p.dati).unwrap();
             g.concedi(p.programma.parent().unwrap(), Accesso::Lettura).unwrap();
             g.concedi(&p.progetto, Accesso::Lettura).unwrap();
             g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
@@ -1623,7 +1759,7 @@ m""#);
             let conta = |sid: &str| tutte.iter().map(|x| voci_per(x, sid).unwrap()).collect::<Vec<_>>();
 
             // Uso normale: le concessioni ci sono (anche sul file, per eredità), poi spariscono.
-            let mut g = Gabbia::nuova(true).unwrap();
+            let mut g = Gabbia::nuova(true, &p.dati).unwrap();
             let sid = g.sid();
             assert!(sid.starts_with("S-1-15-2-"), "{sid}");
             g.concedi(&p.progetto, Accesso::Lettura).unwrap();
@@ -1633,7 +1769,7 @@ m""#);
             assert_eq!(conta(&sid), [0, 0, 0]);
 
             // Avvio fallito (programma che non c'è).
-            let mut g = Gabbia::nuova(false).unwrap();
+            let mut g = Gabbia::nuova(false, &p.dati).unwrap();
             let sid = g.sid();
             g.concedi(&p.progetto, Accesso::Lettura).unwrap();
             g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
@@ -1645,7 +1781,7 @@ m""#);
             // Crollo a metà: le concessioni si tolgono comunque.
             let sid = std::sync::Mutex::new(String::new());
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut g = Gabbia::nuova(false).unwrap();
+                let mut g = Gabbia::nuova(false, &p.dati).unwrap();
                 *sid.lock().unwrap() = g.sid();
                 g.concedi(&p.progetto, Accesso::Lettura).unwrap();
                 g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();
@@ -1701,7 +1837,7 @@ console.log('fine');
 "#,
             )
             .unwrap();
-            let mut g = Gabbia::nuova(true).unwrap();
+            let mut g = Gabbia::nuova(true, &p.dati).unwrap();
             g.concedi(&pacchetto, Accesso::Lettura).unwrap();
             g.concedi(&p.progetto, Accesso::Lettura).unwrap();
             g.concedi(&p.lavoro, Accesso::Scrittura).unwrap();

@@ -252,7 +252,11 @@ pub fn ambiente_goose(p: &Profilo, configurato: bool) -> Vec<(String, String)> {
         if let Some(m) = m {
             v.push(("GOOSE_MODEL".into(), m));
         }
-        let (host, k) = if f == "openai" { ("OPENAI_HOST", "OPENAI_API_KEY") } else { ("ANTHROPIC_HOST", "ANTHROPIC_API_KEY") };
+        let (host, k) = match f.as_str() {
+            "openai" | "codex" => ("OPENAI_HOST", "OPENAI_API_KEY"),
+            "ollama" => ("OLLAMA_HOST", "OLLAMA_API_KEY"),
+            _ => ("ANTHROPIC_HOST", "ANTHROPIC_API_KEY"),
+        };
         if let Some(u) = url {
             v.push((host.into(), u.trim_end_matches('/').to_string()));
         }
@@ -268,9 +272,17 @@ pub fn ambiente_goose(p: &Profilo, configurato: bool) -> Vec<(String, String)> {
     v
 }
 
-/// Goose ha un fornitore nella sua configurazione (`~/.config/goose/config.yaml`).
-pub fn goose_configurato(casa: &Path) -> bool {
-    std::fs::read_to_string(casa.join(".config/goose/config.yaml")).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("GOOSE_PROVIDER:")))
+/// Legge solo il nome semplice del fornitore. Un valore YAML più complesso
+/// resta a Goose e non abilita alcuna famiglia di chiavi aggiuntiva.
+pub(crate) fn fornitore_goose(casa: &Path) -> Option<String> {
+    let config = std::fs::read_to_string(casa.join(".config/goose/config.yaml")).ok()?;
+    let f = config.lines().find_map(|r| r.trim_start().strip_prefix("GOOSE_PROVIDER:"))?;
+    let nome = f.split('#').next()?.trim().trim_matches(['\'', '"']);
+    Some(if nome.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) {
+        nome.to_owned()
+    } else {
+        String::new()
+    })
 }
 
 /// `profili/<nome>.json`: le impostazioni di Claude Code del profilo, usabili anche fuori.
@@ -301,6 +313,18 @@ mod tests {
             tipo: Tipo::Endpoint { url: "http://ia.azienda.lan:8080/".into(), modello: "qwen-coder".into(), chiave: Some("segreta".into()), contesto: Some(65536), verifica: true },
             descrizione: String::new(),
         }
+    }
+
+    #[test]
+    fn fornitore_goose_configurato_senza_esporre_altre_chiavi() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(".config/goose");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(fornitore_goose(d.path()), None);
+        std::fs::write(dir.join("config.yaml"), "GOOSE_PROVIDER: 'openai' # commento\nGOOSE_MODEL: modello\n").unwrap();
+        assert_eq!(fornitore_goose(d.path()).as_deref(), Some("openai"));
+        std::fs::write(dir.join("config.yaml"), "GOOSE_PROVIDER: [anthropic, openai]\n").unwrap();
+        assert_eq!(fornitore_goose(d.path()).as_deref(), Some(""));
     }
 
     #[test]
@@ -365,6 +389,13 @@ mod tests {
         let s = Profilo { nome: "IA aziendale".into(), tipo: Tipo::Goose { fornitore: Some("openai".into()), modello: Some("qwen".into()), url: Some("http://ia.lan:8000/".into()), chiave: Some("k".into()) }, descrizione: String::new() };
         let a = ambiente_goose(&s, true);
         assert!(a.contains(&("OPENAI_HOST".into(), "http://ia.lan:8000".into())) && a.contains(&("OPENAI_API_KEY".into(), "k".into())), "{a:?}");
+        let mut locale = s.clone();
+        if let Tipo::Goose { fornitore, .. } = &mut locale.tipo {
+            *fornitore = Some("ollama".into());
+        }
+        let a = ambiente_goose(&locale, true);
+        assert!(a.contains(&("OLLAMA_HOST".into(), "http://ia.lan:8000".into())) && a.contains(&("OLLAMA_API_KEY".into(), "k".into())));
+        assert!(!a.iter().any(|(k, _)| k.starts_with("ANTHROPIC_")));
         assert!(s.da_verificare());
         let mut pr = Profili::default();
         assert!(pr.metti(s).is_ok());

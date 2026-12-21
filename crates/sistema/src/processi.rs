@@ -47,6 +47,9 @@ pub fn padre(pid: i32) -> Option<i32> {
     info(pid).map(|p| p.padre)
 }
 
+#[cfg(windows)]
+pub(crate) use imp::eseguibile;
+
 /// Capo della sessione Unix cui appartiene il processo, anche se il padre è uscito.
 #[cfg(unix)]
 pub fn capo_sessione(pid: i32) -> Option<u32> {
@@ -464,6 +467,18 @@ mod imp {
         // SAFETY: OpenProcess non tocca memoria nostra; un handle nullo è un errore.
         let h = unsafe { OpenProcess(diritti, 0, pid as u32) };
         (!h.is_null()).then_some(Maniglia(h))
+    }
+
+    pub(crate) fn eseguibile(pid: i32) -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+
+        let h = apri(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut nome = vec![0u16; 32768];
+        let mut n = nome.len() as u32;
+        // SAFETY: handle del processo ancora aperto e spazio per n caratteri UTF-16.
+        let ok = unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, nome.as_mut_ptr(), &mut n) };
+        (ok != 0).then(|| std::ffi::OsString::from_wide(&nome[..n as usize]).into())
     }
 
     /// Tutti i processi dall'istantanea: pid, padre, nome dell'eseguibile senza `.exe`.

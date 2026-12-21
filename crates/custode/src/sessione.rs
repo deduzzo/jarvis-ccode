@@ -18,6 +18,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use protocollo::{Info, Linea, StatoSessione, Tratto};
 
 use crate::Comando;
+use crate::ambiente::Fornitore;
 use crate::server::blocca;
 
 pub const STORICO: usize = 2000;
@@ -406,22 +407,52 @@ pub const VARIABILI_DEL_CUSTODE: [&str; 3] = ["REGIA_DATI", "REGIA_DIARI", "REGI
 /// Il programma della sessione, avviato senza `VARIABILI_DEL_CUSTODE`. Il terminale eredita
 /// l'ambiente del custode e sa solo aggiungere variabili: su Unix le toglie `env -u`, che poi
 /// esegue il programma al suo posto (stesso processo, stesso pid).
-fn shell(programma: String, argomenti: Vec<String>) -> tty::Shell {
+fn shell(programma: String, argomenti: Vec<String>, _filtro: Option<Fornitore<'_>>) -> std::io::Result<tty::Shell> {
     // Un percorso con `=` env lo leggerebbe come variabile: avvio diretto, come prima.
     #[cfg(unix)]
     if !programma.contains('=') {
-        let mut v: Vec<String> = VARIABILI_DEL_CUSTODE.iter().flat_map(|x| ["-u".to_string(), x.to_string()]).collect();
+        let mut v = Vec::new();
+        for (k, _) in std::env::vars_os() {
+            let Some(k) = k.to_str() else {
+                if _filtro.is_some() {
+                    return Err(std::io::Error::other("nome di variabile non UTF-8 nell'ambiente della gabbia"));
+                }
+                continue;
+            };
+            if VARIABILI_DEL_CUSTODE.contains(&k) || _filtro.is_some_and(|f| !f.ammette_sessione(k, false)) {
+                v.extend(["-u".to_owned(), k.to_owned()]);
+            }
+        }
         v.push(programma);
         v.extend(argomenti);
-        return tty::Shell::new("/usr/bin/env".into(), v);
+        return Ok(tty::Shell::new("/usr/bin/env".into(), v));
     }
-    // Su Windows non c'è `env`: le variabili si usano solo nelle prove, che lì non aprono sessioni.
-    tty::Shell::new(programma, argomenti)
+    // Su Windows filtra il processo intermedio, prima di creare l'AppContainer.
+    Ok(tty::Shell::new(programma, argomenti))
+}
+
+/// Dopo gli script di login, che possono aver esportato nuove chiavi, o dopo
+/// l'ereditarietà della PTY su Windows. Non passa ai figli variabili di avvio.
+pub fn ambiente_sessione(nome: &str) -> std::io::Result<Vec<(String, String)>> {
+    let goose = std::env::var("GOOSE_PROVIDER").unwrap_or_default();
+    let f = Fornitore::sessione(nome, &goose)?;
+    Ok(std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(k, _)| f.ammette_sessione(k, cfg!(windows)))
+        .collect())
 }
 
 /// Sceglie il programma prima di applicare la gabbia, che comprende anche la shell di login.
-fn programma(comando: &Comando, nome: &str, argomenti: Vec<String>) -> std::io::Result<(PathBuf, Vec<String>)> {
+fn programma(comando: &Comando, nome: &str, argomenti: Vec<String>, _filtra: bool) -> std::io::Result<(PathBuf, Vec<String>)> {
     match comando {
+        #[cfg(unix)]
+        Comando::Claude if _filtra => {
+            let binario = std::env::current_exe()?;
+            let mut v = vec!["-ilc".into(), r#"exec "$@""#.into(), "regia".into(),
+                binario.display().to_string(), "--programma-sessione".into(), nome.into()];
+            v.extend(argomenti);
+            Ok((sistema::programmi::shell_di_login(), v))
+        }
         Comando::Claude => sistema::programmi::nella_shell_di_login(nome, argomenti),
         Comando::Programma(p) => Ok((p.clone(), argomenti)),
         Comando::Shell(c) => {
@@ -521,6 +552,12 @@ impl Sessione {
         }
         let usa_codex = a.codex || coordinatore_codex;
         let isolamento = (sola || usa_codex).then(|| crate::isolamento::Isolamento::prepara(&a, &mut env)).transpose()?;
+        let nome = if usa_codex { "codex" } else if a.goose.is_some() { "goose" } else { "claude" };
+        let goose = env.get("GOOSE_PROVIDER").cloned().unwrap_or_default();
+        let filtro = isolamento.as_ref().map(|_| Fornitore::sessione(nome, &goose)).transpose()?;
+        if let Some(f) = filtro {
+            env.retain(|k, _| f.ammette_sessione(k, cfg!(windows)));
+        }
         let cartella = isolamento.as_ref().filter(|_| coordinatore_codex).map_or(a.cartella, |g| g.progetto.as_path());
         let codex = |permessi| {
             let mut v = argomenti_sessione_codex(a.regia, a.istruzioni, cartella, permessi, a.riprendi.then_some(a.uuid), coordinatore_codex);
@@ -528,16 +565,16 @@ impl Sessione {
                 let tmp = serde_json::Value::from(g.tmp.display().to_string());
                 v.splice(0..0, ["-c".into(), format!("sqlite_home={tmp}"), "-c".into(), format!("log_dir={tmp}")]);
             }
-            programma(a.comando, "codex", v)
+            programma(a.comando, "codex", v, true)
         };
         let (p, args) = if let Some(l) = &a.libero {
             (l.shell.to_path_buf(), vec!["-il".into()])
         } else if a.goose.is_some() {
-            programma(a.comando, "goose", argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi))?
+            programma(a.comando, "goose", argomenti_goose(a.regia, a.istruzioni, a.uuid, a.riprendi), sola)?
         } else if usa_codex {
             codex(if sola { PermessiCodex::SolaLettura } else { PermessiCodex::GabbiaProgetto })?
         } else {
-            programma(a.comando, "claude", argomenti)?
+            programma(a.comando, "claude", argomenti, sola)?
         };
         #[cfg(windows)]
         let mut gabbia = None;
@@ -548,10 +585,12 @@ impl Sessione {
             let protetto = {
                 let mut letture = vec![a.regia];
                 letture.extend(g.leggibili.iter().map(PathBuf::as_path));
-                sistema::gabbia::sessione(&p, args, cartella, &g.tmp, &g.scritture, &letture, a.segnali).map(|(p, args, profilo)| {
+                sistema::gabbia::sessione(&p, args, cartella, &g.tmp, &g.scritture, &letture, a.segnali).and_then(|(p, args, profilo)| {
+                    // Solo il custode intermedio lo riceve, il filtro dell'agente lo esclude.
+                    env.insert(sistema::gabbia::PROFILO_SESSIONE.into(), profilo.autorizzazione_avvio()?);
                     gabbia = Some(profilo);
                     // ConPTY cita gli argomenti ma non il nome del programma.
-                    (PathBuf::from(format!("\"{}\"", p.display())), args)
+                    Ok((PathBuf::from(format!("\"{}\"", p.display())), args))
                 })
             };
             // Il ripiego ricostruisce il comando senza recuperare alcun argomento del bypass.
@@ -565,9 +604,24 @@ impl Sessione {
         };
         let cartella_sessione = cartella.to_owned();
         #[cfg(windows)]
+        if gabbia.is_some() {
+            env.insert("REGIA_PROGRAMMA_SESSIONE".into(), nome.into());
+        } else if let Some(f) = filtro {
+            // Nel ripiego di Codex non c'è il processo intermedio. ConPTY
+            // può solo sovrascrivere le variabili ereditate, quindi le svuota.
+            for (k, _) in std::env::vars_os() {
+                if let Some(k) = k.to_str()
+                    && !f.ammette_sessione(k, true)
+                    && !["TMP", "TEMP"].iter().any(|n| n.eq_ignore_ascii_case(k))
+                {
+                    env.insert(k.into(), String::new());
+                }
+            }
+        }
+        #[cfg(windows)]
         let cartella = isolamento.as_ref().filter(|_| gabbia.is_some()).map_or(cartella, |g| g.tmp.as_path());
         let opts = tty::Options {
-            shell: Some(shell(p.display().to_string(), args)),
+            shell: Some(shell(p.display().to_string(), args, filtro)?),
             working_directory: Some(cartella.to_path_buf()),
             drain_on_exit: true,
             env,

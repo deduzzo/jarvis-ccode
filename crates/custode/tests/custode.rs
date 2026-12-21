@@ -4924,6 +4924,21 @@ with socket.socket(socket.AF_UNIX) as s:
                      segreto=os.environ["REGIA_SEGRETO"], evento=dict(hook_event_name="SessionStart"))
     s.sendall((json.dumps(richiesta) + "\n").encode())
     assert json.loads(s.makefile().readline())["ev"] == "fatto"
+# Lo stesso figlio conosce il segreto degli hook, ma resta una sessione
+# di lavoro. Non può usare gli strumenti riservati né togliere il lucchetto.
+for richiesta in [
+    dict(op="strumento", id=int(os.environ["REGIA_SESSIONE"]), segreto=os.environ["REGIA_SEGRETO"],
+         nome="elenca_sessioni", argomenti={}),
+    dict(op="sblocca", id=int(os.environ["REGIA_SESSIONE"])),
+]:
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(segnali)
+        s.sendall((json.dumps(richiesta) + "\n").encode())
+        risposta = json.loads(s.makefile().readline())
+        if richiesta["op"] == "strumento":
+            assert "riservato al coordinatore" in risposta["esito"]["Err"], risposta
+        else:
+            assert risposta["ev"] == "errore", risposta
 print("SEGNALE RICEVUTO")
 ' "$@"
 exec cat
@@ -4965,6 +4980,66 @@ fn lucchetto_shell_in_pty_e_pulizia_temporanea() {
     c.aspetta(S, |e| matches!(e, Evento::Uscita { .. })).unwrap();
     assert!(!tmp.exists());
     cu.ferma();
+}
+
+/// Un sottoprocesso per non cambiare l'ambiente degli altri test.
+#[test]
+fn pty_filtra_le_chiavi_in_lettura_e_scrittura() {
+    let d = tempfile::tempdir().unwrap();
+    if std::env::var_os("REGIA_PROVA_FILTRO").is_none() {
+        let o = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pty_filtra_le_chiavi_in_lettura_e_scrittura"])
+            .env("REGIA_DATI", d.path()).env("REGIA_DIARI", d.path()).env("REGIA_PROVA_FILTRO", "1")
+            .env("OPENAI_PROVA", "oa").env("ANTHROPIC_PROVA", "ant").env("GLM_PROVA", "glm").env("GOOSE_PROVA", "goose")
+            .output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        return;
+    }
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), r#"
+        echo "CHIAVI=${OPENAI_PROVA--} ${ANTHROPIC_PROVA--} ${GLM_PROVA--} ${GOOSE_PROVA--} ${REGIA_PROVA_FILTRO--}"
+        exec cat
+    "#);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    for (id, sola, chiavi) in [(1, true, "- ant - - -"), (2, false, "oa - - - -")] {
+        let cartella = progetti.path().join(id.to_string());
+        std::fs::create_dir(&cartella).unwrap();
+        let richiesta = if sola {
+            Richiesta::ApriSolaLettura { cartella }
+        } else {
+            Richiesta::ApriProfilo { cartella, profilo: "Codex".into() }
+        };
+        c.manda(&richiesta);
+        attesa_ruolo(&mut c, id, sola);
+        aspetta_testo(&mut c, id, &format!("CHIAVI={chiavi}"));
+    }
+    cu.ferma();
+}
+
+/// Una shell di login può esportare di nuovo le chiavi dopo la pulizia
+/// della PTY. Esegui i tre programmi finti con l'ambiente di quel momento.
+#[test]
+fn chiavi_della_sessione_dopo_la_shell_di_login() {
+    let d = tempfile::tempdir().unwrap();
+    for (nome, atteso) in [("codex", "oa codex - - - - -"), ("claude", "- - ant claude - - -"), ("goose", "oa - - - openai - -")] {
+        let p = d.path().join(nome);
+        std::fs::write(&p, r#"#!/bin/sh
+test "$1" = "argomento con spazi" && test "$REGIA_SEGRETO" = "sessione" || exit 1
+echo "${OPENAI_API_KEY--} ${CODEX_TOKEN--} ${ANTHROPIC_API_KEY--} ${CLAUDE_CODE_OAUTH_TOKEN--} ${GOOSE_PROVIDER--} ${ZAI_KEY--} ${REGIA_DATI--}"
+"#).unwrap();
+        sistema::file::eseguibile(&p).unwrap();
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_regia-custode"))
+            .args(["--programma-sessione", nome, "argomento con spazi"])
+            .env_clear().env("PATH", d.path()).env("HOME", d.path())
+            .env("REGIA_DATI", d.path()).env("REGIA_DIARI", d.path()).env("REGIA_SEGRETO", "sessione")
+            .env("OPENAI_API_KEY", "oa").env("CODEX_TOKEN", "codex")
+            .env("ANTHROPIC_API_KEY", "ant").env("CLAUDE_CODE_OAUTH_TOKEN", "claude")
+            .env("GOOSE_PROVIDER", "openai").env("ZAI_KEY", "zai")
+            .output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), atteso);
+    }
 }
 
 #[test]

@@ -6,16 +6,26 @@ use custode::{Comando, Config, Custode, dati_predefiniti};
 use std::path::PathBuf;
 
 fn main() {
+    // La shell di login può aver nuovamente esportato variabili di altri fornitori.
+    // Sostituisci questo processo, già in gabbia, senza mettere chiavi negli argomenti.
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--programma-sessione")) {
+        use std::os::unix::process::CommandExt;
+        let nome = std::env::args().nth(2).unwrap_or_default();
+        let errore = match custode::sessione::ambiente_sessione(&nome) {
+            Ok(ambiente) => std::process::Command::new(nome).args(std::env::args_os().skip(3)).env_clear().envs(ambiente).exec(),
+            Err(e) => e,
+        };
+        eprintln!("Sessione non avviata: {errore}");
+        std::process::exit(1);
+    }
     // Figlio della PTY su Windows. Prima dei diari e di qualunque avvio del custode,
     // esegue soltanto il programma nell'AppContainer preparato dal custode principale.
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some(sistema::gabbia::AVVIO_SESSIONE) {
         let argomenti: Vec<_> = std::env::args().skip(2).collect();
-        let ambiente: Vec<_> = std::env::vars_os()
-            .filter(|(k, _)| !custode::sessione::VARIABILI_DEL_CUSTODE.iter().any(|nome| k.eq_ignore_ascii_case(nome)))
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .collect();
-        match sistema::gabbia::esegui_sessione(&argomenti, &ambiente) {
+        let nome = std::env::var("REGIA_PROGRAMMA_SESSIONE").unwrap_or_default();
+        match custode::sessione::ambiente_sessione(&nome).and_then(|ambiente| sistema::gabbia::esegui_sessione(&argomenti, &ambiente)) {
             Ok(codice) => std::process::exit(codice as i32),
             Err(e) => {
                 eprintln!("Sessione in gabbia non avviata: {e}");

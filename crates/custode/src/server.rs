@@ -618,8 +618,19 @@ impl Condiviso {
                 if ruolo != Ruolo::SolaLettura && matches!(self.cfg.comando, crate::Comando::Claude) {
                     crate::hook::installa_plugin_goose(&casa, &self.cfg.regia)?;
                 }
-                let configurato = matches!(self.cfg.comando, crate::Comando::Claude) && crate::profili::goose_configurato(&casa);
-                Some(crate::profili::ambiente_goose(&p, configurato))
+                let configurato = if matches!(self.cfg.comando, crate::Comando::Claude) {
+                    std::env::var("GOOSE_PROVIDER").ok().or_else(|| crate::profili::fornitore_goose(&casa))
+                } else {
+                    None
+                };
+                let mut amb = crate::profili::ambiente_goose(&p, configurato.is_some());
+                // In gabbia la scelta esplicita del profilo prevale sulla configurazione globale.
+                if ruolo == Ruolo::SolaLettura && !amb.iter().any(|(k, _)| k == "GOOSE_PROVIDER")
+                    && let Some(f) = configurato.filter(|f| !f.is_empty())
+                {
+                    amb.push(("GOOSE_PROVIDER".into(), f));
+                }
+                Some(amb)
             }
             None => None,
         };
@@ -1462,6 +1473,7 @@ fn avvia_revisione(st: &Arc<Condiviso>, info: protocollo::InfoRevisione) {
                 crate::revisioni::lancia(
                     info.revisore, p, &info.cartella, &testo, &rapporto, &sistema::cartelle::casa(),
                     &st.cfg.revisori.codex_home, scadenza, &st.fine, &st.revisori_vivi,
+                    #[cfg(windows)] &st.cfg.dati,
                 )
             }
         };

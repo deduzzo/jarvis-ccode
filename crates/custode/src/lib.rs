@@ -2,6 +2,7 @@
 //! parla con finestre e comandi su un socket locale privato.
 
 pub mod hook;
+mod ambiente;
 mod isolamento;
 mod temporanee;
 pub mod locale;
@@ -560,6 +561,12 @@ impl Custode {
                 }
                 Err(TryLockError::Error(e)) => return Err(e),
             }
+        }
+        // Il registro delle ACL comprende anche le temporanee e il socket dei segnali.
+        // Revocare i permessi prima che questi percorsi siano eliminati o riusati.
+        #[cfg(windows)]
+        if let Err(e) = sistema::gabbia::recupera_gabbie(&cfg.dati, |e| protocollo::guaio!("{e}")) {
+            protocollo::guaio!("recupero delle gabbie al riavvio: {e}");
         }
         if let Err(e) = temporanee::pulisci(&cfg.dati) {
             protocollo::guaio!("pulizia delle temporanee al riavvio: {e}");

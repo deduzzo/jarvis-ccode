@@ -450,7 +450,7 @@ mod tests {
         // Lunghezza della cartella fisica /private/var/folders/xx/…/T su macOS.
         let base = Path::new("/private/var/folders/xx/012345678901234567890123456789/T");
         let tmp = Temporanea::nuova(&dati, &dati).unwrap();
-        let socket = base.join(tmp.path().file_name().unwrap()).join("cc-socks/99999.sock");
+        let socket = base.join(tmp.path().file_name().unwrap()).join("t/cc-socks/99999.sock");
         assert!(socket.as_os_str().len() < 104, "{}", socket.display());
     }
 

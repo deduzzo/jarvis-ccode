@@ -7231,6 +7231,7 @@ dependencies = [
  "rustix",
  "tempfile",
  "uds_windows",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 

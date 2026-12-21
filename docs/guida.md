@@ -44,7 +44,11 @@ Anche i comandi della shell approvati nella tessera restano in sola lettura sui 
 
 Con il lucchetto chiuso Claude Code parte di proposito in **modalità piano** (`plan mode`). Può leggere il progetto e proporre modifiche. Cambiare modalità nel terminale lascia attivo il lucchetto. Claude può leggere le memorie del progetto in `memory/`. Solo una sessione sbloccata può aggiornarle.
 
-In sola lettura la sessione e i suoi comandi non possono leggere i dati del custode né collegarsi alla presa dei comandi. Resta disponibile il canale degli hook e degli strumenti, che richiede il segreto della sessione. Tieni i progetti e le cartelle di servizio degli agenti separati dai dati di Jarvis CCode.
+La gabbia nasconde i dati del custode e la presa dei comandi. Tieni i progetti e le cartelle di servizio degli agenti separati dai dati di Jarvis CCode.
+
+**Limiti degli hook.** Anche i comandi avviati dall’agente ereditano il segreto della sessione (`REGIA_SEGRETO`). Possono usare `segnali.sock` a suo nome, per esempio inviare uno stato di fine turno, chiudere una propria richiesta o proporre l’apertura di un progetto. La finestra richiede comunque la tua conferma per le aperture soggette ad approvazione, i permessi e lo sblocco. Gli strumenti del coordinatore restano riservati al suo ruolo. Questi limiti valgono anche per Codex in scrittura.
+
+**Profilo di Claude.** La gabbia nasconde le altre conversazioni, anche nello stesso progetto, e il file personale `~/.claude.json`. Per evitare di ripetere la configurazione iniziale, il custode può riportare nella cartella temporanea il tema e l’indicazione che hai già completato la prima configurazione. Claude può chiederti di confermare di nuovo la fiducia nel progetto. Le impostazioni e i plugin ammessi sono in sola lettura. Se Claude usa un file per il login, anche i comandi della sessione possono leggerne le credenziali.
 
 Gli hook di avvio di Claude possono salvare il loro ambiente in `session-env/<uuid>` per la sola conversazione aperta. Su Mac il socket dei messaggi tra sessioni sta nella temporanea privata. Se hai impostato un percorso temporaneo troppo lungo per il socket, i messaggi possono restare disattivati. Se la pulizia dei file temporanei si interrompe, il custode la ritenta al riavvio.
 
@@ -168,6 +172,8 @@ Il coordinatore può chiedere una **revisione** del lavoro di una sessione a **C
 
 La prima volta per ogni progetto e revisore **conferma tu** dalla tessera, perché il codice va a un servizio esterno. I revisori lavorano sul progetto in sola lettura. La gabbia protegge le cartelle con le tue credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
 
+Su tutti i sistemi il custode filtra le variabili d’ambiente di ogni revisore e di ogni sessione in gabbia, compreso Codex in scrittura. Passa solo le chiavi API del fornitore in uso. Per Goose conta il fornitore del profilo o, se manca, quello configurato in Goose. Il filtro riguarda le variabili ereditate. I file e gli script che l’agente può leggere possono contenere altre chiavi.
+
 **Su Windows, macOS e Linux** ogni revisione con Codex usa una cartella privata temporanea (`CODEX_HOME`). Jarvis CCode crea un `config.toml` minimo per la revisione, senza importare i tuoi profili, comandi, server MCP o programmi di notifica. Il revisore non può scrivere nella tua cartella di Codex (di solito `~/.codex` o `%USERPROFILE%\.codex`).
 
 Per mantenere l'accesso a Codex, Jarvis CCode copia nella cartella privata solo `auth.json`, se esiste. Accetta file fino a 1 MiB e rifiuta i collegamenti. Se Codex rinnova i token, Jarvis CCode controlla il file aggiornato e sostituisce l'originale solo se era già presente e nel frattempo non è cambiato. Alla fine elimina la cartella privata.
@@ -178,7 +184,7 @@ Per mantenere l'accesso a Codex, Jarvis CCode copia nella cartella privata solo 
 
 Codex scrive il rapporto in una cartella di lavoro. Se la revisione riesce, Jarvis CCode copia il rapporto nei propri dati. Per i file temporanei Windows assegna a Codex una cartella separata nell'AppContainer (`TEMP` e `TMP`), che viene eliminata insieme al profilo del container alla fine della revisione.
 
-Jarvis CCode aggiunge i permessi necessari all'avvio e li toglie alla fine, anche in caso di errore, poi elimina la cartella di lavoro. Nei progetti molto grandi il primo avvio può essere più lento perché Windows propaga i permessi (ACL) a tutti i file.
+**Permessi su Windows.** A ogni apertura e chiusura di una sessione isolata o di una revisione, Windows aggiorna i permessi (ACL) del progetto e delle cartelle di servizio concesse. Nei progetti grandi può volerci tempo e i programmi di backup possono rilevare le modifiche. Le altre trascrizioni di Claude restano escluse. Se il custode si interrompe, al riavvio riprova a revocare i permessi e a eliminare i profili rimasti inutilizzati. Trovi gli eventuali errori in `custode.log`.
 
 ## Voce e dettatura
 
