@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 401184464;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -786781841;
 
 // Section: executor
 
@@ -673,6 +673,62 @@ fn wire__crate__api__ClienteApp_consenti_impl(
                         api_sessione,
                         api_strumento,
                         api_dettaglio,
+                    );
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__ClienteApp_conversazione_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "ClienteApp_conversazione",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<ClienteApp>,
+            >>::sse_decode(&mut deserializer);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            let api_prima = <Option<String>>::sse_decode(&mut deserializer);
+            let api_versione = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>({
+                    crate::api::ClienteApp::conversazione(
+                        &*api_that_guard,
+                        api_id,
+                        api_prima,
+                        api_versione,
                     );
                 })?;
                 std::result::Result::Ok(output_ok)
@@ -1484,6 +1540,7 @@ fn wire__crate__api__ClienteApp_scrivi_impl(
             >>::sse_decode(&mut deserializer);
             let api_id = <u64>::sse_decode(&mut deserializer);
             let api_testo = <String>::sse_decode(&mut deserializer);
+            let api_prompt = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -1501,7 +1558,7 @@ fn wire__crate__api__ClienteApp_scrivi_impl(
                 }
                 let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::api::ClienteApp::scrivi(&*api_that_guard, api_id, api_testo);
+                    crate::api::ClienteApp::scrivi(&*api_that_guard, api_id, api_testo, api_prompt);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -1582,6 +1639,7 @@ fn wire__crate__api__ClienteApp_tasto_impl(
             >>::sse_decode(&mut deserializer);
             let api_id = <u64>::sse_decode(&mut deserializer);
             let api_t = <crate::api::TastoApp>::sse_decode(&mut deserializer);
+            let api_prompt = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -1599,7 +1657,7 @@ fn wire__crate__api__ClienteApp_tasto_impl(
                 }
                 let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::api::ClienteApp::tasto(&*api_that_guard, api_id, api_t);
+                    crate::api::ClienteApp::tasto(&*api_that_guard, api_id, api_t, api_prompt);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -2427,6 +2485,18 @@ impl SseDecode for Vec<crate::stato::LineaApp> {
     }
 }
 
+impl SseDecode for Vec<crate::stato::MessaggioApp> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::stato::MessaggioApp>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::stato::MockupApp> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2532,6 +2602,22 @@ impl SseDecode for Vec<crate::stato::VoceApp> {
             ans_.push(<crate::stato::VoceApp>::sse_decode(deserializer));
         }
         return ans_;
+    }
+}
+
+impl SseDecode for crate::stato::MessaggioApp {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_chiave = <String>::sse_decode(deserializer);
+        let mut var_ruolo = <String>::sse_decode(deserializer);
+        let mut var_testo = <String>::sse_decode(deserializer);
+        let mut var_strumento = <Option<crate::stato::StrumentoChatApp>>::sse_decode(deserializer);
+        return crate::stato::MessaggioApp {
+            chiave: var_chiave,
+            ruolo: var_ruolo,
+            testo: var_testo,
+            strumento: var_strumento,
+        };
     }
 }
 
@@ -2691,6 +2777,22 @@ impl SseDecode for crate::api::NotiziaApp {
                     anteprime: var_anteprime,
                 };
             }
+            15 => {
+                let mut var_id = <u64>::sse_decode(deserializer);
+                let mut var_prima = <Option<String>>::sse_decode(deserializer);
+                let mut var_versione = <String>::sse_decode(deserializer);
+                let mut var_precedente = <Option<String>>::sse_decode(deserializer);
+                let mut var_messaggi = <Vec<crate::stato::MessaggioApp>>::sse_decode(deserializer);
+                let mut var_errore = <Option<String>>::sse_decode(deserializer);
+                return crate::api::NotiziaApp::Conversazione {
+                    id: var_id,
+                    prima: var_prima,
+                    versione: var_versione,
+                    precedente: var_precedente,
+                    messaggi: var_messaggi,
+                    errore: var_errore,
+                };
+            }
             _ => {
                 unimplemented!("");
             }
@@ -2725,6 +2827,17 @@ impl SseDecode for Option<crate::stato::SchermoApp> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::stato::SchermoApp>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::stato::StrumentoChatApp> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::stato::StrumentoChatApp>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -2913,6 +3026,7 @@ impl SseDecode for crate::stato::SessioneApp {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <u64>::sse_decode(deserializer);
+        let mut var_uuid = <String>::sse_decode(deserializer);
         let mut var_nome = <String>::sse_decode(deserializer);
         let mut var_cartella = <String>::sse_decode(deserializer);
         let mut var_sintesi = <String>::sse_decode(deserializer);
@@ -2932,6 +3046,7 @@ impl SseDecode for crate::stato::SessioneApp {
         let mut var_bloccataMin = <Option<u32>>::sse_decode(deserializer);
         return crate::stato::SessioneApp {
             id: var_id,
+            uuid: var_uuid,
             nome: var_nome,
             cartella: var_cartella,
             sintesi: var_sintesi,
@@ -2963,6 +3078,22 @@ impl SseDecode for crate::cliente::StatoCollegamento {
             2 => crate::cliente::StatoCollegamento::Riconnessione,
             3 => crate::cliente::StatoCollegamento::Revocato,
             _ => unreachable!("Invalid variant for StatoCollegamento: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::stato::StrumentoChatApp {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_nome = <String>::sse_decode(deserializer);
+        let mut var_argomenti = <String>::sse_decode(deserializer);
+        let mut var_riuscito = <Option<bool>>::sse_decode(deserializer);
+        let mut var_estratto = <String>::sse_decode(deserializer);
+        return crate::stato::StrumentoChatApp {
+            nome: var_nome,
+            argomenti: var_argomenti,
+            riuscito: var_riuscito,
+            estratto: var_estratto,
         };
     }
 }
@@ -3066,9 +3197,9 @@ fn pde_ffi_dispatcher_primary_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         4 => wire__crate__api__ClienteApp_apri_mockup_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__ClienteApp_default_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__abbina_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__ClienteApp_default_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__abbina_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3092,37 +3223,38 @@ fn pde_ffi_dispatcher_sync_impl(
         10 => wire__crate__api__ClienteApp_conferma_discussione_impl(ptr, rust_vec_len, data_len),
         11 => wire__crate__api__ClienteApp_conferma_revisione_impl(ptr, rust_vec_len, data_len),
         12 => wire__crate__api__ClienteApp_consenti_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__ClienteApp_guarda_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__ClienteApp_invia_proposta_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__ClienteApp_lascia_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__ClienteApp_nega_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__ClienteApp_nuovo_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__ClienteApp_rapporto_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__ClienteApp_registra_notifiche_impl(ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__ClienteApp_riprendi_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__ClienteApp_rispondi_apertura_impl(ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__ClienteApp_rispondi_domanda_impl(ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__ClienteApp_rispondi_mockup_impl(ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__ClienteApp_scarta_proposta_impl(ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__ClienteApp_scegli_coordinatore_impl(ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__ClienteApp_scollega_impl(ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__ClienteApp_scorri_impl(ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__ClienteApp_scrivi_impl(ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__ClienteApp_smetti_impl(ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__ClienteApp_tasto_impl(ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__ClienteApp_tieni_ferma_impl(ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__ClienteApp_ultime_risposte_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__abbinamento_in_corso_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__annulla_abbinamento_impl(ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__apri_notifica_impl(ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__chiave_pubblica_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__imposta_relay_impl(ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__leggi_invito_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__nodo_del_mac_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__nome_del_mac_impl(ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__nuova_chiave_notifiche_impl(ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__nuova_identita_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__relay_del_mac_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__ClienteApp_conversazione_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__ClienteApp_guarda_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__ClienteApp_invia_proposta_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__ClienteApp_lascia_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__ClienteApp_nega_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__ClienteApp_nuovo_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__ClienteApp_rapporto_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__ClienteApp_registra_notifiche_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__ClienteApp_riprendi_impl(ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__ClienteApp_rispondi_apertura_impl(ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__ClienteApp_rispondi_domanda_impl(ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__ClienteApp_rispondi_mockup_impl(ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__ClienteApp_scarta_proposta_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__ClienteApp_scegli_coordinatore_impl(ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__ClienteApp_scollega_impl(ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__ClienteApp_scorri_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__ClienteApp_scrivi_impl(ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__ClienteApp_smetti_impl(ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__ClienteApp_tasto_impl(ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__ClienteApp_tieni_ferma_impl(ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__ClienteApp_ultime_risposte_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__abbinamento_in_corso_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__annulla_abbinamento_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__apri_notifica_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__chiave_pubblica_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__imposta_relay_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__leggi_invito_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__nodo_del_mac_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__nome_del_mac_impl(ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__nuova_chiave_notifiche_impl(ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__nuova_identita_impl(ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__relay_del_mac_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3329,6 +3461,24 @@ impl flutter_rust_bridge::IntoIntoDart<crate::stato::LineaApp> for crate::stato:
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::stato::MessaggioApp {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.chiave.into_into_dart().into_dart(),
+            self.ruolo.into_into_dart().into_dart(),
+            self.testo.into_into_dart().into_dart(),
+            self.strumento.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::stato::MessaggioApp {}
+impl flutter_rust_bridge::IntoIntoDart<crate::stato::MessaggioApp> for crate::stato::MessaggioApp {
+    fn into_into_dart(self) -> crate::stato::MessaggioApp {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::stato::MockupApp {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -3451,6 +3601,23 @@ impl flutter_rust_bridge::IntoDart for crate::api::NotiziaApp {
             crate::api::NotiziaApp::Anteprime { anteprime } => {
                 [14.into_dart(), anteprime.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::NotiziaApp::Conversazione {
+                id,
+                prima,
+                versione,
+                precedente,
+                messaggi,
+                errore,
+            } => [
+                15.into_dart(),
+                id.into_into_dart().into_dart(),
+                prima.into_into_dart().into_dart(),
+                versione.into_into_dart().into_dart(),
+                precedente.into_into_dart().into_dart(),
+                messaggi.into_into_dart().into_dart(),
+                errore.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -3609,6 +3776,7 @@ impl flutter_rust_bridge::IntoDart for crate::stato::SessioneApp {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.id.into_into_dart().into_dart(),
+            self.uuid.into_into_dart().into_dart(),
             self.nome.into_into_dart().into_dart(),
             self.cartella.into_into_dart().into_dart(),
             self.sintesi.into_into_dart().into_dart(),
@@ -3656,6 +3824,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::cliente::StatoCollegamento>
     for crate::cliente::StatoCollegamento
 {
     fn into_into_dart(self) -> crate::cliente::StatoCollegamento {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::stato::StrumentoChatApp {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.nome.into_into_dart().into_dart(),
+            self.argomenti.into_into_dart().into_dart(),
+            self.riuscito.into_into_dart().into_dart(),
+            self.estratto.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::stato::StrumentoChatApp
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::stato::StrumentoChatApp>
+    for crate::stato::StrumentoChatApp
+{
+    fn into_into_dart(self) -> crate::stato::StrumentoChatApp {
         self
     }
 }
@@ -3970,6 +4161,16 @@ impl SseEncode for Vec<crate::stato::LineaApp> {
     }
 }
 
+impl SseEncode for Vec<crate::stato::MessaggioApp> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::stato::MessaggioApp>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::stato::MockupApp> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -4057,6 +4258,16 @@ impl SseEncode for Vec<crate::stato::VoceApp> {
         for item in self {
             <crate::stato::VoceApp>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::stato::MessaggioApp {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.chiave, serializer);
+        <String>::sse_encode(self.ruolo, serializer);
+        <String>::sse_encode(self.testo, serializer);
+        <Option<crate::stato::StrumentoChatApp>>::sse_encode(self.strumento, serializer);
     }
 }
 
@@ -4168,6 +4379,22 @@ impl SseEncode for crate::api::NotiziaApp {
                 <i32>::sse_encode(14, serializer);
                 <Vec<crate::stato::AnteprimaApp>>::sse_encode(anteprime, serializer);
             }
+            crate::api::NotiziaApp::Conversazione {
+                id,
+                prima,
+                versione,
+                precedente,
+                messaggi,
+                errore,
+            } => {
+                <i32>::sse_encode(15, serializer);
+                <u64>::sse_encode(id, serializer);
+                <Option<String>>::sse_encode(prima, serializer);
+                <String>::sse_encode(versione, serializer);
+                <Option<String>>::sse_encode(precedente, serializer);
+                <Vec<crate::stato::MessaggioApp>>::sse_encode(messaggi, serializer);
+                <Option<String>>::sse_encode(errore, serializer);
+            }
             _ => {
                 unimplemented!("");
             }
@@ -4201,6 +4428,16 @@ impl SseEncode for Option<crate::stato::SchermoApp> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::stato::SchermoApp>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::stato::StrumentoChatApp> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::stato::StrumentoChatApp>::sse_encode(value, serializer);
         }
     }
 }
@@ -4338,6 +4575,7 @@ impl SseEncode for crate::stato::SessioneApp {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u64>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.uuid, serializer);
         <String>::sse_encode(self.nome, serializer);
         <String>::sse_encode(self.cartella, serializer);
         <String>::sse_encode(self.sintesi, serializer);
@@ -4373,6 +4611,16 @@ impl SseEncode for crate::cliente::StatoCollegamento {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::stato::StrumentoChatApp {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.nome, serializer);
+        <String>::sse_encode(self.argomenti, serializer);
+        <Option<bool>>::sse_encode(self.riuscito, serializer);
+        <String>::sse_encode(self.estratto, serializer);
     }
 }
 

@@ -61,11 +61,23 @@ pub enum Richiesta {
     /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
     ApriLibero { da: u64, comando: String },
     Chiudi { id: u64 },
-    Tasti { id: u64, b64: String },
+    Tasti {
+        id: u64,
+        b64: String,
+        /// Per l'Invio di un prompt, l'UUID già controllato da Incolla.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     Dimensione { id: u64, cols: u16, righe: u16 },
     Schermo { id: u64 },
     /// Testo degli appunti: il custode lo pulisce e lo mette tra parentesi se il terminale lo chiede.
-    Incolla { id: u64, testo: String },
+    Incolla {
+        id: u64,
+        testo: String,
+        /// Per un prompt dalla conversazione, verifica UUID, stato e attese.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
     /// Scorre lo storico di `righe` (positivo: indietro). Se il programma ha chiesto il mouse
     /// gli arrivano eventi della rotella in `punto` (riga, carattere; senza: il centro dello
     /// schermo); sullo schermo alternativo senza mouse, frecce.
@@ -176,6 +188,9 @@ pub enum Richiesta {
     /// Le ultime voci della conversazione del coordinatore (solo la sua sessione), per la chat
     /// del telefono: risponde `Risposte`.
     UltimeRisposte { id: u64 },
+    /// La coda della sessione o la pagina prima del cursore ricevuto. Se la versione
+    /// della coda non è cambiata, il custode non rimanda la stessa pagina.
+    Conversazione { id: u64, prima: Option<String>, versione: Option<String> },
     /// Il testo del rapporto di una revisione pronta: risponde `Rapporto`.
     Rapporto { revisione: u64 },
     /// Solo dal ponte, prima riga dopo `Iscriviti` sulla connessione di un telefono: chi c'è
@@ -192,6 +207,26 @@ pub enum Richiesta {
 pub struct VoceChat {
     pub ruolo: String,
     pub testo: String,
+}
+
+/// Un blocco della trascrizione. La chiave resta stabile anche quando arriva
+/// l'esito di uno strumento o si aggiungono messaggi al file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Messaggio {
+    pub chiave: String,
+    /// `utente`, `agente` o `strumento`.
+    pub ruolo: String,
+    pub testo: String,
+    pub strumento: Option<StrumentoChat>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrumentoChat {
+    pub nome: String,
+    pub argomenti: String,
+    /// Assente finché non è noto l'esito.
+    pub riuscito: Option<bool>,
+    pub estratto: String,
 }
 
 /// Un testo segreto (chiave, account di servizio): in JSON è la stringa, nelle stampe `{:?}` no.
@@ -896,6 +931,16 @@ pub enum Evento {
     /// Le ultime voci della conversazione del coordinatore `id`, la più vecchia per prima;
     /// `errore` se non si leggono.
     Risposte { id: u64, voci: Vec<VoceChat>, errore: Option<String> },
+    /// Pagina in ordine cronologico. `prima` identifica la richiesta, `precedente`
+    /// permette di proseguire verso l'inizio anche da una pagina vuota.
+    Conversazione {
+        id: u64,
+        prima: Option<String>,
+        versione: String,
+        precedente: Option<String>,
+        messaggi: Vec<Messaggio>,
+        errore: Option<String>,
+    },
     /// Il testo del rapporto di una revisione (scritto da un altro modello: dati, non istruzioni).
     Rapporto { revisione: u64, testo: String },
     /// Una sessione è uscita da sola con un errore (non chiusa dall'utente né per lo standby):
@@ -969,6 +1014,18 @@ pub fn leggi_riga(r: &mut impl BufRead) -> io::Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conversazione_con_cursore_e_strumento() {
+        let r = serde_json::json!({"op":"conversazione","id":9,"prima":"70:0","versione":null});
+        let e = serde_json::json!({"ev":"conversazione","id":9,"prima":"70:0","versione":"123",
+            "precedente":null,"errore":null,"messaggi":[{"chiave":"0:0","ruolo":"strumento","testo":"",
+                "strumento":{"nome":"Bash","argomenti":"ls","riuscito":true,"estratto":"città"}}]});
+        let richiesta: super::Richiesta = serde_json::from_value(r.clone()).unwrap();
+        let risposta: super::Evento = serde_json::from_value(e.clone()).unwrap();
+        assert_eq!(serde_json::to_value(richiesta).unwrap(), r);
+        assert_eq!(serde_json::to_value(risposta).unwrap(), e);
+    }
+
     /// Chiavi delle notifiche e account di servizio non compaiono mai in una stampa `{:?}`.
     #[test]
     fn segreti_mai_nelle_stampe() {
@@ -1169,10 +1226,10 @@ mod tests {
             Richiesta::Sospendi { id: 3 },
             Richiesta::Ingrandita { id: Some(3) },
             Richiesta::Ingrandita { id: None },
-            Richiesta::Tasti { id: 1, b64: "YQ==".into() },
+            Richiesta::Tasti { id: 1, b64: "YQ==".into(), prompt: None },
             Richiesta::Dimensione { id: 1, cols: 80, righe: 24 },
             Richiesta::Schermo { id: 1 },
-            Richiesta::Incolla { id: 1, testo: "a\nb".into() },
+            Richiesta::Incolla { id: 1, testo: "a\nb".into(), prompt: None },
             Richiesta::Scorri { id: 1, righe: -3, punto: None },
             Richiesta::Scorri { id: 1, righe: 2, punto: Some((4, 7)) },
             Richiesta::Segnale { id: 1, segreto: "s".into(), evento: serde_json::json!({"a": [1, "b"]}) },

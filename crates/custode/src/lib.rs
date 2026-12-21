@@ -34,6 +34,8 @@ pub mod strumenti;
 pub mod revisioni;
 pub mod telefono;
 pub mod trascrizione;
+mod conversazione;
+mod pagine;
 pub use telefono::AvvioPonte;
 
 use std::fs::{File, TryLockError};

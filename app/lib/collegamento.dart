@@ -63,6 +63,11 @@ class Collegamento extends ChangeNotifier {
 
   final _avvisi = StreamController<String>.broadcast();
   final _nuove = StreamController<Attesa>.broadcast();
+  final _conversazioni = StreamController<NotiziaApp_Conversazione>.broadcast();
+
+  /// Ogni pagina va alle viste di questo Mac. Il collegamento non conserva
+  /// la trascrizione dopo la chiusura della vista.
+  Stream<NotiziaApp_Conversazione> get conversazioni => _conversazioni.stream;
 
   /// Avvisi da mostrare (sessione chiusa, errori del Mac).
   Stream<String> get avvisi => _avvisi.stream;
@@ -259,6 +264,9 @@ class Collegamento extends ChangeNotifier {
         vociDi = id;
         this.voci = voci;
         erroreVoci = errore;
+      case NotiziaApp_Conversazione():
+        _conversazioni.add(n);
+        return;
       case NotiziaApp_Rapporto(:final revisione, :final testo):
         rapporti[revisione] = testo;
       case NotiziaApp_Anteprime(:final anteprime):
@@ -281,6 +289,7 @@ class Collegamento extends ChangeNotifier {
     _flusso?.cancel();
     _avvisi.close();
     _nuove.close();
+    _conversazioni.close();
     super.dispose();
   }
 }

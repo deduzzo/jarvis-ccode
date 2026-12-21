@@ -1,6 +1,6 @@
 # Informativa sulla privacy – Jarvis CCode per iPhone e Android
 
-*Ultimo aggiornamento: 20 dicembre 2026*
+*Ultimo aggiornamento: 21 dicembre 2026*
 
 Jarvis CCode per il telefono è il telecomando di Jarvis CCode, l'app per Mac che coordina le tue
 sessioni di Claude Code, Codex e Goose. Questa pagina spiega quali dati usa e dove vanno.
@@ -14,8 +14,12 @@ sessioni di Claude Code, Codex e Goose. Questa pagina spiega quali dati usa e do
 ## Che cosa passa fra telefono e Mac
 
 Le sessioni aperte sul Mac, il testo dei loro terminali, le richieste di permesso, le schede del
-coordinatore, i mockup da approvare e quello che scrivi o detti dal telefono. Il collegamento è
-diretto quando possibile; altrimenti passa da un relay (di serie quelli pubblici del progetto
+coordinatore, i mockup da approvare e quello che scrivi o detti dal telefono. Quando apri una
+conversazione, il Mac legge la trascrizione e invia al telefono abbinato i messaggi, gli argomenti
+brevi degli strumenti e gli estratti dei risultati. L'app tiene le pagine in memoria finché la
+vista è aperta. Evita di scrivere segreti nei messaggi.
+
+Il collegamento è diretto quando possibile. Altrimenti passa da un relay (di serie quelli pubblici del progetto
 iroh, oppure uno scelto da te sul Mac), che vede solo dati cifrati e non può leggerli.
 
 ## Notifiche
@@ -29,7 +33,7 @@ solo il token del dispositivo e dati illeggibili, non il testo, il tipo o il num
 
 - Le chiavi dell'abbinamento e delle notifiche, nel portachiavi sicuro del sistema (Keychain su
   iPhone, Keystore su Android).
-- Le impostazioni dell'app (per esempio il relay e la lettura ad alta voce).
+- Le impostazioni dell'app, compresa la dimensione del testo delle conversazioni.
 - Il riquadro «Ti aspettano» mostra solo un numero e un'ora.
 
 ## Permessi chiesti

@@ -11,7 +11,8 @@ use std::sync::{Mutex, OnceLock};
 
 pub use crate::cliente::StatoCollegamento;
 pub use crate::stato::{
-    AnteprimaApp, Attesa, CoordinatoreApp, DomandaApp, LineaApp, MockupApp, ModelloApp, ProfiliApp, ProfiloApp, ProgettoApp, RevisioneApp, RisorseApp, SchermoApp, SessioneApp, TrattoApp, VoceApp,
+    AnteprimaApp, Attesa, CoordinatoreApp, DomandaApp, LineaApp, MessaggioApp, MockupApp, ModelloApp, ProfiliApp, ProfiloApp, ProgettoApp,
+    RevisioneApp, RisorseApp, SchermoApp, SessioneApp, StrumentoChatApp, TrattoApp, VoceApp,
 };
 
 use crate::frb_generated::StreamSink;
@@ -138,6 +139,15 @@ pub enum NotiziaApp {
     Rapporto { revisione: u64, testo: String },
     /// Le anteprime degli schermi delle sessioni, per il mosaico.
     Anteprime { anteprime: Vec<AnteprimaApp> },
+    /// Una pagina richiesta o una nuova versione dei messaggi più recenti.
+    Conversazione {
+        id: u64,
+        prima: Option<String>,
+        versione: String,
+        precedente: Option<String>,
+        messaggi: Vec<MessaggioApp>,
+        errore: Option<String>,
+    },
 }
 
 impl From<Notizia> for NotiziaApp {
@@ -158,6 +168,9 @@ impl From<Notizia> for NotiziaApp {
             Notizia::Risposte { id, voci, errore } => NotiziaApp::Risposte { id, voci, errore },
             Notizia::Rapporto { revisione, testo } => NotiziaApp::Rapporto { revisione, testo },
             Notizia::Anteprime(anteprime) => NotiziaApp::Anteprime { anteprime },
+            Notizia::Conversazione(p) => NotiziaApp::Conversazione {
+                id: p.id, prima: p.prima, versione: p.versione, precedente: p.precedente, messaggi: p.messaggi, errore: p.errore,
+            },
         }
     }
 }
@@ -323,13 +336,13 @@ impl ClienteApp {
 
     /// Testo nel terminale, come un incolla: il custode toglie i caratteri di controllo.
     #[frb(sync)]
-    pub fn scrivi(&self, id: u64, testo: String) {
-        self.manda(Richiesta::Incolla { id, testo });
+    pub fn scrivi(&self, id: u64, testo: String, prompt: Option<String>) {
+        self.manda(Richiesta::Incolla { id, testo, prompt });
     }
 
     #[frb(sync)]
-    pub fn tasto(&self, id: u64, t: TastoApp) {
-        self.con(|c| c.tasto(id, t.into()));
+    pub fn tasto(&self, id: u64, t: TastoApp, prompt: Option<String>) {
+        self.con(|c| c.tasto_con_prompt(id, t.into(), prompt));
     }
 
     #[frb(sync)]
@@ -439,6 +452,12 @@ impl ClienteApp {
         self.manda(Richiesta::UltimeRisposte { id });
     }
 
+    /// Con `prima` si risale nella storia, con `versione` si chiedono solo aggiornamenti.
+    #[frb(sync)]
+    pub fn conversazione(&self, id: u64, prima: Option<String>, versione: Option<String>) {
+        self.manda(Richiesta::Conversazione { id, prima, versione });
+    }
+
     /// Il testo del rapporto di una revisione pronta: risponde `NotiziaApp::Rapporto`.
     #[frb(sync)]
     pub fn rapporto(&self, revisione: u64) {
@@ -500,8 +519,9 @@ mod tests {
     struct Mac {
         _ep: Endpoint,
         conn: Connection,
-        _invio: SendStream,
+        invio: SendStream,
         righe: LettoreRighe<RecvStream>,
+        notizie: tokio::sync::mpsc::UnboundedReceiver<NotiziaApp>,
     }
 
     impl Mac {
@@ -518,7 +538,10 @@ mod tests {
             let ind = ep.bound_sockets().iter().map(ToString::to_string).collect();
             let q = InvitoQr { v: 1, nodo: ep.id().to_string(), relay: None, ind, invito: String::new(), nome: "Mac".into(), n0: false };
             let mut app = ClienteApp::nuovo();
-            app.cliente = Some(Cliente::avvia(runtime().handle(), id.clone(), q, |_| {}));
+            let (tx, notizie) = tokio::sync::mpsc::unbounded_channel();
+            app.cliente = Some(Cliente::avvia(runtime().handle(), id.clone(), q, move |n| {
+                let _ = tx.send(n.into());
+            }));
             let conn = ep.accept().await.unwrap().await.unwrap();
             let (mut invio, recv) = conn.accept_bi().await.unwrap();
             let mut righe = LettoreRighe::nuovo(recv, protocollo::RIGA_MAX);
@@ -528,7 +551,7 @@ mod tests {
             app.registra_notifiche("apns".into(), "telefono".into(), vec![k; 32]);
             let risposta = Accoglienza::Benvenuto { nome_mac: "Mac".into(), relay: None, n0: false };
             invio.write_all((serde_json::to_string(&risposta).unwrap() + "\n").as_bytes()).await.unwrap();
-            let mut mac = Self { _ep: ep, conn, _invio: invio, righe };
+            let mut mac = Self { _ep: ep, conn, invio, righe, notizie };
             assert_eq!(mac.ricevi().await, Richiesta::Iscriviti);
             assert_eq!(mac.ricevi().await, Richiesta::RegistraNotifiche {
                 piattaforma: "apns".into(), token: "telefono".into(), chiave: format!("{k:02x}").repeat(32).into(),
@@ -538,15 +561,67 @@ mod tests {
     }
 
     #[test]
+    fn conversazione_del_mac_conserva_cursori_e_aggiorna_lo_strumento() {
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let (mut app, mut mac) = Mac::collega(&Identita::nuova(), 1).await;
+                for (versione, riuscito, estratto) in [("v1", None, ""), ("v2", Some(false), "1 errore")] {
+                    let prima = riuscito.is_none().then(|| "12".to_string());
+                    let nota = riuscito.is_some().then(|| "v1".to_string());
+                    app.conversazione(7, prima.clone(), nota.clone());
+                    assert_eq!(mac.ricevi().await, Richiesta::Conversazione { id: 7, prima: prima.clone(), versione: nota });
+                    let pagina = protocollo::Evento::Conversazione {
+                        id: 7, prima: prima.clone(), versione: versione.into(), precedente: Some("3".into()), errore: None,
+                        messaggi: vec![protocollo::Messaggio {
+                            chiave: "4".into(), ruolo: "strumento".into(), testo: "".into(),
+                            strumento: Some(protocollo::StrumentoChat { nome: "Bash".into(), argomenti: "cargo test".into(), riuscito, estratto: estratto.into() }),
+                        }],
+                    };
+                    mac.invio.write_all((serde_json::to_string(&pagina).unwrap() + "\n").as_bytes()).await.unwrap();
+                    let ricevuta = loop {
+                        if let n @ NotiziaApp::Conversazione { .. } = mac.notizie.recv().await.unwrap() {
+                            break n;
+                        }
+                    };
+                    assert_eq!(ricevuta, NotiziaApp::Conversazione {
+                        id: 7, prima, versione: versione.into(), precedente: Some("3".into()), errore: None,
+                        messaggi: vec![MessaggioApp {
+                            chiave: "4".into(), ruolo: "strumento".into(), testo: "".into(),
+                            strumento: Some(StrumentoChatApp { nome: "Bash".into(), argomenti: "cargo test".into(), riuscito, estratto: estratto.into() }),
+                        }],
+                    });
+                }
+                app.scollega();
+            }).await.unwrap();
+        });
+    }
+
+    #[test]
+    fn prompt_separato_dal_terminale_con_uuid_anche_sull_invio() {
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let (mut app, mut mac) = Mac::collega(&Identita::nuova(), 1).await;
+                for prompt in [Some("sessione-orto".to_string()), None] {
+                    app.scrivi(7, "ciao".into(), prompt.clone());
+                    app.tasto(7, TastoApp::Invio, prompt.clone());
+                    assert_eq!(mac.ricevi().await, Richiesta::Incolla { id: 7, testo: "ciao".into(), prompt: prompt.clone() });
+                    assert_eq!(mac.ricevi().await, Richiesta::Tasti { id: 7, b64: "DQ==".into(), prompt });
+                }
+                app.scollega();
+            }).await.unwrap();
+        });
+    }
+
+    #[test]
     fn due_mac_stesso_id_chiavi_e_comandi_separati() {
         runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(12), async {
                 let id = Identita::nuova();
                 let ((mut a, mut primo), (mut b, mut secondo)) = tokio::join!(Mac::collega(&id, 1), Mac::collega(&id, 2));
-                a.scrivi(7, "uno".into());
-                b.scrivi(7, "due".into());
-                assert_eq!(primo.ricevi().await, Richiesta::Incolla { id: 7, testo: "uno".into() });
-                assert_eq!(secondo.ricevi().await, Richiesta::Incolla { id: 7, testo: "due".into() });
+                a.scrivi(7, "uno".into(), None);
+                b.scrivi(7, "due".into(), None);
+                assert_eq!(primo.ricevi().await, Richiesta::Incolla { id: 7, testo: "uno".into(), prompt: None });
+                assert_eq!(secondo.ricevi().await, Richiesta::Incolla { id: 7, testo: "due".into(), prompt: None });
                 a.scollega();
                 primo.conn.closed().await;
                 b.guarda(7);

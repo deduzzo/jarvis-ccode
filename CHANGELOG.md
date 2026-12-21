@@ -11,6 +11,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Sul telefono puoi leggere i messaggi delle sessioni e risalire nella cronologia anche con il livello Osserva. Il Mac invia solo la pagina richiesta e abbrevia i risultati degli strumenti.
+- Quando scrivi dalla conversazione, il Mac verifica che la sessione sia ancora la stessa e che non ci siano richieste aperte, anche prima di premere Invio.
+
 ## [v0.5.18] - 2026-12-21 11:27
 
 ### Novità

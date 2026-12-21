@@ -87,6 +87,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SchermoApp dco_decode_box_autoadd_schermo_app(dynamic raw);
 
   @protected
+  StrumentoChatApp dco_decode_box_autoadd_strumento_chat_app(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_16(dynamic raw);
 
   @protected
@@ -132,6 +135,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LineaApp> dco_decode_list_linea_app(dynamic raw);
 
   @protected
+  List<MessaggioApp> dco_decode_list_messaggio_app(dynamic raw);
+
+  @protected
   List<MockupApp> dco_decode_list_mockup_app(dynamic raw);
 
   @protected
@@ -162,6 +168,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<VoceApp> dco_decode_list_voce_app(dynamic raw);
 
   @protected
+  MessaggioApp dco_decode_messaggio_app(dynamic raw);
+
+  @protected
   MockupApp dco_decode_mockup_app(dynamic raw);
 
   @protected
@@ -181,6 +190,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SchermoApp? dco_decode_opt_box_autoadd_schermo_app(dynamic raw);
+
+  @protected
+  StrumentoChatApp? dco_decode_opt_box_autoadd_strumento_chat_app(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
@@ -220,6 +232,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StatoCollegamento dco_decode_stato_collegamento(dynamic raw);
+
+  @protected
+  StrumentoChatApp dco_decode_strumento_chat_app(dynamic raw);
 
   @protected
   TastoApp dco_decode_tasto_app(dynamic raw);
@@ -315,6 +330,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SchermoApp sse_decode_box_autoadd_schermo_app(SseDeserializer deserializer);
 
   @protected
+  StrumentoChatApp sse_decode_box_autoadd_strumento_chat_app(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
@@ -362,6 +382,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LineaApp> sse_decode_list_linea_app(SseDeserializer deserializer);
 
   @protected
+  List<MessaggioApp> sse_decode_list_messaggio_app(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MockupApp> sse_decode_list_mockup_app(SseDeserializer deserializer);
 
   @protected
@@ -394,6 +419,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<VoceApp> sse_decode_list_voce_app(SseDeserializer deserializer);
 
   @protected
+  MessaggioApp sse_decode_messaggio_app(SseDeserializer deserializer);
+
+  @protected
   MockupApp sse_decode_mockup_app(SseDeserializer deserializer);
 
   @protected
@@ -413,6 +441,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SchermoApp? sse_decode_opt_box_autoadd_schermo_app(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StrumentoChatApp? sse_decode_opt_box_autoadd_strumento_chat_app(
     SseDeserializer deserializer,
   );
 
@@ -454,6 +487,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StatoCollegamento sse_decode_stato_collegamento(SseDeserializer deserializer);
+
+  @protected
+  StrumentoChatApp sse_decode_strumento_chat_app(SseDeserializer deserializer);
 
   @protected
   TastoApp sse_decode_tasto_app(SseDeserializer deserializer);
@@ -568,6 +604,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_strumento_chat_app(
+    StrumentoChatApp self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
 
   @protected
@@ -620,6 +662,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_linea_app(List<LineaApp> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_messaggio_app(
+    List<MessaggioApp> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_mockup_app(
@@ -676,6 +724,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_voce_app(List<VoceApp> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_messaggio_app(MessaggioApp self, SseSerializer serializer);
+
+  @protected
   void sse_encode_mockup_app(MockupApp self, SseSerializer serializer);
 
   @protected
@@ -696,6 +747,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_schermo_app(
     SchermoApp? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_strumento_chat_app(
+    StrumentoChatApp? self,
     SseSerializer serializer,
   );
 
@@ -741,6 +798,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_stato_collegamento(
     StatoCollegamento self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_strumento_chat_app(
+    StrumentoChatApp self,
     SseSerializer serializer,
   );
 

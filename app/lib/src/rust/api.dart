@@ -107,6 +107,9 @@ abstract class ClienteApp implements RustOpaqueInterface {
     required String dettaglio,
   });
 
+  /// Con `prima` si risale nella storia, con `versione` si chiedono solo aggiornamenti.
+  void conversazione({required BigInt id, String? prima, String? versione});
+
   static Future<ClienteApp> default_() =>
       RustLib.instance.api.crateApiClienteAppDefault();
 
@@ -162,11 +165,11 @@ abstract class ClienteApp implements RustOpaqueInterface {
   void scorri({required BigInt id, required int righe});
 
   /// Testo nel terminale, come un incolla: il custode toglie i caratteri di controllo.
-  void scrivi({required BigInt id, required String testo});
+  void scrivi({required BigInt id, required String testo, String? prompt});
 
   void smetti();
 
-  void tasto({required BigInt id, required TastoApp t});
+  void tasto({required BigInt id, required TastoApp t, String? prompt});
 
   /// Tiene ferma la sessione mentre si scrive: il coordinatore non ci scrive sopra. Dopo un
   /// ricollegamento si rimanda da sola.
@@ -307,6 +310,16 @@ sealed class NotiziaApp with _$NotiziaApp {
   /// Le anteprime degli schermi delle sessioni, per il mosaico.
   const factory NotiziaApp.anteprime({required List<AnteprimaApp> anteprime}) =
       NotiziaApp_Anteprime;
+
+  /// Una pagina richiesta o una nuova versione dei messaggi più recenti.
+  const factory NotiziaApp.conversazione({
+    required BigInt id,
+    String? prima,
+    required String versione,
+    String? precedente,
+    required List<MessaggioApp> messaggi,
+    String? errore,
+  }) = NotiziaApp_Conversazione;
 }
 
 @freezed

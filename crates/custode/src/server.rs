@@ -51,6 +51,8 @@ pub struct Cliente {
     iscritto: AtomicBool,
     /// Sessioni che questo cliente tiene ferme: si liberano quando se ne va.
     ferme: Mutex<HashSet<u64>>,
+    /// Solo il cliente che ha incollato il prompt può completarlo, una volta.
+    prompt: Mutex<Option<(u64, Instant)>>,
     /// La tessera in primo piano in questa finestra (0 se nessuna).
     ingrandita: AtomicU64,
     /// Il telefono dall'altra parte (chiave e nome), se è una connessione del ponte; `None`: il Mac.
@@ -978,6 +980,12 @@ fn ricevibile_con(st: &Condiviso, s: &Sessione, contano_ripristinate: bool) -> b
     if s.occupata() || s.uscita() || s.bozza.load(Ordering::Acquire) {
         return false;
     }
+    stato_per_prompt(st, s, contano_ripristinate)
+}
+
+/// Per la conversazione la bozza e la pausa del coordinatore appartengono
+/// alla persona che scrive. Anche per lei si ricontrollano stato e attese.
+fn stato_per_prompt(st: &Condiviso, s: &Sessione, contano_ripristinate: bool) -> bool {
     let richieste = blocca(&st.richieste).ha_aperte_da(s.id, contano_ripristinate);
     if richieste {
         return false;
@@ -1583,8 +1591,7 @@ fn leggi_revisione(st: &Condiviso, a: &serde_json::Value) -> Result<serde_json::
     }))
 }
 
-/// Le ultime voci della conversazione del coordinatore `id`, per la chat del telefono. Solo il
-/// coordinatore: le conversazioni delle altre sessioni restano sul Mac.
+/// Chat del coordinatore per i client che usano ancora `UltimeRisposte`.
 fn ultime_risposte(st: &Condiviso, id: u64) -> Evento {
     let no = |m: &str| Evento::Risposte { id, voci: Vec::new(), errore: Some(m.into()) };
     if st.coord.lock().unwrap().id != Some(id) {
@@ -2273,7 +2280,7 @@ fn descrivi_azione(st: &Condiviso, r: &Richiesta) -> Option<(String, bool)> {
         Richiesta::RispondiMockup { mockup, .. } => format!("ha risposto al mockup {mockup}"),
         Richiesta::Sospendi { id } => format!("ha sospeso {}", nome(*id)),
         // Solo dai telefoni: dal Mac sono il lavoro di ogni momento.
-        Richiesta::Incolla { id, testo } => return Some((format!("ha scritto {} caratteri in {}", testo.chars().count(), nome(*id)), false)),
+        Richiesta::Incolla { id, testo, .. } => return Some((format!("ha scritto {} caratteri in {}", testo.chars().count(), nome(*id)), false)),
         Richiesta::Blocca { id } => return Some((format!("ha bloccato {}", nome(*id)), true)),
         Richiesta::Sblocca { id } => return Some((format!("ha sbloccato {}", nome(*id)), true)),
         Richiesta::Chiudi { id } => return Some((format!("ha chiuso {}", nome(*id)), false)),
@@ -2521,20 +2528,29 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             Some(Evento::Fatto)
         }
         Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
-        Richiesta::UltimeRisposte { id } => {
+        Richiesta::Conversazione { id, .. } | Richiesta::UltimeRisposte { id } => {
             // Lettura di file: in un filo suo, la connessione resta libera.
             // Al più due letture insieme: un telefono che insiste non riempie il Mac di fili.
             static IN_CORSO: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             use std::sync::atomic::Ordering;
             if IN_CORSO.fetch_add(1, Ordering::SeqCst) >= 2 {
                 IN_CORSO.fetch_sub(1, Ordering::SeqCst);
-                return Some(Evento::Risposte { id, voci: vec![], errore: Some("lettura già in corso: riprova fra poco".into()) });
+                let motivo = "Lettura già in corso, riprova fra poco";
+                return Some(match r {
+                    Richiesta::Conversazione { prima, .. } => crate::pagine::errore(id, prima, motivo),
+                    _ => Evento::Risposte { id, voci: vec![], errore: Some(motivo.into()) },
+                });
             }
             let (st2, c) = (st.clone(), cliente.clone());
             std::thread::spawn(move || {
-                let e = ultime_risposte(&st2, id);
+                let e = match r {
+                    Richiesta::Conversazione { prima, versione, .. } => crate::pagine::pagina(&st2, id, prima, versione),
+                    _ => Some(ultime_risposte(&st2, id)),
+                };
                 IN_CORSO.fetch_sub(1, Ordering::SeqCst);
-                c.manda(&e)
+                if let Some(e) = e {
+                    c.manda(&e);
+                }
             });
             None
         }
@@ -2776,11 +2792,18 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             }
             Some(Evento::Fatto)
         }
-        Richiesta::Tasti { id, b64 } => {
+        Richiesta::Tasti { id, b64, prompt } => {
+            let incollato = blocca(&cliente.prompt).take();
             let Some(s) = st.trova(id) else { return Some(errore(format!("sessione {id} inesistente"))) };
             match base64::engine::general_purpose::STANDARD.decode(b64) {
                 Ok(b) if b.len() > TASTI_MAX => Some(errore("troppi tasti in un solo invio")),
                 Ok(b) => {
+                    if let Some(uuid) = prompt
+                        && (uuid != s.uuid || b != b"\r" || !stato_per_prompt(st, &s, true)
+                            || !incollato.is_some_and(|(i, t)| i == id && t.elapsed() < Duration::from_secs(10)))
+                    {
+                        return Some(errore("Invio annullato. Controlla la sessione e il testo nel terminale."));
+                    }
                     if forse_bozza(&s, &b) {
                         s.bozza.store(true, Ordering::Release);
                     }
@@ -2807,19 +2830,27 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                 Err(e) => Some(errore(format!("base64: {e}"))),
             }
         }
-        Richiesta::Incolla { id, testo } => match st.trova(id) {
-            Some(_) if testo.len() > TASTI_MAX => Some(errore("testo troppo lungo da incollare")),
-            Some(s) => {
-                if forse_bozza(&s, testo.as_bytes()) {
-                    s.bozza.store(true, Ordering::Release);
-                }
-                if !s.incolla_persona(&testo) {
-                    return Some(errore("Sessione in chiusura. Testo non incollato."));
-                }
-                None
+        Richiesta::Incolla { id, testo, prompt } => {
+            *blocca(&cliente.prompt) = None;
+            let Some(s) = st.trova(id) else { return Some(errore(format!("sessione {id} inesistente"))) };
+            if testo.len() > TASTI_MAX {
+                return Some(errore("testo troppo lungo da incollare"));
             }
-            None => Some(errore(format!("sessione {id} inesistente"))),
-        },
+            if let Some(uuid) = prompt {
+                if uuid != s.uuid || s.libera || testo.trim().is_empty() || !stato_per_prompt(st, &s, true) || !s.incolla_prompt(&testo) {
+                    return Some(errore("Messaggio non inviato. Controlla la sessione e le richieste aperte."));
+                }
+                *blocca(&cliente.prompt) = Some((id, Instant::now()));
+                return None;
+            }
+            if forse_bozza(&s, testo.as_bytes()) {
+                s.bozza.store(true, Ordering::Release);
+            }
+            if !s.incolla_persona(&testo) {
+                return Some(errore("Sessione in chiusura. Testo non incollato."));
+            }
+            None
+        }
         Richiesta::Ferma { id, ferma } => {
             let chi = Arc::as_ptr(cliente) as usize;
             let mut f = cliente.ferme.lock().unwrap();
@@ -3213,6 +3244,7 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
         morto: morto.clone(),
         iscritto: AtomicBool::new(false),
         ferme: Mutex::new(HashSet::new()),
+        prompt: Mutex::new(None),
         ingrandita: AtomicU64::new(0),
         provenienza: Mutex::new(None),
     });

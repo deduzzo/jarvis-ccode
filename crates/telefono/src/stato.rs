@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessioneApp {
     pub id: u64,
+    /// Distingue due conversazioni con lo stesso numero. Vuoto in standby.
+    pub uuid: String,
     pub nome: String,
     pub cartella: String,
     /// `aspetta_te`, `aspetta_prompt`, `in_produzione`, `sconosciuto`.
@@ -87,6 +89,49 @@ pub struct VoceApp {
     /// `utente` o `coordinatore`.
     pub ruolo: String,
     pub testo: String,
+}
+
+/// Un messaggio mantiene la sua chiave anche dopo l'arrivo dell'esito.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessaggioApp {
+    pub chiave: String,
+    pub ruolo: String,
+    pub testo: String,
+    pub strumento: Option<StrumentoChatApp>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrumentoChatApp {
+    pub nome: String,
+    pub argomenti: String,
+    pub riuscito: Option<bool>,
+    pub estratto: String,
+}
+
+impl From<protocollo::Messaggio> for MessaggioApp {
+    fn from(m: protocollo::Messaggio) -> Self {
+        Self {
+            chiave: m.chiave,
+            ruolo: m.ruolo,
+            testo: m.testo,
+            strumento: m.strumento.map(|s| StrumentoChatApp {
+                nome: s.nome,
+                argomenti: s.argomenti,
+                riuscito: s.riuscito,
+                estratto: s.estratto,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaginaConversazione {
+    pub id: u64,
+    pub prima: Option<String>,
+    pub versione: String,
+    pub precedente: Option<String>,
+    pub messaggi: Vec<MessaggioApp>,
+    pub errore: Option<String>,
 }
 
 /// Un progetto trovato cercando (come ⌘K); `sessione` se è già aperto.
@@ -200,6 +245,7 @@ pub struct Cambi {
     pub mockup: bool,
     /// Le voci della chat del coordinatore appena arrivate: (id, voci, errore).
     pub risposte: Option<(u64, Vec<VoceApp>, Option<String>)>,
+    pub conversazione: Option<PaginaConversazione>,
     /// Il testo di un rapporto chiesto.
     pub rapporto: Option<(u64, String)>,
     /// Le anteprime degli schermi chieste per il mosaico.
@@ -473,6 +519,10 @@ impl StatoApp {
             Evento::Risposte { id, voci, errore } => {
                 c.risposte = Some((id, voci.into_iter().map(|v| VoceApp { ruolo: v.ruolo, testo: v.testo }).collect(), errore));
             }
+            Evento::Conversazione { id, prima, versione, precedente, messaggi, errore } => {
+                let messaggi = messaggi.into_iter().map(MessaggioApp::from).collect();
+                c.conversazione = Some(PaginaConversazione { id, prima, versione, precedente, messaggi, errore });
+            }
             Evento::Rapporto { revisione, testo } => c.rapporto = Some((revisione, testo)),
             Evento::MockupAperto { info } => {
                 let sessione = self.nome(info.id);
@@ -640,6 +690,7 @@ impl StatoApp {
                 };
                 Some(SessioneApp {
                     id: *id,
+                    uuid: i.uuid.clone(),
                     // Nella sintesi mostrata dal telefono il ruolo accompagna il nome.
                     // `sintesi` resta il codice che determina ordine, stato e avvisi in Flutter.
                     nome: if i.sola_lettura { format!("{} (sola lettura)", i.nome) } else { i.nome.clone() },
@@ -670,6 +721,7 @@ impl StatoApp {
             let nome = std::path::Path::new(cartella).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("sessione {id}"));
             v.push(SessioneApp {
                 id: *id,
+                uuid: String::new(),
                 nome,
                 cartella: cartella.clone(),
                 sintesi: "standby".into(),
@@ -942,6 +994,19 @@ mod tests {
     }
 
     #[test]
+    fn nuova_conversazione_nella_stessa_cartella_con_lo_stesso_id() {
+        let mut s = StatoApp::default();
+        let mut sessione = info(1, "orto", Sintesi::AspettaPrompt);
+        s.applica(Evento::Sessioni { sessioni: vec![sessione.clone()] });
+        let prima = s.sessioni();
+        sessione.uuid = "nuova".into();
+        s.azzera();
+        s.applica(Evento::Sessioni { sessioni: vec![sessione] });
+        assert_eq!(prima[0].uuid, "u");
+        assert_eq!(s.sessioni()[0].uuid, "nuova");
+    }
+
+    #[test]
     fn standby_e_ripresa() {
         let mut s = StatoApp::default();
         s.applica(Evento::Sessioni { sessioni: vec![info(1, "alfa", Sintesi::InProduzione)] });
@@ -949,6 +1014,7 @@ mod tests {
         let v = s.sessioni();
         assert_eq!(v.len(), 2);
         assert_eq!((v[1].nome.as_str(), v[1].in_standby, v[1].sintesi.as_str()), ("beta", true, "standby"));
+        assert!(v[1].uuid.is_empty());
         assert!(s.applica(Evento::FuoriStandby { id: 2 }).sessioni);
         assert_eq!(s.sessioni().len(), 1);
     }

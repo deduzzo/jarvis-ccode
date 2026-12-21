@@ -1374,7 +1374,7 @@ impl Finestra {
             Evento::Pila { id, in_pila } => self.pila.evento(id, in_pila),
             Evento::Fatto => {}
             // Per il telefono: la finestra non le chiede, e mostra già da sé uscite e coordinatore.
-            Evento::Risposte { .. } | Evento::Rapporto { .. } | Evento::UscitaConErrore { .. } | Evento::CoordinatoreFermo { .. } | Evento::Anteprime { .. } => {}
+            Evento::Risposte { .. } | Evento::Conversazione { .. } | Evento::Rapporto { .. } | Evento::UscitaConErrore { .. } | Evento::CoordinatoreFermo { .. } | Evento::Anteprime { .. } => {}
             // Il telefono: lo mostrano il pannello del telefono e la conferma degli abbinamenti.
             // Il ridisegno lo chiede chi consegna gli arrivi, dopo ogni lotto.
             e @ (Evento::StatoTelefono { .. }
@@ -1523,7 +1523,7 @@ impl Finestra {
         }
         // Invio ed Esc chiudono ciò che si stava scrivendo: la tessera torna libera.
         let libera = bytes.contains(&b'\r') || bytes == b"\x1b";
-        self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(bytes) });
+        self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(bytes), prompt: None });
         // Il coordinatore è fuori dal mosaico e non ha una tessera da fermare.
         if self.coord.2 != Some(a) {
             self.ferma(a, libera);
@@ -1583,7 +1583,7 @@ impl Finestra {
             return;
         }
         // Un incolla non è un invio: la tessera resta ferma.
-        self.coll.manda(Richiesta::Incolla { id: a, testo });
+        self.coll.manda(Richiesta::Incolla { id: a, testo, prompt: None });
         if self.coord.2 != Some(a) {
             self.ferma(a, false);
         }
@@ -1655,7 +1655,7 @@ impl Finestra {
                     if k.key.eq_ignore_ascii_case("v")
                         && let (Some(testo), Some(t)) = (cx.read_from_clipboard().and_then(|i| i.text()), &self.libero)
                     {
-                        self.coll.manda(Richiesta::Incolla { id: t.info.id, testo });
+                        self.coll.manda(Richiesta::Incolla { id: t.info.id, testo, prompt: None });
                     }
                 } else {
                     let app = self.libero.as_ref().is_some_and(|t| t.griglia.app_cursore);

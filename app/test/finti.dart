@@ -80,6 +80,7 @@ class NucleoFinto implements Nucleo {
   NucleoFinto perMac(String nodo) => clienti.putIfAbsent(nodo, () => clienti.isEmpty ? this : NucleoFinto());
 
   final chiamate = <String>[];
+  final prompt = <String?>[];
   final passi = StreamController<PassoAbbinamento>.broadcast();
   final notizie = StreamController<NotiziaApp>.broadcast();
 
@@ -120,9 +121,15 @@ class NucleoFinto implements Nucleo {
   @override
   void smetti() => chiamate.add('smetti');
   @override
-  void scrivi(BigInt id, String testo) => chiamate.add('scrivi($id,$testo)');
+  void scrivi(BigInt id, String testo, {String? prompt}) {
+    this.prompt.add(prompt);
+    chiamate.add('scrivi($id,$testo)');
+  }
   @override
-  void tasto(BigInt id, TastoApp t) => chiamate.add('tasto($id,${t.name})');
+  void tasto(BigInt id, TastoApp t, {String? prompt}) {
+    this.prompt.add(prompt);
+    chiamate.add('tasto($id,${t.name})');
+  }
   @override
   void consenti(Attesa_Permesso letto) => chiamate.add('consenti(${letto.richiesta})');
   @override
@@ -161,6 +168,8 @@ class NucleoFinto implements Nucleo {
   void scegliCoordinatore(String modo, bool voce) => chiamate.add('coordinatore($modo,$voce)');
   @override
   void ultimeRisposte(BigInt id) => chiamate.add('risposte($id)');
+  @override
+  void conversazione(BigInt id, {String? prima, String? versione}) => chiamate.add('conversazione($id,$prima,$versione)');
   @override
   void rapporto(BigInt revisione) => chiamate.add('rapporto($revisione)');
   @override
@@ -210,9 +219,10 @@ class NucleoFinto implements Nucleo {
 }
 
 SessioneApp sessioneProva(int id, String nome,
-        {String sintesi = 'in_produzione', bool standby = false, String compito = 'Scrive i test', int? contestoPct, int? bloccataMin}) =>
+        {String uuid = 'uuid-prova', String sintesi = 'in_produzione', bool standby = false, String compito = 'Scrive i test', int? contestoPct, int? bloccataMin}) =>
     SessioneApp(
       id: BigInt.from(id),
+      uuid: standby ? '' : uuid,
       nome: nome,
       cartella: '/Users/prova/$nome',
       sintesi: sintesi,

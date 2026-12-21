@@ -202,6 +202,7 @@ void main() {
     final (nuc, c, _) = await mostra(t);
     final pila = SessioneApp(
       id: BigInt.from(5),
+      uuid: 'uuid-prova',
       nome: 'gamma',
       cartella: '/p/gamma',
       sintesi: 'aspetta_prompt',

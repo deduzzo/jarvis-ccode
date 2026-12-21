@@ -143,7 +143,7 @@ impl Registro {
     }
 }
 
-fn oscura_valori(s: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn oscura_valori(s: &str) -> std::borrow::Cow<'_, str> {
     static CHIAVI: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r#"(?i)([\w.-]*(?:token|key|secret|password|pass|pwd|auth|bearer|api)[\w.-]*["']?\s*[:=]\s*|\bbearer\s+)"#,
@@ -155,7 +155,7 @@ fn oscura_valori(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Oscura i valori prima di accorciare il testo: un taglio potrebbe spezzare un segreto.
-fn oscura(s: &str) -> String {
+pub(crate) fn oscura(s: &str) -> String {
     static SEQUENZE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(concat!(r"(?i)\b(?:sk-|ghp_)[a-z0-9_+/-]+=*|", r"[a-z0-9+/_-]{24,}={0,2}|[a-z0-9+/_-]{23}=|[a-z0-9+/_-]{22}==")).unwrap());
     SEQUENZE.replace_all(&oscura_valori(s), "…").into_owned()
@@ -166,7 +166,7 @@ fn breve(s: &str, max: usize) -> String {
 }
 
 /// In un percorso le barre separano i nomi, anche se sono caratteri validi in base64.
-fn percorso_breve(s: &str, max: usize) -> String {
+pub(crate) fn percorso_breve(s: &str, max: usize) -> String {
     let s = crate::schede::riga(s, usize::MAX);
     oscura_valori(&s).split('/').map(oscura).collect::<Vec<_>>().join("/").chars().take(max).collect()
 }

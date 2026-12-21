@@ -187,6 +187,8 @@ pub struct Sessione {
     /// Sessione Codex: l'id della conversazione lo sceglie Codex e arriva con `SessionStart`.
     pub codex: bool,
     pub uuid_codex: Mutex<Option<String>>,
+    /// Con il lucchetto i turni nuovi restano nel profilo della PTY fino alla sua uscita.
+    pub(crate) turni_codex: Option<PathBuf>,
     pub goose: bool,
     pub segreto: String,
     /// Processo figlio della PTY: chi ne discende non può comandare il custode.
@@ -746,6 +748,9 @@ impl Sessione {
         let tx = el.channel();
         let _ = proxy.tx.set(tx.clone());
         let filo = el.spawn();
+        let turni_codex = usa_codex.then(|| {
+            isolamento.as_ref().map_or_else(crate::trascrizione::radice_codex, |g| g.turni_codex())
+        });
         // Sorveglianza: quando il ciclo del terminale finisce, per qualunque motivo, la sessione è uscita.
         let p = proxy.clone();
         #[cfg(windows)]
@@ -794,6 +799,7 @@ impl Sessione {
             sola_lettura: a.ruolo == Ruolo::SolaLettura,
             locale: a.locale.map(|(_, l)| l.clone()),
             codex: a.codex,
+            turni_codex,
             goose: a.goose.is_some(),
             // In ripresa l'id è già quello della conversazione Codex.
             uuid_codex: Mutex::new((a.codex && a.riprendi && !a.uuid.is_empty()).then(|| a.uuid.to_string())),
@@ -886,6 +892,27 @@ impl Sessione {
             Some(v) => v.push(Trattenuto::Incolla(testo.to_string())),
             None => self.incolla(testo),
         }
+        true
+    }
+
+    /// Nella chat l'unico Invio deve arrivare dopo il secondo controllo.
+    /// Senza incolla protetto anche un a capo diventerebbe un Invio.
+    pub(crate) fn incolla_prompt(&self, testo: &str) -> bool {
+        let c = blocca(&self.consegna);
+        if c.trattenuti.is_some() || self.chiusa_da_noi.load(Ordering::Acquire) {
+            return false;
+        }
+        let protetto = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let mut byte = protocollo::prepara_incolla(testo, protetto);
+        if !protetto {
+            for b in &mut byte {
+                if *b == b'\r' {
+                    *b = b' ';
+                }
+            }
+        }
+        self.bozza.store(true, Ordering::Release);
+        self.tasti(byte);
         true
     }
 

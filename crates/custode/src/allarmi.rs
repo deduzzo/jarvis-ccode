@@ -108,6 +108,7 @@ pub type Mostrato = (Option<u8>, Option<u32>);
 #[derive(Debug)]
 struct Voce {
     trascrizione: Option<PathBuf>,
+    sessione: Option<String>,
     /// L'ultimo progresso: evento degli hook, o la sessione non lavorava.
     progresso: Instant,
     /// Ultima lettura della trascrizione.
@@ -122,14 +123,27 @@ pub struct Allarmi {
 }
 
 impl Allarmi {
+    /// Una copia per non trattenere il blocco degli allarmi durante la lettura.
+    pub(crate) fn trascrizione(&self, id: u64) -> Option<PathBuf> {
+        self.voci.get(&id)?.trascrizione.clone()
+    }
+
+    /// Goose può nominare il file col proprio id anziché col nome dato all'avvio.
+    pub(crate) fn id_sessione(&self, id: u64) -> Option<String> {
+        self.voci.get(&id)?.sessione.clone()
+    }
+
     fn voce(&mut self, id: u64, ora: Instant) -> &mut Voce {
-        self.voci.entry(id).or_insert(Voce { trascrizione: None, progresso: ora, letta: None, contesto: None, mostrato: (None, None) })
+        self.voci.entry(id).or_insert(Voce { trascrizione: None, sessione: None, progresso: ora, letta: None, contesto: None, mostrato: (None, None) })
     }
 
     /// Un evento degli hook: è un progresso, e può dire dov'è la trascrizione.
     pub fn hook(&mut self, id: u64, evento: &serde_json::Value, ora: Instant) {
         let v = self.voce(id, ora);
         v.progresso = ora;
+        if let Some(s) = evento.get("session_id").and_then(|x| x.as_str()).filter(|s| s.len() <= 64) {
+            v.sessione = Some(s.to_owned());
+        }
         if let Some(p) = evento.get("transcript_path").and_then(|x| x.as_str()).map(PathBuf::from)
             && p.is_absolute()
             && p.extension().is_some_and(|e| e == "jsonl")
