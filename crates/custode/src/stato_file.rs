@@ -64,6 +64,11 @@ pub struct StatoFile {
     pub radici: Option<Vec<PathBuf>>,
     pub prossimo_id: u64,
     pub sessioni: Vec<SessioneSalvata>,
+    /// Anche il coordinatore e le sessioni passate in standby mantengono lo stesso id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub interrotte: std::collections::BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bozze: std::collections::BTreeMap<u64, String>,
     #[serde(default)]
     pub standby: Vec<InStandby>,
     /// Schede delle sessioni salvate e in standby, per id.
@@ -86,6 +91,8 @@ impl Default for StatoFile {
             radici: None,
             prossimo_id: 1,
             sessioni: Vec::new(),
+            interrotte: Default::default(),
+            bozze: Default::default(),
             standby: Vec::new(),
             schede: Default::default(),
             coordinatore: None,
@@ -122,6 +129,23 @@ impl StatoFile {
 #[cfg(test)]
 mod tests_concorrenza {
     use super::*;
+
+    #[test]
+    fn ibernazione_vecchio_stato_e_ritorno_da_disco() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("stato.json");
+        let prima = r#"{"versione":1,"prossimo_id":5,"sessioni":[{"id":4,"cartella":"/tmp/x","uuid":"u"}]}"#;
+        std::fs::write(&p, prima).unwrap();
+        let vecchio = StatoFile::carica(&p);
+        assert_eq!(vecchio.sessioni[0].id, 4);
+        let mut nuovo = serde_json::to_value(&vecchio).unwrap();
+        assert!(nuovo.get("interrotte").is_none() && nuovo.get("bozze").is_none());
+        nuovo["interrotte"] = serde_json::json!([4]);
+        nuovo["bozze"] = serde_json::json!({"4": "Prova è\nancora qui"});
+        std::fs::write(&p, nuovo.to_string()).unwrap();
+        StatoFile::carica(&p).salva(&p).unwrap();
+        assert_eq!(serde_json::to_value(StatoFile::carica(&p)).unwrap(), nuovo);
+    }
 
     /// Richieste e mockup aperti passano dal file; un file vecchio, senza, si legge ancora.
     #[test]

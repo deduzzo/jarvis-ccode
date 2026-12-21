@@ -1,6 +1,6 @@
 # Guida di Jarvis CCode (Jarvis Coordinated Code)
 
-Jarvis CCode riunisce in una sola finestra le sessioni dei tuoi agenti di programmazione: Claude Code, Codex e Goose. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Le sessioni restano vive anche se chiudi la finestra: le tiene un processo separato, il custode.
+Jarvis CCode riunisce in una sola finestra le sessioni dei tuoi agenti di programmazione, Claude Code, Codex e Goose. Ogni sessione è un terminale vero, in un mosaico che mette in primo piano chi aspetta una tua decisione. Un processo separato, il custode, tiene aperte le sessioni e può ibernarle quando esci.
 
 Questa guida si apre anche dentro l'app, dal menu **Aiuto → Guida di Jarvis CCode** (⌘?) o dal pulsante **Guida** nella barra in alto.
 
@@ -32,6 +32,23 @@ Le altre tessere restano in una striscia in basso, anche quando il coordinatore 
 Per tornare al **mosaico automatico**, fai clic su **⤡** nella tessera ingrandita. Per passare direttamente a un’altra tessera, fai clic sul suo pulsante **⤢**. In entrambi i casi funziona anche il doppio clic sulla rispettiva barra del titolo. Se la sessione in primo piano si chiude, va in pila o in standby, il mosaico torna da solo alla disposizione automatica.
 
 Nel terminale il doppio clic seleziona una parola ed Esc resta a disposizione della sessione.
+
+### Uscire e riprendere le conversazioni
+
+Con **⌘Q** o **Esci** scegli cosa fare delle sessioni aperte. Se non ce ne sono, Jarvis CCode esce senza chiedere. Se hai modificato un file nell’editor, prima puoi salvarlo.
+
+- **Iberna** è la scelta consigliata. Le sessioni che aspettano un prompt si chiudono subito. Le altre hanno fino a 60 secondi per finire il turno. La finestra indica quante ne restano. Con **Iberna subito** interrompi l’attesa. Il custode salva lo stato e si spegne.
+- **Lascia lavorare in background** chiude la finestra e lascia attivi il custode e le sessioni. Gli agenti possono continuare a consumare memoria e token.
+
+Con **Ricorda la scelta** salti la domanda le volte successive. Puoi cambiare idea in **Impostazioni → Generali → All’uscita**. Scegli **Chiedi** per rivedere la domanda.
+
+Se spegni o riavvii il Mac, il custode avvia l’ibernazione anche quando hai scelto di lavorare in background. Il tempo per finire i turni può essere più breve.
+
+Alla riapertura ritrovi le conversazioni salvate dagli agenti, le schede, le domande, le proporzioni del mosaico e il coordinatore. Le sessioni già in standby restano in standby. I permessi in sospeso non vengono concessi. I terminali liberi si chiudono e non vengono ricreati.
+
+Se vedi **Interrotta durante il turno**, premi **Continua** per inviare a quella sessione «Sei stato interrotto dall'ibernazione: riprendi da dove eri.» Il messaggio parte solo al tuo clic, quando l’agente aspetta un prompt. Rispondi prima alle richieste aperte e verifica che la riga sia libera. **Ignora** chiude l’avviso senza scrivere. Anche l’invio di un altro prompt lo chiude.
+
+Per riprendere un testo non inviato, usa **Copia bozza**, incollalo e controllalo prima di inviarlo. **Scarta** elimina la copia salvata. Il custode conserva il testo digitato o incollato nella riga del prompt fino a 1 MiB. Il testo richiamato dalla cronologia o completato dall’agente e gli spostamenti tra righe possono sfuggire al recupero.
 
 ### Leggere un progetto senza modificarlo
 
@@ -309,4 +326,4 @@ Su Linux e Windows al posto del tasto Comando del Mac c'è **Ctrl+Maiusc**, come
 | Clic su ⤢ o ⤡, oppure doppio clic sulla barra del titolo | Porta la tessera in primo piano o torna al mosaico automatico |
 | ⌘+clic | Apre file, immagini, link e comandi da un terminale |
 | Esc | Chiude la finestra sopra il mosaico |
-| ⌘Q | Esce da Jarvis CCode; le sessioni restano vive nel custode |
+| ⌘Q | Esce da Jarvis CCode e permette di ibernare le sessioni o lasciarle al lavoro |

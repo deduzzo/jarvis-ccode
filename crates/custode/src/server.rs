@@ -24,6 +24,8 @@ use crate::decisioni;
 use crate::hook;
 use crate::sessione::{Avvio, Ruolo, Schermo, Sessione};
 
+mod ibernazione;
+
 pub const FOTOGRAMMA: Duration = Duration::from_millis(16);
 /// Eventi in coda per un cliente prima di considerarlo perso.
 const CODA: usize = 256;
@@ -44,7 +46,7 @@ pub enum Porta {
 }
 
 pub struct Cliente {
-    coda: SyncSender<String>,
+    coda: SyncSender<(String, Option<Sender<()>>)>,
     flusso: Flusso,
     morto: Arc<AtomicBool>,
     /// Lo tocca solo il regista.
@@ -67,6 +69,10 @@ impl Cliente {
 
     /// Mette in coda un evento. Coda piena: il cliente resta indietro e viene chiuso.
     pub fn manda(&self, e: &Evento) -> bool {
+        self.accoda(e, None)
+    }
+
+    fn accoda(&self, e: &Evento, conferma: Option<Sender<()>>) -> bool {
         if self.morto.load(Ordering::Acquire) {
             return false;
         }
@@ -78,7 +84,7 @@ impl Cliente {
             }
         };
         riga.push('\n');
-        match self.coda.try_send(riga) {
+        match self.coda.try_send((riga, conferma)) {
             Ok(()) => true,
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                 self.chiudi();
@@ -95,6 +101,7 @@ impl Cliente {
 
 /// Ordini per il regista, eseguiti nell'ordine in cui arrivano.
 pub enum Ordine {
+    Iberna { subito: bool, sistema: bool },
     Iscrivi(Arc<Cliente>),
     Guarda(Arc<Cliente>, u64),
     /// Sessione appena aperta; il cliente che l'ha chiesta riceve `Aperta` anche se non è iscritto.
@@ -278,6 +285,9 @@ pub struct Condiviso {
     pub installo_sox: AtomicBool,
     pub cfg: Config,
     pub fine: AtomicBool,
+    pub(crate) alla_chiusura: Mutex<Option<ibernazione::Fotografia>>,
+    pub interrotte: Mutex<std::collections::BTreeSet<u64>>,
+    pub bozze: Mutex<std::collections::BTreeMap<u64, String>>,
     pub ordini: Sender<Ordine>,
     pub pty: crate::sessione::PtyVive,
     /// Impostazione «chiedi di chiudere gli appesi» (vera finché la finestra non dice altro).
@@ -402,6 +412,10 @@ pub(crate) fn blocca<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Condiviso {
+    pub(crate) fn ibernando(&self) -> bool {
+        blocca(&self.alla_chiusura).is_some()
+    }
+
     /// Le sessioni vive più quelle aperte e non ancora pubblicate, ciascuna una volta.
     pub fn tutte(&self) -> Vec<Arc<Sessione>> {
         // Prima le nascenti: una che nel frattempo diventa viva compare almeno una volta.
@@ -466,6 +480,8 @@ impl Condiviso {
         let standby = blocca(&self.standby).clone();
         let stato = crate::stato_file::StatoFile {
             versione: 1,
+            interrotte: Default::default(),
+            bozze: Default::default(),
             radici: Some(blocca(&self.radici).clone()),
             prossimo_id: self.prossimo.load(Ordering::Acquire),
             // Una ripresa passa dallo standby alle nascenti prima di essere pubblicata.
@@ -488,6 +504,25 @@ impl Condiviso {
             mockup: Vec::new(),
         };
         let mut stato = stato;
+        let presenti: HashSet<_> = stato.sessioni.iter().map(|s| s.id)
+            .chain(stato.standby.iter().map(|v| v.sessione.id))
+            .chain(stato.coordinatore.iter().map(|c| c.id)).collect();
+        // Anche chi si iscrive dopo una chiusura definitiva deve vedere solo gli
+        // avvisi delle sessioni ancora presenti, comprese quelle in standby.
+        stato.interrotte = {
+            let mut interrotte = blocca(&self.interrotte);
+            interrotte.retain(|id| presenti.contains(id));
+            interrotte.clone()
+        };
+        stato.bozze = {
+            let mut bozze = blocca(&self.bozze);
+            bozze.retain(|id, _| presenti.contains(id));
+            bozze.clone()
+        };
+        if let Some(foto) = blocca(&self.alla_chiusura).as_ref() {
+            stato.interrotte.extend(&foto.interrotte);
+            stato.bozze.extend(foto.bozze.clone());
+        }
         let congelate = blocca(&self.aperte_all_arresto).clone();
         (stato.richieste, stato.mockup) = congelate.unwrap_or_else(|| self.aperte_da_salvare());
         {
@@ -601,6 +636,9 @@ impl Condiviso {
     fn avvia_preparata(
         &self, id: u64, cartella: &Path, uuid: &str, riprendi: bool, ruolo: Ruolo, ambiente: Option<Vec<(String, String)>>,
     ) -> std::io::Result<Arc<Sessione>> {
+        if self.ibernando() || self.fine.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("Custode in chiusura."));
+        }
         let segreto = uuid::Uuid::new_v4().simple().to_string();
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
         let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
@@ -975,7 +1013,7 @@ pub fn ricevibile(st: &Condiviso, s: &Sessione) -> bool {
 /// Come `ricevibile`; con `contano_ripristinate` falso non fermano le domande e i mockup rimasti
 /// dal riavvio (le loro risposte arrivano proprio così, una dopo l'altra).
 fn ricevibile_con(st: &Condiviso, s: &Sessione, contano_ripristinate: bool) -> bool {
-    if s.occupata() || s.uscita() || s.bozza.load(Ordering::Acquire) {
+    if st.ibernando() || s.occupata() || s.uscita() || s.bozza.load(Ordering::Acquire) {
         return false;
     }
     let richieste = blocca(&st.richieste).ha_aperte_da(s.id, contano_ripristinate);
@@ -1323,6 +1361,9 @@ pub fn direttiva(st: &Condiviso, id: u64, testo: &str) -> Result<(), String> {
     if s.locale.is_none() {
         return Err("dai_direttiva vale solo per le sessioni locali: per le altre usa proponi_prompt".into());
     }
+    if blocca(&st.interrotte).contains(&id) {
+        return Err("turno interrotto dall'ibernazione: attendi la scelta dell'utente".into());
+    }
     if let Some(m) = perche_non_scrivo(st, &s) {
         return Err(m.into());
     }
@@ -1354,6 +1395,50 @@ fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     } else {
         Some(errore("Proposta non inviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
     }
+}
+
+/// Vale anche per le altre finestre e per la prossima riapertura del custode.
+fn togli_interruzione(st: &Condiviso, id: u64) {
+    if blocca(&st.interrotte).remove(&id) {
+        st.salva();
+        st.ordina(Ordine::Tutti(Evento::Interruzione { id, interrotta: false }));
+    }
+}
+
+/// Il coordinatore Codex non ha hook di invio. Il turno si chiude con `notify`.
+fn invio_coordinatore_codex(st: &Condiviso, s: &Sessione) {
+    let mut stato = blocca(&s.stato);
+    let prima = stato.sintesi();
+    stato.applica(&serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));
+    let dopo = stato.sintesi();
+    if prima != dopo {
+        st.ordina(Ordine::Stato(s.id, dopo));
+    }
+}
+
+/// Solo dal clic su «Continua». Un'altra finestra può ignorare l'avviso anche
+/// durante la pausa tra testo e Invio: in quel caso il testo viene ritirato.
+fn continua(st: &Condiviso, id: u64) -> Option<Evento> {
+    const PROMPT: &str = "Sei stato interrotto dall'ibernazione: riprendi da dove eri.";
+    if !blocca(&st.interrotte).contains(&id) {
+        return Some(errore("Non c'è un turno interrotto da riprendere."));
+    }
+    let Some(s) = st.trova(id).filter(|s| !s.libera) else {
+        return Some(errore("La sessione non è aperta."));
+    };
+    if let Some(m) = perche_non_scrivo(st, &s) {
+        return Some(errore(format!("Continua: {m}.")));
+    }
+    let valida = || libera_per_prompt(st, &s) && !s.chiusa_da_noi.load(Ordering::Acquire)
+        && blocca(&st.interrotte).contains(&id);
+    if s.prompt_in_attesa() || !s.consegna(PROMPT, valida, Duration::from_millis(400)) {
+        return Some(errore("Continua: la sessione non è libera per ricevere un prompt."));
+    }
+    if s.coordinatore && blocca(&st.coord).modo == protocollo::ModoCoordinatore::Codex {
+        invio_coordinatore_codex(st, &s);
+    }
+    togli_interruzione(st, id);
+    None
 }
 
 /// Perché non si può scrivere adesso nella sessione, se non si può.
@@ -2377,7 +2462,33 @@ fn rispondi(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, accesso: Accesso, r: Ri
 }
 
 fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) -> Option<Evento> {
+    // Durante l'attesa gli hook devono ancora poter comunicare la fine del turno
+    // e le domande. Non apriamo nuove sessioni e non avviamo altri turni.
+    if st.ibernando() && !matches!(r,
+        Richiesta::Iberna { .. } | Richiesta::Iscriviti | Richiesta::Elenco | Richiesta::Segnale { .. }
+        | Richiesta::Attendi { .. } | Richiesta::Mockup { .. } | Richiesta::Schermo { .. }
+        | Richiesta::Dimensione { .. } | Richiesta::Attiva { .. } | Richiesta::Ingrandita { .. }
+        | Richiesta::Ferma { .. } | Richiesta::Provenienza { .. }
+    ) {
+        return Some(errore("Ibernazione in corso."));
+    }
     match r {
+        Richiesta::Continua { id } => continua(st, id),
+        Richiesta::IgnoraInterruzione { id } => {
+            togli_interruzione(st, id);
+            None
+        }
+        Richiesta::Iberna { subito } => {
+            st.ordina(Ordine::Iberna { subito, sistema: false });
+            None
+        }
+        Richiesta::ScartaBozza { id } => {
+            if blocca(&st.bozze).remove(&id).is_some() {
+                st.salva();
+                st.ordina(Ordine::Tutti(Evento::Bozza { id, testo: String::new() }));
+            }
+            Some(Evento::Fatto)
+        }
         Richiesta::Iscriviti => {
             st.ordina(Ordine::Iscrivi(cliente.clone()));
             None
@@ -2793,14 +2904,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                     }
                     if codex && invio {
                         s.bozza.store(false, Ordering::Release);
-                        let mut stato = s.stato.lock().unwrap();
-                        let prima = stato.sintesi();
-                        stato.applica(&serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));
-                        let dopo = stato.sintesi();
-                        drop(stato);
-                        if prima != dopo {
-                            st.ordina(Ordine::Tutti(Evento::Stato { id: s.id, sintesi: dopo }));
-                        }
+                        invio_coordinatore_codex(st, &s);
+                        togli_interruzione(st, id);
                     }
                     None
                 }
@@ -2919,7 +3024,9 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             let superate = st.richieste.lock().unwrap().chiudi_per_evento(id, &evento);
             chiudi_richieste(st, &superate);
             // L'utente ha ripreso a scrivere: i mockup rimasti dal riavvio non valgono più.
-            if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") && !crate::richieste::prompt_dopo_riavvio(&evento) {
+            let nuovo_prompt = evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit")
+                && !crate::richieste::prompt_dopo_riavvio(&evento);
+            if nuovo_prompt {
                 for n in st.mockup.lock().unwrap().chiudi_ripristinati(id) {
                     st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
                 }
@@ -2937,10 +3044,9 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                     st.schede_da_salvare.store(true, Ordering::Release);
                 }
             }
-            // Il prompt è partito: la riga è vuota.
+            // Il prompt è partito. La persona può aver già iniziato la riga successiva.
             if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
                 s.conferma_prompt();
-                s.bozza.store(false, Ordering::Release);
             }
             if let Some(scheda) = st.schede.lock().unwrap().dagli_hook(id, &evento) {
                 st.schede_da_salvare.store(true, Ordering::Release);
@@ -2979,6 +3085,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             if prima != dopo {
                 // Ordinato tenendo il lock: due hook vicini arrivano al regista nell'ordine giusto.
                 st.ordina(Ordine::Stato(id, dopo));
+            }
+            drop(stato);
+            if nuovo_prompt {
+                togli_interruzione(st, id);
             }
             Some(Evento::Fatto)
         }
@@ -3204,7 +3314,7 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
     let _ = scrittura.set_write_timeout(Some(SCRITTURA_MAX));
     // Lo stesso buffer su tutti i sistemi: un cliente lento si chiude dopo lo stesso tempo.
     sistema::ipc::buffer_invio_come_mac(&scrittura);
-    let (tx, rx) = sync_channel::<String>(CODA);
+    let (tx, rx) = sync_channel(CODA);
     let morto = Arc::new(AtomicBool::new(false));
     let cliente =
         Arc::new(Cliente {
@@ -3220,11 +3330,14 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
     // mittente della coda e il ciclo finisce.
     thread::spawn(move || {
         let mut w = scrittura;
-        for riga in rx {
+        for (riga, conferma) in rx {
             if w.write_all(riga.as_bytes()).is_err() {
                 morto.store(true, Ordering::Release);
                 let _ = w.shutdown(Shutdown::Both);
                 break;
+            }
+            if let Some(tx) = conferma {
+                let _ = tx.send(());
             }
         }
     });
@@ -3270,10 +3383,12 @@ pub fn servi_cliente(st: Arc<Condiviso>, flusso: Flusso, porta: Porta) {
 /// Un registro alla volta. Serializzazione e invio avvengono a lucchetti rilasciati.
 fn registri_iniziali(st: &Condiviso) -> Vec<Evento> {
     let mut eventi = Vec::new();
+    eventi.extend(blocca(&st.bozze).iter().map(|(&id, testo)| Evento::Bozza { id, testo: testo.clone() }));
     for v in blocca(&st.standby).values() {
         let s = &v.sessione;
         eventi.push(Evento::Standby { id: s.id, cartella: s.cartella.clone(), liberati_mb: v.liberati_mb });
     }
+    eventi.extend(blocca(&st.interrotte).iter().map(|&id| Evento::Interruzione { id, interrotta: true }));
     eventi.extend(blocca(&st.mockup).info().into_iter().map(|info| Evento::MockupAperto { info }));
     eventi.extend(blocca(&st.richieste).info(Instant::now()).into_iter().map(|info| Evento::RichiestaAperta { info }));
     eventi.extend(blocca(&st.domande).iter().map(|(n, d)| d.evento(*n)));
@@ -3307,6 +3422,7 @@ fn ripresa_fallita(st: &Condiviso, s: &Sessione) -> Option<Evento> {
 
 /// Il regista: esegue gli ordini e ogni 16 ms manda righe cambiate e uscite.
 pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
+    let mut ibernazione = ibernazione::Ibernazione::default();
     let mut viste: Vec<(Arc<Cliente>, HashMap<u64, Schermo>)> = Vec::new();
     let mut iscritti: Vec<Arc<Cliente>> = Vec::new();
     // Ultime misure di ogni sessione: chi si iscrive dopo le riceve subito.
@@ -3327,6 +3443,10 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
     let mut giro = || {
         let attesa = prossimo_giro.saturating_duration_since(Instant::now());
         match ordini.recv_timeout(attesa) {
+            Ok(Ordine::Iberna { subito, sistema }) => {
+                ibernazione.chiedi(Instant::now(), subito, sistema);
+                prossimo_giro = Instant::now();
+            }
             Ok(Ordine::Iscrivi(c)) => {
                 if !iscritti.iter().any(|x| Arc::ptr_eq(x, &c)) {
                     c.manda(&Evento::Sessioni { sessioni: st.elenco() });
@@ -3338,6 +3458,9 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                         c.manda(e);
                     }
                     for e in registri_iniziali(&st) {
+                        c.manda(&e);
+                    }
+                    if let Some(e) = ibernazione.avanzamento() {
                         c.manda(&e);
                     }
                     c.iscritto.store(true, Ordering::Release);
@@ -3434,6 +3557,26 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
             return true;
         }
         prossimo_giro = Instant::now() + FOTOGRAMMA;
+        if ibernazione.attiva() {
+            if let Some(e) = ibernazione.passo(&st, Instant::now()) {
+                if matches!(e, Evento::Ibernazione { restano: 0 }) {
+                    // L'ultimo evento deve raggiungere il socket prima che l'arresto
+                    // chiuda i clienti. Un solo limite anche con più finestre.
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let attesi = iscritti.iter().filter(|c| c.accoda(&e, Some(tx.clone()))).count();
+                    drop(tx);
+                    let fino = Instant::now() + SCRITTURA_MAX;
+                    for _ in 0..attesi {
+                        if rx.recv_timeout(fino.saturating_duration_since(Instant::now())).is_err() {
+                            break;
+                        }
+                    }
+                    return false;
+                }
+                a_tutti(&iscritti, &e);
+            }
+            return true;
+        }
         consegna_compiti_iniziali(&st);
         let mut uscite = Vec::new();
         let mut fallite = HashMap::new();

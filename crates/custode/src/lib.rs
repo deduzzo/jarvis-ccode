@@ -203,7 +203,7 @@ fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, 
         (c.modo, c.voce && !c.voce_avviata, c.id)
     };
     let Some(s) = id.and_then(|id| st.sessioni().into_iter().find(|s| s.id == id)) else { return };
-    if st.consegna_coord.load(Ordering::Acquire) || !server::libera_per_prompt(st, &s) {
+    if blocca(&st.interrotte).contains(&s.id) || st.consegna_coord.load(Ordering::Acquire) || !server::libera_per_prompt(st, &s) {
         return;
     }
     let testo = if voce {
@@ -288,6 +288,11 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
     let (fatte_tx, fatte) = std::sync::mpsc::channel::<(u64, Option<std::time::Instant>)>();
     let mut in_consegna: std::collections::HashSet<u64> = Default::default();
     while !st.fine.load(Ordering::Acquire) {
+        if st.ibernando() {
+            // Nessuna consegna automatica o passaggio in standby durante l'arresto.
+            dormi(&st, std::time::Duration::from_millis(100));
+            continue;
+        }
         while let Ok((id, inviata)) = fatte.try_recv() {
             in_consegna.remove(&id);
             if let Some(t) = inviata {
@@ -332,12 +337,13 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
                     st.ordina(server::Ordine::Pila(s.id, c));
                 }
                 vai_in_standby = ferma_senza_compiti && pila.da_standby(s.id, ora, attesa, standby) && !server::in_standby(&st, s.id);
-                if let Some(testo) = consegna {
+                if let Some(testo) = consegna && !blocca(&st.interrotte).contains(&s.id) {
                     in_consegna.insert(s.id);
                     let (st, s, tx) = (st.clone(), s.clone(), fatte_tx.clone());
                     thread::spawn(move || {
                         let ancora = || {
                             st.coordinatore.load(Ordering::Acquire)
+                                && !st.ibernando()
                                 && !s.occupata()
                                 && !s.uscita()
                                 && s.stato.lock().unwrap().sintesi() == protocollo::Sintesi::AspettaPrompt
@@ -543,6 +549,7 @@ pub fn dati_predefiniti() -> PathBuf {
 
 pub struct Custode {
     st: Arc<Condiviso>,
+    regista: Option<JoinHandle<()>>,
     socket: [PathBuf; 2],
     fili: Vec<JoinHandle<()>>,
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -645,6 +652,9 @@ impl Custode {
             installo_sox: AtomicBool::new(false),
             cfg,
             fine: AtomicBool::new(false),
+            alla_chiusura: Default::default(),
+            interrotte: Mutex::new(salvato.interrotte),
+            bozze: Mutex::new(salvato.bozze),
             ordini: tx,
             pty: Default::default(),
             coordinatore: AtomicBool::new(true),
@@ -768,7 +778,8 @@ impl Custode {
         }
         st.salva();
         let s = st.clone();
-        let mut fili = vec![thread::spawn(move || server::regista(s, rx))];
+        let regista = Some(thread::spawn(move || server::regista(s, rx)));
+        let mut fili = Vec::new();
         let mut a = ascolti.into_iter();
         fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Comandi));
         fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Segnali));
@@ -790,10 +801,24 @@ impl Custode {
         // Il telefono, se l'utente l'aveva acceso: con le porte già aperte, il ponte le trova.
         st.telefono.riprendi();
         Ok(Custode {
-            st, socket, fili, _lock: lock,
+            st, socket, regista, fili, _lock: lock,
             #[cfg(all(unix, not(target_os = "macos")))]
             _portachiavi,
         })
+    }
+
+    /// Nel processo autonomo il regista termina dopo l'ibernazione richiesta
+    /// dalla finestra oppure dal sistema. In entrambi i casi segue lo stesso Drop.
+    pub fn attendi_arresto(mut self, mut arresto: sistema::processi::Arresto) {
+        let ordini = self.st.ordini.clone();
+        thread::spawn(move || {
+            let segnale = arresto.aspetta();
+            protocollo::nota!("arresto (segnale {segnale}): iberno le sessioni");
+            let _ = ordini.send(server::Ordine::Iberna { subito: false, sistema: true });
+        });
+        if let Some(regista) = self.regista.take() {
+            let _ = regista.join();
+        }
     }
 
     /// Chiude le sessioni e i clienti, toglie i socket.
@@ -814,7 +839,9 @@ impl Custode {
         }
         // Richieste e mockup aperti restano nel file così come sono adesso: chiudere i clienti e
         // le sessioni li chiude, ma per il prossimo avvio sono ancora aperti.
-        self.st.congela_aperte();
+        if !self.st.ibernando() {
+            self.st.congela_aperte();
+        }
         // Le schede cambiate dall'ultimo giro: prima che le sessioni si chiudano.
         if self.st.schede_da_salvare.swap(false, Ordering::AcqRel) {
             self.st.salva();
@@ -825,6 +852,9 @@ impl Custode {
         for c in self.st.clienti.lock().unwrap().iter() {
             c.chiudi();
         }
+        if let Some(regista) = self.regista.take() {
+            let _ = regista.join();
+        }
         for h in self.fili.drain(..) {
             let _ = h.join();
         }
@@ -834,7 +864,9 @@ impl Custode {
         // una temporanea da chiudere prima di lasciare il lock del custode.
         let sessioni = self.st.tutte();
         for s in &sessioni {
-            s.chiudi();
+            if !s.uscita() && !s.chiusa_da_noi.load(Ordering::Acquire) {
+                s.chiudi();
+            }
         }
         let aspetta = |fino: std::time::Instant| {
             while std::time::Instant::now() < fino && !sessioni.iter().all(|s| s.uscita()) {

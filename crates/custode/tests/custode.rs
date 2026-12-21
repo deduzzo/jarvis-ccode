@@ -2857,6 +2857,202 @@ fn schede_salvate_e_mandate() {
     cu.ferma();
 }
 
+// ---- Ripresa di un turno interrotto dall'ibernazione ----
+
+#[test]
+fn ibernazione_con_domanda_permesso_e_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let (coord, _) = coordinatore(&mut c);
+    let domanda = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+        {"question": "Colore?", "header": "Colore", "multiSelect": false, "options": [{"label": "Blu"}, {"label": "Rosso"}]}
+    ]}});
+    let permesso = attendi(d.path(), id, &segreto, permesso_bash("ls"));
+    richiesta_aperta(&mut c);
+    let domanda = attendi(d.path(), id, &segreto, domanda);
+    richiesta_aperta(&mut c);
+    c.manda(&Richiesta::Iberna { subito: true });
+    c.aspetta(S, |e| matches!(e, Evento::Ibernazione { restano: 0 })).unwrap();
+    cu.ferma();
+    assert!(permesso.join().unwrap().trim().is_empty());
+    assert!(domanda.join().unwrap().trim().is_empty());
+    let cu = avvia(d.path(), "exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let info = richiesta_aperta(&mut c);
+    assert_eq!(info.id, id);
+    assert!(matches!(info.tipo, protocollo::TipoRichiesta::Domanda { .. }));
+    let dopo = c.aspetta(S, |e| matches!(e, Evento::RichiestaAperta { .. } | Evento::StatoCoordinatore { .. }));
+    assert!(matches!(dopo, Some(Evento::StatoCoordinatore { id: Some(i), modo: protocollo::ModoCoordinatore::Claude, .. }) if i == coord));
+    cu.ferma();
+}
+
+/// Nella PTY il testo appare subito, «Ricevuto» solo quando la shell legge l'Invio.
+fn dopo_ibernazione(dati: &Path, interrotte: &[u64]) -> (Custode, Cliente) {
+    use custode::stato_file::{CoordSalvato, SessioneSalvata, StatoFile};
+    let sessioni = [7, 9].into_iter().map(|id| {
+        let cartella = dati.join(id.to_string());
+        std::fs::create_dir(&cartella).unwrap();
+        SessioneSalvata { id, cartella, uuid: uuid::Uuid::new_v4().to_string(), ..Default::default() }
+    }).collect();
+    let coordinatore = interrotte.contains(&11).then_some(CoordSalvato {
+        id: 11, modo: protocollo::ModoCoordinatore::Codex, ..Default::default()
+    });
+    StatoFile {
+        prossimo_id: 12, sessioni, coordinatore, interrotte: interrotte.iter().copied().collect(),
+        ..Default::default()
+    }.salva(&dati.join("stato.json")).unwrap();
+    let cu = avvia(dati, r#"echo SEGRETO=$REGIA_SEGRETO; while IFS= read -r riga; do echo "Ricevuto: $riga"; done"#);
+    (cu, iscrivi_dopo_ibernazione(dati, interrotte))
+}
+
+fn iscrivi_dopo_ibernazione(dati: &Path, interrotte: &[u64]) -> Cliente {
+    let mut c = Cliente::nuovo(dati);
+    c.manda(&Richiesta::Iscriviti);
+    // L'ordine del regista è unico: dopo l'iscrizione uno schermo delimita gli avvisi iniziali.
+    c.manda(&Richiesta::Schermo { id: 7 });
+    let mut visti = Vec::new();
+    loop {
+        match c.aspetta(S, |e| matches!(e, Evento::Interruzione { .. } | Evento::Righe { id: 7, .. })) {
+            Some(Evento::Interruzione { id, interrotta: true }) => visti.push(id),
+            Some(Evento::Righe { .. }) => break,
+            altro => panic!("iscrizione: {altro:?}"),
+        }
+    }
+    visti.sort_unstable();
+    assert_eq!(visti, interrotte);
+    c
+}
+
+fn avviso_tolto(c: &mut Cliente, id: u64) {
+    let evento = c.aspetta(S, |e| matches!(e, Evento::Interruzione { .. } | Evento::Errore { .. }));
+    assert_eq!(evento, Some(Evento::Interruzione { id, interrotta: false }));
+}
+
+#[test]
+fn ibernazione_continua_solo_al_clic_per_id_con_invio_separato() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c) = dopo_ibernazione(d.path(), &[9]);
+    for id in [7, 9] {
+        let segreto = segreto_di(&mut c, id);
+        ferma_su_prompt(d.path(), &mut c, id, &segreto);
+    }
+    let prompt = "Sei stato interrotto dall'ibernazione: riprendi da dove eri.";
+    rifiuto(&mut c, Richiesta::Continua { id: 7 }, "interrott");
+    rifiuto(&mut segnali(d.path()), Richiesta::Continua { id: 9 }, "segnali");
+    assert!(!schermo_ora(&mut c, 9).contains(prompt));
+    let inizio = Instant::now();
+    c.manda(&Richiesta::Continua { id: 9 });
+    let e = c.aspetta(S, |e| matches!(e, Evento::Righe { id: 9, .. }) && testo(e).contains(prompt)).unwrap();
+    assert!(!testo(&e).contains("Ricevuto"), "testo e Invio sono partiti insieme");
+    avviso_tolto(&mut c, 9);
+    assert!(inizio.elapsed() >= Duration::from_millis(400));
+    aspetta_testo(&mut c, 9, &format!("Ricevuto: {prompt}"));
+    assert!(!schermo_ora(&mut c, 7).contains(prompt));
+    rifiuto(&mut c, Richiesta::Continua { id: 9 }, "interrott");
+    cu.ferma();
+}
+
+#[test]
+fn ibernazione_continua_ricontrolla_prima_dell_invio_e_non_approva() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c) = dopo_ibernazione(d.path(), &[9]);
+    let segreto = segreto_di(&mut c, 9);
+    rifiuto(&mut c, Richiesta::Continua { id: 9 }, "noto");
+    ferma_su_prompt(d.path(), &mut c, 9, &segreto);
+    let mut hook = segnali(d.path());
+    c.manda(&Richiesta::Continua { id: 9 });
+    c.aspetta(S, |e| testo(e).contains("Sei stato interrotto")).expect("testo prima dell'Invio");
+    hook.manda(&Richiesta::Attendi { id: 9, segreto, evento: permesso_bash("ls") });
+    let info = richiesta_aperta(&mut c);
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    rifiuto(&mut c, Richiesta::Continua { id: 9 }, "richiesta aperta");
+    let schermo = schermo_ora(&mut c, 9);
+    assert!(!schermo.contains("Ricevuto") && !schermo.contains("Sei stato interrotto"), "{schermo}");
+    c.manda(&Richiesta::Lascia { richiesta: info.richiesta });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { .. })).is_some());
+    assert!(matches!(hook.aspetta(S, |_| true), Some(Evento::Decisione { esito: None })));
+    c.manda(&Richiesta::IgnoraInterruzione { id: 9 });
+    avviso_tolto(&mut c, 9);
+    cu.ferma();
+}
+
+#[test]
+fn ibernazione_in_standby_l_avviso_resta_dopo_la_chiusura_scompare() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c) = dopo_ibernazione(d.path(), &[9]);
+    let segreto = segreto_di(&mut c, 9);
+    ferma_su_prompt(d.path(), &mut c, 9, &segreto);
+    c.manda(&Richiesta::Sospendi { id: 9 });
+    c.aspetta(S, |e| matches!(e, Evento::Uscita { id: 9 })).unwrap();
+    iscrivi_dopo_ibernazione(d.path(), &[9]);
+    c.manda(&Richiesta::Chiudi { id: 9 });
+    c.aspetta(S, |e| matches!(e, Evento::FuoriStandby { id: 9 })).unwrap();
+    iscrivi_dopo_ibernazione(d.path(), &[]);
+    cu.ferma();
+}
+
+#[test]
+fn ibernazione_la_direttiva_locale_attende_la_scelta_dell_utente() {
+    let d = tempfile::tempdir().unwrap();
+    let profili = serde_json::json!({ "salvati": [{ "nome": "Server", "tipo": "endpoint", "url": "http://localhost:8080", "modello": "prova" }] });
+    std::fs::write(d.path().join("profili.json"), profili.to_string()).unwrap();
+    let stato = serde_json::json!({
+        "versione": 1, "prossimo_id": 8, "interrotte": [7],
+        "sessioni": [{ "id": 7, "cartella": d.path(), "uuid": uuid::Uuid::new_v4().to_string(),
+            "locale": { "fornitore": "endpoint", "profilo": "Server", "modello": "prova" }
+        }]
+    });
+    std::fs::write(d.path().join("stato.json"), stato.to_string()).unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = iscrivi_dopo_ibernazione(d.path(), &[7]);
+    let segreto = segreto_di(&mut c, 7);
+    ferma_su_prompt(d.path(), &mut c, 7, &segreto);
+    let (k, seg_k) = coordinatore(&mut c);
+    let direttiva = || strumento(d.path(), k, &seg_k, "dai_direttiva", serde_json::json!({"id": 7, "testo": "DIRETTIVA"}));
+    assert!(direttiva().is_err());
+    assert!(!schermo_ora(&mut c, 7).contains("DIRETTIVA"));
+    c.manda(&Richiesta::IgnoraInterruzione { id: 7 });
+    avviso_tolto(&mut c, 7);
+    direttiva().unwrap();
+    aspetta_testo(&mut c, 7, "DIRETTIVA");
+    cu.ferma();
+}
+
+#[test]
+fn ibernazione_continua_apre_il_turno_del_coordinatore_codex() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c) = dopo_ibernazione(d.path(), &[11]);
+    c.manda(&Richiesta::Continua { id: 11 });
+    avviso_tolto(&mut c, 11);
+    c.manda(&Richiesta::Elenco);
+    let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+    assert!(sessioni.iter().any(|s| s.id == 11 && s.coordinatore && s.sintesi == Sintesi::InProduzione));
+    aspetta_testo(&mut c, 11, "Ricevuto: Sei stato interrotto");
+    cu.ferma();
+}
+
+#[test]
+fn ibernazione_ignora_e_un_altro_prompt_cancellano_solo_il_proprio_avviso() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c) = dopo_ibernazione(d.path(), &[7, 9, 11]);
+    let segreto = segreto_di(&mut c, 9);
+    c.manda(&Richiesta::IgnoraInterruzione { id: 7 });
+    avviso_tolto(&mut c, 7);
+    assert!(!schermo_ora(&mut c, 7).contains("Sei stato interrotto"));
+    let mut hook = segnali(d.path());
+    hook.manda(&Richiesta::Segnale { id: 9, segreto, evento: serde_json::json!({
+        "hook_event_name": "UserPromptSubmit", "prompt": "passa ad altro"
+    }) });
+    avviso_tolto(&mut c, 9);
+    tasti(&mut c, 11, "anche tu\r");
+    avviso_tolto(&mut c, 11);
+    cu.ferma();
+    let salvato = custode::stato_file::StatoFile::carica(&d.path().join("stato.json"));
+    assert_eq!(salvato.sessioni.len(), 2);
+    assert!(salvato.interrotte.is_empty());
+}
+
 // ---- Coordinatore ----
 
 /// Avvia il coordinatore (nei test è la stessa shell delle sessioni) e ne restituisce id e segreto.

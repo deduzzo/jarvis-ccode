@@ -62,6 +62,10 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         // ciò che la spec non ha ancora assegnato. Un «Consenti» senza impronta potrebbe valere
         // per un comando mai letto (un custode riavviato riusa i numeri): dal telefono no.
         R::RispondiPermesso { consenti: true, .. }
+        | R::Iberna { .. }
+        | R::Continua { .. }
+        | R::IgnoraInterruzione { .. }
+        | R::ScartaBozza { .. }
         | R::Segnale { .. }
         | R::Strumento { .. }
         | R::Attendi { .. }
@@ -115,6 +119,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
 pub fn evento_al_telefono(e: &Evento) -> bool {
     use Evento as E;
     match e {
+        E::Ibernazione { .. } | E::IbernazioneFallita { .. } | E::Interruzione { .. } | E::Bozza { .. } => false,
         E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } | E::StatoPush { .. } => false,
         // Riguarda il mosaico del Mac: un telefono di una versione precedente non lo conosce.
         E::PrimoPiano { .. } => false,
@@ -223,6 +228,10 @@ mod tests {
         vec![
             // Dal telefono si consente solo legando il sì al contenuto letto.
             R::RispondiPermesso { richiesta: 1, consenti: true },
+            R::Iberna { subito: true },
+            R::Continua { id: 1 },
+            R::IgnoraInterruzione { id: 1 },
+            R::ScartaBozza { id: 1 },
             R::Segnale { id: 1, segreto: s(), evento: serde_json::json!({}) },
             R::Strumento { id: 1, segreto: s(), nome: s(), argomenti: serde_json::json!({}) },
             R::Attendi { id: 1, segreto: s(), evento: serde_json::json!({}) },
@@ -279,6 +288,10 @@ mod tests {
             esito: "accettata".into(), provenienza: "Mac".into(), foto: None, rivede: None,
         };
         let no = [
+            E::Bozza { id: 1, testo: "privata".into() },
+            E::Ibernazione { restano: 1 },
+            E::IbernazioneFallita { messaggio: "errore".into() },
+            E::Interruzione { id: 1, interrotta: true },
             E::Decisioni { voci: vec![voce.clone()] },
             E::DecisioneRegistrata { voce: Box::new(voce) },
             E::QrAbbinamento { url: "u".into(), scade_s: 300 },

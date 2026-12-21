@@ -416,3 +416,164 @@ fn dopo_il_riavvio_le_proporzioni_seguono_gli_id_anche_se_le_tessere_si_scambian
         assert!((prima - dopo).abs() < 1., "{prima} e {dopo}");
     }
 }
+
+#[gpui::test]
+fn ibernazione_esci_chiede_e_ricorda_solo_se_richiesto(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    std::fs::write(&file, r#"{"configurata":true,"minima":10}"#).unwrap();
+    let (vista, cx, rx) = banco(cx, file.clone());
+    cx.dispatch_action(Esci);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("iberna").is_some());
+    assert!(cx.debug_bounds("background").is_some());
+    clic(cx, "annulla-uscita");
+    assert!(cx.debug_bounds("iberna").is_none());
+    cx.dispatch_action(Esci);
+    cx.run_until_parked();
+    clic(cx, "ricorda-uscita");
+    clic(cx, "iberna");
+    assert!(rx.try_iter().any(|r| r == Richiesta::Iberna { subito: false }));
+    assert!(cx.debug_bounds("iberna").is_none());
+    let imp: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(imp["uscita"], "iberna");
+    assert_eq!(imp["minima"], 10.);
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::Ibernazione { restano: 2 });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("restano-2").is_some());
+    clic(cx, "iberna-subito");
+    assert!(rx.try_iter().any(|r| r == Richiesta::Iberna { subito: true }));
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::IbernazioneFallita { messaggio: "disco pieno".into() });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("iberna-subito").is_none());
+    cx.dispatch_action(Esci);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("iberna").is_none());
+    assert!(rx.try_iter().any(|r| r == Richiesta::Iberna { subito: false }));
+}
+
+#[gpui::test]
+fn ibernazione_avviso_per_id_mai_prompt_automatico(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    assert!(cx.debug_bounds("continua-2").is_none());
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::Interruzione { id: 2, interrotta: true });
+        f.evento(Evento::Interruzione { id: 3, interrotta: true });
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("continua-1").is_none());
+    assert!(cx.debug_bounds("continua-3").is_some());
+    let azioni = || rx.try_iter().filter(|r| matches!(r, Richiesta::Continua { .. } | Richiesta::IgnoraInterruzione { .. }
+        | Richiesta::Tasti { .. } | Richiesta::Incolla { .. })).collect::<Vec<_>>();
+    assert!(azioni().is_empty());
+    clic(cx, "continua-2");
+    assert_eq!(azioni(), [Richiesta::Continua { id: 2 }]);
+    // Finché il custode non ha confermato, la proposta resta visibile.
+    assert!(cx.debug_bounds("continua-2").is_some());
+    clic(cx, "ignora-3");
+    assert_eq!(azioni(), [Richiesta::IgnoraInterruzione { id: 3 }]);
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::Interruzione { id: 2, interrotta: false });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("continua-2").is_none());
+    assert!(cx.debug_bounds("continua-3").is_some());
+}
+
+#[gpui::test]
+fn ibernazione_copia_bozza_non_scrive_nella_sessione(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::Bozza { id: 1, testo: "è qui".into() });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "copia-bozza-1");
+    vista.update(cx, |_, cx| assert_eq!(cx.read_from_clipboard().and_then(|i| i.text()).as_deref(), Some("è qui")));
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Tasti { .. } | Richiesta::Incolla { .. })));
+    clic(cx, "scarta-bozza-1");
+    assert!(rx.try_iter().any(|r| r == Richiesta::ScartaBozza { id: 1 }));
+}
+
+#[gpui::test]
+fn ibernazione_background_e_cambio_nelle_impostazioni(cx: &mut TestAppContext) {
+    use impostazioni::Uscita;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, rx) = banco(cx, file.clone());
+    cx.dispatch_action(Esci);
+    cx.run_until_parked();
+    clic(cx, "ricorda-uscita");
+    clic(cx, "background");
+    assert_eq!(Impostazioni::carica(&file).uscita, Uscita::Background);
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Iberna { .. })));
+    vista.update(cx, |f, cx| {
+        assert!(pannello::voci(&f.imp).contains(&Voce::Uscita));
+        f.cambia(Voce::Uscita, 1, cx);
+    });
+    assert_eq!(Impostazioni::carica(&file).uscita, Uscita::Chiedi);
+}
+
+#[gpui::test]
+fn ibernazione_esci_senza_sessioni_non_chiede(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::Sessioni { sessioni: vec![] });
+        cx.notify();
+    });
+    cx.dispatch_action(Esci);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("iberna").is_none());
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Iberna { .. })));
+}
+
+#[gpui::test]
+fn ibernazione_scollegata_lascia_uscire_senza_perdere_la_preferenza(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.imp.uscita = impostazioni::Uscita::Iberna;
+        f.arrivo(Arrivo::Scollegato, cx);
+        cx.notify();
+    });
+    cx.dispatch_action(Esci);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("iberna").is_none());
+    clic(cx, "background");
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Iberna { .. })));
+    vista.update(cx, |f, _| assert_eq!(f.imp.uscita, impostazioni::Uscita::Iberna));
+}
+
+#[gpui::test]
+fn ibernazione_annulla_uscita_conserva_le_modifiche_nell_editor(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("testo.txt");
+    std::fs::write(&file, "prima").unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.update(|window, cx| vista.update(cx, |f, cx| {
+        assert!(f.apri_file(1, file.clone(), "testo.txt".into(), None, window, cx));
+        let Some(sovrapposta::Sopra::Editor { stato, .. }) = &f.sopra else { panic!() };
+        stato.update(cx, |s, cx| s.set_value("dopo", window, cx));
+        f.esci(window, cx);
+    }));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("iberna").is_none());
+    clic(cx, "esci-senza-salvare");
+    clic(cx, "annulla-uscita");
+    vista.update(cx, |f, cx| assert!(f.da_salvare(cx)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "prima");
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Iberna { .. })));
+}

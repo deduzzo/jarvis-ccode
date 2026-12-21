@@ -1,5 +1,7 @@
 //! Una sessione: PTY, terminale e stato ricavato dagli hook.
 
+mod bozza;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -167,6 +169,8 @@ enum Trattenuto {
 
 #[derive(Default)]
 struct Consegna {
+    /// La bozza segue lo stesso ordine dei tasti diretti alla PTY.
+    bozza: bozza::Bozza,
     /// Durante la consegna i tasti della persona aspettano, così un annullamento non li cancella.
     trattenuti: Option<Vec<Trattenuto>>,
     /// Invii già scritti nella PTY che l'agente non ha ancora confermato con UserPromptSubmit.
@@ -865,9 +869,14 @@ impl Sessione {
 
     /// Tasti di una persona: subito, o dopo la consegna in corso.
     pub fn tasti_persona(&self, b: Vec<u8>) -> bool {
+        // Come negli hook, si legge lo stato prima di prendere il lucchetto della consegna.
+        let raccogli = self.accetta_bozza();
         let mut c = blocca(&self.consegna);
         if self.chiusa_da_noi.load(Ordering::Acquire) {
             return false;
+        }
+        if raccogli {
+            c.bozza.tasti(&b);
         }
         match c.trattenuti.as_mut() {
             Some(v) => v.push(Trattenuto::Tasti(b)),
@@ -878,9 +887,13 @@ impl Sessione {
 
     /// Incolla di una persona: subito, o dopo la consegna in corso.
     pub fn incolla_persona(&self, testo: &str) -> bool {
+        let raccogli = self.accetta_bozza();
         let mut c = blocca(&self.consegna);
         if self.chiusa_da_noi.load(Ordering::Acquire) {
             return false;
+        }
+        if raccogli {
+            c.bozza.incolla(testo);
         }
         match c.trattenuti.as_mut() {
             Some(v) => v.push(Trattenuto::Incolla(testo.to_string())),
@@ -921,6 +934,9 @@ impl Sessione {
 
     pub(crate) fn conferma_prompt(&self) {
         let mut c = blocca(&self.consegna);
+        let da_jarvis = c.pendenti != 0;
+        let resta = c.bozza.conferma(da_jarvis);
+        self.bozza.store(resta, Ordering::Release);
         // Anche un prompt scritto direttamente dall'utente genera l'hook.
         c.pendenti = c.pendenti.saturating_sub(1);
     }
