@@ -170,7 +170,7 @@ fn ibernazione_chiude_le_ferme_aspetta_le_altre_e_forza_solo_le_rimaste() {
     let (a, pa, _) = p.apri("a", "SessionStart");
     let (b, pb, sb) = p.apri("b", "UserPromptSubmit");
     let (c, pc, _) = p.apri("c", "UserPromptSubmit");
-    p.manda(Richiesta::Incolla { id: a, testo: "Un caffè\nper due".into() });
+    p.manda(Richiesta::Incolla { id: a, testo: "Un caffè\nper due".into(), prompt: None });
     p.manda(Richiesta::Iberna { subito: false });
     p.ricevi(|e| matches!(e, Evento::Ibernazione { restano: 2 }));
     let fine = Instant::now() + Duration::from_secs(2);
@@ -196,7 +196,7 @@ fn ibernazione_invio_in_volo_e_session_end_non_sono_una_fine_turno() {
     let mut p = Prova::nuova();
     let (a, _, sa) = p.apri("uno", "SessionStart");
     let (b, _, sb) = p.apri("due", "UserPromptSubmit");
-    p.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode("Nuovo lavoro\r") });
+    p.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode("Nuovo lavoro\r"), prompt: None });
     p.manda(Richiesta::Iberna { subito: false });
     let prima = p.ricevi(|e| matches!(e, Evento::Ibernazione { .. }));
     assert_eq!(prima, Evento::Ibernazione { restano: 2 });
