@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.15] - 2026-12-21 07:39
+
 ### Miglioramenti
 
 - Ogni tessera ha nella barra un pulsante «×» per chiudere la sessione: il primo clic chiede conferma, il secondo chiude (come Cmd+W).
