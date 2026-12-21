@@ -1,12 +1,14 @@
-//! La fascia del coordinatore in basso, e ciò che il coordinatore aggiunge alle tessere:
+//! Il terminale del coordinatore, e ciò che il coordinatore aggiunge alle tessere:
 //! consiglio, prompt proposto, discussioni.
 
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, StyledText, Window, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, StyledText, div, prelude::*, px,
     rgb,
 };
+use mosaico::Rett;
+use crate::impostazioni::Preset;
 use protocollo::{ModoCoordinatore, Richiesta};
 
 use crate::{Finestra, MARGINE, Suggerimento, mosaico_vista, richieste};
@@ -109,27 +111,77 @@ impl Finestra {
         self.tessera(id).map_or_else(|| riserva.to_string(), |t| t.info.nome.clone())
     }
 
-    /// La fascia del coordinatore: il suo terminale, il suo stato e i tag del mosaico.
-    #[allow(clippy::too_many_arguments)]
+    pub fn menu_disposizione(&self, r: Rett, vw: f32, vh: f32, cx: &Context<Self>) -> AnyElement {
+        let voci = [
+            ("coord-fascia", "Fascia in basso", Some(Preset::Fascia)),
+            ("coord-sinistra", "Colonna a sinistra", Some(Preset::Sinistra)),
+            ("coord-destra", "Colonna a destra", Some(Preset::Destra)),
+            ("coord-riquadro", "Riquadro in basso a destra", Some(Preset::Riquadro)),
+            ("coord-azzera", "Disposizione automatica", None),
+        ];
+        let larghezza = 226_f32.min(vw);
+        let altezza = 10. + 27. * voci.len() as f32;
+        let x = (r.x + 8.).min(vw - larghezza);
+        let y = if r.y + 30. + altezza <= vh { r.y + 30. } else { (r.y - altezza).max(0.) };
+        let menu = div().absolute().left(px(x)).top(px(y)).w(px(larghezza)).max_h(px(vh))
+            .id("menu-disposizione").overflow_y_scroll()
+            .bg(rgb(0x171831)).rounded_md().border_1().border_color(rgb(0x60528f)).shadow_lg()
+            .p_1().font_family(".SystemUIFont").text_size(px(13.)).text_color(rgb(0xe8ecff))
+            .children(voci.into_iter().map(|(nome, testo, preset)| {
+                let attuale = preset == Some(self.imp.coordinatore.preset);
+                div().flex().items_center().h(px(27.)).px_2().rounded_sm().cursor_pointer()
+                    .debug_selector(move || nome.into())
+                    .when(preset.is_none(), |d| d.border_t_1().border_color(rgb(0x453769)))
+                    .hover(|d| d.bg(rgb(0x39315d)))
+                    .child(div().w(px(18.)).text_color(rgb(VIOLA)).child(if attuale { "✓" } else { "" }))
+                    .child(testo)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        this.menu_coord = false;
+                        if let Some(p) = preset {
+                            this.imp.coordinatore.preset = p;
+                            this.salva_impostazioni();
+                        } else {
+                            this.azzera_proporzioni();
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+            }));
+        div().absolute().inset_0().occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.menu_coord = false;
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(menu).into_any_element()
+    }
+
+    /// Lo stesso terminale e gli stessi comandi in tutte le posizioni.
     pub(crate) fn fascia(
         &mut self,
         id: u64,
-        vw: f32,
-        vh: f32,
-        h: f32,
+        r: Rett,
         rapporto: f32,
         tag: Vec<String>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let attivo = self.attivo == Some(id);
-        let testa_h = 24.;
-        let w = vw - 2. * MARGINE;
+        // Lasciamo quattro punti sul lato che confina con le tessere sollevate.
+        let (sx, dx, su) = match self.imp.coordinatore.preset {
+            Preset::Fascia => (0., 0., 4.),
+            Preset::Sinistra => (0., 4., 0.),
+            Preset::Destra => (4., 0., 0.),
+            Preset::Riquadro => (4., 0., 4.),
+            Preset::Separata => (0., 0., 0.),
+        };
+        let (w, h) = ((r.w - sx - dx).max(0.), (r.h - su).max(0.));
+        let stretta = w < 760. || self.spegni_coord;
+        let testa_h = if stretta { 48. } else { 24. };
         let f = self.imp.carattere_coordinatore(w - 16., rapporto);
         self.carattere_coord = f;
         let (cw, ch) = (rapporto * f, (f * 1.3).round());
         let cols = (((w - 16.) / cw) as u16).max(10);
-        let righe = (((h - testa_h - 12.) / ch) as u16).max(2);
+        let righe = (((h - testa_h - 8.) / ch) as u16).max(2);
         self.celle.insert(id, (cw, ch));
         // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
         let tema = crate::temi::notte();
@@ -178,14 +230,37 @@ impl Finestra {
                     }),
                 )
         });
-        let _ = window;
+        let titolo = bottone(if w < 360. { "◆ Menu ▾" } else { "◆ Coordinatore ▾" }, 0x30285b)
+            .debug_selector(|| "coord-menu".into())
+            .text_color(rgb(VIOLA)).font_weight(FontWeight::SEMIBOLD)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.menu_coord = true;
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let dettagli = div().id("coord-dettagli").flex_1().min_w_0().flex().items_center().gap_2().overflow_x_scroll()
+            .child(div().flex_none().text_color(rgb(VIOLA)).child(chi))
+            .children(self.coord.1.then(|| div().flex_none().text_color(rgb(0x9fb3d1)).child("voce")))
+            .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
+            .children(tags);
+        let comandi = div().id("coord-comandi").flex().min_w_0().flex_1().gap_2().items_center().overflow_x_scroll()
+            .when(!self.spegni_coord, |d| d.child(dettagli).child(self.scambia_coordinatore(cx)))
+            .child(self.spegni_coordinatore(cx));
+        let mut barra = div().flex().items_center().gap_2().h(px(24.)).child(titolo).child(self.pulsanti_zoom(cx));
+        let seconda = if stretta {
+            Some(div().flex().items_center().h(px(24.)).child(comandi))
+        } else {
+            barra = barra.child(comandi);
+            None
+        };
         Some(
             div()
                 .absolute()
-                .left(px(MARGINE))
-                .top(px(vh - MARGINE - h + 4.))
+                .debug_selector(|| "terminale-coord".into())
+                .left(px(r.x + sx))
+                .top(px(r.y + su))
                 .w(px(w))
-                .h(px(h - 4.))
+                .h(px(h))
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(if attivo { VIOLA } else { 0x3b3466 }))
@@ -208,21 +283,13 @@ impl Finestra {
                     div()
                         .h(px(testa_h))
                         .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_2()
                         .font_family(".SystemUIFont")
                         .text_size(px(12.))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .bg(rgb(0x17133a))
-                        .child(div().flex_none().text_color(rgb(VIOLA)).font_weight(FontWeight::SEMIBOLD).child(format!("◆ Coordinatore · {chi}")))
-                        .children(self.coord.1.then(|| div().flex_none().text_color(rgb(0x9fb3d1)).child("voce")))
-                        .child(div().flex_none().text_color(rgb(mosaico_vista::colore(sintesi))).child(sintesi.etichetta()))
-                        .child(self.pulsanti_zoom(cx))
-                        .child(div().flex_1().min_w_0().flex().gap_1().overflow_hidden().children(tags))
-                        .child(self.scambia_coordinatore(cx))
-                        .child(self.spegni_coordinatore(cx)),
+                        .child(barra)
+                        .children(seconda),
                 )
                 .child(
                     div()

@@ -13,7 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
-- Puoi regolare i caratteri del coordinatore con A− e A+ e tornare alla misura automatica con Auto. Jarvis CCode ricorda la scelta.
+- Puoi tenere il coordinatore in basso, di lato o in un riquadro, regolarne i caratteri con A−, A+ e Auto e trascinare i bordi per ridimensionare anche le tessere. Jarvis CCode ricorda le tue scelte.
 
 ### Miglioramenti
 

@@ -56,7 +56,7 @@ pub struct Coordinatore {
 pub struct Impostazioni {
     pub coordinatore: Coordinatore,
     /// Moltiplicatori dei pesi del mosaico, per ID persistente del custode.
-    pub proporzioni: std::collections::BTreeMap<u64, f32>,
+    pub proporzioni: crate::bordi::Proporzioni,
     /// La dimensione dei caratteri si adatta a terminali e finestra.
     pub automatica: bool,
     /// Moltiplica la dimensione automatica (1.0 = 100%).
@@ -193,6 +193,7 @@ impl Impostazioni {
         self.carattere = self.carattere.filter(|c| !c.trim().is_empty());
         self.minuti_pila = self.minuti_pila.clamp(5, 240);
         self.ore_standby = self.ore_standby.clamp(1, 24);
+        crate::bordi::sistema(&mut self.proporzioni);
         self.aspetti.retain(|_, a| !a.vuoto());
         self.ore_sicurezza = self.ore_sicurezza.min(168);
         self.contesto_alto = self.contesto_alto.clamp(CONTESTO_ALTO.0, CONTESTO_ALTO.1);

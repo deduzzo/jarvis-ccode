@@ -2,6 +2,9 @@
 //! manda al custode tasti e comandi. Non possiede terminali: si può chiudere e riaprire.
 
 mod affianca;
+mod aree;
+mod bordi;
+mod disposizione;
 mod aspetto;
 mod benvenuto;
 mod bersaglio;
@@ -59,7 +62,7 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
-use mosaico::{Posto, Rett, disponi};
+use mosaico::{Posto, Rett};
 use protocollo::{Evento, Info, Richiesta, TipoRichiesta};
 
 use collegamento::{Arrivo, Collegamento};
@@ -233,7 +236,9 @@ pub struct Finestra {
     /// Dove ogni tessera è disegnata ora (durante uno spostamento non coincide con `rett`).
     visto: HashMap<u64, Rett>,
     /// Ultima disposizione: si ricalcola solo se cambiano area, pesi o ferma.
-    disposizione: Option<(Rett, Vec<mosaico::Tessera>, Option<mosaico::Ferma>, Vec<(u64, Posto)>)>,
+    disposizione: Option<disposizione::Disposizione>,
+    gesto: Option<disposizione::Gesto>,
+    menu_coord: bool,
     /// Testo composto in corso (tasti morti, metodi di immissione) e la sessione in cui è iniziato.
     marcato: Option<(u64, String)>,
     /// Sessione in cui è stato premuto l'ultimo tasto non ripetuto.
@@ -1849,33 +1854,15 @@ impl Render for Finestra {
             .filter_map(|id| self.tessera(id).map(|t| (id, t.info.sintesi)))
             .collect();
         let coord_id = self.coord.2.filter(|k| self.tessera(*k).is_some());
-        let fascia_h = if coord_id.is_some() { (vh * 0.22).clamp(120., 240.) } else { fascia::SPENTA_H };
+        let aree = aree::calcola(vw, vh, coord_id.map(|_| &self.imp.coordinatore));
+        if coord_id.is_none() {
+            self.menu_coord = false;
+        }
         let evidenziata = self.evidenza.di(Instant::now()).filter(|e| self.attivo != Some(*e));
         let primo_piano = self.primo_piano.aggiorna(&visibili);
         let pesi = mosaico_vista::pesi(&stati, self.attivo, evidenziata, &discussioni, primo_piano);
-        let sopra = MARGINE + BARRA_H + 6.;
-        let area = Rett { x: MARGINE, y: sopra, w: (vw - 2. * MARGINE).max(0.), h: (vh - sopra - MARGINE - fascia_h).max(0.) };
-        // Una ferma presa con un'altra finestra non vale più: potrebbe coprire le altre o uscire dallo schermo.
-        if primo_piano.is_none() && self.disposizione.as_ref().is_some_and(|d| d.0 != area) {
-            self.fermo.libera();
-        }
-        let ferma = self.fermo.per_mosaico(primo_piano);
-        let posti = match &self.disposizione {
-            // Fra i due clic la barra deve restare sotto il puntatore. Una sessione
-            // comparsa o scomparsa fa comunque aggiornare il mosaico subito.
-            Some((a, p, _, posti)) if self.attesa_doppio_clic.is_some() && *a == area
-                && p.iter().map(|t| t.id).eq(pesi.iter().map(|t| t.id)) => posti.clone(),
-            Some((a, p, f, posti)) if *a == area && *p == pesi && *f == ferma => posti.clone(),
-            _ => {
-                let posti = if primo_piano.is_some() {
-                    mosaico::con_striscia(area, &pesi)
-                } else {
-                    disponi(area, &pesi, ferma)
-                };
-                self.disposizione = Some((area, pesi, ferma, posti.clone()));
-                posti
-            }
-        };
+        let area = aree.mosaico;
+        let posti = self.disponi(aree, pesi, primo_piano);
         let largo_primo = self.attivo.and_then(|a| {
             posti.iter().find_map(|(id, p)| match p {
                 Posto::Intera(r) if *id == a => Some(r.w),
@@ -1922,7 +1909,8 @@ impl Render for Finestra {
             };
             self.rett.insert(id, r);
             // Dove disegnarla ora: a metà dello spostamento verso `r`, se ce n'è uno.
-            let d = if movimento_ridotto {
+            // Un percorso fra i due bracci della L può attraversare il coordinatore.
+            let d = if movimento_ridotto || aree.estensione.is_some() || self.gesto.is_some() {
                 r
             } else {
                 let t = |inizio: Instant| (adesso - inizio).as_secs_f32() / DURATA_CORSA;
@@ -2372,20 +2360,26 @@ impl Render for Finestra {
             })
             .detach();
         }
-        let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
-        let fascia = match coord_id {
-            Some(k) => self.fascia(k, vw, vh, fascia_h, rapporto, tag, window, cx),
-            None => Some(self.fascia_spenta(vw, vh, cx)),
+        let fascia = match (coord_id, aree.coordinatore) {
+            (Some(k), Some(r)) => {
+                let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
+                self.fascia(k, r, rapporto, tag, cx)
+            }
+            (None, _) => Some(self.fascia_spenta(vw, vh, cx)),
+            _ => None,
         };
         if in_corsa {
             window.request_animation_frame();
         }
         elementi.extend(sopra);
+        if !in_corsa {
+            elementi.extend(self.bordi_tessere(cx));
+        }
         if stati.is_empty() {
             elementi.push(
                 div()
                     .absolute()
-                    .inset_0()
+                    .left(px(area.x)).top(px(area.y)).w(px(area.w)).h(px(area.h))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2758,7 +2752,7 @@ impl Render for Finestra {
                     this.esc_telefono(window, cx);
                     return;
                 }
-                if this.aspetto_aperto.take().is_some() {
+                if std::mem::take(&mut this.menu_coord) || this.aspetto_aperto.take().is_some() {
                     cx.notify();
                     return;
                 }
@@ -2795,8 +2789,12 @@ impl Render for Finestra {
             }))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.ancora = None))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.gesto.is_some() {
+                    return this.trascina_bordo(ev, window, cx);
+                }
                 // Trascinare dentro il terminale attivo seleziona il testo.
                 if ev.pressed_button != Some(MouseButton::Left) {
                     return;
@@ -2825,6 +2823,8 @@ impl Render for Finestra {
             )
             .children(elementi)
             .children(fascia)
+            .children(aree.coordinatore.map(|r| self.bordo_coordinatore(r, cx)))
+            .children(aree.coordinatore.filter(|_| self.menu_coord).map(|r| self.menu_disposizione(r, vw, vh, cx)))
             .children(scollegato.then(|| {
                 div()
                     .absolute()
@@ -3138,6 +3138,8 @@ impl Finestra {
             corsa: HashMap::new(),
             visto: HashMap::new(),
             disposizione: None,
+            gesto: None,
+            menu_coord: false,
             marcato: None,
             premuto: None,
             sel_testo: String::new(),
