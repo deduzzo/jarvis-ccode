@@ -3203,7 +3203,7 @@ mod tests {
             // Estremità destra della barra, anche quando resta solo il titolo.
             let p = vista.update(cx, |f, _| {
                 let r = f.visto[&id];
-                point(px(r.x + r.w - 16.), px(r.y + 10.))
+                point(px(r.x + r.w - 16. - PULSANTE_PRIMO_PIANO_W), px(r.y + 10.))
             });
             clic(cx, p, numero);
             vista.update(cx, |f, _| {
