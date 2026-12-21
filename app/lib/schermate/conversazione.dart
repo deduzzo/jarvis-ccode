@@ -385,7 +385,7 @@ class _SchermataConversazioneState extends State<SchermataConversazione> {
                 controller: _testo,
                 focusNode: _fuoco,
                 onInvia: _puoInviare && _invio == null ? _invia : null,
-                suggerimento: 'Scrivi un messaggio…',
+                suggerimento: 'Scrivi…',
                 dettatura: widget.dettatura,
               ),
             ],
