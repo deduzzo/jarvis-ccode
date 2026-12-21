@@ -893,12 +893,17 @@ fn segreto_di(c: &mut Cliente, id: u64) -> String {
     testo(&e).split("SEGRETO=").nth(1).unwrap().chars().take_while(|c| c.is_ascii_hexdigit()).collect()
 }
 
-/// Chiede lo schermo finché contiene `ago`; restituisce il testo.
+/// Chiede lo schermo finché contiene `ago`, conservando anche le righe precedenti.
+/// Alle dimensioni iniziali le 24 righe arrivano in un solo evento completo.
 fn aspetta_testo(c: &mut Cliente, id: u64, ago: &str) -> String {
     let fine = std::time::Instant::now() + Duration::from_secs(8);
     while std::time::Instant::now() < fine {
         c.manda(&Richiesta::Schermo { id });
-        if let Some(e) = c.aspetta(Duration::from_millis(500), |e| matches!(e, Evento::Righe { id: x, .. } if *x == id) && testo(e).contains(ago)) {
+        let evento = c.aspetta(Duration::from_millis(500), |e| {
+            matches!(e, Evento::Righe { id: x, .. } if *x == id) && testo(e).contains(ago)
+        });
+        // Se il testo compare in un aggiornamento parziale, richiedi subito lo schermo.
+        if let Some(e @ Evento::Righe { completo: true, .. }) = evento {
             return testo(&e);
         }
     }
@@ -2070,8 +2075,7 @@ fn standby_e_ripresa_stesso_id() {
     assert!(tardi.aspetta(S, |e| matches!(e, Evento::Standby { id: x, .. } if *x == id)).is_some());
     c.manda(&Richiesta::Riprendi { id });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.id == id)).is_some());
-    let schermo = aspetta_testo(&mut c, id, "ARGOMENTI=");
-    assert!(schermo.contains(&format!("ARGOMENTI=--resume {uuid}")), "{schermo}");
+    aspetta_testo(&mut c, id, &format!("ARGOMENTI=--resume {uuid}"));
     cu.ferma();
 }
 
@@ -4192,6 +4196,21 @@ fn sessione_locale_solo_con_il_si_dell_utente() {
     cu.ferma();
 }
 
+// Il programma finto registra gli argomenti prima di segnalare l'avvio. Sul terminale
+// SEGRETO e PRONTO possono arrivare in aggiornamenti diversi, ciascuno con le sole righe cambiate.
+const REGISTRA_ARGOMENTI: &str = r#"
+    printf '%s\0' "$@" > argomenti || exit 1
+    echo SEGRETO=$REGIA_SEGRETO
+    echo "PRONTO MODO=$GOOSE_MODE"
+    exec cat
+"#;
+
+fn argomenti_di(cartella: &Path) -> Vec<String> {
+    // Anche le istruzioni su più righe sono un singolo argomento.
+    let testo = std::fs::read_to_string(cartella.join("argomenti")).unwrap();
+    testo.split_terminator('\0').map(str::to_owned).collect()
+}
+
 /// Dopo il riavvio il custode riprende la conversazione di Codex con il suo id.
 /// La cartella base deve già valere, prima che la finestra la comunichi di nuovo.
 #[test]
@@ -4200,14 +4219,12 @@ fn sessione_codex_con_hook_e_ripresa() {
     let repo = tempfile::tempdir().unwrap();
     let progetto = repo.path().join("progetto");
     std::fs::create_dir_all(&progetto).unwrap();
-    let cmd = r#"
+    let cmd = format!(r#"
         echo ok >> prova || exit 1
         (echo no > ../altro/vietato) 2>/dev/null && exit 2
-        echo SEGRETO=$REGIA_SEGRETO
-        for a in "$@"; do case "$a" in --dangerously*|hooks.Perm*|resume|0aa1*) echo "ARG:$a";; esac; done
-        exec cat
-    "#;
-    let cu = avvia(d.path(), cmd);
+        {REGISTRA_ARGOMENTI}
+    "#);
+    let cu = avvia(d.path(), &cmd);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     c.manda(&Richiesta::Cartelle { radici: vec![repo.path().to_owned()] });
@@ -4216,12 +4233,13 @@ fn sessione_codex_con_hook_e_ripresa() {
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
     assert!(info.codex);
     let s = info.id;
-    let schermo = aspetta_testo(&mut c, s, "ARG:hooks.PermissionRequest");
-    assert!(schermo.contains("ARG:--dangerously-bypass-hook-trust"), "{schermo}");
-    assert!(schermo.contains("ARG:--dangerously-bypass-approvals-and-sandbox"), "{schermo}");
-    assert!(!schermo.contains("ARG:resume"), "{schermo}");
-    // SessionStart di Codex: il suo id della conversazione si salva.
     let seg = segreto_di(&mut c, s);
+    let args = argomenti_di(&progetto);
+    assert!(args.iter().any(|a| a.starts_with("hooks.PermissionRequest=")));
+    assert!(args.iter().any(|a| a == "--dangerously-bypass-hook-trust"));
+    assert!(args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"));
+    assert!(!args.iter().any(|a| a == "resume"));
+    // SessionStart di Codex: il suo id della conversazione si salva.
     let mut h = segnali(d.path());
     let sid = "0aa1b2c3-0000-4000-8000-000000000001";
     h.manda(&Richiesta::Segnale { id: s, segreto: seg, evento: serde_json::json!({"hook_event_name": "SessionStart", "session_id": sid, "source": "startup"}) });
@@ -4237,12 +4255,13 @@ fn sessione_codex_con_hook_e_ripresa() {
     assert!(salvato, "{}", std::fs::read_to_string(&stato).unwrap_or_default());
     cu.ferma();
     // Riavvio: la sessione riprende la conversazione Codex.
-    let cu = avvia(d.path(), cmd);
+    let cu = avvia(d.path(), &cmd);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    let schermo = aspetta_testo(&mut c, s, &format!("ARG:{sid}"));
-    assert!(schermo.contains("ARG:--dangerously-bypass-approvals-and-sandbox"), "{schermo}");
-    assert!(schermo.contains("ARG:resume"), "{schermo}");
+    aspetta_testo(&mut c, s, "PRONTO");
+    let args = argomenti_di(&progetto);
+    assert!(args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"));
+    assert!(args.windows(2).any(|a| a == ["resume", sid]));
     assert_eq!(std::fs::read_to_string(progetto.join("prova")).unwrap(), "ok\nok\n");
     assert!(!repo.path().join("altro/vietato").exists());
     cu.ferma();
@@ -4273,13 +4292,15 @@ fn codex_non_salta_la_fiducia_di_hook_del_progetto() {
     let progetto = repo.path().join("progetto");
     std::fs::create_dir_all(progetto.join(".codex")).unwrap();
     std::fs::write(progetto.join(".codex/hooks.json"), "{}").unwrap();
-    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; for a in \"$@\"; do case \"$a\" in --dangerously*|hooks.Stop*) echo \"ARG:$a\";; esac; done; exec cat");
+    let cu = avvia(d.path(), REGISTRA_ARGOMENTI);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Codex".into() });
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!() };
-    let schermo = aspetta_testo(&mut c, info.id, "ARG:hooks.Stop");
-    assert!(!schermo.contains("--dangerously-bypass-hook-trust"), "{schermo}");
+    aspetta_testo(&mut c, info.id, "PRONTO");
+    let args = argomenti_di(&info.cartella);
+    assert!(args.iter().any(|a| a.starts_with("hooks.Stop=")));
+    assert!(!args.iter().any(|a| a == "--dangerously-bypass-hook-trust"));
     cu.ferma();
 }
 
@@ -4329,29 +4350,32 @@ fn sessione_goose_con_estensione_e_ripresa() {
     let dev = tempfile::tempdir().unwrap();
     let progetto = dev.path().join("progetto");
     std::fs::create_dir_all(&progetto).unwrap();
-    let cmd = "echo SEGRETO=$REGIA_SEGRETO MODO=$GOOSE_MODE; for a in \"$@\"; do case \"$a\" in session|--resume|regia-*|regia:*) echo \"ARG:$a\";; esac; done; exec cat";
-    let cu = avvia(d.path(), cmd);
+    let cu = avvia(d.path(), REGISTRA_ARGOMENTI);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     c.manda(&Richiesta::Cartelle { radici: vec![dev.path().to_owned()] });
     c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Goose".into() });
     let info = attesa_ruolo(&mut c, 1, false);
     assert!(info.goose && !info.codex);
-    let schermo = aspetta_testo(&mut c, info.id, "ARG:regia:");
-    assert!(schermo.contains("ARG:session") && schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
-    assert!(schermo.contains("MODO=smart_approve"), "{schermo}");
-    assert!(!schermo.contains("ARG:--resume"), "{schermo}");
+    aspetta_testo(&mut c, info.id, "PRONTO MODO=smart_approve");
+    let args = argomenti_di(&info.cartella);
+    let nome = format!("regia-{}", info.uuid);
+    assert!(args.iter().any(|a| a == "session"));
+    assert!(args.windows(2).any(|a| a == ["--name", &nome]));
+    assert!(args.iter().any(|a| a.starts_with("regia:")));
+    assert!(!args.iter().any(|a| a == "--resume"));
     let stato = d.path().join("stato.json");
     assert!(std::fs::read_to_string(&stato).unwrap().contains("\"goose\": \"Goose\""));
     cu.ferma();
-    let cu = avvia(d.path(), cmd);
+    let cu = avvia(d.path(), REGISTRA_ARGOMENTI);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    let schermo = aspetta_testo(&mut c, info.id, "ARG:--resume");
-    assert!(schermo.contains("MODO=smart_approve"), "{schermo}");
-    assert!(schermo.contains(&format!("ARG:regia-{}", info.uuid)), "{schermo}");
+    aspetta_testo(&mut c, info.id, "PRONTO MODO=smart_approve");
+    let args = argomenti_di(&info.cartella);
+    assert!(args.iter().any(|a| a == "--resume"));
+    assert!(args.windows(2).any(|a| a == ["--name", &nome]));
     // L'estensione c'è già nella sessione Goose: non si ripassa.
-    assert!(!schermo.contains("ARG:regia:"), "{schermo}");
+    assert!(!args.iter().any(|a| a.starts_with("regia:")));
     c.manda(&Richiesta::Cartelle { radici: vec![] });
     let avviso = c.aspetta(S, |e| matches!(e, Evento::Errore { .. }));
     assert!(matches!(&avviso, Some(Evento::Errore { messaggio }) if messaggio.contains("cambiate")), "{avviso:?}");
@@ -5663,14 +5687,17 @@ fn lucchetto_codex_e_goose_riprendono_col_proprio_id() {
         }
         c.manda(&Richiesta::Blocca { id });
         let nuova = attesa_ruolo(&mut c, id, true);
+        // Il progetto è in sola lettura. Aspetta ogni riga separatamente.
         if info.codex {
             assert_eq!(nuova.uuid, sid);
-            let testo = aspetta_testo(&mut c, id, &format!("ARG:{sid}"));
-            assert!(testo.contains("ARG:read-only") && testo.contains("ARG:resume"), "{testo}");
+            aspetta_testo(&mut c, id, "ARG:read-only");
+            aspetta_testo(&mut c, id, "ARG:resume");
+            aspetta_testo(&mut c, id, &format!("ARG:{sid}"));
         } else {
             assert_eq!(nuova.uuid, info.uuid);
-            let testo = aspetta_testo(&mut c, id, "ARG:--resume");
-            assert!(testo.contains("MODO=approve") && testo.contains(&format!("ARG:regia-{}", info.uuid)), "{testo}");
+            aspetta_testo(&mut c, id, "ARG:--resume");
+            aspetta_testo(&mut c, id, "MODO=approve");
+            aspetta_testo(&mut c, id, &format!("ARG:regia-{}", info.uuid));
         }
     }
     cu.ferma();
@@ -5718,26 +5745,20 @@ fn lucchetto_aperture_automatiche_anche_loro_in_sola_lettura() {
 
 #[test]
 fn ibernazione_coordinatore_codex_riprende_la_conversazione_nella_stessa_cartella() {
-    let cmd = r#"
-        echo SEGRETO=$REGIA_SEGRETO
-        for a in "$@"; do case "$a" in hooks.SessionStart*) echo HOOK;; resume|0aa1*) echo "ARG:$a";; esac; done
-        echo PRONTO
-        exec cat
-    "#;
     let sid = "0aa1b2c3-0000-4000-8000-000000000001";
     for avvio in [false, true] {
         let d = tempfile::tempdir().unwrap();
-        let cu = avvia(d.path(), cmd);
+        let cu = avvia(d.path(), REGISTRA_ARGOMENTI);
         let mut c = Cliente::nuovo(d.path());
         c.manda(&Richiesta::Iscriviti);
         c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: false });
         let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) else { panic!() };
         let id = info.id;
         let segreto = segreto_di(&mut c, id);
-        let prima = aspetta_testo(&mut c, id, "PRONTO");
-        assert!(!prima.contains("ARG:resume"));
+        let prima = argomenti_di(&info.cartella);
+        assert!(!prima.iter().any(|a| a == "resume"));
+        assert!(prima.windows(2).any(|a| a[0] == "-c" && a[1].starts_with("hooks.SessionStart=")), "manca l’hook per il primo turno");
         if avvio {
-            assert!(prima.contains("HOOK"), "manca l’hook per il primo turno");
             let mut h = segnali(d.path());
             h.manda(&Richiesta::Segnale { id, segreto, evento: serde_json::json!({"hook_event_name":"SessionStart", "session_id":sid}) });
             assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
@@ -5754,13 +5775,14 @@ fn ibernazione_coordinatore_codex_riprende_la_conversazione_nella_stessa_cartell
         c.aspetta(S, |e| matches!(e, Evento::Ibernazione { restano: 0 })).unwrap();
         cu.ferma();
 
-        let cu = avvia(d.path(), cmd);
+        let cu = avvia(d.path(), REGISTRA_ARGOMENTI);
         let mut c = Cliente::nuovo(d.path());
         c.manda(&Richiesta::Iscriviti);
         let Some(Evento::Sessioni { sessioni }) = c.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
         assert!(sessioni.iter().any(|s| s.id == id && s.coordinatore && s.cartella == info.cartella));
-        let dopo = aspetta_testo(&mut c, id, "PRONTO");
-        assert!(dopo.contains("ARG:resume") && dopo.contains(sid), "conversazione Codex non ripresa");
+        aspetta_testo(&mut c, id, "PRONTO");
+        let dopo = argomenti_di(&info.cartella);
+        assert!(dopo.windows(2).any(|a| a == ["resume", sid]), "conversazione Codex non ripresa");
         cu.ferma();
     }
 }
