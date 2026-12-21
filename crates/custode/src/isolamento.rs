@@ -652,6 +652,26 @@ mod tests {
     #[test]
     fn appcontainer_legge_solo_la_propria_conversazione_dal_profilo_ridotto() {
         use std::fs;
+        // Apri i file per nome come fa l'agente. "type" di cmd può richiedere
+        // anche di elencare la cartella padre, che deve rimanere inaccessibile.
+        const FIGLIO: &str = "REGIA_PROVA_PROFILO_CLAUDE";
+        if std::env::var_os(FIGLIO).is_some() {
+            let profilo = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+            let turni = profilo.join(r"projects\esempio");
+            let impostazioni = profilo.join("settings.json");
+            assert_eq!(fs::read_to_string(&impostazioni).unwrap(), "{}");
+            assert_eq!(fs::read_to_string(turni.join(format!("{UUID}.jsonl"))).unwrap(), "turno");
+            assert_eq!(fs::read_to_string(profilo.join("session-env").join(UUID).join("hook")).unwrap(), "ok");
+            let contenuto = fs::read_to_string(profilo.join(".claude.json")).unwrap();
+            assert!(contenuto.contains("hasCompletedOnboarding") && !contenuto.contains("riservato"));
+            assert_eq!(fs::write(&impostazioni, "cambiato").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(fs::read_dir(&turni).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            for file in [profilo.parent().unwrap().join(".claude.json"), turni.join("altrui.jsonl"), profilo.join(r"projects\altro\turni.jsonl")] {
+                assert_eq!(fs::read_to_string(&file).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "{}", file.display());
+            }
+            println!("profilo verificato");
+            return;
+        }
         let d = tempfile::tempdir().unwrap();
         let casa = d.path().canonicalize().unwrap();
         let [claude, privata, progetto, tmp, dati] = [".claude", "privata", "repo", "tmp", "dati"].map(|p| casa.join(p));
@@ -670,27 +690,21 @@ mod tests {
         assert!(profilo_claude(&claude, &progetto, &config, &privata, &mut s).unwrap());
         let segnali = d.path().join("dati/segnali.sock");
         let _ascolto = sistema::ipc::ascolta(&segnali).unwrap();
+        let programmi = d.path().join("programmi");
+        fs::create_dir(&programmi).unwrap();
+        let exe = programmi.join("prova.exe");
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         let sistema = std::env::var("SystemRoot").unwrap();
-        let cmd = Path::new(&sistema).join(r"System32\cmd.exe");
-        let env = [("SystemRoot".into(), sistema.clone()), ("windir".into(), sistema)];
-        let (_, _, g) = sistema::gabbia::sessione(&cmd, vec![], &progetto, &tmp, &s, &[], &segnali).unwrap();
-        let leggi = |file: &str| {
-            let args = ["/d", "/q", "/c", "type", file].map(String::from);
-            let uscita = fs::File::create(tmp.join("uscita")).unwrap();
-            let errori = fs::File::create(tmp.join("errori")).unwrap();
-            let codice = g.avvia(&cmd, &args, &d.path().join("repo"), &env, &uscita, &errori).unwrap().aspetta().unwrap();
-            (codice, fs::read_to_string(tmp.join("uscita")).unwrap())
-        };
-        assert_eq!(leggi(r"..\privata\settings.json"), (0, "{}".into()));
-        assert_eq!(leggi(&format!(r"..\privata\projects\esempio\{UUID}.jsonl")), (0, "turno".into()));
-        assert_eq!(leggi(&format!(r"..\privata\session-env\{UUID}\hook")), (0, "ok".into()));
-        let (codice, contenuto) = leggi(r"..\privata\.claude.json");
-        assert_eq!(codice, 0);
-        assert!(contenuto.contains("hasCompletedOnboarding") && !contenuto.contains("riservato"));
-        for file in [r"..\.claude.json", r"..\privata\projects\esempio\altrui.jsonl", r"..\privata\projects\altro\turni.jsonl"] {
-            let (codice, contenuto) = leggi(file);
-            assert!(codice != 0 && contenuto.is_empty(), "{file}");
-        }
+        let env = [("SystemRoot".into(), sistema.clone()), ("windir".into(), sistema),
+            ("CLAUDE_CONFIG_DIR".into(), privata.display().to_string()), (FIGLIO.into(), "1".into())];
+        let (_, _, g) = sistema::gabbia::sessione(&exe, vec![], &progetto, &tmp, &s, &[&programmi], &segnali).unwrap();
+        let args = ["--exact", std::thread::current().name().unwrap(), "--nocapture"].map(String::from);
+        let uscita = fs::File::create(tmp.join("uscita")).unwrap();
+        let errori = fs::File::create(tmp.join("errori")).unwrap();
+        let codice = g.avvia(&exe, &args, &d.path().join("repo"), &env, &uscita, &errori).unwrap().aspetta().unwrap();
+        let testo = fs::read_to_string(tmp.join("uscita")).unwrap();
+        let errori = fs::read_to_string(tmp.join("errori")).unwrap();
+        assert!(codice == 0 && testo.contains("profilo verificato"), "{codice}: {testo} {errori}");
     }
 
     #[test]
