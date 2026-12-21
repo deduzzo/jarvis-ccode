@@ -265,10 +265,16 @@ pub fn argomenti_codex(regia: &Path, istruzioni: &str) -> Vec<String> {
     let s = |x: &str| serde_json::Value::String(x.to_string()).to_string();
     let mut v = argomenti_codex_mcp(regia, istruzioni, "[\"mcp\",\"--coordinatore\"]");
     // Il coordinatore non resta fermo su una richiesta di permesso (vedi le sessioni).
-    v.push("--approve-for-me".into());
+    v.extend(approva_da_solo());
     v.push("-c".into());
     v.push(format!("notify=[{},\"notifica-codex\"]", s(&regia.display().to_string())));
     v
+}
+
+/// Codex valuta da solo le richieste di permesso, nel sandbox del progetto. Il sandbox si scrive
+/// anche nella configurazione: una configurazione dell'utente più larga non lo allarga.
+fn approva_da_solo() -> [String; 3] {
+    ["--approve-for-me".into(), "-c".into(), "sandbox_mode=\"workspace-write\"".into()]
 }
 
 fn argomenti_codex_mcp(regia: &Path, istruzioni: &str, mcp: &str) -> Vec<String> {
@@ -329,7 +335,7 @@ pub fn argomenti_sessione_codex(regia: &Path, istruzioni: &str, cartella: &Path,
     if sola_lettura {
         v.extend(["-s".to_string(), "read-only".to_string()]);
     } else {
-        v.push("--approve-for-me".to_string());
+        v.extend(approva_da_solo());
     }
     if let Some(id) = riprendi.filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
         v.extend(["resume".to_string(), id.to_string()]);
@@ -884,8 +890,11 @@ mod prove_colori {
         // In sola lettura resta il sandbox read-only: approve-for-me darebbe la scrittura.
         let v = argomenti_sessione_codex(Path::new("/x/regia"), "", d.path(), true, None);
         assert!(!v.iter().any(|a| a == "--approve-for-me"), "{v:?}");
-        // Anche il coordinatore Codex.
-        assert!(argomenti_codex(Path::new("/x/regia"), "").iter().any(|a| a == "--approve-for-me"));
+        let v = argomenti_sessione_codex(Path::new("/x/regia"), "", d.path(), false, None);
+        assert!(v.iter().any(|a| a == "sandbox_mode=\"workspace-write\""), "{v:?}");
+        // Anche il coordinatore Codex, con lo stesso sandbox.
+        let c = argomenti_codex(Path::new("/x/regia"), "");
+        assert!(c.iter().any(|a| a == "--approve-for-me") && c.iter().any(|a| a == "sandbox_mode=\"workspace-write\""), "{c:?}");
     }
 
     #[test]
