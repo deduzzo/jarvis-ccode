@@ -14,11 +14,19 @@ fn vivo(pid: i32) -> bool {
 
 #[test]
 fn sigterm_chiude_le_sessioni() {
+    // Una sessione che ignora SIGHUP: senza una chiusura vera sopravvive al custode.
+    controlla_arresto("trap '' HUP; echo $$ > pid; while :; do sleep 1; done", false);
+}
+
+#[test]
+fn la_sessione_puo_salvare_prima_di_uscire() {
+    controlla_arresto("trap 'echo ok > salvato; exit' HUP; echo $$ > pid; while :; do sleep 1; done", true);
+}
+
+fn controlla_arresto(prova: &str, deve_salvare: bool) {
     let d = tempfile::tempdir().unwrap();
     let (dati, cartella) = (d.path().join("dati"), d.path().join("progetto"));
     std::fs::create_dir_all(&cartella).unwrap();
-    // Una sessione che ignora SIGHUP: senza una chiusura vera sopravvive al custode.
-    let prova = "trap '' HUP; echo $$ > pid; while :; do sleep 1; done";
     let mut cu = Command::new(env!("CARGO_BIN_EXE_regia-custode"))
         // Il diario del custode di prova resta nella cartella della prova.
         .env("REGIA_DIARI", d.path().join("diari"))
@@ -52,5 +60,8 @@ fn sigterm_chiude_le_sessioni() {
     assert!(!vivo(pid), "la sessione {pid} è sopravvissuta al custode");
     assert!(stato.success(), "{stato:?}");
     assert!(!sock.exists(), "socket rimasto");
+    if deve_salvare {
+        assert_eq!(std::fs::read_to_string(cartella.join("salvato")).unwrap(), "ok\n");
+    }
     let _ = std::fs::remove_file(&file);
 }

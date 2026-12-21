@@ -83,7 +83,7 @@ fn main() {
     if let Ok(a) = std::env::var("REGIA_PONTE_ARGOMENTI") {
         ponte.argomenti = a.split_whitespace().map(str::to_string).collect();
     }
-    let arresto = sistema::processi::prepara_arresto();
+    let mut arresto = sistema::processi::prepara_arresto();
     // Su Windows le sessioni e i loro figli si chiudono con il custode, anche se crolla.
     if !sistema::processi::lega_i_discendenti() {
         protocollo::guaio!("regia-custode: i processi figli non sono legati al custode");

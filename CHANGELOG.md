@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- Su Mac e Linux le sessioni ricevono il segnale di chiusura del custode e hanno il tempo di salvare la conversazione prima dell’uscita.
+
 ## [v0.5.18] - 2026-12-21 11:27
 
 ### Novità
