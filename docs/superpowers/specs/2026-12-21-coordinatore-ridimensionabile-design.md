@@ -15,6 +15,8 @@ La fascia del coordinatore occupa tutta la larghezza in basso (22% dell'altezza,
   - *Automatico* (predefinito): la grandezza si sceglie in base allo spazio, così una riga tiene circa 60 colonne, entro i limiti di leggibilità delle impostazioni di accessibilità.
   - *Manuale*: A− e A+ nella barra del coordinatore, oppure ⌘− e ⌘+ quando il coordinatore è attivo; «Auto» torna all'automatico. La scelta si salva.
 
+- **Anche le tessere del mosaico sono ridimensionabili** (richiesta dell'utente). Si trascina il bordo tra due tessere vicine per spostare spazio dall'una all'altra. La disposizione automatica resta (più spazio all'attiva e a chi lavora), ma moltiplica i propri pesi per le proporzioni scelte dall'utente, salvate per sessione (id stabile) e ricordate tra un avvio e l'altro. Doppio clic sul bordo, o «Disposizione automatica» nel menu, azzera le proporzioni. Durante il trascinamento la disposizione non si ricalcola da sola; le tessere in primo piano e la ferma esistente restano come oggi.
+
 ## Vincoli
 - Rust, GPUI 0.3, `crates/finestra`. Impostazioni salvate come le altre in `impostazioni.json` (campi nuovi con default che riproducono il comportamento di oggi).
 - Le prove non toccano i dati dell'utente.
