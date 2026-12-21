@@ -32,6 +32,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Con il trackpad o la rotella ora scorri anche le sessioni di Claude Code a tutto schermo (`"tui": "fullscreen"`) e gli altri programmi che usano il mouse: lo scorrimento arriva al programma nel punto in cui si trova il puntatore.
 - Quando blocchi una sessione di Claude Code, gli hook di avvio possono salvare il proprio ambiente e su Mac il socket dei messaggi resta nella cartella temporanea privata.
 - Se la pulizia di una cartella temporanea fallisce mentre parte un altro processo, il custode può riprovarla già al primo riavvio.
 - Su Windows una sessione in sola lettura non può modificare o cancellare le memorie del progetto di Claude, nemmeno quelle create dopo l’avvio.

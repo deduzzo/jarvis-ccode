@@ -173,7 +173,7 @@ mod tests {
             R::Iscriviti,
             R::Elenco,
             R::Schermo { id: 1 },
-            R::Scorri { id: 1, righe: 3 },
+            R::Scorri { id: 1, righe: 3, punto: None },
             R::Cerca { testo: "x".into() },
             R::ModelliLocali,
             R::UltimeRisposte { id: 1 },

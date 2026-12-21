@@ -430,7 +430,8 @@ fn chiusura_di_un_processo_che_ignora_sighup() {
 
 /// La rotella su un programma a schermo alternativo manda frecce solo con la modalità 1007
 /// (attiva di norma, come in alacritty) e mai se il programma ha chiesto il mouse: in quel caso
-/// le frecce sposterebbero una scelta che il programma si aspetta dal mouse.
+/// le frecce sposterebbero una scelta che il programma si aspetta dal mouse (gli arriva la
+/// rotella, vedi `rotella_al_programma_che_vuole_il_mouse`).
 #[test]
 fn rotella_senza_scorrimento_alternativo() {
     for (modo, atteso) in [
@@ -447,7 +448,7 @@ fn rotella_senza_scorrimento_alternativo() {
         c.manda(&Richiesta::Schermo { id });
         assert!(c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })).is_some());
         std::thread::sleep(Duration::from_millis(300));
-        c.manda(&Richiesta::Scorri { id, righe: 3 });
+        c.manda(&Richiesta::Scorri { id, righe: 3, punto: None });
         std::thread::sleep(Duration::from_millis(200));
         tasti(&mut c, id, "fine\r");
         let visto = std::cell::RefCell::new(String::new());
@@ -456,7 +457,43 @@ fn rotella_senza_scorrimento_alternativo() {
             visto.borrow().contains(" e")
         });
         let visto = visto.into_inner();
-        assert_eq!(visto.contains("033"), atteso, "modo «{modo}»: {visto}");
+        assert_eq!(visto.contains("033 [ A"), atteso, "modo «{modo}»: {visto}");
+        cu.ferma();
+    }
+}
+
+/// Se il programma ha chiesto il mouse (Claude Code a tutto schermo: 1049, 1000, 1006) la rotella
+/// gli arriva come eventi del mouse nel punto del puntatore: senza, il trackpad non scorreva.
+#[test]
+fn rotella_al_programma_che_vuole_il_mouse() {
+    for (modo, punto, atteso) in [
+        // SGR: pulsante 64 (rotella su), carattere e riga contati da 1.
+        ("printf '\\033[?1000h\\033[?1006h'; ", Some((2, 5)), "LETTO:~[<64;6;3M"),
+        // Senza punto: il centro dello schermo (80×24 → riga 12, carattere 40).
+        ("printf '\\033[?1000h\\033[?1006h'; ", None, "LETTO:~[<64;41;13M"),
+        // Codifica classica: ESC [ M, poi pulsante, carattere e riga più 32 (96 = «`»).
+        ("printf '\\033[?1000h'; ", Some((2, 5)), "LETTO:~[M`&#"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let cmd = format!("printf '\\033[?1049h'; {modo}read -r x; printf 'LETTO:%s\\n' \"$x\" | tr '\\033' '~'; sleep 5");
+        let cu = avvia(d.path(), &cmd);
+        let mut c = Cliente::nuovo(d.path());
+        c.manda(&Richiesta::Iscriviti);
+        let id = apri(&mut c, d.path());
+        c.manda(&Richiesta::Dimensione { id, cols: 80, righe: 24 });
+        c.manda(&Richiesta::Schermo { id });
+        assert!(c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })).is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        c.manda(&Richiesta::Scorri { id, righe: 1, punto });
+        std::thread::sleep(Duration::from_millis(200));
+        tasti(&mut c, id, "fine\r");
+        let visto = std::cell::RefCell::new(String::new());
+        c.aspetta(S, |e| {
+            visto.borrow_mut().push_str(&testo(e));
+            visto.borrow().contains("LETTO:")
+        });
+        let visto = visto.into_inner();
+        assert!(visto.contains(atteso), "modo «{modo}» {punto:?}: atteso «{atteso}» in {visto}");
         cu.ferma();
     }
 }
