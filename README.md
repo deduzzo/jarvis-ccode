@@ -38,6 +38,7 @@ Con un modello locale o aziendale **il codice lo scrive la sessione e il coordin
 - **Chi ha bisogno di te viene avanti**: permessi e domande si sollevano con i pulsanti delle risposte; ogni tessera mostra lo stato (lavora, aspetta un prompt, chiede un permesso), i sottoagenti attivi e quelli appesi.
 - **Sessioni sempre vive**: le tiene un processo separato, il custode, anche se chiudi la finestra. Quelle ferme escono dal mosaico, vanno nella pila e dopo un po' in standby per liberare memoria.
 - **Progetti a portata di mano**: ⌘K cerca tra progetti e sessioni; ogni progetto può descriversi in un file `REGIA.md`, e una sessione può chiedere di aprire un altro progetto quando il lavoro lo richiede.
+- **Scrittura nel progetto**. Su Mac e Linux, nelle cartelle dei progetti che hai scelto, Claude Code e Codex possono modificare solo il proprio progetto. Il coordinatore affida le modifiche alle sessioni. Con il lucchetto aperto tutti hanno accesso ai tuoi file e alle credenziali, anche per Git, SSH e Docker. Fuori dalle cartelle dei progetti valgono i permessi del tuo account, salvo le protezioni di Jarvis CCode. Su Windows o se la gabbia manca, la finestra ti avvisa. [Dettagli e limiti](docs/guida.md#dove-possono-scrivere-claude-code-e-codex).
 - **Caratteri che si adattano** al numero di tessere e alla finestra, con un fattore regolabile.
 
 ### Sopra il mosaico

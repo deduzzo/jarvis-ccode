@@ -10,3 +10,4 @@ pub mod processi;
 pub mod programmi;
 #[cfg(unix)]
 pub mod sola_lettura;
+pub mod scrittura;

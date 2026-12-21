@@ -1,4 +1,4 @@
-//! Scritture di servizio delle sessioni in gabbia. Stessa lista sui tre sistemi.
+//! Scritture di servizio delle sessioni in sola lettura. Stessa lista sui tre sistemi.
 //! Le cartelle dei programmi di prova non ricevono alcuna eccezione.
 
 use crate::Comando;
@@ -18,7 +18,6 @@ pub(crate) struct Isolamento {
     _accesso: Option<portachiavi::Accesso>,
     _temporanea: crate::temporanee::Temporanea,
     pub tmp: PathBuf,
-    pub progetto: PathBuf,
     pub scritture: Scritture,
     #[cfg(windows)]
     pub leggibili: Vec<PathBuf>,
@@ -160,7 +159,7 @@ fn servizi_claude(claude: &Path, cartella: &Path, progetto: &Path, progetti: &[P
         if !p.try_exists()? || p.canonicalize()? != p {
             continue;
         }
-        if nome.ends_with(".json") || nome.ends_with(".md") {
+        if nome.contains('.') {
             sistema::file::apri_senza_collegamenti(&p)?;
         } else if !p.is_dir() {
             return Err(negata(&p));
@@ -312,7 +311,7 @@ fn profilo_claude(claude: &Path, progetto: &Path, originale: &Path, privata: &Pa
         let tema = pref.theme.as_deref().filter(|s| matches!(*s,
             "light" | "dark" | "light-daltonized" | "dark-daltonized" | "light-ansi" | "dark-ansi"
         )).unwrap_or("dark");
-        let mut ridotto = serde_json::json!({"hasCompletedOnboarding": true, "theme": tema});
+        let mut ridotto = serde_json::json!({"hasCompletedOnboarding": pref.has_completed_onboarding, "theme": tema});
         // Non ereditare la fiducia da altre cartelle, neppure dal genitore.
         // La voce intera può contenere comandi MCP e permessi per gli strumenti.
         if let Some(percorso) = progetto.to_str()
@@ -332,7 +331,7 @@ fn profilo_claude(claude: &Path, progetto: &Path, originale: &Path, privata: &Pa
     if let Some(registro) = plugin {
         pubblica("plugins/installed_plugins.json", registro)?;
     }
-    for nome in ["projects", "session-env"] {
+    for nome in ["session-env", "projects"] {
         collega_cartella(&claude.join(nome), &privata.join(nome))?;
     }
     // Il tmpfs di Linux copre anche il profilo ridotto. Rimontalo una sola
@@ -431,20 +430,6 @@ exec /bin/sh -c "$1"
     Ok(p)
 }
 
-/// Non trasformare in spazio di lavoro il profilo, una sua cartella riservata o
-/// una cartella che contiene altri progetti. Confronta anche i percorsi fisici.
-fn verifica_progetto(progetto: &Path, casa: &Path, riservate: &[PathBuf], progetti: &[PathBuf]) -> io::Result<()> {
-    let coincide = |p: &Path| dentro(progetto, p) && dentro(p, progetto);
-    let sovrapposta = |p: &Path| dentro(progetto, p) || dentro(p, progetto);
-    if dentro(casa, progetto)
-        || riservate.iter().any(|p| sovrapposta(p) || p.canonicalize().is_ok_and(|p| sovrapposta(&p)))
-        || progetti.iter().any(|p| !coincide(p) && dentro(p, progetto))
-    {
-        return Err(negata(progetto));
-    }
-    Ok(())
-}
-
 /// Codex 0.179 apre installation_id in scrittura anche se esiste già.
 /// I blocchi dello scrittore e gli alias per apply_patch sono privati, come
 /// le trascrizioni. La radice del profilo rimane in sola lettura.
@@ -482,14 +467,11 @@ fn profilo_codex(codex: &Path, privata: &Path, scritture: &mut Scritture) -> io:
 
 const FILE_CODEX: [&str; 5] = ["auth.json", "config.toml", "AGENTS.md", "AGENTS.override.md", "hooks.json"];
 
+#[cfg(windows)]
 fn copia_configurazione(codex: &Path, privata: &Path) -> io::Result<()> {
     for nome in FILE_CODEX {
         let p = codex.join(nome);
         let file = privata.join(nome);
-        #[cfg(unix)]
-        if file.is_symlink() {
-            std::fs::remove_file(&file)?;
-        }
         if p.try_exists()? {
             let mut origine = sistema::file::apri_senza_collegamenti(&p)?;
             let mut copia = std::fs::File::create_new(&file)?;
@@ -501,29 +483,16 @@ fn copia_configurazione(codex: &Path, privata: &Path) -> io::Result<()> {
 }
 
 impl Isolamento {
-    // In assenza della gabbia i comandi hanno il sandbox interno, ma Codex
-    // stesso potrebbe aggiornare i file collegati. Dagli solo copie private.
-    #[cfg(unix)]
-    pub fn prepara_ripiego(&self) -> io::Result<()> {
-        let privata = self._temporanea.path().join("codex");
-        if privata.is_dir() {
-            let casa = sistema::cartelle::casa().canonicalize()?;
-            copia_configurazione(&radice(&casa, "CODEX_HOME", ".codex")?, &privata)?;
-        }
-        Ok(())
-    }
-
     pub fn prepara(a: &Avvio, env: &mut HashMap<String, String>) -> io::Result<Self> {
-        let coordinatore = a.ruolo == Ruolo::Coordinatore(protocollo::ModoCoordinatore::Codex);
-        let scrittura = coordinatore || (a.codex && a.ruolo == Ruolo::Normale);
+        debug_assert_eq!(a.ruolo, Ruolo::SolaLettura);
         let mut progetti: Vec<_> = a.progetti.iter().filter_map(|p| p.canonicalize().ok()).collect();
         let base = std::env::temp_dir().canonicalize()?;
         let dati = a.segnali.parent().ok_or_else(|| negata(a.segnali))?;
         if dentro_repository(&base) || progetti.iter().any(|p| dentro(&base, p)) || dentro(&base, dati) {
             return Err(negata(&base));
         }
-        let cartella = a.cartella.canonicalize()?;
-        if !coordinatore && dentro(&base, &cartella) {
+        let progetto = a.cartella.canonicalize()?;
+        if dentro(&base, &progetto) {
             return Err(negata(&base));
         }
         let temporanea = crate::temporanee::Temporanea::nuova(dati, &base)?;
@@ -532,12 +501,11 @@ impl Isolamento {
             std::fs::create_dir(&p)?;
             Ok::<_, io::Error>(p)
         };
-        let progetto = if coordinatore { crea("coordinatore")? } else { cartella };
-        let claude = matches!(a.comando, Comando::Claude) && !a.codex && !coordinatore && a.goose.is_none();
-        let tmp = if coordinatore || a.codex { crea("tmp")? } else if claude { crea("t")? } else { temporanea.path().to_path_buf() };
+        let claude = matches!(a.comando, Comando::Claude) && !a.codex && a.goose.is_none();
+        let tmp = if a.codex { crea("tmp")? } else if claude { crea("t")? } else { temporanea.path().to_path_buf() };
         let percorso = tmp.to_str().ok_or_else(|| negata(&tmp))?;
         env.insert("TMPDIR".into(), percorso.into());
-        if !a.codex && !coordinatore && a.goose.is_none() {
+        if !a.codex && a.goose.is_none() {
             env.insert("CLAUDE_CODE_TMPDIR".into(), percorso.into());
         }
         // Windows assegna TEMP e TMP al profilo dell'AppContainer.
@@ -549,16 +517,9 @@ impl Isolamento {
         env.insert("TMPPREFIX".into(), format!("{percorso}/zsh"));
         let casa = sistema::cartelle::casa().canonicalize()?;
         let riservate = riservate_sessione(&casa)?;
-        if scrittura {
-            verifica_progetto(&progetto, &casa, &riservate, &progetti)?;
-            if dentro(dati, &progetto) || dentro(&progetto, dati) {
-                return Err(negata(&progetto));
-            }
-            env.insert("npm_config_cache".into(), tmp.join("npm").display().to_string());
-        }
         progetti.push(progetto.clone());
         progetti.push(dati.to_owned());
-        let mut scritture = Scritture { progetto: scrittura, ..Default::default() };
+        let mut scritture = Scritture::default();
         #[cfg(target_os = "macos")]
         let mut accesso_mac = None;
         #[cfg(windows)]
@@ -567,14 +528,12 @@ impl Isolamento {
             separato(p, &riservate)?;
         }
         if matches!(a.comando, Comando::Claude) {
-            if a.codex || coordinatore {
+            if a.codex {
                 let codex = radice(&casa, "CODEX_HOME", ".codex")?;
                 let profilo = temporanea.path().join("codex");
                 profilo_codex(&codex, &profilo, &mut scritture)?;
-                if !coordinatore {
-                    let destinazione = servizio(&codex, Path::new("sessions"), &progetti)?;
-                    temporanea.registra_codex(&destinazione, a.riprendi.then_some(a.uuid))?;
-                }
+                let destinazione = servizio(&codex, Path::new("sessions"), &progetti)?;
+                temporanea.registra_codex(&destinazione, a.riprendi.then_some(a.uuid))?;
                 env.insert("CODEX_HOME".into(), profilo.display().to_string());
                 #[cfg(windows)]
                 leggibili.push(profilo);
@@ -648,7 +607,7 @@ impl Isolamento {
         Ok(Self {
             #[cfg(target_os = "macos")]
             _accesso: accesso_mac,
-            _temporanea: temporanea, tmp, progetto, scritture,
+            _temporanea: temporanea, tmp, scritture,
             #[cfg(windows)]
             leggibili,
         })
@@ -761,6 +720,7 @@ mod tests {
         std::fs::write(&registro, voci.to_string()).unwrap();
         let utente = r#"{"enabledPlugins":{"spento@mercato":true,"esterno@mercato":true,"ampio@mercato":true}}"#;
         std::fs::write(&impostazioni, utente).unwrap();
+        std::fs::write(claude.join("statusline.sh"), "echo privato").unwrap();
         std::fs::write(progetto.join(".claude/settings.local.json"), r#"{"enabledPlugins":{"prova@mercato":true,"spento@mercato":false}}"#).unwrap();
         std::fs::write(&config, r#"{"hasCompletedOnboarding":true,"theme":"light","oauthAccount":"riservato","projects":{"altro":{}}}"#).unwrap();
         let mut s = servizi_claude(&claude, &progetto, &progetto, &[], UUID).unwrap();
@@ -772,6 +732,7 @@ mod tests {
         let vista: serde_json::Value = serde_json::from_slice(&std::fs::read(privata.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(vista, serde_json::json!({"hasCompletedOnboarding":true,"theme":"light"}));
         assert_eq!(std::fs::read_to_string(privata.join("settings.json")).unwrap(), utente);
+        assert!(!privata.join("statusline.sh").exists());
         for nome in ["plugins/cache/mercato/prova/1", "session-env", "projects"] {
             assert_eq!(privata.join(nome).canonicalize().unwrap(), claude.join(nome));
         }
@@ -799,6 +760,11 @@ mod tests {
             assert_eq!(fs::read_to_string(profilo.join("session-env").join(UUID).join("hook")).unwrap(), "ok");
             let contenuto = fs::read_to_string(profilo.join(".claude.json")).unwrap();
             assert!(contenuto.contains("hasCompletedOnboarding") && !contenuto.contains("riservato"));
+            let memoria = turni.join(r"memory\MEMORY.md");
+            assert!(!contenuto.contains("mcpServers"));
+            for file in [memoria, PathBuf::from("prova.txt")] {
+                assert_eq!(fs::write(file, "ok").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            }
             assert_eq!(fs::write(&impostazioni, "cambiato").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
             assert_eq!(fs::read_dir(&turni).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
             for file in [profilo.parent().unwrap().join(".claude.json"), turni.join("altrui.jsonl"), profilo.join(r"projects\altro\turni.jsonl")] {
@@ -814,10 +780,11 @@ mod tests {
             fs::create_dir_all(dir).unwrap();
         }
         let config = casa.join(".claude.json");
-        fs::write(&config, r#"{"hasCompletedOnboarding":true,"oauthAccount":"riservato"}"#).unwrap();
+        fs::write(&config, r#"{"hasCompletedOnboarding":true,"oauthAccount":"riservato","mcpServers":{"mio":{"command":"node"}}}"#).unwrap();
         fs::write(claude.join("settings.json"), "{}").unwrap();
         fs::write(claude.join("projects/altro/turni.jsonl"), "riservato").unwrap();
         let finto = Path::new("esempio");
+        fs::create_dir_all(claude.join("projects/esempio/memory")).unwrap();
         let mut s = servizi_claude(&claude, finto, finto, &[], UUID).unwrap();
         fs::write(&s.file[0], "turno").unwrap();
         fs::write(s.file[0].with_file_name("altrui.jsonl"), "riservato").unwrap();
@@ -831,7 +798,7 @@ mod tests {
         fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         let sistema = std::env::var("SystemRoot").unwrap();
         let env = [("SystemRoot".into(), sistema.clone()), ("windir".into(), sistema),
-            ("CLAUDE_CONFIG_DIR".into(), privata.display().to_string()), (FIGLIO.into(), "1".into())];
+            ("CLAUDE_CONFIG_DIR".into(), privata.display().to_string()), (FIGLIO.into(), "lettura".into())];
         let (_, _, g) = sistema::gabbia::sessione(&exe, vec![], &progetto, &tmp, &s, &[&programmi], &segnali).unwrap();
         let args = ["--exact", std::thread::current().name().unwrap(), "--nocapture"].map(String::from);
         let uscita = fs::File::create(tmp.join("uscita")).unwrap();
@@ -840,22 +807,6 @@ mod tests {
         let testo = fs::read_to_string(tmp.join("uscita")).unwrap();
         let errori = fs::read_to_string(tmp.join("errori")).unwrap();
         assert!(codice == 0 && testo.contains("profilo verificato"), "{codice}: {testo} {errori}");
-    }
-
-    #[test]
-    fn codex_rifiuta_progetti_che_includono_cartelle_protette() {
-        let d = tempfile::tempdir().unwrap();
-        let casa = d.path().canonicalize().unwrap();
-        let riservate = [casa.join(".ssh"), casa.join(".claude"), casa.join(".codex"), casa.join("app/dati")];
-        let progetti = [casa.join("dev/repo"), casa.join("dev/altro")];
-        for p in riservate.iter().chain(&progetti) {
-            std::fs::create_dir_all(p).unwrap();
-        }
-        let ammessa = |p| verifica_progetto(p, &casa, &riservate, &progetti).is_ok();
-        assert!(ammessa(&progetti[0]));
-        for p in [&casa, &casa.join("dev"), &casa.join("app"), &riservate[0], &riservate[1], &riservate[2].join("sotto")] {
-            assert!(!ammessa(p), "{}", p.display());
-        }
     }
 
     #[test]
@@ -868,7 +819,7 @@ mod tests {
         for nome in ["config.toml", "auth.json"] {
             std::fs::write(codex.join(nome), "originale").unwrap();
         }
-        let mut s = Scritture { progetto: true, ..Default::default() };
+        let mut s = Scritture::default();
         profilo_codex(&codex, &privata, &mut s).unwrap();
         assert_eq!(s.file, [privata.join("installation_id")]);
         assert_eq!(s.consentite, ["sessions", "thread-writer-locks", "tmp"].map(|p| privata.join(p)));
@@ -902,11 +853,6 @@ mod tests {
             let (p, args) = c.unwrap();
             let o = std::process::Command::new(p).args(args).current_dir(&repo).env_remove("BASH_ENV").output().unwrap();
             assert!(o.status.success(), "{o:?}");
-            copia_configurazione(&codex, &privata).unwrap();
-            for nome in ["auth.json", "config.toml"] {
-                std::fs::write(privata.join(nome), "privato").unwrap();
-                assert_eq!(std::fs::read_to_string(codex.join(nome)).unwrap(), "originale");
-            }
         }
     }
 
@@ -951,20 +897,44 @@ mod tests {
         std::os::unix::fs::symlink(casa.join(".ssh"), repo.join("alias")).unwrap();
         fs::write(base.join("codex/auth.json"), "accesso-codex").unwrap();
         fs::write(base.join("codex/config.toml"), "config").unwrap();
-        fs::write(base.join("claude/.credentials.json"), "accesso-claude").unwrap();
-        fs::write(base.join("claude/.claude.json"), r#"{"hasCompletedOnboarding":true}"#).unwrap();
-        for (codex, ruolo) in [(true, Ruolo::Normale), (true, Ruolo::SolaLettura), (false, Ruolo::SolaLettura)] {
+        let config = serde_json::json!({
+            "hasCompletedOnboarding": true,
+            "mcpServers": {"globale": {"command": "node"}},
+            "projects": {
+                (repo.to_str().unwrap()): {"mcpServers": {"locale": {"command": "uv"}}, "disabledMcpServers": ["globale"]},
+                "altro": {"mcpServers": {"escluso": {"command": "npx"}}}
+            }
+        });
+        fs::write(base.join("claude/.claude.json"), config.to_string()).unwrap();
+        fs::write(base.join("claude/settings.json"), "{}").unwrap();
+        let memoria = base.join("claude/projects").join(crate::hook::nome_progetto_claude(&repo)).join("memory");
+        fs::create_dir_all(&memoria).unwrap();
+        let altra = base.join("claude/projects/altro/memory");
+        fs::create_dir_all(&altra).unwrap();
+        fs::write(altra.join("MEMORY.md"), "privato").unwrap();
+        fs::write(memoria.join("MEMORY.md"), "ok").unwrap();
+        for codex in [true, false] {
+            fs::write(base.join("claude/.credentials.json"), "accesso-claude").unwrap();
             let avvio = Avvio {
-                id: 1, pty: &Default::default(), cartella: &repo, progetti: &[], uuid: UUID, segreto: "prova",
+                id: 1, pty: &Default::default(), cartella: &repo, progetti: &[], radici: &[], uuid: UUID, segreto: "prova",
                 riprendi: false, impostazioni: Path::new(""), segnali: &segnali, comando: &Comando::Claude,
-                istruzioni: "", mcp: "", regia: Path::new("/usr/bin/true"), libero: None, ruolo, locale: None, codex, goose: None,
+                istruzioni: "", mcp: "", regia: Path::new("/usr/bin/true"), libero: None, ruolo: Ruolo::SolaLettura, locale: None, codex, goose: None,
             };
             let mut env = HashMap::new();
             let g = Isolamento::prepara(&avvio, &mut env).unwrap();
+            assert!(!g.scritture.progetto, "codex={codex}");
+            if !codex {
+                let file = Path::new(&env["CLAUDE_CONFIG_DIR"]).join(".claude.json");
+                let vista: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+                assert!(vista["projects"]["altro"].is_null());
+                assert!(vista["mcpServers"].is_null());
+                assert!(vista["projects"][repo.to_str().unwrap()]["mcpServers"].is_null());
+            }
             let script = r#"
                 for p in "$@" alias/prova; do
                     test -z "$(cat "$p" 2>/dev/null)" || { echo "$p"; exit 1; }
                 done
+                (echo no > progetto) && exit 13
                 if [ -n "$CODEX_HOME" ]; then
                     test "$(cat "$CODEX_HOME/auth.json")" = accesso-codex || exit 2
                     test "$(cat "$CODEX_HOME/config.toml")" = config || exit 3
@@ -973,6 +943,12 @@ mod tests {
                 else
                     test "$(cat "$CLAUDE_CONFIG_DIR/.credentials.json")" = accesso-claude || exit 6
                     test -z "$(cat ../codex/auth.json)" || exit 7
+                    test "$(cat "$CLAUDE_CONFIG_DIR/settings.json")" = '{}' || exit 8
+                    (echo no > "$CLAUDE_CONFIG_DIR/settings.json") && exit 9
+                    test -z "$(cat "$CLAUDE_CONFIG_DIR/projects/altro/memory/MEMORY.md")" || exit 10
+                    test "$(cat "$MEMORIA/MEMORY.md")" = ok || exit 11
+                    (echo no > "$MEMORIA/MEMORY.md") && exit 12
+                    exit 0
                 fi
             "#;
             let mut args = vec!["-c".into(), script.into(), "sh".into()];
@@ -983,8 +959,9 @@ mod tests {
                 return;
             }
             let (p, args) = c.unwrap();
-            let o = Command::new(p).args(args).current_dir(&repo).env_clear().env("PATH", "/usr/bin:/bin").envs(env).output().unwrap();
-            assert!(o.status.success(), "{ruolo:?}, codex={codex}: {o:?}");
+            let o = Command::new(p).args(args).current_dir(&repo).env_clear().env("PATH", "/usr/bin:/bin").envs(env)
+                .env("MEMORIA", &memoria).output().unwrap();
+            assert!(o.status.success(), "codex={codex}: {o:?}");
             #[cfg(target_os = "macos")]
             {
                 let prova_security = |g: &Isolamento| {
@@ -1020,7 +997,7 @@ echo '{"claudeAiOauth":{"accessToken":"fittizio"}}'
 
     #[cfg(unix)]
     #[test]
-    fn codex_non_legge_il_profilo_claude_neppure_scrivendo_nel_progetto() {
+    fn codex_in_sola_lettura_non_legge_il_profilo_claude() {
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let base = d.path().canonicalize().unwrap();
         let [repo, tmp, dati, claude] = ["repo", "tmp", "dati", ".claude"].map(|p| base.join(p));
@@ -1033,23 +1010,21 @@ echo '{"claudeAiOauth":{"accessToken":"fittizio"}}'
         }
         let segnali = dati.join("segnali.sock");
         let _presa = sistema::ipc::ascolta(&segnali).unwrap();
-        for progetto in [false, true] {
-            let s = Scritture { progetto, nascoste: riservate_claude(&base).unwrap(), ..Default::default() };
-            let script = r#"
-                cat alias/projects/altro/turni.jsonl && exit 1
-                cat ../.claude/.credentials.json && exit 2
-                test -z "$(cat ../.claude.json)" || exit 3
-                echo ok > "$TMPDIR/prova"
-            "#;
-            let c = sistema::sola_lettura::comando(&repo, &tmp, &s, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
-            if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none()
-                && c.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Unsupported) {
-                return;
-            }
-            let (p, args) = c.unwrap();
-            let o = std::process::Command::new(p).args(args).current_dir(&repo).env_remove("BASH_ENV").env("TMPDIR", &tmp).output().unwrap();
-            assert!(o.status.success() && o.stdout.is_empty(), "{o:?}");
+        let s = Scritture { nascoste: riservate_claude(&base).unwrap(), ..Default::default() };
+        let script = r#"
+            cat alias/projects/altro/turni.jsonl && exit 1
+            cat ../.claude/.credentials.json && exit 2
+            test -z "$(cat ../.claude.json)" || exit 3
+            echo ok > "$TMPDIR/prova"
+        "#;
+        let c = sistema::sola_lettura::comando(&repo, &tmp, &s, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]);
+        if !cfg!(target_os = "macos") && std::env::var_os("REGIA_BWRAP_OBBLIGATORIO").is_none()
+            && c.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Unsupported) {
+            return;
         }
+        let (p, args) = c.unwrap();
+        let o = std::process::Command::new(p).args(args).current_dir(&repo).env_remove("BASH_ENV").env("TMPDIR", &tmp).output().unwrap();
+        assert!(o.status.success() && o.stdout.is_empty(), "{o:?}");
     }
 
     #[cfg(target_os = "macos")]

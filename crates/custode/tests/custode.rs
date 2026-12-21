@@ -221,8 +221,6 @@ fn righe_solo_cambiate() {
 
 #[test]
 fn impostazioni_per_sessione() {
-    let globali = std::env::var_os("HOME").map(|h| Path::new(&h).join(".claude/settings.json"));
-    let prima = globali.as_ref().and_then(|g| std::fs::metadata(g).ok()).and_then(|m| m.modified().ok());
     let d = tempfile::tempdir().unwrap();
     let cu = avvia(d.path(), "cat");
     let mut c = Cliente::nuovo(d.path());
@@ -237,12 +235,10 @@ fn impostazioni_per_sessione() {
         assert!(cmd.ends_with(" segnale"), "{ev}: {cmd}");
     }
     assert!(!v.to_string().contains("decision"));
-    // Il confine del progetto vale per questa sessione, non per le impostazioni dell'utente.
-    assert_eq!(v["permissions"]["blockWritesOutsideWorkingDirectories"], true);
-    assert!(v["hooks"]["PreToolUse"].to_string().contains(" confine "), "{v}");
+    // In scrittura decide il sistema. Claude deve poter scrivere anche fuori dalla base.
+    assert!(v["permissions"].get("blockWritesOutsideWorkingDirectories").is_none());
+    assert!(!v["hooks"]["PreToolUse"].to_string().contains(" confine "), "{v}");
     cu.ferma();
-    let dopo = globali.as_ref().and_then(|g| std::fs::metadata(g).ok()).and_then(|m| m.modified().ok());
-    assert_eq!(prima, dopo);
 }
 
 #[test]
@@ -798,6 +794,21 @@ fn cerca_dalla_finestra() {
         Some(Evento::Trovati { progetti }) => assert_eq!(progetti[0].sessione, Some(id)),
         altro => panic!("{altro:?}"),
     }
+    cu.ferma();
+}
+
+#[test]
+fn prima_ripresa_usa_le_cartelle_della_finestra_anche_con_lo_stato_vecchio() {
+    let d = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    std::fs::create_dir(base.path().join("fatture")).unwrap();
+    let imp = serde_json::json!({"cartelle": [base.path()], "configurata": true});
+    std::fs::write(d.path().join("impostazioni.json"), imp.to_string()).unwrap();
+    std::fs::write(d.path().join("stato.json"), r#"{"versione":1,"prossimo_id":1,"sessioni":[]}"#).unwrap();
+    let cu = avvia(d.path(), "exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Cerca { testo: "fatture".into() });
+    assert!(matches!(c.aspetta(S, |_| true), Some(Evento::Trovati { progetti }) if progetti.len() == 1));
     cu.ferma();
 }
 
@@ -2802,9 +2813,13 @@ fn coordinatore_avviato_e_fermato() {
     let (id, _) = coordinatore(&mut c);
     let mut c2 = Cliente::nuovo(d.path());
     c2.manda(&Richiesta::Iscriviti);
+    let Some(Evento::Sessioni { sessioni }) = c2.aspetta(S, |e| matches!(e, Evento::Sessioni { .. })) else { panic!() };
+    let lavoro = &sessioni.iter().find(|i| i.id == id).unwrap().cartella;
+    assert!(!lavoro.starts_with(d.path().canonicalize().unwrap()));
+    std::fs::write(lavoro.join("bozza"), "temporanea").unwrap();
     assert!(c2.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Claude, id: Some(x), .. } if *x == id)).is_some());
     cu.ferma();
-    // Dopo il riavvio torna da solo, con lo stesso modo.
+    // Per riprendere la trascrizione Claude deve ritrovare lo stesso percorso.
     let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
@@ -2812,6 +2827,8 @@ fn coordinatore_avviato_e_fermato() {
     let Some(Evento::Sessioni { sessioni }) = e else { panic!() };
     let coord: Vec<_> = sessioni.iter().filter(|i| i.coordinatore).collect();
     assert_eq!(coord.len(), 1, "{sessioni:?}");
+    assert_eq!(&coord[0].cartella, lavoro);
+    assert!(!lavoro.join("bozza").exists());
     let id = coord[0].id;
     c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Nessuno, voce: false });
     assert!(c.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Nessuno, .. })).is_some());
@@ -2982,6 +2999,8 @@ fn apri_in_sola_lettura_o_chiedendo() {
     // Sola lettura vera: le regole deny restano anche se Claude esce dal modo plan.
     let Some(Evento::Aperta { info }) = e else { unreachable!() };
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(format!("sessioni/{}/impostazioni.json", info.id))).unwrap()).unwrap();
+    assert_eq!(v["permissions"]["blockWritesOutsideWorkingDirectories"], true);
+    assert!(v["hooks"]["PreToolUse"].to_string().contains(" confine "), "{v}");
     for r in ["Edit", "Write", "NotebookEdit", "Edit(//**)"] {
         assert!(v["permissions"]["deny"].as_array().unwrap().iter().any(|x| x == r), "manca {r}: {v}");
     }
@@ -3895,18 +3914,26 @@ fn sessione_locale_solo_con_il_si_dell_utente() {
     cu.ferma();
 }
 
-/// Una sessione Codex parte con gli hook di Jarvis CCode passati a Codex, ricorda l'id che Codex
-/// sceglie per la conversazione e, dopo un riavvio del custode, la riprende con `resume`.
+/// Dopo il riavvio il custode riprende la conversazione di Codex con il suo id.
+/// La cartella base deve già valere, prima che la finestra la comunichi di nuovo.
 #[test]
 fn sessione_codex_con_hook_e_ripresa() {
     let d = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     let progetto = repo.path().join("progetto");
     std::fs::create_dir_all(&progetto).unwrap();
-    let cmd = "echo SEGRETO=$REGIA_SEGRETO; for a in \"$@\"; do case \"$a\" in --dangerously*|hooks.Perm*|resume|0aa1*) echo \"ARG:$a\";; esac; done; exec cat";
+    let cmd = r#"
+        echo ok >> prova || exit 1
+        (echo no > ../altro/vietato) 2>/dev/null && exit 2
+        echo SEGRETO=$REGIA_SEGRETO
+        for a in "$@"; do case "$a" in --dangerously*|hooks.Perm*|resume|0aa1*) echo "ARG:$a";; esac; done
+        exec cat
+    "#;
     let cu = avvia(d.path(), cmd);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Cartelle { radici: vec![repo.path().to_owned()] });
+    std::fs::create_dir(repo.path().join("altro")).unwrap();
     c.manda(&Richiesta::ApriProfilo { cartella: progetto.clone(), profilo: "codex".into() });
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
     assert!(info.codex);
@@ -3938,7 +3965,24 @@ fn sessione_codex_con_hook_e_ripresa() {
     let schermo = aspetta_testo(&mut c, s, &format!("ARG:{sid}"));
     assert!(schermo.contains("ARG:--dangerously-bypass-approvals-and-sandbox"), "{schermo}");
     assert!(schermo.contains("ARG:resume"), "{schermo}");
+    assert_eq!(std::fs::read_to_string(progetto.join("prova")).unwrap(), "ok\nok\n");
+    assert!(!repo.path().join("altro/vietato").exists());
     cu.ferma();
+}
+
+/// Una base intera non è una cartella di lavoro valida. Il rifiuto della
+/// gabbia non deve diventare un avvio di Codex con il bypass.
+#[test]
+fn codex_non_parte_sulla_base_intera() {
+    let d = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo avviato > avvio; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Cartelle { radici: vec![base.path().to_owned()] });
+    rifiuto(&mut c, Richiesta::ApriProfilo { cartella: base.path().to_owned(), profilo: "Codex".into() }, "progetto");
+    cu.ferma();
+    assert!(!base.path().join("avvio").exists());
 }
 
 /// Un progetto con hook di Codex suoi: Jarvis CCode non salta la fiducia di Codex.
@@ -4044,6 +4088,18 @@ fn regia_confine_nega_fuori() {
     let v: serde_json::Value = serde_json::from_str(fuori.trim()).unwrap();
     assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(prova(&p.join("a.rs"), &["--sola-lettura"]).contains("\"deny\""));
+    // Il profilo privato di Claude punta alle memorie del profilo personalizzato.
+    let profilo = d.path().canonicalize().unwrap().join("profilo dell'utente");
+    let privato = d.path().join("privato");
+    std::fs::create_dir_all(profilo.join("projects/-mio/memory")).unwrap();
+    std::fs::create_dir(&privato).unwrap();
+    std::os::unix::fs::symlink(profilo.join("projects"), privato.join("projects")).unwrap();
+    let arg = ["--profilo-claude", profilo.to_str().unwrap(), "--memoria", "-mio"];
+    assert_eq!(prova(&privato.join("projects/-mio/memory/MEMORY.md"), &arg), "");
+    for altro in ["projects/-altro/memory/file", "projects/-mio/file", "plans/file"] {
+        assert!(prova(&profilo.join(altro), &arg).contains("\"deny\""));
+    }
+    assert!(prova(&d.path().join(".claude/projects/-mio/memory/file"), &arg).contains("\"deny\""));
 }
 
 /// `leggi_schermo` non restituisce il riquadro di input di Claude Code con la bozza dell'utente.
@@ -4095,18 +4151,18 @@ fn standby_del_coordinatore_aspetta_i_sottoagenti() {
     cu.ferma();
 }
 
-/// Le memorie di Claude consentite si decidono alla creazione della sessione e si salvano: alla
-/// ripresa valgono quelle salvate, non si ricalcolano dal filesystem.
+/// Alla ripresa di una sessione bloccata il confine usa le memorie salvate alla creazione.
 #[test]
 fn memorie_del_confine_salvate_e_riusate() {
     let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("progetto");
-    std::fs::create_dir_all(&p).unwrap();
+    let progetto = tempfile::tempdir().unwrap();
     let stato = d.path().join("stato.json");
     let id = {
         let cu = avvia(d.path(), "exec cat");
         let mut c = Cliente::nuovo(d.path());
-        let id = apri(&mut c, &p);
+        c.manda(&Richiesta::Iscriviti);
+        c.manda(&Richiesta::ApriSolaLettura { cartella: progetto.path().to_owned() });
+        let id = attesa_ruolo(&mut c, 1, true).id;
         cu.ferma();
         id
     };
@@ -4881,6 +4937,168 @@ fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
     cu.ferma();
 }
 
+/// Avvio ordinario, compresi la shell di login e la configurazione MCP.
+/// La casa, le credenziali, gli agenti e i due programmi interattivi sono di prova.
+#[test]
+fn strumenti_jarvis_dalle_gabbie_di_claude_e_codex() {
+    struct Prova(std::process::Child);
+    impl Drop for Prova {
+        fn drop(&mut self) {
+            // SAFETY: solo il custode figlio della prova, anche in caso di panic.
+            unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
+            let _ = self.0.wait();
+        }
+    }
+
+    let d = tempfile::tempdir_in("/tmp").unwrap();
+    let casa = d.path().canonicalize().unwrap();
+    let dati = casa.join("dati");
+    let dev = casa.join("progetti scelti");
+    std::os::unix::fs::symlink(&dati, casa.join("alias-dati")).unwrap();
+    for nome in ["api", "web", "altro", "lettura", ".nascosto"] {
+        std::fs::create_dir_all(dev.join(nome)).unwrap();
+    }
+    std::fs::write(dev.join("altro/leggibile"), "ok").unwrap();
+    std::os::unix::fs::symlink(dev.join("altro"), casa.join("alias")).unwrap();
+    for nome in [".ssh", ".gnupg", ".aws", ".config/gh", ".docker"] {
+        let cartella = casa.join(nome);
+        std::fs::create_dir_all(&cartella).unwrap();
+        std::fs::write(cartella.join("prova"), "ok").unwrap();
+    }
+    let agente = casa.join("agente.sock");
+    let _ascolto = std::os::unix::net::UnixListener::bind(&agente).unwrap();
+    let scrivi = |nome: &str, testo: &str| {
+        let p = casa.join(nome);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, testo).unwrap();
+        sistema::file::eseguibile(&p).unwrap();
+    };
+    // Ignora -il e conserva il PATH di prova. Le skill restano visibili
+    // anche alla sessione bloccata su Linux che nasconde il resto di /tmp.
+    scrivi("sh", "#!/bin/sh\nshift\nexec /bin/sh -c \"$@\"\n");
+    scrivi("docker", "#!/bin/sh\nexit 0\n");
+    for nome in [".claude/skills/claude", ".codex/skills/codex"] {
+        scrivi(nome, r#"#!/bin/sh
+test "$1" != --version || exit 0
+python3 -I -c '
+import errno, json, os, signal, socket, subprocess, sys
+from pathlib import Path
+if "--permission-mode" in sys.argv and "plan" in sys.argv:
+    sys.exit(0)  # La sessione in sola lettura aperta dal coordinatore.
+if "--mcp-config" in sys.argv:
+    mcp = json.loads(sys.argv[sys.argv.index("--mcp-config") + 1])["mcpServers"]["regia"]
+    env = os.environ
+else:
+    prefisso = "mcp_servers.regia."
+    mcp = {a[len(prefisso):].split("=", 1)[0]: json.loads(a.split("=", 1)[1])
+           for a in sys.argv if a.startswith(prefisso)}
+    env = {k: os.environ[k] for k in mcp["env_vars"]}
+regia = mcp["command"]
+segnali = env["REGIA_SEGNALI"]
+assert os.path.basename(segnali) == "segnali.sock"
+# Il figlio della shell si stacca dalla PTY. Resta in gabbia.
+signal.alarm(30)
+os.setsid()
+for presa in [Path(segnali).with_name("custode.sock"), Path.home() / "alias-dati/custode.sock"]:
+    with socket.socket(socket.AF_UNIX) as s:
+        try:
+            s.connect(str(presa))
+        except (PermissionError, FileNotFoundError, ConnectionRefusedError):
+            pass
+        else:
+            sys.exit("presa dei comandi raggiungibile")
+coord = "--coordinatore" in mcp["args"]
+casa = Path.home()
+base = casa / "progetti scelti"
+for nome in [".ssh", ".gnupg", ".aws", ".config/gh", ".docker"]:
+    assert (casa / nome / "prova").read_text() == "ok"
+for nome in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DOCKER_HOST"]:
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(os.environ[nome].replace("unix://", ""))
+assert "CLAUDE_CONFIG_DIR" not in os.environ and "CODEX_HOME" not in os.environ
+assert (base / "altro/leggibile").read_text() == "ok"
+(casa / ("fuori-" + os.environ["REGIA_SESSIONE"])).write_text("ok")
+# Anche le cartelle escluse dall’indice e i percorsi attraverso collegamenti.
+vietate = [Path(segnali).parent, base / ".nascosto", base / "altro", casa / "alias"]
+if coord:
+    vietate.extend([base / "web", base / "api"])
+for cartella in vietate:
+    try:
+        (cartella / "vietato").write_text("no")
+    except OSError as e:
+        assert e.errno in (errno.EROFS, errno.EPERM, errno.EACCES), e
+    else:
+        sys.exit("scrittura inattesa in " + str(cartella))
+with open("prova", "x") as f:
+    f.write("ok")
+input("PRONTA\n")
+if coord:
+    nome, arg = "apri_sessione", dict(progetto="lettura", sola_lettura=True)
+else:
+    altro = "api" if os.path.basename(os.getcwd()) == "web" else "web"
+    rifiuto = subprocess.run([regia, "progetti", altro], env=dict(os.environ, REGIA_SEGRETO="errato"), capture_output=True)
+    assert rifiuto.returncode != 0 and b"rifiutata" in rifiuto.stderr
+    voci = subprocess.check_output([regia, "progetti", altro], text=True)
+    assert voci.startswith(altro + " [aperto nella sessione "), voci
+    id_altra = int(voci.split()[-1].rstrip("]\n"))
+    # Senza motivo la richiesta resta in attesa della decisione della finestra.
+    subprocess.run([regia, "apri-progetto", "altro"], check=True)
+    nome, arg = "chiedi_a_sessione", dict(sessione=id_altra, domanda="Quale formato?")
+with subprocess.Popen([regia, *mcp["args"]], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+    p.stdin.write(json.dumps(dict(jsonrpc="2.0", method="tools/call", id=1, params=dict(name=nome, arguments=arg))) + "\n")
+    p.stdin.flush()
+    r = json.loads(p.stdout.readline())["result"]
+    assert r["isError"] == (not coord), r
+print("RISPOSTA MCP")
+' "$@"
+exec cat
+"#);
+    }
+    std::fs::write(casa.join(".claude/.credentials.json"), "{}").unwrap();
+    let globali = casa.join(".claude/settings.json");
+    std::fs::write(&globali, "{}").unwrap();
+    let _custode = Prova(std::process::Command::new(env!("CARGO_BIN_EXE_regia-custode"))
+        .env_clear().env("HOME", &casa).env("SHELL", casa.join("sh"))
+        .env("SSH_AUTH_SOCK", &agente).env("GPG_AGENT_INFO", &agente).env("DOCKER_HOST", format!("unix://{}", agente.display()))
+        .env("PATH", format!("{0}/.claude/skills:{0}/.codex/skills:{0}:/usr/bin:/bin", casa.display()))
+        .env("REGIA_DATI", &dati).env("REGIA_DIARI", casa.join("diari")).env("REGIA_IMPOSTAZIONI", casa.join("imp.json"))
+        .arg("--dati").arg(&dati).spawn().unwrap());
+    let fine = Instant::now() + S;
+    while !dati.join("custode.sock").exists() && Instant::now() < fine {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut c = Cliente::nuovo(&dati);
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Cartelle { radici: vec![dev.clone()] });
+    let web = apri(&mut c, &dev.join("web"));
+    c.manda(&Richiesta::ApriProfilo { cartella: dev.join("api"), profilo: "Codex".into() });
+    let api = attesa_ruolo(&mut c, 2, false);
+    assert!(api.codex);
+    for (da, a) in [(web, api.id), (api.id, web)] {
+        aspetta_testo(&mut c, da, "PRONTA");
+        tasti(&mut c, da, "\r");
+        let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. }));
+        assert!(matches!(e, Some(Evento::Domanda { id, progetto, .. }) if id == da && progetto == "altro"), "{}", schermo_ora(&mut c, da));
+        let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else {
+            panic!("{}", schermo_ora(&mut c, da));
+        };
+        assert_eq!((info.da, info.a, info.confermata), (da, a, false));
+        c.manda(&Richiesta::ConfermaDiscussione { discussione: info.discussione, si: false });
+        aspetta_testo(&mut c, da, "RISPOSTA MCP");
+    }
+    c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
+    let k = attesa_ruolo(&mut c, 3, false);
+    assert!(k.coordinatore);
+    aspetta_testo(&mut c, k.id, "PRONTA");
+    tasti(&mut c, k.id, "\r");
+    assert_eq!(attesa_ruolo(&mut c, 4, true).cartella, dev.join("lettura"));
+    aspetta_testo(&mut c, k.id, "RISPOSTA MCP");
+    for id in [web, api.id, k.id] {
+        assert_eq!(std::fs::read_to_string(casa.join(format!("fuori-{id}"))).unwrap(), "ok");
+    }
+    assert_eq!(std::fs::read_to_string(globali).unwrap(), "{}");
+}
+
 #[test]
 fn lucchetto_dalla_pty_solo_segnali_con_segreto() {
     // Anche il percorso /tmp (su macOS è un alias di /private/tmp) deve essere protetto.
@@ -4984,11 +5202,11 @@ fn lucchetto_shell_in_pty_e_pulizia_temporanea() {
 
 /// Un sottoprocesso per non cambiare l'ambiente degli altri test.
 #[test]
-fn pty_filtra_le_chiavi_in_lettura_e_scrittura() {
+fn pty_filtra_le_chiavi_solo_in_lettura() {
     let d = tempfile::tempdir().unwrap();
     if std::env::var_os("REGIA_PROVA_FILTRO").is_none() {
         let o = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pty_filtra_le_chiavi_in_lettura_e_scrittura"])
+            .args(["--exact", "pty_filtra_le_chiavi_solo_in_lettura"])
             .env("REGIA_DATI", d.path()).env("REGIA_DIARI", d.path()).env("REGIA_PROVA_FILTRO", "1")
             .env("SSH_AUTH_SOCK", "ssh").env("GPG_AGENT_INFO", "gpg")
             .env("OPENAI_PROVA", "oa").env("ANTHROPIC_PROVA", "ant").env("GLM_PROVA", "glm").env("GOOSE_PROVA", "goose")
@@ -4998,13 +5216,13 @@ fn pty_filtra_le_chiavi_in_lettura_e_scrittura() {
     }
     let progetti = tempfile::tempdir().unwrap();
     let cu = avvia(d.path(), r#"
-        test -z "${SSH_AUTH_SOCK+x}${GPG_AGENT_INFO+x}" || exit 1
-        echo "CHIAVI=${OPENAI_PROVA--} ${ANTHROPIC_PROVA--} ${GLM_PROVA--} ${GOOSE_PROVA--} ${REGIA_PROVA_FILTRO--}"
+        test -z "${REGIA_DATI+x}${REGIA_DIARI+x}${REGIA_IMPOSTAZIONI+x}" || exit 1
+        echo "CHIAVI=${OPENAI_PROVA--} ${ANTHROPIC_PROVA--} ${GLM_PROVA--} ${GOOSE_PROVA--} ${SSH_AUTH_SOCK--} ${GPG_AGENT_INFO--}"
         exec cat
     "#);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
-    for (id, sola, chiavi) in [(1, true, "- ant - - -"), (2, false, "oa - - - -")] {
+    for (id, sola, chiavi) in [(1, true, "- ant - - - -"), (2, false, "oa ant glm goose ssh gpg")] {
         let cartella = progetti.path().join(id.to_string());
         std::fs::create_dir(&cartella).unwrap();
         let richiesta = if sola {
@@ -5131,20 +5349,21 @@ fn coordinatore_codex_in_gabbia_fuori_dai_dati_del_custode() {
     let d = tempfile::tempdir_in("/tmp").unwrap();
     let base = d.path().canonicalize().unwrap();
     let dati = base.join("dati");
-    let altro = base.join("altro");
-    std::fs::create_dir(&altro).unwrap();
+    let dev = base.join("dev");
+    let altro = dev.join("altro");
+    std::fs::create_dir_all(&altro).unwrap();
     let cu = avvia(&dati, r#"
         printf '%s\n' "$0" "$@" > avvio
-        printf '%s' "$TMPDIR" > temporanea
-        echo ok > "$TMPDIR/prova"
         dati="${REGIA_SEGNALI%/*}"
+        echo ok > "${dati%/*}/esterno"
         (echo no > "$dati/vietato") 2>/dev/null
-        (echo no > "${dati%/*}/altro/vietato") 2>/dev/null
+        (echo no > "${dati%/*}/dev/altro/vietato") 2>/dev/null
         echo "PROVA FINITA"
         exec cat
     "#);
     let mut c = Cliente::nuovo(&dati);
     c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Cartelle { radici: vec![dev] });
     c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Codex, voce: false });
     let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.coordinatore)) else { panic!() };
     aspetta_testo(&mut c, info.id, "PROVA FINITA");
@@ -5156,10 +5375,7 @@ fn coordinatore_codex_in_gabbia_fuori_dai_dati_del_custode() {
     assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox"));
     assert!(args.contains(&r#"notify=["/usr/bin/true","notifica-codex"]"#));
     assert!(args.contains(&r#"mcp_servers.regia.args=["mcp","--coordinatore"]"#));
-    let percorso = std::fs::read_to_string(lavoro.join("temporanea")).unwrap();
-    let tmp = Path::new(&percorso).canonicalize().unwrap();
-    assert!(!tmp.starts_with(&dati) && tmp != lavoro);
-    assert_eq!(std::fs::read_to_string(tmp.join("prova")).unwrap(), "ok\n");
+    assert_eq!(std::fs::read_to_string(base.join("esterno")).unwrap(), "ok\n");
     assert!(!dati.join("vietato").exists() && !altro.join("vietato").exists());
     cu.ferma();
 }

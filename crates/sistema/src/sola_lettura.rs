@@ -97,7 +97,8 @@ pub fn protezione_login() -> String {
     let regia = "[rR][eE][gG][iI][aA]-";
     let claude = "[cC][lL][aA][uU][dD][eE]";
     let file = "[.][cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS][.][jJ][sS][oO][nN]";
-    // Anche la copia in preparazione prima della sostituzione atomica.
+    // Anche la copia in preparazione e il profilo ridotto, che può
+    // contenere parametri privati dei server MCP del progetto.
     let nuovo = "[.][nN][uU][oO][vV][oO]";
     // Per le cartelle limita il divieto al formato di Temporanea::nuova.
     // Le espressioni regolari di sandbox-exec non interpretano {16}.
@@ -107,6 +108,7 @@ pub fn protezione_login() -> String {
 (deny file-write-unlink (require-all (vnode-type DIRECTORY)
     (regex #"/{regia}{id}(/{claude})?$")))
 (deny file-read* file-write* (regex #"/{regia}[^/]+/{claude}/{file}({nuovo})?$"))
+(deny file-read* file-write* (regex #"/{regia}[^/]+/{claude}/[.]{claude}[.][jJ][sS][oO][nN]$"))
 "##)
 }
 
@@ -190,6 +192,11 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
     profilo.push_str(&protezione_login());
     if permesse[0].ends_with("t") {
         let login = permesse[0].with_file_name("claude").join(".credentials.json");
+        let config = login.with_file_name(".claude.json");
+        if scritture.leggibili.contains(&config) {
+            args.extend(["-D".into(), format!("CONFIG_CLAUDE={}", testo(&config)?)]);
+            profilo.push_str("(allow file-read* (require-all (literal (param \"CONFIG_CLAUDE\")) (vnode-type REGULAR-FILE)))\n");
+        }
         if scritture.leggibili.contains(&login) {
             args.extend(["-D".into(), format!("LOGIN={}", testo(&login)?)]);
             profilo.push_str("(allow file-read* (require-all (literal (param \"LOGIN\")) (vnode-type REGULAR-FILE)))\n");
@@ -520,7 +527,7 @@ mod tests {
             test -f ordinario || exit 1
             file=altro/regia-abCD_123-45/claude/.credentials.json
             maiuscolo=altro/REGIA-ABCD_123-45/CLAUDE/.CREDENTIALS.JSON
-            for p in "$file" alias "$maiuscolo" "$file.nuovo" "$maiuscolo.NUOVO"; do
+            for p in "$file" alias "$maiuscolo" "$file.nuovo" "$maiuscolo.NUOVO" altro/regia-abCD_123-45/claude/.claude.json; do
                 cat "$p" >/dev/null && exit 2
                 (echo no > "$p") && exit 3
             done
@@ -540,6 +547,7 @@ mod tests {
             figlio.stdout.as_mut().unwrap().read_exact(&mut pronto).unwrap();
             fs::create_dir_all(altra.parent().unwrap()).unwrap();
             fs::write(&altra, "prova").unwrap();
+            fs::write(altra.with_file_name(".claude.json"), "configurazione MCP privata").unwrap();
             fs::write(&nuovo, "rinnovo").unwrap();
             fs::write(repo.join("ordinario"), "").unwrap();
             symlink(&altra, repo.join("alias")).unwrap();
@@ -566,7 +574,12 @@ mod tests {
         let nuovo = privata.join(".credentials.json.nuovo");
         fs::write(&file, "prova").unwrap();
         fs::write(&nuovo, "rinnovo").unwrap();
+        let config = privata.join(".claude.json");
+        fs::write(&config, "profilo").unwrap();
         let mut s = Scritture::default();
+        assert!(prova_shell(&repo, &tmp, &s, "! cat ../regia-123/claude/.claude.json >/dev/null"));
+        s.leggibili.push(config);
+        assert!(prova_shell(&repo, &tmp, &s, r#"test "$(cat ../regia-123/claude/.claude.json)" = profilo"#));
         assert!(prova_shell(&repo, &tmp, &s, "! cat ../regia-123/claude/.credentials.json >/dev/null"));
         s.leggibili.push(file.clone());
         let script = r#"
