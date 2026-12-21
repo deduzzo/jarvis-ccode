@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.19] - 2026-12-21 17:05
+
 ### Novità
 
 - Con ⌘Q puoi ibernare le sessioni o lasciarle al lavoro in background e ricordare la scelta. Alla riapertura recuperi le bozze e scegli se continuare i turni interrotti, anche dopo un riavvio del Mac.
