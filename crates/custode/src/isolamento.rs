@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 mod portachiavi;
 
 pub(crate) struct Isolamento {
-    // Rust rilascia i campi nell'ordine di dichiarazione. Controlla il
-    // rinnovo alla chiusura della PTY prima di cancellare la temporanea.
+    // Rust rilascia i campi nell'ordine di dichiarazione. Ferma il
+    // rinnovo del custode prima di cancellare la temporanea della PTY.
     #[cfg(target_os = "macos")]
     _accesso: Option<portachiavi::Accesso>,
     _temporanea: crate::temporanee::Temporanea,
@@ -611,7 +611,7 @@ impl Isolamento {
                         let security = &casa.join("security");
                         accesso_mac = portachiavi::Accesso::prepara(&privata, security)?;
                         if let Some(login) = &accesso_mac {
-                            scritture.file.push(login.file.clone());
+                            scritture.leggibili.push(login.file.clone());
                         }
                     }
                     env.insert("CLAUDE_CONFIG_DIR".into(), privata.display().to_string());
@@ -1005,7 +1005,8 @@ echo '{"claudeAiOauth":{"accessToken":"fittizio"}}'
                     let login = Isolamento::prepara(&avvio, &mut ambiente).unwrap();
                     prova_security(&login);
                     let file = Path::new(&ambiente["CLAUDE_CONFIG_DIR"]).join(".credentials.json");
-                    assert!(file.is_file() && login.scritture.file.contains(&file));
+                    assert!(file.is_file() && login.scritture.leggibili.contains(&file));
+                    assert!(!login.scritture.file.contains(&file));
                     drop(login);
                     assert!(!file.exists());
                     let mut chiave = HashMap::from([("ANTHROPIC_API_KEY".into(), "prova".into())]);

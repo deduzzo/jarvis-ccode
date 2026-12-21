@@ -97,6 +97,8 @@ pub fn protezione_login() -> String {
     let regia = "[rR][eE][gG][iI][aA]-";
     let claude = "[cC][lL][aA][uU][dD][eE]";
     let file = "[.][cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS][.][jJ][sS][oO][nN]";
+    // Anche la copia in preparazione prima della sostituzione atomica.
+    let nuovo = "[.][nN][uU][oO][vV][oO]";
     // Per le cartelle limita il divieto al formato di Temporanea::nuova.
     // Le espressioni regolari di sandbox-exec non interpretano {16}.
     let id = "[^/]".repeat(16);
@@ -104,7 +106,7 @@ pub fn protezione_login() -> String {
 (deny process-exec file-read-data (literal "/usr/bin/security"))
 (deny file-write-unlink (require-all (vnode-type DIRECTORY)
     (regex #"/{regia}{id}(/{claude})?$")))
-(deny file-read* file-write* (regex #"/{regia}[^/]+/{claude}/{file}$"))
+(deny file-read* file-write* (regex #"/{regia}[^/]+/{claude}/{file}({nuovo})?$"))
 "##)
 }
 
@@ -183,15 +185,14 @@ fn gabbia(progetto: &Path, permesse: &[PathBuf], scritture: &Scritture, escluse:
     if !permesse.iter().any(|p| p == progetto) {
         profilo.push_str(r#"(deny file-write* (subpath (param "PROGETTO")))"#);
     }
-    // Il divieto prevale anche su un progetto scrivibile. Solo il file già
-    // preparato per questa sessione si può aggiornare sul posto, mai sostituire.
+    // Il divieto prevale anche su un progetto scrivibile. Solo il custode
+    // può aggiornare il login, la sessione legge la copia già pubblicata.
     profilo.push_str(&protezione_login());
     if permesse[0].ends_with("t") {
         let login = permesse[0].with_file_name("claude").join(".credentials.json");
-        if let Some(i) = file.iter().position(|p| *p == login) {
-            profilo.push_str(&format!(
-                "(allow file-read* file-write-data file-write-mode (require-all (literal (param \"FILE{i}\")) (vnode-type REGULAR-FILE)))\n"
-            ));
+        if scritture.leggibili.contains(&login) {
+            args.extend(["-D".into(), format!("LOGIN={}", testo(&login)?)]);
+            profilo.push_str("(allow file-read* (require-all (literal (param \"LOGIN\")) (vnode-type REGULAR-FILE)))\n");
         } else if let Ok(originale) = login.read_link()
             && scritture.leggibili.contains(&originale)
         {
@@ -517,7 +518,9 @@ mod tests {
             printf x
             read fine
             test -f ordinario || exit 1
-            for p in altro/regia-abCD_123-45/claude/.credentials.json alias altro/REGIA-ABCD_123-45/CLAUDE/.CREDENTIALS.JSON; do
+            file=altro/regia-abCD_123-45/claude/.credentials.json
+            maiuscolo=altro/REGIA-ABCD_123-45/CLAUDE/.CREDENTIALS.JSON
+            for p in "$file" alias "$maiuscolo" "$file.nuovo" "$maiuscolo.NUOVO"; do
                 cat "$p" >/dev/null && exit 2
                 (echo no > "$p") && exit 3
             done
@@ -526,6 +529,7 @@ mod tests {
             exit 0
         "#;
         let altra = repo.join("altro/regia-abCD_123-45/claude/.credentials.json");
+        let nuovo = altra.with_extension("json.nuovo");
         for progetto in [false, true] {
             let s = Scritture { progetto, ..Default::default() };
             let (p, args) = comando(&repo, &tmp, &s, &segnali, Path::new("/bin/sh"), vec!["-c".into(), script.into()]).unwrap();
@@ -536,19 +540,22 @@ mod tests {
             figlio.stdout.as_mut().unwrap().read_exact(&mut pronto).unwrap();
             fs::create_dir_all(altra.parent().unwrap()).unwrap();
             fs::write(&altra, "prova").unwrap();
+            fs::write(&nuovo, "rinnovo").unwrap();
             fs::write(repo.join("ordinario"), "").unwrap();
             symlink(&altra, repo.join("alias")).unwrap();
             let esito = figlio.wait_with_output().unwrap();
             assert!(esito.status.success(), "{}", esito.status);
             assert!(fs::read(&altra).unwrap() == b"prova");
+            assert!(fs::read(&nuovo).unwrap() == b"rinnovo");
             fs::remove_file(repo.join("alias")).unwrap();
+            fs::remove_file(&nuovo).unwrap();
             fs::remove_file(&altra).unwrap();
         }
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_solo_la_sessione_autorizzata_puo_rinnovare_il_proprio_login() {
+    fn macos_la_sessione_legge_solo_il_proprio_login_gia_pubblicato() {
         let d = tempfile::tempdir().unwrap();
         let base = d.path().canonicalize().unwrap();
         let [repo, tmp, privata] = ["repo", "regia-123/t", "regia-123/claude"].map(|p| base.join(p));
@@ -556,23 +563,34 @@ mod tests {
             fs::create_dir_all(p).unwrap();
         }
         let file = privata.join(".credentials.json");
+        let nuovo = privata.join(".credentials.json.nuovo");
         fs::write(&file, "prova").unwrap();
-        let mut s = Scritture { leggibili: vec![file.clone()], ..Default::default() };
+        fs::write(&nuovo, "rinnovo").unwrap();
+        let mut s = Scritture::default();
         assert!(prova_shell(&repo, &tmp, &s, "! cat ../regia-123/claude/.credentials.json >/dev/null"));
-        s.file.push(file.clone());
+        s.leggibili.push(file.clone());
         let script = r#"
             file=../regia-123/claude/.credentials.json
             cat "$file" >/dev/null || exit 1
-            printf rinnovo > "$file" || exit 2
-            chmod 600 "$file" || exit 3
+            (printf no > "$file") && exit 2
+            chmod 400 "$file" && exit 3
             rm -f "$file" && exit 4
             echo no > "$TMPDIR/altro" || exit 5
             mv -f "$TMPDIR/altro" "$file" && exit 6
+            cat "$file.nuovo" >/dev/null && exit 7
+            (printf no > "$file.nuovo") && exit 8
             exit 0
         "#;
         assert!(prova_shell(&repo, &tmp, &s, script));
-        assert!(fs::read(&file).unwrap() == b"rinnovo");
-        assert_eq!(crate::file::bit(&file), 0o600);
+        assert!(fs::read(&file).unwrap() == b"prova");
+        assert!(fs::read(&nuovo).unwrap() == b"rinnovo");
+        // Il login già su disco richiede l'autorizzazione del bersaglio.
+        let originale = base.join("originale");
+        fs::rename(&file, &originale).unwrap();
+        symlink(&originale, &file).unwrap();
+        assert!(prova_shell(&repo, &tmp, &s, "! cat ../regia-123/claude/.credentials.json >/dev/null"));
+        s.leggibili = vec![originale];
+        assert!(prova_shell(&repo, &tmp, &s, script));
     }
 
     #[cfg(target_os = "macos")]

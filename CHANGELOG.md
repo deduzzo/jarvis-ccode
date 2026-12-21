@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Su Mac le sessioni isolate di Claude Code non possono più sostituire il login nel portachiavi. Il custode lo rinnova solo dopo aver verificato che account e organizzazione siano gli stessi.
 - Su Mac Claude Code in sola lettura ritrova il login nel portachiavi. Il custode gli fornisce solo le credenziali di Claude e blocca `/usr/bin/security` in tutte le sessioni isolate.
 - Claude Code in sola lettura ricorda la fiducia già concessa al progetto aperto senza importare le impostazioni degli altri progetti.
 - Su Mac e Linux le sessioni isolate nascondono chiavi SSH, credenziali Git e cloud, portachiavi e conversazioni degli altri agenti. Codex può ancora creare commit nel progetto. Per il push usa un terminale esterno.
