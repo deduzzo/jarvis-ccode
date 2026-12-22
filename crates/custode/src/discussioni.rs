@@ -1,5 +1,5 @@
-//! Discussioni fra sessioni: la prima domanda fra due sessioni aspetta la conferma dell'utente,
-//! poi le domande passano da sole. Niente domande a se stessi, niente giri d'attesa.
+//! Discussioni fra sessioni: fra sessioni aperte le domande passano da sole, salvo che l'utente
+//! voglia confermare la prima. Verso un progetto senza sessione l'apertura si conferma sempre. Niente domande a se stessi, niente giri d'attesa.
 
 use protocollo::InfoDiscussione;
 use std::collections::BTreeMap;
@@ -28,6 +28,8 @@ pub struct Domanda {
 
 #[derive(Default)]
 pub struct Discussioni {
+    /// La prima domanda fra due sessioni aperte aspetta la conferma dell'utente.
+    pub conferma_prima: bool,
     prossima: u64,
     discussioni: BTreeMap<u64, InfoDiscussione>,
     domande: BTreeMap<u64, Domanda>,
@@ -56,7 +58,7 @@ impl Discussioni {
             None => {
                 self.prossima += 1;
                 let d = self.prossima;
-                self.discussioni.insert(d, InfoDiscussione { discussione: d, da: chi, a, progetto: crate::schede::riga(progetto, 80), argomento: crate::schede::riga(&testo, 300), confermata: false, attesa: None });
+                self.discussioni.insert(d, InfoDiscussione { discussione: d, da: chi, a, progetto: crate::schede::riga(progetto, 80), argomento: crate::schede::riga(&testo, 300), confermata: a != 0 && !self.conferma_prima, attesa: None });
                 d
             }
         };
@@ -207,7 +209,7 @@ mod tests {
 
     #[test]
     fn discussione_da_confermare() {
-        let mut r = Discussioni::default();
+        let mut r = Discussioni { conferma_prima: true, ..Default::default() };
         let q = r.chiedi(1, 2, "p", "come si chiama l'endpoint?").unwrap();
         assert_eq!(q.stato, StatoDomanda::DaConfermare);
         let info = r.info(q.discussione).unwrap();
@@ -219,9 +221,27 @@ mod tests {
         assert!(r.conferma(q.discussione, true).is_err(), "una conferma sola");
     }
 
+    /// Di serie fra sessioni aperte si parla subito; aprire un progetto lo decide l'utente.
+    #[test]
+    fn senza_conferma_solo_fra_sessioni_aperte() {
+        let mut r = Discussioni::default();
+        let q = r.chiedi(1, 2, "p", "x").unwrap();
+        assert_eq!(q.stato, StatoDomanda::DaConsegnare);
+        assert!(r.info(q.discussione).unwrap().confermata);
+        let chiuso = r.chiedi(1, 0, "chiuso", "y").unwrap();
+        assert_eq!(chiuso.stato, StatoDomanda::DaConfermare);
+        assert!(!r.info(chiuso.discussione).unwrap().confermata);
+        // Chi riattiva la conferma non interrompe le discussioni già in corso.
+        r.conferma_prima = true;
+        r.consegnata(q.n);
+        r.rispondi(2, q.n).unwrap();
+        assert_eq!(r.chiedi(1, 2, "p", "z").unwrap().stato, StatoDomanda::DaConsegnare);
+        assert_eq!(r.chiedi(3, 2, "p", "z").unwrap().stato, StatoDomanda::DaConfermare);
+    }
+
     #[test]
     fn rifiutata() {
-        let mut r = Discussioni::default();
+        let mut r = Discussioni { conferma_prima: true, ..Default::default() };
         let q = r.chiedi(1, 2, "p", "x").unwrap();
         let v = r.conferma(q.discussione, false).unwrap();
         assert_eq!(v[0].n, q.n);
@@ -230,7 +250,7 @@ mod tests {
 
     #[test]
     fn domande_seguenti_senza_conferma() {
-        let mut r = Discussioni::default();
+        let mut r = Discussioni { conferma_prima: true, ..Default::default() };
         let q = r.chiedi(1, 2, "p", "uno").unwrap();
         r.conferma(q.discussione, true).unwrap();
         r.consegnata(q.n);
@@ -249,7 +269,7 @@ mod tests {
 
     #[test]
     fn niente_giri() {
-        let mut r = Discussioni::default();
+        let mut r = Discussioni { conferma_prima: true, ..Default::default() };
         assert!(r.chiedi(1, 1, "p", "a me").is_err());
         let q = r.chiedi(1, 2, "p", "a").unwrap();
         r.conferma(q.discussione, true).unwrap();
@@ -264,7 +284,7 @@ mod tests {
 
     #[test]
     fn chiusura_sblocca_chi_aspetta() {
-        let mut r = Discussioni::default();
+        let mut r = Discussioni { conferma_prima: true, ..Default::default() };
         let q = r.chiedi(1, 2, "p", "a").unwrap();
         r.conferma(q.discussione, true).unwrap();
         let aperte = r.chiudi(q.discussione);
@@ -278,7 +298,7 @@ mod tests {
 
     #[test]
     fn annullata_la_prima_la_discussione_sparisce() {
-        let mut r = Discussioni::default();
+        let mut r = Discussioni { conferma_prima: true, ..Default::default() };
         let q = r.chiedi(1, 2, "p", "vecchia").unwrap();
         assert!(r.annulla(q.n), "discussione mai confermata e vuota: chiusa");
         assert!(r.info(q.discussione).is_none());

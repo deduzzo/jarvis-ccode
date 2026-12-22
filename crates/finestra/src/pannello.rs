@@ -21,6 +21,7 @@ pub enum Voce {
     Carattere,
     Appesi,
     SpegniServerMockup,
+    ConfermaDomande,
     Pila,
     Standby,
     Uscita,
@@ -38,9 +39,9 @@ pub enum Voce {
 pub fn voci(imp: &Impostazioni) -> &'static [Voce] {
     use Voce::*;
     if imp.automatica {
-        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Uscita, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
+        &[Automatica, Fattore, Minima, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, ConfermaDomande, Pila, Standby, Uscita, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     } else {
-        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, Pila, Standby, Uscita, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
+        &[Automatica, Fissa, Movimento, Tema, Retro, ProfiloRetro, Carattere, Appesi, SpegniServerMockup, ConfermaDomande, Pila, Standby, Uscita, Coordinatore, VoceAvvio, Sicurezza, ContestoAlto, Bloccata, Telefono]
     }
 }
 
@@ -157,6 +158,7 @@ impl Finestra {
             Voce::Movimento => self.imp.riduci_movimento = !self.imp.riduci_movimento,
             Voce::Appesi => self.imp.chiedi_appesi = !self.imp.chiedi_appesi,
             Voce::SpegniServerMockup => self.imp.spegni_server_mockup = !self.imp.spegni_server_mockup,
+            Voce::ConfermaDomande => self.imp.conferma_domande = !self.imp.conferma_domande,
             Voce::Pila => self.imp.minuti_pila = (self.imp.minuti_pila as i32 + 5 * verso).max(5) as u32,
             Voce::Uscita => {
                 use impostazioni::Uscita::*;
@@ -212,6 +214,9 @@ impl Finestra {
         if self.imp.spegni_server_mockup != prima.spegni_server_mockup {
             self.coll.manda(protocollo::Richiesta::SpegniServerMockup { attivo: self.imp.spegni_server_mockup });
         }
+        if self.imp.conferma_domande != prima.conferma_domande {
+            self.coll.manda(protocollo::Richiesta::ConfermaDomande { attivo: self.imp.conferma_domande });
+        }
         self.salva_impostazioni();
         cx.notify();
     }
@@ -229,6 +234,7 @@ fn etichetta(voce: Voce) -> &'static str {
         Voce::Carattere => "Carattere dei terminali",
         Voce::Appesi => "Chiedi alle sessioni di chiudere gli appesi",
         Voce::SpegniServerMockup => "Spegni il server del mockup dopo la decisione",
+        Voce::ConfermaDomande => "Conferma le domande fra sessioni",
         Voce::Pila => "Minuti prima della pila",
         Voce::Uscita => "All’uscita",
         Voce::Standby => "Ore nella pila prima dello standby",
@@ -449,6 +455,11 @@ impl Finestra {
                     etichetta(voce),
                     "Su macOS e Linux, solo se approvi e nessun altro mockup usa il server della sessione".into(),
                     self.interruttore(voce, imp.spegni_server_mockup, cx),
+                ),
+                Voce::ConfermaDomande => (
+                    etichetta(voce),
+                    "Spenta: le sessioni aperte si parlano da sole e il coordinatore le segue. Aprire un progetto chiede sempre a te".into(),
+                    self.interruttore(voce, imp.conferma_domande, cx),
                 ),
                 Voce::Carattere => (
                     etichetta(voce),

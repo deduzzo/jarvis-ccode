@@ -154,7 +154,7 @@ La gabbia separa i comandi della finestra dai segnali delle sessioni. Anche un p
 
 Con il lucchetto aperto le sessioni possono leggere anche gli altri progetti. Per lavorare su un altro progetto chiedono alla sessione aperta su di esso o al coordinatore. Se la gabbia nega un’operazione, devono fermarsi e chiedere aiuto. Non devono riprovare né cercare di aggirare il blocco.
 
-- Con `regia progetti <nome>` cercano la sessione che segue quel progetto. Possono fare una domanda a quella sessione o a `@coordinatore` con `chiedi_a_sessione` o `regia chiedi`. La prima domanda fra due sessioni richiede la tua conferma.
+- Con `regia progetti <nome>` cercano la sessione che segue quel progetto. Possono fare una domanda a quella sessione o a `@coordinatore` con `chiedi_a_sessione` o `regia chiedi`. Fra sessioni aperte la domanda parte subito: la vedi nel mosaico e il coordinatore riceve sia la domanda sia la risposta. Se il progetto non ha una sessione aperta, confermi tu l’apertura. Per confermare anche la prima domanda fra due sessioni accendi **Conferma le domande fra sessioni** nelle impostazioni.
 - Se manca la sessione, chiedono al coordinatore di aprirla con `regia apri-progetto <nome> --motivo "…"`. Puoi ricevere la richiesta in **Da fare**. Per le modifiche il lavoro resta alla sessione del progetto interessato.
 - Se il coordinatore è spento e nessuna sessione può aiutare, chiedono a te.
 

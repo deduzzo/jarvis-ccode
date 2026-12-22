@@ -631,6 +631,8 @@ impl Custode {
         let (tx, rx) = channel();
         let salvato = stato_file::StatoFile::carica(&cfg.dati.join("stato.json"));
         let cfg_radici = radici_iniziali(&cfg, &salvato);
+        let mut discussioni = discussioni::Discussioni::default();
+        discussioni.conferma_prima = salvato.conferma_domande;
         let attesa_pila = cfg.tempi.pila.as_secs().max(1);
         let tempi_standby = cfg.tempi.standby.as_secs().max(1);
         let tempi_bloccata = (cfg.tempi.bloccata.as_millis() as u64).max(1);
@@ -698,7 +700,7 @@ impl Custode {
             consensi: Mutex::new(revisioni::Consensi::carica(&cfg_dati.join("revisioni/consensi.json"))),
             ore_sicurezza: std::sync::atomic::AtomicU32::new(24),
             consegna_coord: Arc::new(AtomicBool::new(false)),
-            discussioni: Default::default(),
+            discussioni: Mutex::new(discussioni),
             attese_domande: Default::default(),
             decisioni: Mutex::new(decisioni),
             revisioni_da_consegnare: Default::default(),

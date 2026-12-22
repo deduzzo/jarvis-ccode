@@ -65,6 +65,9 @@ pub struct StatoFile {
     /// devono conoscere le basi. None per i file anteriori a questo campo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radici: Option<Vec<PathBuf>>,
+    /// L'utente vuole confermare la prima domanda fra due sessioni.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conferma_domande: bool,
     pub prossimo_id: u64,
     pub sessioni: Vec<SessioneSalvata>,
     /// Anche il coordinatore e le sessioni passate in standby mantengono lo stesso id.
@@ -92,6 +95,7 @@ impl Default for StatoFile {
         StatoFile {
             versione: 1,
             radici: None,
+            conferma_domande: false,
             prossimo_id: 1,
             sessioni: Vec::new(),
             interrotte: Default::default(),
