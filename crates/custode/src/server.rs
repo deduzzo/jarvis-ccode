@@ -481,11 +481,14 @@ impl Condiviso {
         // Fotografia e scrittura insieme: chi salva dopo non viene sovrascritto da una vecchia.
         let _uno_alla_volta = blocca(&self.salvataggio);
         let standby = blocca(&self.standby).clone();
+        // A parte: dentro il letterale il lucchetto resterebbe preso insieme agli altri.
+        let conferma_domande = blocca(&self.discussioni).conferma_prima;
         let stato = crate::stato_file::StatoFile {
             versione: 1,
             interrotte: Default::default(),
             bozze: Default::default(),
             radici: Some(blocca(&self.radici).clone()),
+            conferma_domande,
             prossimo_id: self.prossimo.load(Ordering::Acquire),
             // Una ripresa passa dallo standby alle nascenti prima di essere pubblicata.
             sessioni: self.tutte().iter()
@@ -1115,7 +1118,7 @@ fn attendi_domanda(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &serde_js
     // Se il coordinatore è il destinatario, non anticipargli il testo prima della conferma.
     if !bersaglio.as_ref().is_some_and(|b| b.coordinatore) {
         let cosa = if q.stato == crate::discussioni::StatoDomanda::DaConfermare { "vuole chiedere" } else { "chiede" };
-        fatto(st, s.id, &format!("{cosa} a «{progetto}»: {}", crate::schede::riga(testo, 120)));
+        fatto(st, s.id, &format!("{cosa} a «{progetto}»: {}", crate::schede::riga(testo, 300)));
     }
     let esito = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
@@ -1151,6 +1154,10 @@ fn rispondi_domanda(st: &Condiviso, s: &Sessione, a: &serde_json::Value) -> Resu
         .take(crate::discussioni::DOMANDA_MAX * 4)
         .collect();
     let q = blocca(&st.discussioni).rispondi(s.id, n)?;
+    // Il coordinatore segue la discussione; se è una delle due parti la conosce già.
+    if let Some(chi) = st.trova(q.chi).filter(|c| !c.coordinatore) {
+        fatto(st, s.id, &format!("risponde a «{}»: {}", chi.nome, crate::schede::riga(&r, 300)));
+    }
     if let Some(tx) = st.attese_domande.lock().unwrap().remove(&n) {
         let _ = tx.send(Ok(r));
     }
@@ -2811,6 +2818,13 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             st.spegni_server_mockup.store(attivo, Ordering::Release);
             None
         }
+        Richiesta::ConfermaDomande { attivo } => {
+            // Salvata: dopo un riavvio vale anche prima che la finestra si colleghi.
+            if std::mem::replace(&mut blocca(&st.discussioni).conferma_prima, attivo) != attivo {
+                st.salva();
+            }
+            None
+        }
         Richiesta::MinutiStandby { minuti } => {
             st.standby_s.store(u64::from(minuti.clamp(1, 24 * 60)) * 60, Ordering::Release);
             None
@@ -3873,6 +3887,7 @@ mod prove_regista {
         let d = tempfile::tempdir().unwrap();
         let cu = avvia(d.path());
         let st = &cu.st;
+        blocca(&st.discussioni).conferma_prima = true;
         let domanda = serde_json::json!({"sessione":"@coordinatore", "domanda":"Quale progetto segue le API?"});
         assert!(interpellata(st, &domanda).is_err());
         blocca(&st.coord).modo = protocollo::ModoCoordinatore::Claude;

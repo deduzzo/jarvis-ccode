@@ -1863,6 +1863,7 @@ fn decisioni_discussione_senza_argomento_e_revisione_dopo_lo_standby() {
     c.manda(&Richiesta::Iscriviti);
     let id = apri_sotto(&mut c, d.path(), "web");
     let segreto = segreto_di(&mut c, id);
+    c.manda(&Richiesta::ConfermaDomande { attivo: true });
     let altro = apri_sotto(&mut c, d.path(), "servizio");
     let mut h = segnali(d.path());
     let argomenti = serde_json::json!({"sessione": altro, "domanda": "L'argomento riservato"});
@@ -3616,12 +3617,74 @@ fn domanda_arrivata(c: &mut Cliente, id: u64) -> u64 {
     t[i..].split_whitespace().next().unwrap().parse().unwrap()
 }
 
+/// Di serie due sessioni aperte si parlano senza che l'utente confermi, e il coordinatore segue
+/// domanda e risposta.
+#[test]
+fn domanda_senza_conferma_seguita_dal_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "a");
+    let b = apri_sotto(&mut c, d.path(), "b");
+    let (sa, sb) = (segreto_di(&mut c, a), segreto_di(&mut c, b));
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    ferma_su_prompt(d.path(), &mut c, k, &seg_k);
+    let dati = d.path().to_path_buf();
+    let attesa = std::thread::spawn(move || strumento(&dati, a, &sa, "chiedi_a_sessione", serde_json::json!({"sessione": b, "domanda": "Come si chiama l'endpoint?"})));
+    let n = domanda_arrivata(&mut c, b);
+    std::thread::sleep(Duration::from_millis(800));
+    strumento(d.path(), b, &sb, "rispondi_a_sessione", serde_json::json!({"domanda": n, "risposta": "POST /ordini"})).unwrap();
+    assert_eq!(attesa.join().unwrap().unwrap()["risposta"], "POST /ordini");
+    let letto = |c: &mut Cliente| schermo_ora(c, k).split_whitespace().collect::<String>();
+    let fine = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let t = letto(&mut c);
+        if t.contains("chiedea«b»:Comesichiamal'endpoint?") && t.contains("rispondea«a»:POST/ordini") {
+            break;
+        }
+        assert!(std::time::Instant::now() < fine, "{t}");
+        ferma(d.path(), k, &seg_k);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    cu.ferma();
+}
+
+/// Chi rimette la conferma la ritrova dopo un riavvio, anche senza una finestra collegata.
+#[test]
+fn conferma_delle_domande_dopo_il_riavvio() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::ConfermaDomande { attivo: true });
+    let scritto = || std::fs::read_to_string(d.path().join("stato.json")).is_ok_and(|t| t.contains("conferma_domande"));
+    let fine = std::time::Instant::now() + S;
+    while !scritto() {
+        assert!(std::time::Instant::now() < fine, "scelta non salvata");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cu.ferma();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "a");
+    let b = apri_sotto(&mut c, d.path(), "b");
+    let sa = segreto_di(&mut c, a);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Strumento { id: a, segreto: sa, nome: "chiedi_a_sessione".into(), argomenti: serde_json::json!({"sessione": b, "domanda": "x"}) });
+    let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else { panic!("nessuna discussione") };
+    assert!(!info.confermata);
+    cu.ferma();
+}
+
 #[test]
 fn discussione_a_tre() {
     let d = tempfile::tempdir().unwrap();
     let cu = avvia_svelto(d.path());
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ConfermaDomande { attivo: true });
     let a = apri_sotto(&mut c, d.path(), "a");
     let b = apri_sotto(&mut c, d.path(), "b");
     let k = apri_sotto(&mut c, d.path(), "k");
@@ -5555,6 +5618,7 @@ exec cat
     let avviso = |e: &Evento| matches!(e, Evento::Errore { messaggio }
         if messaggio.contains("volume assente") && messaggio.contains("riavvia"));
     c.aspetta(S, avviso).expect("avviso alla scelta delle cartelle");
+    c.manda(&Richiesta::ConfermaDomande { attivo: true });
     let web = apri(&mut c, &dev.join("web"));
     c.aspetta(S, avviso).expect("avviso all’apertura di Claude");
     let diario = std::fs::read_to_string(casa.join("diari/custode.log")).unwrap();

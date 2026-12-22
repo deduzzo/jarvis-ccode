@@ -20,6 +20,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
+- Le sessioni aperte si fanno domande senza chiederti ogni volta conferma, e il coordinatore segue domande e risposte. Per aprire un progetto decidi sempre tu. Se vuoi tornare a confermare, accendi **Conferma le domande fra sessioni** nelle impostazioni.
 - Il clic su una tessera è immediato: prima il mosaico aspettava mezzo secondo un eventuale doppio clic. Anche l’animazione dura circa la metà.
 - Passando il mouse su una tessera, bordo e barra del titolo si illuminano leggermente, così vedi quale stai per scegliere.
 

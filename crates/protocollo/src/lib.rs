@@ -147,6 +147,9 @@ pub enum Richiesta {
     MinutiStandby { minuti: u32 },
     /// Dalla finestra (solo porta comandi): se spegnere il server del mockup dopo l'approvazione.
     SpegniServerMockup { attivo: bool },
+    /// Dalla finestra (solo porta comandi): la prima domanda fra due sessioni aspetta l'utente.
+    /// Spenta, parte da sola; un progetto senza sessione aperta si conferma comunque.
+    ConfermaDomande { attivo: bool },
     /// Dalla finestra o da `regia` (solo porta comandi): mette subito in standby una sessione ferma.
     Sospendi { id: u64 },
     /// Dalla finestra: riporta nel mosaico una sessione della pila.
@@ -1289,6 +1292,7 @@ mod tests {
             Richiesta::Decisioni { dal: Some(123), sessione: Some(3), testo: "è".into(), quante: 5 },
             Richiesta::RivediDecisione { voce: 1, nuova: "A".into() },
             Richiesta::SpegniServerMockup { attivo: false },
+            Richiesta::ConfermaDomande { attivo: true },
             Richiesta::Telefono { attivo: true, relay: "https://r.example".into() },
             Richiesta::Abbina,
             Richiesta::AnnullaAbbinamento,

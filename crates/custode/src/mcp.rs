@@ -115,7 +115,7 @@ fn rispondi_a_sessione() -> Value {
 pub fn strumenti_sessione() -> Vec<Value> {
     vec![
         strumento(),
-        json!({ "name": "chiedi_a_sessione", "description": "Per dubbi o per informazioni fuori dal progetto, fa una domanda a un'altra sessione di Jarvis CCode o al coordinatore e aspetta la risposta. La prima domanda fra due sessioni la conferma l'utente.", "inputSchema": schema(json!({ "sessione": { "type": ["string", "integer"], "description": "Id della sessione, nome del progetto o @coordinatore" }, "domanda": { "type": "string" } }), &["sessione", "domanda"]) }),
+        json!({ "name": "chiedi_a_sessione", "description": "Per dubbi o per informazioni fuori dal progetto, fa una domanda a un'altra sessione di Jarvis CCode o al coordinatore e aspetta la risposta. L'utente vede la domanda; se il progetto non ha una sessione aperta, ne conferma prima l'apertura.", "inputSchema": schema(json!({ "sessione": { "type": ["string", "integer"], "description": "Id della sessione, nome del progetto o @coordinatore" }, "domanda": { "type": "string" } }), &["sessione", "domanda"]) }),
         rispondi_a_sessione(),
     ]
 }
