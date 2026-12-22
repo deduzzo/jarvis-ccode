@@ -110,6 +110,10 @@ Con **⌘+clic** su ciò che compare in un terminale:
 - **link**: basta un clic, senza ⌘. Sul Mac la pagina si apre sopra il mosaico. **Stacca** la sposta in una finestra legata a Jarvis CCode, che si chiude con lui. ⌘W o ✕ chiude. Il browser di sistema non si apre da solo. Gli accessi ai siti restano salvati, separati da quelli di Safari e Chrome. Alcuni siti, come Google, possono rifiutare il login in una pagina incorporata: in quel caso usa un altro metodo, per esempio l’email. Su Linux e Windows trovi **Apri nel browser**.
 - **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
 
+### Terminali di servizio
+
+Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, utile per login, `sudo` e programmi interattivi. Parte nella cartella della sessione attiva, oppure nella tua casa se la sessione è bloccata o non ce n’è una. **+ Nuovo** ne apre un altro, fino a otto, e le schede passano dall’uno all’altro. ✕ li nasconde senza fermarli: li ritrovi dallo stesso pulsante. ⌘W chiude quello in vista. Sono fuori dalla gabbia e il coordinatore non li vede.
+
 ### Mockup
 
 Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa.

@@ -2815,6 +2815,33 @@ fn terminale_libero_comando_scritto_non_eseguito() {
     cu.ferma();
 }
 
+/// I terminali di servizio non dipendono da una sessione e possono essere più di uno.
+#[test]
+fn terminali_di_servizio_senza_sessioni() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_zsh(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let mut id = Vec::new();
+    for nome in ["a", "b"] {
+        let cartella = d.path().join(nome);
+        std::fs::create_dir(&cartella).unwrap();
+        c.manda(&Richiesta::ApriServizio { cartella: Some(cartella.clone()) });
+        let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. })) else { panic!("terminale {nome}") };
+        assert!(info.libera && info.nome == nome, "{info:?}");
+        id.push(info.id);
+    }
+    for (i, nome) in id.iter().zip(["a", "b"]) {
+        aspetta_testo(&mut c, *i, "utente>");
+        tasti(&mut c, *i, "echo SONO-${PWD:t}\r");
+        aspetta_testo(&mut c, *i, &format!("SONO-{nome}"));
+    }
+    rifiuto(&mut c, Richiesta::ApriServizio { cartella: Some(d.path().join("manca")) }, "cartella");
+    // Una sessione non può aprirsi una shell fuori dalla gabbia.
+    rifiuto(&mut segnali(d.path()), Richiesta::ApriServizio { cartella: None }, "solo segnali");
+    cu.ferma();
+}
+
 /// Non va nello stato salvato, non va nella pila, e resta se la sessione d'origine esce.
 #[test]
 fn terminale_libero_non_salvato_ne_in_pila() {
