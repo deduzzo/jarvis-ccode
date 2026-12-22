@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::{
     Finestra,
     aree::{self, Aree},
-    aspetto, bordi, coordinatore_vista,
+    aspetto, coordinatore_vista,
     impostazioni::{LARGHEZZA_ATTIVA, Preset},
     retro,
     vicinanza::MOUSE_FERMO,
@@ -20,12 +20,13 @@ use crate::{
 pub struct Disposizione {
     aree: Aree,
     minimi: Minimi,
-    /// Prima dei moltiplicatori manuali, per riconoscere cambi di stato anche durante un gesto.
+    /// Il peso dice la zona: serve a riconoscere i cambi di stato anche durante un gesto.
     pesi: Vec<Tessera>,
     ferma: Option<Ferma>,
     primo_piano: Option<u64>,
     /// La tessera a sinistra, a tutta altezza, con la quota di larghezza che aveva.
     a_sinistra: Option<(u64, f32)>,
+    confine: Option<zone::Confine>,
     posti: Vec<(u64, Posto)>,
 }
 
@@ -33,7 +34,10 @@ pub enum Gesto {
     Coordinatore { iniziale: Rett, presa: Point<Pixels>, mosso: bool },
     /// `lunga` è la misura dell'attiva all'inizio, larghezza o altezza secondo il bordo.
     Attiva { verticale: bool, lunga: f32, presa: Point<Pixels>, mosso: bool },
-    Tessere(bordi::Trascinamento),
+    /// Il confine fra vicine e lontane.
+    Zone { bordo: zone::Bordo, presa: Point<Pixels>, mosso: bool },
+    /// La finestra di un terminale: si sposta, o con `misura` si ridimensiona.
+    Terminale { id: u64, misura: bool, iniziale: Rett, presa: Point<Pixels>, mosso: bool },
 }
 
 impl Finestra {
@@ -135,7 +139,7 @@ impl Finestra {
         let area_cambiata = self.disposizione.as_ref().is_some_and(|d| d.aree != aree);
         if area_cambiata || self.disposizione.as_ref().is_some_and(|d| d.minimi != minimi) {
             self.corsa.clear();
-            if matches!(self.gesto, Some(Gesto::Tessere(_) | Gesto::Attiva { .. })) {
+            if matches!(self.gesto, Some(Gesto::Zone { .. } | Gesto::Attiva { .. })) {
                 self.gesto = None;
             }
         }
@@ -148,20 +152,18 @@ impl Finestra {
             self.fermo.in_attesa = Some(f.id);
         }
         let ferma = self.fermo.per_mosaico(primo_piano);
-        if let Some(Gesto::Tessere(t)) = &self.gesto {
-            return t.posti.clone();
-        }
         // Con la tastiera al coordinatore resta a sinistra l'ultima scelta nel mosaico.
         let zone = self.per_zone(attive, cx);
         let pesi = if primo_piano.is_none() { zone } else { pesi };
         let a_sinistra = self.a_sinistra.filter(|_| primo_piano.is_none()).map(|id| (id, self.imp.larghezza_attiva));
+        let confine = self.imp.confine;
         // Conta chi c'è, non in che ordine: scegliendo un'altra tessera due si scambiano il posto.
         let insieme = |p: &[Tessera]| p.iter().map(|t| t.id).collect::<BTreeSet<u64>>();
         let id = insieme(&pesi);
         let stesse = |d: &Disposizione| insieme(&d.pesi) == id;
-        // Mentre si trascina il bordo dell'attiva, i cambi di stato aspettano il rilascio.
+        // Mentre si trascina un bordo, i cambi di stato aspettano il rilascio.
         let pesi = match &self.disposizione {
-            Some(d) if matches!(self.gesto, Some(Gesto::Attiva { .. })) && stesse(d) => d.pesi.clone(),
+            Some(d) if matches!(self.gesto, Some(Gesto::Attiva { .. } | Gesto::Zone { .. })) && stesse(d) => d.pesi.clone(),
             _ => pesi,
         };
         if let Some(d) = &self.disposizione
@@ -171,7 +173,7 @@ impl Finestra {
         {
             // Col tasto premuto il testo resta sotto il puntatore, salvo arrivi o uscite.
             if (self.clic_premuto && stesse(d))
-                || (d.pesi == pesi && d.ferma == ferma && d.a_sinistra == a_sinistra)
+                || (d.pesi == pesi && d.ferma == ferma && d.a_sinistra == a_sinistra && d.confine == confine)
             {
                 return d.posti.clone();
             }
@@ -180,20 +182,19 @@ impl Finestra {
             aree.disponi(&pesi, ferma, primo_piano, minimi)
         } else {
             let vicine: BTreeSet<u64> = pesi.iter().filter(|t| t.peso == zone::PESO_VICINA).map(|t| t.id).collect();
-            let mut fattori: Vec<_> = pesi.iter().map(|t| Tessera { peso: 1., ..*t }).collect();
-            bordi::applica(&mut fattori, &self.imp.proporzioni, None);
+            let uguali: Vec<_> = pesi.iter().map(|t| Tessera { peso: 1., ..*t }).collect();
             match a_sinistra {
                 // Il suo posto non dipende dalle altre: chi ci scrive non la vede muoversi.
-                Some((id, quota)) => aree.con_attiva(&fattori, &vicine, id, quota, minimi),
-                None => aree.zone(&fattori, &vicine, minimi),
+                Some((id, quota)) => aree.con_attiva(&uguali, &vicine, id, quota, confine, minimi),
+                None => aree.zone(&uguali, &vicine, confine, minimi),
             }
         };
-        self.disposizione = Some(Disposizione { aree, minimi, pesi, ferma, primo_piano, a_sinistra, posti: posti.clone() });
+        self.disposizione = Some(Disposizione { aree, minimi, pesi, ferma, primo_piano, a_sinistra, confine, posti: posti.clone() });
         posti
     }
 
     pub fn azzera_proporzioni(&mut self) {
-        bordi::azzera(&mut self.imp.proporzioni);
+        self.imp.confine = None;
         self.imp.larghezza_attiva = LARGHEZZA_ATTIVA;
         self.disposizione = None;
         self.salva_impostazioni();
@@ -204,39 +205,52 @@ impl Finestra {
         if self.gesto.is_some() {
             return Vec::new();
         }
-        let a_sinistra = d.a_sinistra.map(|(id, _)| id);
-        bordi::maniglie(&d.posti, self.fermo.ferma, d.primo_piano.or(a_sinistra), d.minimi)
-            .into_iter()
-            .map(|b| {
-                let r = b.rett;
-                div()
-                    .absolute()
-                    .left(px(r.x))
-                    .top(px(r.y))
-                    .w(px(r.w))
-                    .h(px(r.h))
-                    .debug_selector(|| "presa-tessera".into())
-                    .cursor(if b.verticale { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
-                    .hover(|d| d.bg(rgb(0x8074bd)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.ancora = None;
-                            if ev.click_count == 2 {
-                                this.azzera_proporzioni();
-                            } else if let Some(d) = &this.disposizione {
-                                let p = (ev.position.x.into(), ev.position.y.into());
-                                this.gesto = Some(Gesto::Tessere(b.inizia(&d.posti, p)));
-                                this.corsa.clear();
-                            }
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element()
-            })
-            .chain(self.bordo_attiva(d, cx))
+        self.bordo_zone(d, cx).into_iter().chain(self.bordo_attiva(d, cx)).collect()
+    }
+
+    /// Il confine fra le vicine grandi e le lontane piccole. Dentro una zona le tessere sono uguali
+    /// e non hanno bordi propri: è ciò che le tiene allineate.
+    fn bordo_zone(&self, d: &Disposizione, cx: &Context<Self>) -> Option<AnyElement> {
+        if d.primo_piano.is_some() {
+            return None;
+        }
+        let zona = |vicine: bool| -> Option<Vec<Rett>> {
+            let ids = d.pesi.iter().filter(|t| d.a_sinistra.is_none_or(|(id, _)| id != t.id) && (t.peso == zone::PESO_VICINA) == vicine);
+            // Con qualcuna ridotta al titolo la disposizione è un'altra.
+            ids.map(|t| d.posti.iter().find_map(|&(id, p)| match p {
+                Posto::Intera(r) if id == t.id => Some(r),
+                _ => None,
+            }))
             .collect()
+        };
+        let b = zone::bordo(&zona(true)?, &zona(false)?)?;
+        let r = b.presa;
+        Some(
+            div()
+                .absolute()
+                .left(px(r.x))
+                .top(px(r.y))
+                .w(px(r.w))
+                .h(px(r.h))
+                .debug_selector(|| "presa-zone".into())
+                .cursor(if b.affiancate { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
+                .hover(|d| d.bg(rgb(0x8074bd)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.ancora = None;
+                        if ev.click_count == 2 {
+                            this.azzera_proporzioni();
+                        } else {
+                            this.gesto = Some(Gesto::Zone { bordo: b, presa: ev.position, mosso: false });
+                            this.corsa.clear();
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Un bordo solo per tutta l'attiva: cambia la sua larghezza e le altre si adattano.
@@ -322,6 +336,7 @@ impl Finestra {
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.rilascia_bordo(cx);
         }
+        let alta = self.altezza_mosaico(window.viewport_size().height.into());
         match &mut self.gesto {
             Some(Gesto::Coordinatore { iniziale, presa, mosso }) => {
                 let v = window.viewport_size();
@@ -333,16 +348,16 @@ impl Finestra {
                     Preset::Riquadro | Preset::RiquadroSinistra => dx.abs().max(dy.abs()),
                     Preset::Separata => return,
                 };
-                if !*mosso && distanza <= bordi::SOGLIA_TRASCINAMENTO {
+                if !*mosso && distanza <= zone::SOGLIA_TRASCINAMENTO {
                     return;
                 }
                 *mosso = true;
-                aree::trascina(&mut self.imp.coordinatore, *iniziale, dx, dy, v.width.into(), v.height.into());
+                aree::trascina(&mut self.imp.coordinatore, *iniziale, dx, dy, v.width.into(), alta);
             }
             Some(Gesto::Attiva { verticale, lunga, presa, mosso }) => {
                 let delta = ev.position - *presa;
                 let delta = f32::from(if *verticale { delta.x } else { delta.y });
-                if !*mosso && delta.abs() <= bordi::SOGLIA_TRASCINAMENTO {
+                if !*mosso && delta.abs() <= zone::SOGLIA_TRASCINAMENTO {
                     return;
                 }
                 *mosso = true;
@@ -352,7 +367,25 @@ impl Finestra {
                     self.imp.larghezza_attiva = d.aree.quota_attiva(*verticale, *lunga + delta, d.minimi);
                 }
             }
-            Some(Gesto::Tessere(t)) => t.sposta((ev.position.x.into(), ev.position.y.into())),
+            Some(Gesto::Zone { bordo, presa, mosso }) => {
+                let delta = ev.position - *presa;
+                let delta = f32::from(if bordo.affiancate { delta.x } else { delta.y });
+                if !*mosso && delta.abs() <= zone::SOGLIA_TRASCINAMENTO {
+                    return;
+                }
+                *mosso = true;
+                let vicine = bordo.vicine + if bordo.prima { delta } else { -delta };
+                self.imp.confine = Some((bordo.affiancate, zone::scatto(vicine / bordo.totale)));
+            }
+            Some(Gesto::Terminale { id, misura, iniziale, presa, mosso }) => {
+                let delta = ev.position - *presa;
+                if !*mosso && f32::from(delta.x).abs().max(f32::from(delta.y).abs()) <= zone::SOGLIA_TRASCINAMENTO {
+                    return;
+                }
+                *mosso = true;
+                let (id, misura, iniziale) = (*id, *misura, *iniziale);
+                self.trascina_terminale(id, misura, iniziale, delta, window);
+            }
             None => return,
         }
         cx.notify();
@@ -365,17 +398,8 @@ impl Finestra {
         }
         let Some(gesto) = self.gesto.take() else { return };
         match gesto {
-            Gesto::Coordinatore { mosso: true, .. } | Gesto::Attiva { mosso: true, .. } => self.salva_impostazioni(),
-            Gesto::Coordinatore { mosso: false, .. } | Gesto::Attiva { mosso: false, .. } => {}
-            Gesto::Tessere(t) => {
-                if t.salva(&mut self.imp.proporzioni) {
-                    // Al rilascio mantieni il taglio esatto finché pesi e spazio restano uguali.
-                    if let Some(d) = &mut self.disposizione {
-                        d.posti = t.posti;
-                    }
-                    self.salva_impostazioni();
-                }
-            }
+            Gesto::Coordinatore { mosso: true, .. } | Gesto::Attiva { mosso: true, .. } | Gesto::Zone { mosso: true, .. } => self.salva_impostazioni(),
+            Gesto::Coordinatore { mosso: false, .. } | Gesto::Attiva { mosso: false, .. } | Gesto::Zone { mosso: false, .. } | Gesto::Terminale { .. } => {}
         }
         cx.notify();
     }

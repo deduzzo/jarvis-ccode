@@ -7,7 +7,7 @@ use mosaico::{Ferma, Minimi, Posto, Rett, Tessera};
 use crate::{
     BARRA_H, MARGINE, fascia,
     impostazioni::{Coordinatore, Preset},
-    zone,
+    zone::{self, Confine},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,15 +24,33 @@ fn spazio(vw: f32, vh: f32) -> Rett {
     Rett { x: MARGINE, y, w: (vw - 2. * MARGINE).max(0.), h: (vh - y - MARGINE).max(0.) }
 }
 
+/// Le larghezze di coordinatore e attiva vanno in ventesimi: così i bordi cadono in linea fra loro.
+const PASSI: f32 = 20.;
+/// Le altezze del riquadro: ciò che resta sopra è una parte semplice del totale, e si divide in
+/// righe alte come quelle accanto.
+const ALTEZZE_RIQUADRO: [f32; 5] = [1. / 4., 1. / 3., 1. / 2., 2. / 3., 3. / 4.];
+
+/// Il numero intero di passi più vicino a `v` che resta fra `min` e `max`.
+fn a_passi(v: f32, passo: f32, min: f32, max: f32) -> f32 {
+    let (da, a) = ((min / passo - 0.001).ceil(), (max / passo + 0.001).floor());
+    if passo <= 0. || da > a { v.max(min).min(max) } else { (v / passo).round().clamp(da, a) * passo }
+}
+
+fn altezza_riquadro(h: f32, totale: f32, min: f32) -> f32 {
+    let vicina = |a: &f32, b: &f32| (a - h).abs().total_cmp(&(b - h).abs());
+    ALTEZZE_RIQUADRO.map(|f| f * totale).into_iter().filter(|a| *a >= min - 0.01).min_by(vicina).unwrap_or(min)
+}
+
 /// I minimi cedono quando manca spazio. Il riquadro resta verticale.
 fn limita(a: Rett, preset: Preset, w: f32, h: f32) -> (f32, f32) {
     match preset {
         Preset::Fascia => (a.w, h.max(120.).min(a.h * 0.6)),
-        Preset::Sinistra | Preset::Destra => (w.max(280.).min(a.w * 0.6), a.h),
+        Preset::Sinistra | Preset::Destra => (a_passi(w, a.w / PASSI, 280_f32.min(a.w * 0.6), a.w * 0.6), a.h),
         Preset::Riquadro | Preset::RiquadroSinistra => {
             let max_h = a.h * 0.75;
-            let w = w.max(260.).min(a.w * 0.45).min(max_h / 1.05);
-            (w, h.max(300.).max(w * 1.05).min(max_h))
+            let max_w = (a.w * 0.45).min(max_h / 1.05);
+            let w = a_passi(w, a.w / PASSI, 260_f32.min(max_w), max_w);
+            (w, altezza_riquadro(h, a.h, 300_f32.max(w * 1.05).min(max_h)))
         }
         Preset::Separata => (0., 0.),
     }
@@ -74,7 +92,9 @@ pub fn calcola(vw: f32, vh: f32, c: Option<&Coordinatore>) -> Aree {
 /// Spostamento dall'inizio del gesto, così non si accumulano errori sui limiti.
 pub fn trascina(c: &mut Coordinatore, iniziale: Rett, dx: f32, dy: f32, vw: f32, vh: f32) {
     let dx = if matches!(c.preset, Preset::Sinistra | Preset::RiquadroSinistra) { dx } else { -dx };
-    let (w, h) = limita(spazio(vw, vh), c.preset, iniziale.w + dx, iniziale.h - dy);
+    let a = spazio(vw, vh);
+    let (w, h) = limita(a, c.preset, iniziale.w + dx, iniziale.h - dy);
+    let h = if c.preset == Preset::Fascia { a_passi(h, a.h / PASSI, 120_f32.min(a.h * 0.6), a.h * 0.6) } else { h };
     match c.preset {
         Preset::Fascia => c.fascia = Some(h),
         Preset::Sinistra => c.sinistra = Some(w),
@@ -100,7 +120,7 @@ fn interseca(a: Rett, b: Rett) -> bool {
 /// sull'area ribaltata e si ribalta il risultato. La scelta sta quindi a destra, a tutta altezza.
 impl Aree {
     pub fn specchiata(&self) -> bool {
-        self.estensione.is_some_and(|e| e.x < self.mosaico.x)
+        self.estensione.is_some_and(|e| e.x < self.mosaico.x - 0.01)
     }
 
     fn ribalta(&self, r: Rett) -> Rett {
@@ -197,27 +217,22 @@ impl Aree {
 
     /// Le `vicine` grandi dalla parte della scelta, le altre piccole verso l'esterno. L'ordine è
     /// quello di `tessere`, i pesi sono i fattori manuali.
-    pub fn zone(&self, tessere: &[Tessera], vicine: &BTreeSet<u64>, minimi: Minimi) -> Vec<(u64, Posto)> {
+    pub fn zone(&self, tessere: &[Tessera], vicine: &BTreeSet<u64>, confine: Option<Confine>, minimi: Minimi) -> Vec<(u64, Posto)> {
         if self.specchiata() {
-            return self.ribalta_posti(self.ribaltata().zone(tessere, vicine, minimi));
+            return self.ribalta_posti(self.ribaltata().zone(tessere, vicine, confine, minimi));
         }
         let (v, l): (Vec<_>, Vec<_>) = tessere.iter().copied().partition(|t| vicine.contains(&t.id));
         let a = self.mosaico;
+        // Se non entrano tutte, le lontane sono le prime a ridursi al titolo.
+        let ordinate: Vec<_> = v.iter().chain(&l).copied().collect();
         let posti = match self.estensione.filter(|r| minimi.leggibile(*r)) {
-            None => zone::disponi(a, &v, &l, minimi),
+            None => zone::disponi(a, &v, &l, confine, minimi).or_else(|| zone::con_titoli(a, &ordinate, minimi)),
             Some(destra) => {
                 let sopra = Rett { w: a.w + destra.w, h: destra.h, ..a };
                 let sotto = Rett { y: a.y + destra.h, h: a.h - destra.h, ..a };
-                if !v.is_empty() && !l.is_empty() {
-                    zone::disponi_in_due(&[(a, destra), (sopra, sotto), (sotto, sopra)], &v, &l, minimi)
-                } else {
-                    let uguali: Vec<_> = tessere.iter().map(|t| Tessera { peso: 1., ..*t }).collect();
-                    scegli_taglio([(a, destra), (sopra, sotto)], &uguali, None, minimi).and_then(|(a, b, i)| {
-                        let mut posti = zone::disponi(a, &tessere[..i], &[], minimi)?;
-                        posti.extend(zone::disponi(b, &tessere[i..], &[], minimi)?);
-                        Some(posti)
-                    })
-                }
+                let due = (!v.is_empty() && !l.is_empty())
+                    .then(|| zone::disponi_in_due(&[(a, destra), (sopra, sotto), (sotto, sopra)], &v, &l, minimi));
+                due.flatten().or_else(|| zone::in_due_bracci(&[(a, destra), (sopra, sotto)], &ordinate, minimi))
             }
         };
         let mut posti = posti.unwrap_or_else(|| self.disponi(&pesate(tessere, vicine), None, None, minimi));
@@ -227,9 +242,9 @@ impl Aree {
 
     /// L'attiva sta in alto a sinistra e prende tutta l'altezza, con una larghezza che dipende
     /// solo da `quota`. Le altre si dispongono nello spazio che resta a destra.
-    pub fn con_attiva(&self, tessere: &[Tessera], vicine: &BTreeSet<u64>, id: u64, quota: f32, minimi: Minimi) -> Vec<(u64, Posto)> {
+    pub fn con_attiva(&self, tessere: &[Tessera], vicine: &BTreeSet<u64>, id: u64, quota: f32, confine: Option<Confine>, minimi: Minimi) -> Vec<(u64, Posto)> {
         if self.specchiata() {
-            return self.ribalta_posti(self.ribaltata().con_attiva(tessere, vicine, id, quota, minimi));
+            return self.ribalta_posti(self.ribaltata().con_attiva(tessere, vicine, id, quota, confine, minimi));
         }
         let a = self.mosaico;
         let altre: Vec<_> = tessere.iter().copied().filter(|t| t.id != id).collect();
@@ -238,15 +253,23 @@ impl Aree {
         } else if a.w >= 2. * minimi.w {
             let w = (self.larghezza() * quota).min(a.w - minimi.w).max(minimi.w);
             let resto = Aree { mosaico: Rett { x: a.x + w, w: a.w - w, ..a }, ..*self };
-            Some((Rett { w, ..a }, resto.zone(&altre, vicine, minimi)))
+            Some((Rett { w, ..a }, resto.zone(&altre, vicine, confine, minimi)))
         } else {
             // Due colonne non entrano accanto al riquadro, ma le altre possono stare sopra di lui.
             self.estensione
                 .filter(|&r| minimi.capacita(r) >= altre.len())
-                .map(|r| (a, Aree { mosaico: r, estensione: None, ..*self }.zone(&altre, vicine, minimi)))
+                .map(|r| (a, Aree { mosaico: r, estensione: None, ..*self }.zone(&altre, vicine, confine, minimi)))
         };
         let Some((r, mut posti)) = colonna else {
             // Finestra stretta: l'attiva resta la prima, con la stessa quota, e le altre vanno sotto.
+            if self.estensione.is_none() && a.w >= minimi.w && a.h >= 2. * minimi.h {
+                let h = (a.h * quota).min(a.h - minimi.h).max(minimi.h);
+                let resto = Aree { mosaico: Rett { y: a.y + h, h: a.h - h, ..a }, ..*self };
+                let mut posti = resto.zone(&altre, vicine, confine, minimi);
+                posti.push((id, Posto::Intera(Rett { h, ..a })));
+                posti.sort_by_key(|(id, _)| *id);
+                return posti;
+            }
             let mut altre = pesate(&altre, vicine);
             let peso: f32 = altre.iter().map(|t| t.peso).sum();
             altre.push(Tessera { id, peso: (peso * quota / (1. - quota)).max(1.) });
@@ -264,7 +287,7 @@ impl Aree {
             return self.ribaltata().bordo_attiva(self.ribalta(r)).map(|(presa, verticale)| (self.ribalta(presa), verticale));
         }
         let a = self.mosaico;
-        let presa = crate::bordi::PRESA;
+        let presa = zone::PRESA;
         if r.x + r.w < a.x + a.w - 0.01 {
             Some((Rett { x: r.x + r.w - presa / 2., w: presa, ..r }, true))
         } else if self.estensione.is_none() && r.y + r.h < a.y + a.h - 0.01 {
@@ -278,7 +301,7 @@ impl Aree {
     pub fn quota_attiva(&self, verticale: bool, lunga: f32, minimi: Minimi) -> f32 {
         let a = self.mosaico;
         let (spazio, totale, minimo) = if verticale { (a.w, self.larghezza(), minimi.w) } else { (a.h, a.h, minimi.h) };
-        lunga.min(spazio - minimo).max(minimo) / totale
+        a_passi(lunga, totale / PASSI, minimo, (spazio - minimo).max(minimo)) / totale
     }
 }
 
@@ -364,44 +387,44 @@ mod tests {
 
     #[test]
     fn le_colonne_prendono_tutta_l_altezza_e_ricordano_larghezze_distinte() {
-        let mut c = Coordinatore { sinistra: Some(320.), destra: Some(380.), ..con(Preset::Sinistra) };
-        assert_eq!(aree(&c).coordinatore, Some(Rett { w: 320., ..TUTTO }));
-        assert_eq!(aree(&c).mosaico, Rett { x: 328., w: 680., ..TUTTO });
+        let mut c = Coordinatore { sinistra: Some(310.), destra: Some(410.), ..con(Preset::Sinistra) };
+        assert_eq!(aree(&c).coordinatore, Some(Rett { w: 300., ..TUTTO }), "al ventesimo più vicino");
+        assert_eq!(aree(&c).mosaico, Rett { x: 308., w: 700., ..TUTTO });
         c.preset = Preset::Destra;
-        assert_eq!(aree(&c).coordinatore, Some(Rett { x: 628., w: 380., ..TUTTO }));
-        assert_eq!(aree(&c).mosaico, Rett { w: 620., ..TUTTO });
+        assert_eq!(aree(&c).coordinatore, Some(Rett { x: 608., w: 400., ..TUTTO }));
+        assert_eq!(aree(&c).mosaico, Rett { w: 600., ..TUTTO });
     }
 
     #[test]
     fn il_riquadro_lascia_libero_anche_lo_spazio_sopra() {
-        let a = aree(&Coordinatore { riquadro: Some((300., 450.)), ..con(Preset::Riquadro) });
-        assert_eq!(a.coordinatore, Some(Rett { x: 708., y: 394., w: 300., h: 450. }));
+        let a = aree(&Coordinatore { riquadro: Some((290., 420.)), ..con(Preset::Riquadro) });
+        assert_eq!(a.coordinatore, Some(Rett { x: 708., y: 444., w: 300., h: 400. }));
         assert_eq!(a.mosaico, Rett { w: 700., ..TUTTO });
-        assert_eq!(a.estensione, Some(Rett { x: 708., w: 300., h: 350., ..TUTTO }));
+        assert_eq!(a.estensione, Some(Rett { x: 708., w: 300., h: 400., ..TUTTO }));
     }
 
     #[test]
     fn trascinare_sposta_solo_il_bordo_interno_del_preset_scelto() {
-        let mut c = Coordinatore { fascia: Some(200.), destra: Some(400.), sinistra: Some(340.), riquadro: Some((300., 450.)), ..Default::default() };
+        let mut c = Coordinatore { fascia: Some(200.), destra: Some(400.), sinistra: Some(350.), riquadro: Some((350., 400.)), ..Default::default() };
         for p in [Preset::Fascia, Preset::Sinistra, Preset::Destra, Preset::Riquadro] {
             c.preset = p;
             let r = aree(&c).coordinatore.unwrap();
-            trascina(&mut c, r, 20., -30., 1016., 852.);
+            trascina(&mut c, r, 45., -80., 1016., 852.);
         }
-        assert_eq!(c.fascia, Some(230.));
-        assert_eq!(c.destra, Some(380.));
-        assert_eq!(c.sinistra, Some(360.));
-        assert_eq!(c.riquadro, Some((280., 480.)));
+        assert_eq!(c.fascia, Some(280.));
+        assert_eq!(c.destra, Some(350.));
+        assert_eq!(c.sinistra, Some(400.));
+        assert_eq!(c.riquadro, Some((300., 800. * (2. / 3.))));
     }
 
     #[test]
     fn il_trascinamento_salva_solo_misure_raggiungibili() {
         for (preset, min, max) in [
             (Preset::Fascia, (1000., 120.), (1000., 480.)),
-            (Preset::Sinistra, (280., 800.), (600., 800.)),
-            (Preset::Destra, (280., 800.), (600., 800.)),
-            (Preset::Riquadro, (260., 300.), (450., 600.)),
-            (Preset::RiquadroSinistra, (260., 300.), (450., 600.)),
+            (Preset::Sinistra, (300., 800.), (600., 800.)),
+            (Preset::Destra, (300., 800.), (600., 800.)),
+            (Preset::Riquadro, (300., 400.), (450., 600.)),
+            (Preset::RiquadroSinistra, (300., 400.), (450., 600.)),
         ] {
             let mut c = con(preset);
             let r = aree(&c).coordinatore.unwrap();
@@ -422,11 +445,11 @@ mod tests {
 
     #[test]
     fn restringere_la_finestra_non_cancella_la_preferenza() {
-        let c = Coordinatore { destra: Some(560.), ..con(Preset::Destra) };
+        let c = Coordinatore { destra: Some(550.), ..con(Preset::Destra) };
         let piccola = calcola(516., 452., Some(&c));
         assert_eq!(piccola.coordinatore.unwrap().w, 300.);
         assert_eq!(piccola.mosaico.w, 200.);
-        assert_eq!(aree(&c).coordinatore.unwrap().w, 560.);
+        assert_eq!(aree(&c).coordinatore.unwrap().w, 550.);
     }
 
     #[test]
@@ -448,23 +471,20 @@ mod tests {
     }
 
     #[test]
-    fn il_cambio_di_attiva_non_schiaccia_le_tessere_neanche_con_proporzioni_estreme() {
-        use crate::{bordi, mosaico_vista};
+    fn il_cambio_di_attiva_non_schiaccia_le_tessere() {
+        use crate::mosaico_vista;
         use protocollo::Sintesi::AspettaPrompt;
 
         let stati = [(1, AspettaPrompt), (2, AspettaPrompt)];
         for (w, h) in [(300., 360.), (500., 180.), (460., 125.), (230., 250.)] {
             let a = Aree { mosaico: Rett { w, h, ..TUTTO }, estensione: None, coordinatore: None };
-            for fattori in [bordi::Proporzioni::new(), bordi::Proporzioni::from([(1, 100.), (2, 0.01)])] {
-                for (attiva, evidenza) in [(Some(1), None), (Some(2), Some(1)), (None, Some(2))] {
-                    let mut pesi = mosaico_vista::pesi(&stati, attiva, evidenza, &[], None);
-                    bordi::applica(&mut pesi, &fattori, None);
-                    let posti = a.disponi(&pesi, None, None, mosaico_vista::minimi(12., 0.6, 19., false, 0.));
-                    // A 12 pt: 30 colonne da 7,2 pt e 6 righe da 16, più titolo e margini.
-                    assert_eq!(posti.len(), 2);
-                    assert!(posti.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if r.w >= 230. && r.h >= 125.)), "{posti:?}");
-                    assert!(!interseca(rett(posti[0].1), rett(posti[1].1)));
-                }
+            for (attiva, evidenza) in [(Some(1), None), (Some(2), Some(1)), (None, Some(2))] {
+                let pesi = mosaico_vista::pesi(&stati, attiva, evidenza, &[], None);
+                let posti = a.disponi(&pesi, None, None, mosaico_vista::minimi(12., 0.6, 19., false, 0.));
+                // A 12 pt: 30 colonne da 7,2 pt e 6 righe da 16, più titolo e margini.
+                assert_eq!(posti.len(), 2);
+                assert!(posti.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if r.w >= 230. && r.h >= 125.)), "{posti:?}");
+                assert!(!interseca(rett(posti[0].1), rett(posti[1].1)));
             }
         }
     }
@@ -488,11 +508,11 @@ mod tests {
 
     #[test]
     fn il_taglio_della_l_segue_i_pesi_e_riempie_entrambi_i_bracci() {
-        let a = aree(&Coordinatore { riquadro: Some((300., 450.)), ..con(Preset::Riquadro) });
+        let a = aree(&Coordinatore { riquadro: Some((300., 400.)), ..con(Preset::Riquadro) });
         let mut ts = [Tessera { id: 1, peso: 1. }, Tessera { id: 2, peso: 1. }];
         let p = a.disponi(&ts, None, None, Minimi::default());
-        assert_eq!(p[0], (1, Posto::Intera(Rett { h: 350., ..TUTTO })));
-        assert_eq!(p[1], (2, Posto::Intera(Rett { y: 394., w: 700., h: 450., ..TUTTO })));
+        assert_eq!(p[0], (1, Posto::Intera(Rett { h: 400., ..TUTTO })));
+        assert_eq!(p[1], (2, Posto::Intera(Rett { y: 444., w: 700., h: 400., ..TUTTO })));
         ts[1].peso = 6.;
         let p = a.disponi(&ts, None, None, Minimi::default());
         assert_eq!(p[0], (1, Posto::Intera(a.estensione.unwrap())));
@@ -533,7 +553,7 @@ mod tests {
     fn il_riquadro_non_copre_neanche_una_tessera_ferma() {
         let c = con(Preset::Riquadro);
         let a = aree(&c);
-        let f = Ferma { id: 2, rett: Rett { x: 708., w: 300., h: 380., ..TUTTO } };
+        let f = Ferma { id: 2, rett: Rett { x: 708., w: 300., h: 340., ..TUTTO } };
         let p = a.disponi(&[Tessera { id: 1, peso: 1. }, Tessera { id: 2, peso: 12. }], Some(f), None, Minimi::default());
         assert_eq!(p[1], (2, Posto::Intera(f.rett)));
         for (a, n) in [(a, 2), (a, 3), (a, 5), (a, 10), (a, 24), (calcola(500., 340., Some(&c)), 9)] {
@@ -578,7 +598,7 @@ mod tests {
             let attesa = Rett { w: a.mosaico.w * 0.6, ..a.mosaico };
             for n in 2..30 {
                 for id in [1, 2, n] {
-                    let p = a.con_attiva(&tante(n), &pari(), id, 0.6, LEGGIBILE);
+                    let p = a.con_attiva(&tante(n), &pari(), id, 0.6, None, LEGGIBILE);
                     assert_eq!(posto(&p, id), Posto::Intera(attesa), "{preset:?}, {n} tessere, attiva {id}");
                     assert_eq!(p.iter().map(|(id, _)| *id).collect::<Vec<_>>(), (1..=n).collect::<Vec<_>>());
                     for (i, &(_, uno)) in p.iter().enumerate() {
@@ -599,8 +619,8 @@ mod tests {
             assert!(uguali(s.coordinatore.unwrap(), gira(d.coordinatore.unwrap())) && uguali(s.mosaico, gira(d.mosaico)));
             for n in 1..9 {
                 let coppie = [
-                    (d.con_attiva(&tante(n), &pari(), 1, 0.6, LEGGIBILE), s.con_attiva(&tante(n), &pari(), 1, 0.6, LEGGIBILE)),
-                    (d.zone(&tante(n), &pari(), LEGGIBILE), s.zone(&tante(n), &pari(), LEGGIBILE)),
+                    (d.con_attiva(&tante(n), &pari(), 1, 0.6, None, LEGGIBILE), s.con_attiva(&tante(n), &pari(), 1, 0.6, None, LEGGIBILE)),
+                    (d.zone(&tante(n), &pari(), None, LEGGIBILE), s.zone(&tante(n), &pari(), None, LEGGIBILE)),
                     (d.disponi(&tante(n), None, Some(1), LEGGIBILE), s.disponi(&tante(n), None, Some(1), LEGGIBILE)),
                 ];
                 for (a, b) in coppie {
@@ -615,17 +635,41 @@ mod tests {
         }
     }
 
+    /// Due tessere piccole non sono mai diverse «per poco»: o la stessa misura, o una si vede a
+    /// colpo d'occhio che è un'altra. Lo stesso vale per i bordi, coordinatore compreso.
+    #[test]
+    fn niente_sfalsamenti_di_pochi_punti() {
+        let (mut provate, mut storte) = (0, Vec::new());
+        for preset in [Preset::Fascia, Preset::Destra, Preset::Sinistra, Preset::Riquadro, Preset::RiquadroSinistra, Preset::Separata] {
+            for (vw, vh) in [(1280., 800.), (1440., 900.), (1600., 1000.), (1728., 1117.), (1920., 1080.), (2560., 1440.)] {
+                let a = calcola(vw, vh, Some(&con(preset)));
+                for n in 2..13 {
+                    for quante in 0..n {
+                        let vicine: BTreeSet<u64> = (2..2 + quante).collect();
+                        let p = a.con_attiva(&tante(n), &vicine, 1, 0.6, None, LEGGIBILE);
+                        let rs: Vec<_> = p.iter().filter(|(id, q)| *id != 1 && matches!(q, Posto::Intera(_))).map(|(_, q)| rett(*q)).collect();
+                        provate += 1;
+                        if let Some((r, q)) = rs.iter().enumerate().find_map(|(i, r)| rs[..i].iter().find(|q| zone::quasi(*r, **q)).map(|q| (r, q))) {
+                            storte.push(format!("{preset:?} {vw}×{vh}, {n} con {quante} attive: {r:?} e {q:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(storte.is_empty(), "{} su {provate}:\n{}", storte.len(), storte.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
     #[test]
     fn da_sola_l_attiva_prende_tutto_lo_spazio() {
         let a = calcola(1600., 1000., Some(&con(Preset::Fascia)));
-        assert_eq!(a.con_attiva(&tante(1), &pari(), 1, 0.6, LEGGIBILE), [(1, Posto::Intera(a.mosaico))]);
+        assert_eq!(a.con_attiva(&tante(1), &pari(), 1, 0.6, None, LEGGIBILE), [(1, Posto::Intera(a.mosaico))]);
     }
 
     #[test]
     fn la_larghezza_dell_attiva_lascia_sempre_leggibili_le_altre() {
         let a = calcola(1016., 852., Some(&con(Preset::Fascia)));
         for (quota, w) in [(0.9, 770.), (0.1, 230.), (0.5, 500.)] {
-            let p = a.con_attiva(&tante(3), &pari(), 1, quota, LEGGIBILE);
+            let p = a.con_attiva(&tante(3), &pari(), 1, quota, None, LEGGIBILE);
             assert!(matches!(posto(&p, 1), Posto::Intera(r) if (r.w - w).abs() < 0.01), "{quota}: {p:?}");
             assert!(p.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if LEGGIBILE.leggibile(*r))), "{quota}: {p:?}");
         }
@@ -634,7 +678,7 @@ mod tests {
     #[test]
     fn col_riquadro_l_attiva_arriva_in_fondo_e_le_altre_usano_anche_lo_spazio_sopra() {
         let a = calcola(1600., 1000., Some(&con(Preset::Riquadro)));
-        let p = a.con_attiva(&tante(5), &pari(), 2, 0.6, LEGGIBILE);
+        let p = a.con_attiva(&tante(5), &pari(), 2, 0.6, None, LEGGIBILE);
         assert_eq!(posto(&p, 2), Posto::Intera(Rett { w: 1584. * 0.6, ..a.mosaico }));
         let est = a.estensione.unwrap();
         assert!(p.iter().any(|&(_, p)| interseca(rett(p), est)), "{p:?}");
@@ -644,7 +688,7 @@ mod tests {
         }
         // Se accanto al coordinatore non entra una seconda colonna, le altre stanno sopra di lui.
         let a = calcola(700., 852., Some(&Coordinatore { riquadro: Some((280., 420.)), ..con(Preset::Riquadro) }));
-        let p = a.con_attiva(&tante(2), &pari(), 2, 0.6, LEGGIBILE);
+        let p = a.con_attiva(&tante(2), &pari(), 2, 0.6, None, LEGGIBILE);
         assert_eq!(p, [(1, Posto::Intera(a.estensione.unwrap())), (2, Posto::Intera(a.mosaico))]);
     }
 
@@ -652,7 +696,7 @@ mod tests {
     #[test]
     fn in_una_finestra_stretta_le_altre_vanno_sotto_e_restano_leggibili() {
         let a = Aree { mosaico: Rett { w: 300., h: 700., ..TUTTO }, estensione: None, coordinatore: None };
-        let p = a.con_attiva(&tante(3), &pari(), 2, 0.6, LEGGIBILE);
+        let p = a.con_attiva(&tante(3), &pari(), 2, 0.6, None, LEGGIBILE);
         let r = rett(posto(&p, 2));
         assert_eq!((r.x, r.y, r.w), (a.mosaico.x, a.mosaico.y, 300.));
         assert!((r.h - 420.).abs() < 0.01, "{p:?}");
@@ -663,16 +707,16 @@ mod tests {
     fn il_bordo_dell_attiva_salva_solo_misure_raggiungibili() {
         for preset in [Preset::Fascia, Preset::Riquadro] {
             let a = calcola(1600., 1000., Some(&con(preset)));
-            let r = |quota| rett(posto(&a.con_attiva(&tante(3), &pari(), 1, quota, LEGGIBILE), 1));
+            let r = |quota| rett(posto(&a.con_attiva(&tante(3), &pari(), 1, quota, None, LEGGIBILE), 1));
             let (presa, verticale) = a.bordo_attiva(r(0.6)).unwrap();
             assert!(verticale && presa.h == a.mosaico.h && (presa.x + presa.w / 2. - r(0.6).w - a.mosaico.x).abs() < 0.01);
-            for (voluta, attesa) in [(700., 700.), (0., 230.), (9000., a.mosaico.w - 230.)] {
+            for (voluta, attesa) in [(700., 9.), (0., 3.), (9000., if preset == Preset::Fascia { 17. } else { 13. })] {
                 let quota = a.quota_attiva(true, voluta, LEGGIBILE);
-                assert!((r(quota).w - attesa).abs() < 0.01, "{preset:?} {voluta}: {:?}", r(quota));
+                assert!((r(quota).w - attesa * 1584. / 20.).abs() < 0.01, "{preset:?} {voluta}: {:?}", r(quota));
             }
         }
         let stretta = Aree { mosaico: Rett { w: 300., h: 700., ..TUTTO }, estensione: None, coordinatore: None };
-        let r = rett(posto(&stretta.con_attiva(&tante(2), &pari(), 1, 0.6, LEGGIBILE), 1));
+        let r = rett(posto(&stretta.con_attiva(&tante(2), &pari(), 1, 0.6, None, LEGGIBILE), 1));
         assert!(!stretta.bordo_attiva(r).unwrap().1);
         assert_eq!(stretta.quota_attiva(false, 350., LEGGIBILE), 0.5);
         assert_eq!(stretta.bordo_attiva(stretta.mosaico).map(|b| b.1), None);
@@ -684,7 +728,7 @@ mod tests {
             for (w, h) in [(12., 40.), (100., 60.), (250., 130.), (300., 180.), (480., 216.), (1300., 90.)] {
                 let a = calcola(w, h, Some(&con(preset)));
                 for n in 1..6 {
-                    assert_eq!(a.con_attiva(&tante(n), &pari(), 1, 0.6, LEGGIBILE).len(), n as usize, "{preset:?} {w}×{h}");
+                    assert_eq!(a.con_attiva(&tante(n), &pari(), 1, 0.6, None, LEGGIBILE).len(), n as usize, "{preset:?} {w}×{h}");
                 }
             }
         }

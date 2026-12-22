@@ -3,10 +3,10 @@
 
 mod affianca;
 mod aree;
+mod attese;
 mod aspetto;
 mod benvenuto;
 mod bersaglio;
-mod bordi;
 mod collegamento;
 mod comandi;
 mod coordinatore_vista;
@@ -32,6 +32,7 @@ mod mosaico_vista;
 mod pagina;
 mod pannello;
 mod pannello_mockup;
+mod powerline;
 mod progetto_nuovo;
 #[cfg(all(test, debug_assertions))]
 mod prove_disposizione;
@@ -71,7 +72,7 @@ use futures::StreamExt as _;
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, BoxShadow, ClipboardItem, Context, ElementInputHandler,
     EntityInputHandler, ExternalPaths, FocusHandle, FontWeight, HighlightStyle, KeyBinding, KeyDownEvent, Menu, MenuItem,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, StyledText,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent, SharedString,
     UTF16Selection, Window, WindowBounds, WindowOptions, actions, canvas, div, font, point, prelude::*, px, rgb,
     size,
 };
@@ -85,7 +86,7 @@ use impostazioni::Impostazioni;
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, SospendiOra, Decisioni, Guida, Novita, ConfigurazioneIniziale]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, SospendiOra, RiavviaTutte, ChiudiTutte, Decisioni, Guida, Novita, ConfigurazioneIniziale]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -132,7 +133,7 @@ pub struct Tessera {
     scia: Option<(Vec<SharedString>, Instant)>,
 }
 
-type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
+type RigaPronta = (SharedString, Vec<(Range<usize>, HighlightStyle)>, Vec<powerline::Segno>);
 
 impl Tessera {
     fn nuova(info: Info) -> Self {
@@ -174,6 +175,9 @@ pub struct Finestra {
     da_attivare: Vec<(Attesa, Instant)>,
     /// Per sessione: che cosa mostra il suo riquadro, dove, e da quando.
     scelte_comparse: HashMap<u64, (scelta_vista::Chiave, Instant)>,
+    pila_attese: attese::Pila,
+    /// Chi aspetta l'utente, dalla più vecchia, com'è in questo disegno.
+    attese: Vec<(attese::Attesa, Instant)>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -202,12 +206,11 @@ pub struct Finestra {
     rifiutato: Option<String>,
     /// La tastiera torna al mosaico al prossimo disegno (la vista web è stata tolta).
     rifocalizza: bool,
-    /// Editor, immagine o terminale libero sopra il mosaico (⌘+clic).
+    /// Editor, immagine, guida o pagina sopra il mosaico.
     sopra: Option<sovrapposta::Sopra>,
-    /// Il terminale libero, fuori dal mosaico.
-    libero: Option<Tessera>,
-    /// Gli altri terminali aperti, non in vista.
-    altri_liberi: Vec<Tessera>,
+    /// I terminali di servizio, l'ultimo davanti.
+    liberi: Vec<terminali::Libero>,
+    fuoco_terminale: terminali::Fuoco,
     /// Quando si è chiesto l'ultimo, finché non arriva.
     libero_chiesto: Option<Instant>,
     /// Questa finestra ha chiesto un terminale libero e lo aspetta.
@@ -365,7 +368,7 @@ fn riga_stilizzata(
     cursore: Option<usize>,
     link: &[Range<usize>],
     tema: &temi::Tema,
-) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+) -> RigaPronta {
     let n = l.t.chars().count();
     // Il testo predefinito lo dà il contenitore: qui solo ciò che ne differisce.
     let base = (tema.testo, None, false, false);
@@ -391,7 +394,15 @@ fn riga_stilizzata(
     if let Some(c) = cursore.filter(|c| *c < n) {
         stile[c] = (tema.tessera, Some(tema.cursore), stile[c].2, stile[c].3);
     }
-    let byte: Vec<usize> = l.t.char_indices().map(|(b, _)| b).chain(std::iter::once(l.t.len())).collect();
+    let testo = powerline::senza_segni(&l.t);
+    let byte: Vec<usize> = testo.char_indices().map(|(b, _)| b).chain(std::iter::once(testo.len())).collect();
+    let segni = l
+        .t
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| powerline::disegnato(*c))
+        .map(|(i, segno)| powerline::Segno { byte: byte[i], segno, colore: stile[i].0 })
+        .collect();
     let mut hl = Vec::new();
     let mut i = 0;
     while i < n {
@@ -414,7 +425,7 @@ fn riga_stilizzata(
         }
         i = j;
     }
-    (l.t.clone().into(), hl)
+    (testo.into(), hl, segni)
 }
 
 impl Finestra {
@@ -444,7 +455,7 @@ impl Finestra {
 
     /// I comandi del menu «Sessione» devono avere un destinatario in vista.
     fn attiva_in_vista(&self) -> Option<u64> {
-        self.attivo.filter(|_| self.attivo_visibile && !self.mosaico_coperto())
+        self.attivo.filter(|_| self.attivo_visibile && !self.mosaico_coperto() && !self.tastiera_ai_terminali())
     }
 
     fn mosaico_coperto(&self) -> bool {
@@ -1196,7 +1207,7 @@ impl Finestra {
     }
 
     fn tessera_mut(&mut self, id: u64) -> Option<&mut Tessera> {
-        let libero = self.libero.iter_mut().chain(&mut self.altri_liberi).find(|t| t.info.id == id);
+        let libero = self.liberi.iter_mut().map(|l| &mut l.t).find(|t| t.info.id == id);
         match self.tessere.iter_mut().find(|t| t.info.id == id) {
             Some(t) => Some(t),
             None => libero,
@@ -1353,7 +1364,7 @@ impl Finestra {
                 let persistenza = self.retro_in_uso();
                 if let Some(t) = self.tessera_mut(id) {
                     if persistenza && !linee.is_empty() {
-                        let prima = t.griglia.linee.iter().map(|l| SharedString::from(l.t.clone())).collect();
+                        let prima = t.griglia.linee.iter().map(|l| SharedString::from(powerline::senza_segni(&l.t))).collect();
                         // Una scia già in corso resta finché non svanisce: si sostituisce solo dopo.
                         if t.scia.as_ref().is_none_or(|s| s.1.elapsed() > Duration::from_millis(150)) {
                             t.scia = Some((prima, Instant::now()));
@@ -1425,6 +1436,7 @@ impl Finestra {
                 if self.selezione.is_some_and(|s| s.0 == id) {
                     self.selezione = None;
                 }
+                self.dopo_chiusura();
             }
             Evento::Revisione { info } => self.revisioni.arrivata(info),
             Evento::MancaSox { brew } => {
@@ -1517,6 +1529,7 @@ impl Finestra {
                 let confermata = matches!(self.dialogo, Some(ibernazione::Dialogo::Attesa { confermata: true, .. }));
                 self.dialogo = Some(ibernazione::Dialogo::Attesa { restano: Some(restano), confermata });
             }
+            Evento::Riavvio { restano } => self.riavvio_avanza(restano),
             Evento::IbernazioneFallita { messaggio } => self.ibernazione_fallita(messaggio),
             Evento::Interruzione { id, interrotta } => {
                 if interrotta {
@@ -1650,6 +1663,7 @@ impl Finestra {
 
     /// Dà la tastiera alla tessera, libera la ferma e fa ripartire il sollevamento.
     fn attiva(&mut self, id: u64) {
+        self.fuoco_terminale = Default::default();
         if self.evidenza.di(Instant::now()) == Some(id) {
             self.evidenza.togli();
         }
@@ -1823,6 +1837,21 @@ impl Finestra {
         Some(Punto { riga: riga as u16, car: car as u16 })
     }
 
+    /// Un solo risveglio in sospeso per tutte le animazioni a passi.
+    fn sveglia_animazioni(&mut self, passo: u32, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.retro_sveglia, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(passo as u64)).await;
+            let _ = this.update(cx, |this: &mut Finestra, cx| {
+                this.retro_sveglia = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn scorri(&mut self, id: u64, ev: &ScrollEvent) {
         let ch = self.celle.get(&id).map_or(13., |c| c.1);
         let righe = match ev.delta {
@@ -1831,7 +1860,7 @@ impl Finestra {
         };
         // Il punto sotto il puntatore: ai programmi che usano il mouse arriva lì la rotella.
         let punto = self.punto_sotto(id, ev.position).map(|p| (p.riga, p.car));
-        let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { return };
+        let Some(t) = self.tessera_mut(id) else { return };
         // Il trackpad manda pochi punti alla volta: si accumula il resto.
         t.resto += righe;
         let intere = t.resto.trunc();
@@ -1877,7 +1906,7 @@ impl Finestra {
             cx.stop_propagation();
             return;
         }
-        if self.sopra.is_some() {
+        if self.sopra.is_some() || self.tastiera_ai_terminali() {
             // Un tasto tenuto premuto qui non continua in un terminale del mosaico dopo la chiusura.
             self.premuto = None;
         }
@@ -1888,23 +1917,23 @@ impl Finestra {
                 cx.stop_propagation();
                 return;
             }
-            Some(sovrapposta::Sopra::Libero) => {
-                if scorciatoie::comando(m) {
-                    if k.key.eq_ignore_ascii_case("v")
-                        && let (Some(testo), Some(t)) = (cx.read_from_clipboard().and_then(|i| i.text()), &self.libero)
-                    {
-                        self.coll.manda(Richiesta::Incolla { id: t.info.id, testo, prompt: None });
-                    }
-                } else {
-                    let app = self.libero.as_ref().is_some_and(|t| t.griglia.app_cursore);
-                    // Le lettere arrivano come testo (replace_text_in_range): qui solo i tasti speciali.
-                    let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) else { return };
-                    self.al_libero(bytes);
-                }
-                cx.stop_propagation();
-                return;
-            }
             None => {}
+        }
+        if self.tastiera_ai_terminali() && zoom.is_none() {
+            if scorciatoie::comando(m) {
+                if k.key.eq_ignore_ascii_case("v")
+                    && let (Some(testo), Some(t)) = (cx.read_from_clipboard().and_then(|i| i.text()), self.terminale_attivo())
+                {
+                    self.coll.manda(Richiesta::Incolla { id: t.info.id, testo, prompt: None });
+                }
+            } else {
+                let app = self.terminale_attivo().is_some_and(|t| t.griglia.app_cursore);
+                // Le lettere arrivano come testo (replace_text_in_range): qui solo i tasti speciali.
+                let Some(bytes) = tasti::tasti_per(&k.key, m.control, m.shift, app) else { return };
+                self.al_terminale(&bytes);
+            }
+            cx.stop_propagation();
+            return;
         }
         // Il campo del registro gestisce la tastiera. Nulla va alla sessione coperta.
         if self.decisioni.is_some() {
@@ -2035,8 +2064,11 @@ impl EntityInputHandler for Finestra {
             return;
         }
         if self.sopra.is_some() {
+            return;
+        }
+        if self.tastiera_ai_terminali() {
             if !testo.is_empty() {
-                self.al_libero(testo.as_bytes().to_vec());
+                self.al_terminale(testo.as_bytes());
             }
             return;
         }
@@ -2073,7 +2105,7 @@ impl EntityInputHandler for Finestra {
         }
         // Con la ricerca o il mockup aperti la composizione non è di nessun terminale: il testo
         // finale arriva al campo.
-        if self.ricerca.is_some() || self.nuovo.is_some() || self.benvenuto.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() || self.sopra.is_some() {
+        if self.ricerca.is_some() || self.nuovo.is_some() || self.benvenuto.is_some() || self.mockup.in_vista.is_some() || self.mockup.sospeso.is_some() || self.sopra.is_some() || self.tastiera_ai_terminali() {
             self.marcato = None;
             return;
         }
@@ -2154,7 +2186,7 @@ impl Render for Finestra {
             .into_iter()
             .filter_map(|id| self.tessera(id).map(|t| (id, t.info.sintesi)))
             .collect();
-        let aree = aree::calcola(vw, vh, coord_id.map(|_| &self.imp.coordinatore));
+        let aree = aree::calcola(vw, self.altezza_mosaico(vh), coord_id.map(|_| &self.imp.coordinatore));
         if coord_id.is_none() {
             self.menu_coord = None;
         }
@@ -2219,6 +2251,7 @@ impl Render for Finestra {
         let mut sopra = None;
         let mut dimensioni_nuove = Vec::new();
         let ms_retro = self.retro_t0.elapsed().as_millis();
+        let aspettano = self.aggiorna_attese();
         let mut passo_retro: Option<u32> = None;
         let (stella, forza) = lavoro::fotogramma((!movimento_ridotto).then_some(ms_retro));
         let mut lavorano = false;
@@ -2331,7 +2364,7 @@ impl Render for Finestra {
                             copie.push(copia(prima, 0., 0., luce_retro, 0.65 * (1. - passato / dura)));
                         }
                     }
-                    let testi: Vec<SharedString> = g.linee.iter().map(|l| SharedString::from(l.t.clone())).collect();
+                    let testi: Vec<SharedString> = g.linee.iter().map(|l| SharedString::from(powerline::senza_segni(&l.t))).collect();
                     if profilo.bagliore > 0. {
                         // L'originale somma il testo sfocato (fino a 0,5) e riscala per 1 + bagliore.
                         let b = profilo.bagliore * 2.5;
@@ -2363,14 +2396,14 @@ impl Render for Finestra {
                         });
                         let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i).map(|c| c.1 as usize);
                         // Righe senza cursore né selezione: dalla cache, rifatte solo quando cambiano.
-                        let (testo, hl) = if sel.is_none() && cur.is_none() {
+                        let pronta = if sel.is_none() && cur.is_none() {
                             cache[i as usize].get_or_insert_with(|| riga_stilizzata(l, None, None, &g.link_in_riga(i), &tema)).clone()
                         } else {
                             riga_stilizzata(l, sel, cur, &g.link_in_riga(i), &tema)
                         };
                         // Sincronismo orizzontale: le righe ondeggiano, ognuna del suo tratto.
                         let onda = sincronismo.map(|s| retro::spostamento_riga(s, i as f32 / g.linee.len().max(1) as f32, d.w));
-                        div().h(px(ch)).whitespace_nowrap().when_some(onda, |d, o| d.ml(px(o))).child(StyledText::new(testo).with_highlights(hl))
+                        powerline::riga(pronta, ch).when_some(onda, |d, o| d.ml(px(o)))
                     })
                     .collect();
             }
@@ -2676,27 +2709,17 @@ impl Render for Finestra {
             self.coll.manda(d);
         }
         self.retro_passo = passo_retro;
-        // La stellina di chi lavora usa lo stesso risveglio dell'effetto, al ritmo più svelto dei due.
-        let passo = passo_retro.into_iter().chain((lavorano && !movimento_ridotto).then_some(lavoro::PASSO_MS)).min();
-        if let Some(passo) = passo
-            && !self.retro_sveglia
-        {
-            self.retro_sveglia = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(passo as u64)).await;
-                let _ = this.update(cx, |this: &mut Finestra, cx| {
-                    this.retro_sveglia = false;
-                    cx.notify();
-                });
-            })
-            .detach();
+        // La stellina di chi lavora e i tasselli di chi aspetta usano lo stesso risveglio dell'effetto, al ritmo più svelto dei due.
+        let passo = passo_retro.into_iter().chain(((lavorano || aspettano) && !movimento_ridotto).then_some(lavoro::PASSO_MS)).min();
+        if let Some(passo) = passo {
+            self.sveglia_animazioni(passo, cx);
         }
         let fascia = match (coord_id, aree.coordinatore) {
             (Some(k), Some(r)) => {
                 let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
                 self.fascia(k, r, rapporto, tag, cx)
             }
-            (None, _) => Some(self.fascia_spenta(vw, vh, cx)),
+            (None, _) => Some(self.fascia_spenta(vw, self.altezza_mosaico(vh), cx)),
             _ => None,
         };
         if in_corsa {
@@ -2999,7 +3022,8 @@ impl Render for Finestra {
         let telefono = self.viste_telefono(window, cx);
         let offerta_sox = self.vista_sox(vw, cx);
         self.prepara_pagina(window, cx);
-        let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
+        let sopra = self.vista_sopra(vw, vh, cx);
+        let terminali = self.viste_terminali((vw, vh), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         let pannello_aperto = self.pannello.is_some() || self.decisioni.is_some();
         div()
@@ -3026,7 +3050,9 @@ impl Render for Finestra {
             }))
             .on_action(cx.listener(|this, _: &ChiudiSessione, window, cx| {
                 if this.sopra.is_some() {
-                    this.chiudi_w_sopra(window, cx)
+                    this.chiudi_sopra(false, window, cx)
+                } else if this.tastiera_ai_terminali() {
+                    this.chiudi_terminale(cx)
                 } else {
                     this.chiudi_sessione(cx)
                 }
@@ -3036,6 +3062,8 @@ impl Render for Finestra {
                 this.sospendi_ora(this.attiva_in_vista());
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &RiavviaTutte, _, cx| this.riavvia_tutte(cx)))
+            .on_action(cx.listener(|this, _: &ChiudiTutte, _, cx| this.chiedi_chiudi_tutte(false, cx)))
             .on_action(cx.listener(|this, _: &Dettatura, _, cx| {
                 // Il custode controlla tutto (prompt libero, richieste, bozza, SoX) e spiega se rifiuta.
                 match this.attiva_in_vista() {
@@ -3088,10 +3116,7 @@ impl Render for Finestra {
                     cx.notify();
                     return;
                 }
-                if matches!(this.sopra, Some(sovrapposta::Sopra::Libero)) {
-                    // Esc è del terminale libero (vim, less…): lo si nasconde con ✕ o un clic fuori.
-                    cx.propagate();
-                } else if this.sopra.is_some() {
+                if this.sopra.is_some() {
                     this.chiudi_sopra(false, window, cx);
                 } else if this.decisioni.is_some() {
                     this.chiudi_decisioni(window, cx);
@@ -3123,6 +3148,10 @@ impl Render for Finestra {
             .on_key_down(cx.listener(Self::tasto))
             // Prima delle tessere: al secondo clic sotto il puntatore può esserci altro, anche una ×.
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                // Un clic fuori dai terminali ridà la tastiera alle sessioni.
+                if !this.sui_terminali(ev.position, window) {
+                    this.fuoco_terminale = Default::default();
+                }
                 let primo = this.primo_clic_barra.take();
                 if let Some(id) = primo.filter(|id| ev.button == MouseButton::Left && ev.click_count == 2 && this.tessera(*id).is_some()) {
                     this.alterna_primo_piano(id, window, cx);
@@ -3143,9 +3172,9 @@ impl Render for Finestra {
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                this.puntatore_a(Some(ev.position), cx);
+                this.puntatore_a(Some(ev.position).filter(|p| !this.sui_terminali(*p, window)), cx);
                 if this.gesto.is_some() {
-                    return this.trascina_bordo(ev, window, cx);
+                    return;
                 }
                 // Trascinare dentro il terminale attivo seleziona il testo.
                 if ev.pressed_button != Some(MouseButton::Left) {
@@ -3173,6 +3202,20 @@ impl Render for Finestra {
                         window.on_mouse_event(move |_: &gpui::MouseExitEvent, _, _, cx| {
                             let _ = vista.update(cx, |this, cx| this.puntatore_a(None, cx));
                         });
+                        // Un trascinamento segue il mouse anche sopra ciò che copre la finestra, per
+                        // esempio il terminale che si sta spostando: gli elementi sotto non lo sanno.
+                        let vista = entita.downgrade();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, fase, window, cx| {
+                            if fase == gpui::DispatchPhase::Capture {
+                                let _ = vista.update(cx, |this, cx| if this.gesto.is_some() { this.trascina_bordo(ev, window, cx) });
+                            }
+                        });
+                        let vista = entita.downgrade();
+                        window.on_mouse_event(move |ev: &gpui::MouseUpEvent, fase, _, cx| {
+                            if fase == gpui::DispatchPhase::Capture && ev.button == MouseButton::Left {
+                                let _ = vista.update(cx, |this, cx| if this.gesto.is_some() { this.rilascia_bordo(cx) });
+                            }
+                        });
                         if !pannello_aperto {
                             window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
                         }
@@ -3184,6 +3227,8 @@ impl Render for Finestra {
             .children(elementi)
             .children(fascia)
             .children(aree.coordinatore.map(|r| self.bordo_coordinatore(r, cx)))
+            // Sotto la barra, i menu e i pannelli, che si aprono sopra a tutto.
+            .children(terminali)
             .children(scollegato.then(|| {
                 div()
                     .absolute()
@@ -3297,6 +3342,10 @@ fn main() {
             Menu::new("Sessione").items([
                 MenuItem::action("Dettatura (/voice)", Dettatura),
                 MenuItem::action("Sospendi ora", SospendiOra),
+                MenuItem::separator(),
+                MenuItem::action("Riavvia tutte le sessioni", RiavviaTutte),
+                MenuItem::action("Chiudi tutte le sessioni…", ChiudiTutte),
+                MenuItem::separator(),
                 MenuItem::action("Decisioni…", Decisioni),
             ]),
             Menu::new("Aiuto").items([
@@ -3452,6 +3501,8 @@ impl Finestra {
             a_sinistra: None,
             da_attivare: Vec::new(),
             scelte_comparse: HashMap::new(),
+            pila_attese: Default::default(),
+            attese: Vec::new(),
             fermo: Fermo::default(),
             ferma_inviata: None,
             trovati: Vec::new(),
@@ -3469,8 +3520,8 @@ impl Finestra {
             rifiutato: None,
             rifocalizza: false,
             sopra: None,
-            libero: None,
-            altri_liberi: Vec::new(),
+            liberi: Vec::new(),
+            fuoco_terminale: Default::default(),
             libero_chiesto: None,
             libero_atteso: false,
             libero_annullato: false,
@@ -3903,7 +3954,7 @@ mod tests {
         let distanza = |a: u32, b: u32| [16, 8, 0].iter().map(|s| (((a >> s) & 0xff) as i32 - ((b >> s) & 0xff) as i32).abs()).sum::<i32>();
         for t in temi::propri().iter().chain([&temi::notte()]) {
             let l = Linea { t: "ab cd".into(), s: vec![tratto(0, 2, testo, None, true), tratto(3, 5, testo, Some(0x336699), true)], l: vec![] };
-            let (_, hl) = riga_stilizzata(&l, None, None, &[], t);
+            let (_, hl, _) = riga_stilizzata(&l, None, None, &[], t);
             for (i, fondo) in [(0, t.tessera), (1, 0x336699)] {
                 let atteso = temi::mescola(t.testo, fondo, 0.5);
                 assert_eq!(hl[i].1.color, Some(rgb(atteso).into()), "{}", t.nome);
@@ -3911,7 +3962,7 @@ mod tests {
             let a_meta = temi::mescola(t.testo, t.tessera, 0.5);
             assert!(distanza(a_meta, t.testo) > 100 && distanza(a_meta, t.tessera) > 100, "{}", t.nome);
             // Il cursore e la selezione restano pieni.
-            let (_, hl) = riga_stilizzata(&l, None, Some(0), &[], t);
+            let (_, hl, _) = riga_stilizzata(&l, None, Some(0), &[], t);
             assert_eq!(hl[0].1.color, Some(rgb(t.tessera).into()));
         }
     }
@@ -3919,7 +3970,7 @@ mod tests {
     #[test]
     fn stili_senza_sovrapposizioni() {
         let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true, tenue: false }], l: vec![] };
-        let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0), &[], &temi::notte());
+        let (t, hl, _) = riga_stilizzata(&l, Some(3..6), Some(0), &[], &temi::notte());
         assert_eq!(t.as_ref(), "àbc def");
         // Gli intervalli sono in byte, ordinati e non sovrapposti.
         let mut fine = 0;

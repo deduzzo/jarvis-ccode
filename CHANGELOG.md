@@ -11,6 +11,24 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- **Sessione → Riavvia tutte le sessioni**: dopo aver aggiornato Claude Code, Codex o Goose, gli agenti ripartono con la versione nuova e la stessa conversazione, senza chiudere Jarvis CCode. Chi sta lavorando riparte appena ha finito.
+- **Chiudi tutto e riparti da zero**, fra le scelte di ⌘Q, e **Sessione → Chiudi tutte le sessioni…**: dopo una conferma chiude ogni sessione, che non si riapre da sola.
+- Accanto al coordinatore c'è la pila di chi ti aspetta: un tassello ambra che pulsa per ogni sessione che attende una tua risposta, dalla più vecchia. Un clic la porta in primo piano; quando hai risposto il tassello sparisce.
+
+### Miglioramenti
+
+- I terminali di servizio sono finestre libere sopra le sessioni: si spostano trascinando il titolo, si ridimensionano dall'angolo e non bloccano né oscurano niente. Puoi scrivere in una sessione col terminale aperto accanto.
+- **▣ Terminale** apre a ventaglio tutti i terminali. Con **—** ognuno si riduce a un pulsante in basso a destra, in una striscia che non copre le sessioni.
+- Le schede piccole sono tutte allineate a una griglia: in ogni zona hanno la stessa misura, oppure esattamente il doppio. Niente più schede diverse per pochi punti.
+- I bordi si trascinano a scatti: la sessione attiva e il coordinatore di un ventesimo alla volta, il confine fra schede grandi e piccole di un dodicesimo, l'altezza del riquadro del coordinatore a un quarto, un terzo, metà, due terzi o tre quarti. Le misure salvate si portano da sole allo scatto più vicino. Le singole schede piccole non si ridimensionano più una per una.
+
+### Correzioni
+
+- Nei terminali i prompt di oh-my-zsh e simili (frecce, ramo di git, lucchetto) si vedono con qualunque carattere, senza riquadri strani né righe spostate.
+- Il terminale di servizio con zsh ritrova la cronologia dei tuoi comandi e la aggiorna: prima ne usava una vuota, persa alla chiusura.
+
 ## [v0.5.21] - 2026-12-22 14:47
 
 ### Novità

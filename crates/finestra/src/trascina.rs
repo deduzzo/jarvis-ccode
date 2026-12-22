@@ -61,7 +61,7 @@ impl Finestra {
             self.avviso = Some(("Il nome del file contiene caratteri che un terminale non accetta.".into(), Instant::now()));
             return;
         };
-        let libero = self.libero.as_ref().is_some_and(|t| t.info.id == id);
+        let libero = self.liberi.iter().any(|l| l.t.info.id == id);
         // Come un clic: la sessione che riceve il file prende la tastiera.
         if !libero && !self.nella_separata(window) {
             self.attiva(id);

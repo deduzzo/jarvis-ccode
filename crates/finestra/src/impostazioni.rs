@@ -69,7 +69,7 @@ pub struct Impostazioni {
     pub uscita: Uscita,
     pub coordinatore: Coordinatore,
     /// Moltiplicatori dei pesi del mosaico, per ID persistente del custode.
-    pub proporzioni: crate::bordi::Proporzioni,
+    pub confine: Option<crate::zone::Confine>,
     /// Parte della larghezza del mosaico che spetta alla tessera attiva.
     pub larghezza_attiva: f32,
     /// La dimensione dei caratteri si adatta a terminali e finestra.
@@ -125,7 +125,7 @@ impl Default for Impostazioni {
         Self {
             uscita: Uscita::Chiedi,
             coordinatore: Coordinatore::default(),
-            proporzioni: Default::default(),
+            confine: None,
             larghezza_attiva: LARGHEZZA_ATTIVA,
             automatica: true,
             fattore: 1.0,
@@ -222,8 +222,9 @@ impl Impostazioni {
         self.carattere = self.carattere.filter(|c| !c.trim().is_empty());
         self.minuti_pila = self.minuti_pila.clamp(5, 240);
         self.ore_standby = self.ore_standby.clamp(1, 24);
-        crate::bordi::sistema(&mut self.proporzioni);
-        self.larghezza_attiva = entro(self.larghezza_attiva, (0.05, 0.95), d.larghezza_attiva);
+        self.confine = self.confine.filter(|(_, q)| q.is_finite()).map(|(verso, q)| (verso, crate::zone::scatto(q)));
+        // A scatti anche le misure salvate quando il bordo era libero.
+        self.larghezza_attiva = (entro(self.larghezza_attiva, (0.05, 0.95), d.larghezza_attiva) * 20.).round() / 20.;
         self.aspetti.retain(|_, a| !a.vuoto());
         self.ore_sicurezza = self.ore_sicurezza.min(168);
         self.contesto_alto = self.contesto_alto.clamp(CONTESTO_ALTO.0, CONTESTO_ALTO.1);
@@ -378,12 +379,13 @@ mod prove {
     fn coordinatore_con_valori_non_validi_puo_sempre_rientrare() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("impostazioni.json");
-        std::fs::write(&f, r#"{"coordinatore":{"precedente":"separata","carattere":420,"separata":[-5,0]},"proporzioni":{"7":0}}"#).unwrap();
+        std::fs::write(&f, r#"{"coordinatore":{"precedente":"separata","carattere":420,"separata":[-5,0]},"confine":[true,7.0],"larghezza_attiva":0.6372,"proporzioni":{"7":1.5}}"#).unwrap();
         let imp = Impostazioni::carica(&f);
         assert_eq!(imp.coordinatore.precedente, Preset::Fascia);
         assert_eq!(imp.coordinatore.carattere, Some(28.));
         assert_eq!(imp.coordinatore.separata, None);
-        assert!(imp.proporzioni.is_empty());
+        assert_eq!(imp.confine, Some((true, 11. / 12.)));
+        assert_eq!(imp.larghezza_attiva, 0.65, "una misura salvata quando il bordo era libero");
     }
 
     #[test]
@@ -398,12 +400,12 @@ mod prove {
             assert_eq!(v["coordinatore"]["preset"], "fascia");
             assert!(v["coordinatore"]["fascia"].is_null());
             assert!(v["coordinatore"]["carattere"].is_null());
-            assert_eq!(v["proporzioni"], serde_json::json!({}));
+            assert!(v["confine"].is_null());
         }
     }
 
     #[test]
-    fn coordinatore_e_proporzioni_sopravvivono_al_riavvio() {
+    fn coordinatore_e_confine_sopravvivono_al_riavvio() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("impostazioni.json");
         let c = serde_json::json!({
@@ -411,14 +413,14 @@ mod prove {
             "sinistra": 380.0, "destra": 320.0, "riquadro": [300.0,450.0], "separata": [620.0,410.0],
             "in_primo_piano": true, "carattere": 13.0
         });
-        let pesi = serde_json::json!({"12": 1.5, "41": 0.5});
-        std::fs::write(&f, serde_json::json!({"coordinatore": c, "proporzioni": pesi}).to_string()).unwrap();
+        let confine = serde_json::json!([false, 0.5]);
+        std::fs::write(&f, serde_json::json!({"coordinatore": c, "confine": confine}).to_string()).unwrap();
         Impostazioni::carica(&f).salva(&f).unwrap();
         let imp = serde_json::to_value(Impostazioni::carica(&f)).unwrap();
         for (campo, valore) in c.as_object().unwrap() {
             assert_eq!(&imp["coordinatore"][campo], valore, "{campo}");
         }
-        assert_eq!(imp["proporzioni"], pesi);
+        assert_eq!(imp["confine"], confine);
     }
 
     /// Un file salvato prima che esistesse l'impostazione la lascia accesa.

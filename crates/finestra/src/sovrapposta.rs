@@ -1,8 +1,8 @@
 //! Le finestre sopra il mosaico aperte con ⌘+clic: editor di un file della sessione, anteprima
-//! di un'immagine, terminale libero con il comando già scritto. Una per volta.
+//! di un'immagine, guida, pagina. Una per volta.
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, StyledText, Window, div, img, prelude::*, px, rgb,
+    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, Window, div, img, prelude::*, px, rgb,
     rgba,
 };
 use gpui_component::input::{Editor, EditorState, Position};
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use crate::bersaglio::{self, Bersaglio};
 use crate::griglia::Punto;
-use crate::{Finestra, Tessera, editor, richieste::accorciato};
+use crate::{Finestra, editor, richieste::accorciato};
 
 const TEAL: u32 = 0x5ee0d0;
 
@@ -36,8 +36,6 @@ pub(crate) enum Sopra {
         conflitto: Option<bool>,
     },
     Immagine { percorso: PathBuf, nome: String },
-    /// Il terminale libero (`Finestra::libero`).
-    Libero,
     /// La guida di Jarvis CCode (`docs/guida.md`, dentro l'app).
     Guida,
     /// Le novità (`CHANGELOG.md`), dalla versione nella barra.
@@ -148,7 +146,6 @@ impl Finestra {
     }
 
     /// Chiude la finestra sopra. Con modifiche non salvate e senza `forza`, prima chiede.
-    /// Il terminale libero si nasconde soltanto: resta vivo finché non lo si chiude con ⌘W.
     pub(crate) fn chiudi_sopra(&mut self, forza: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !forza && self.da_salvare(cx) {
             if let Some(Sopra::Editor { chiudendo, conflitto, .. }) = self.sopra.as_mut() {
@@ -258,74 +255,8 @@ impl Finestra {
         cx.notify();
     }
 
-    /// ⌘W con una finestra sopra: chiude l'editor o l'immagine; il terminale libero muore.
-    pub(crate) fn chiudi_w_sopra(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.sopra, Some(Sopra::Libero)) {
-            match self.libero.take() {
-                Some(v) => self.coll.manda(Richiesta::Chiudi { id: v.info.id }),
-                // Ancora in arrivo: lo si chiude appena il custode lo annuncia.
-                None => self.libero_annullato = self.libero_atteso,
-            }
-            if self.libero_annullato {
-                self.chiudi_sopra(true, window, cx);
-            } else {
-                self.dopo_terminale();
-                self.fuoco.focus(window, cx);
-                cx.notify();
-            }
-        } else {
-            self.chiudi_sopra(false, window, cx);
-        }
-    }
-
-    /// Il terminale libero è arrivato dal custode (solo se l'ha chiesto questa finestra).
-    pub(crate) fn libero_aperto(&mut self, info: protocollo::Info) {
-        let id = info.id;
-        if self.deploy.values().any(|(d, _)| d.terminale == Some(id)) {
-            // Si trova fra i terminali aperti, senza coprire il mosaico né togliere la tastiera.
-            self.altri_liberi.insert(0, Tessera::nuova(info));
-            self.coll.manda(Richiesta::Schermo { id });
-            return;
-        }
-        if !self.e_quello_chiesto() {
-            return;
-        }
-        self.libero_atteso = false;
-        if std::mem::take(&mut self.libero_annullato) {
-            self.coll.manda(Richiesta::Chiudi { id });
-            self.riprendi_terminale();
-            return;
-        }
-        self.altri_liberi.extend(self.libero.replace(Tessera::nuova(info)));
-        self.coll.manda(Richiesta::Schermo { id });
-    }
-
-    /// Il terminale libero è uscito.
-    pub(crate) fn libero_uscito(&mut self, id: u64) -> bool {
-        if self.libero.as_ref().is_some_and(|t| t.info.id == id) {
-            self.libero = None;
-            self.dopo_terminale();
-            return true;
-        }
-        let prima = self.altri_liberi.len();
-        self.altri_liberi.retain(|t| t.info.id != id);
-        self.altri_liberi.len() < prima
-    }
-
-    /// Byte al terminale libero, se è quello in vista.
-    pub(crate) fn al_libero(&mut self, bytes: Vec<u8>) -> bool {
-        if !matches!(self.sopra, Some(Sopra::Libero)) {
-            return false;
-        }
-        if let Some(t) = &self.libero {
-            use base64::Engine as _;
-            self.coll.manda(Richiesta::Tasti { id: t.info.id, b64: base64::engine::general_purpose::STANDARD.encode(&bytes), prompt: None });
-        }
-        true
-    }
-
-    /// Il riquadro sopra il mosaico, se ce n'è uno. I terminali nascosti si riaprono dalla barra.
-    pub(crate) fn vista_sopra(&mut self, vw: f32, vh: f32, f: f32, rapporto: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Il riquadro sopra il mosaico, se ce n'è uno.
+    pub(crate) fn vista_sopra(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sopra = self.sopra.as_ref()?;
         let (x0, y0) = ((vw * 0.06).max(12.), (vh * 0.07).max(12.));
         let (w, h) = (vw - 2. * x0, vh - 2. * y0);
@@ -469,52 +400,6 @@ impl Finestra {
                     )
                     .into_any_element(),
             ),
-            Sopra::Libero => {
-                let (cw, ch) = (rapporto * f, (f * 1.3).round());
-                // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
-                let tema = crate::temi::notte();
-                let corpo = match self.libero.as_mut() {
-                    None => div().text_color(rgb(0x9fb0c8)).child("Apro il terminale…").into_any_element(),
-                    Some(t) => {
-                        let cols = (((w - 40.) / cw) as u16).max(10);
-                        let righe = (((h - 126.) / ch) as u16).max(3);
-                        if t.inviate != (cols, righe) {
-                            t.inviate = (cols, righe);
-                            self.coll.manda(Richiesta::Dimensione { id: t.info.id, cols, righe });
-                        }
-                        let g = &t.griglia;
-                        let linee: Vec<_> = g
-                            .linee
-                            .iter()
-                            .enumerate()
-                            .map(|(i, l)| {
-                                let cur = g.cursore.filter(|c| g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
-                                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &g.link_in_riga(i as u16), &tema);
-                                div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
-                            })
-                            .collect();
-                        let id = t.info.id;
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .on_drop(cx.listener(move |this, file: &gpui::ExternalPaths, window, cx| this.ricevi_file(id, file, window, cx)))
-                            .font_family(self.carattere.clone())
-                            .text_size(px(f))
-                            .line_height(px(ch))
-                            .text_color(rgb(tema.testo))
-                            .children(linee)
-                            .into_any_element()
-                    }
-                };
-                let corpo = div().flex_1().min_h_0().flex().flex_col().gap_2().child(self.schede_terminali(cx)).child(corpo).into_any_element();
-                let nome = self.libero.as_ref().map(|t| t.info.nome.clone()).unwrap_or_default();
-                (
-                    format!("Terminale · {nome}"),
-                    crate::scorciatoie::etichetta("Il comando parte solo con il tuo Invio · ✕ nasconde · ⌘W chiude").into_owned().into(),
-                    corpo,
-                )
-            }
         };
         let riquadro = div()
             .absolute()
@@ -557,7 +442,7 @@ impl Finestra {
                         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                         if x < x0 || x > x0 + w || y < y0 || y > y0 + h {
                             this.chiudi_sopra(false, window, cx);
-                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. }) | Some(Sopra::Guida) | Some(Sopra::Novita) | Some(Sopra::Pagina(_))) {
+                        } else if matches!(this.sopra, Some(Sopra::Immagine { .. }) | Some(Sopra::Guida) | Some(Sopra::Novita) | Some(Sopra::Pagina(_))) {
                             this.fuoco.focus(window, cx);
                         }
                     }),

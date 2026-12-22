@@ -7,7 +7,7 @@ use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, div, hsla, p
 use mosaico::Rett;
 use protocollo::{Richiesta, TipoRichiesta};
 
-use crate::{Finestra, mosaico_vista::CALDO, richieste};
+use crate::{Finestra, attese::{Attesa, STATO}, mosaico_vista::CALDO, richieste};
 
 const BORDO: f32 = 10.;
 const TITOLO: f32 = 20.;
@@ -197,6 +197,16 @@ impl Finestra {
         let d = self.discussioni.values().find(|d| d.da == id && !d.confermata)?;
         let risposte = si_no(&|si| Azione::Manda(Richiesta::ConfermaDiscussione { discussione: d.discussione, si }));
         Some(Scelta { numero: d.discussione, segno: "⇄", tipo: "Vuole chiedere a un'altra", testo: format!("«{}»: {}", d.progetto, d.argomento), risposte })
+    }
+
+    /// Ciò che la sessione aspetta dall'utente, per la pila accanto al coordinatore. Vale anche il
+    /// solo stato: un dialogo del terminale può non arrivare come richiesta.
+    pub(crate) fn attesa_di(&self, id: u64) -> Option<Attesa> {
+        if let Some(s) = self.scelta_di(id) {
+            return Some(Attesa { id, tipo: s.tipo, numero: s.numero, segno: s.segno, da: self.richieste.della(id).and_then(|r| self.richieste.aperta_da(r.richiesta)), testo: s.testo });
+        }
+        let t = self.tessera(id).filter(|t| t.info.sintesi == protocollo::Sintesi::AspettaTe && !t.info.libera)?;
+        Some(Attesa { id: t.info.id, tipo: STATO, numero: 0, segno: "!", testo: "Aspetta una risposta nel terminale".into(), da: None })
     }
 
     /// Il riquadro per la sessione `id`, disegnata in `d`, col corpo alto `h`.

@@ -30,11 +30,11 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 - **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
 
-Per allargare o stringere la sessione attiva, trascina il suo bordo destro: la misura vale anche per le prossime che scegli. Mentre hai un testo non inviato il bordo resta fisso. In una finestra troppo stretta per due colonne, le altre vanno sotto e il bordo da trascinare è quello in basso.
+Per allargare o stringere la sessione attiva, trascina il suo bordo destro (va a scatti, un ventesimo alla volta): la misura vale anche per le prossime che scegli. Mentre hai un testo non inviato il bordo resta fisso. In una finestra troppo stretta per due colonne, le altre vanno sotto e il bordo da trascinare è quello in basso.
 
-Per dare più spazio a un'altra tessera, trascina il bordo tra due tessere vicine quando compare il cursore di ridimensionamento. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato. Le proporzioni valgono per le tessere a destra e non cambiano quando scegli un'altra sessione. Quando lo spazio si riduce, il mosaico avvicina le dimensioni delle tessere per lasciare a ciascun terminale almeno sei righe di testo e circa trenta colonne. Anche il trascinamento si ferma a questo limite. Se i terminali non entrano tutti, delle sessioni con priorità minore resta visibile il titolo.
+Le altre schede stanno su una griglia: in ogni zona sono tutte uguali, oppure una occupa esattamente due posti. Per dare più spazio a quelle grandi o a quelle piccole trascina il confine fra le due zone: va a scatti e resta dove lo lasci. Manca quando il coordinatore è in un riquadro e le schede gli stanno attorno, o quando non entrano tutte. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato.
 
-Per azzerare tutte le proporzioni e tornare al 60% fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
+Per tornare alle misure automatiche fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
 
 Passando il mouse su una tessera, il bordo e la barra del titolo si illuminano leggermente. Con un **clic** la tessera riceve subito la tastiera e passa a sinistra.
 
@@ -52,6 +52,7 @@ Con **⌘Q** o **Esci** scegli cosa fare delle sessioni aperte. Se non ce ne son
 
 - **Iberna** è la scelta consigliata. Le sessioni che aspettano un prompt si chiudono subito. Le altre hanno fino a 60 secondi per finire il turno. La finestra indica quante ne restano. Con **Iberna subito** interrompi l’attesa. Il custode salva lo stato e si spegne.
 - **Lascia lavorare in background** chiude la finestra e lascia attivi il custode e le sessioni. Gli agenti possono continuare a consumare memoria e token.
+- **Chiudi tutto e riparti da zero…** chiude ogni sessione, anche quelle al lavoro, dopo una conferma. Alla riapertura non ne trovi nessuna e apri tu quelle che ti servono. Restano il coordinatore e le sessioni in standby. Per farlo senza uscire usa **Sessione → Chiudi tutte le sessioni…**.
 
 Con **Ricorda la scelta** salti la domanda le volte successive. Puoi cambiare idea in **Impostazioni → Generali → All’uscita**. Scegli **Chiedi** per rivedere la domanda.
 
@@ -100,6 +101,12 @@ Se il custode non riesce a verificare la conversazione, preparare la protezione 
 - **Avviso di versione nuova**: compare quando su GitHub c'è una versione nuova (vedi Aggiornamenti).
 - **Risorse**: processore e memoria del Mac e quanta ne usano le sessioni e i loro server MCP. Passa sopra con il puntatore per il dettaglio.
 
+### Aggiornare Claude Code, Codex o Goose senza chiudere
+
+Un agente aperto continua con la versione con cui è partito. Aggiorna il programma da **▣ Terminale**, per esempio con `claude update`, poi scegli **Sessione → Riavvia tutte le sessioni**. Ogni agente, coordinatore compreso, riparte nella sua tessera con la stessa conversazione.
+
+Chi sta lavorando, aspetta una risposta o ha una bozza riparte appena si libera. Un avviso dice quante sessioni restano.
+
 ### La pila e lo standby
 
 Una sessione ferma e senza compiti esce dal mosaico dopo un po' (**Minuti prima della pila**). Resta viva e la ritrovi con ⌘K.
@@ -119,11 +126,13 @@ Con **⌘+clic** su ciò che compare in un terminale:
 - **file di testo**: si apre nell'editor sopra il mosaico, alla riga indicata. ⌘S salva, ⌘F cerca, ⌘W o ✕ chiude. Se ci sono modifiche non salvate, Jarvis CCode chiede prima di chiudere. La sessione non sa del salvataggio: diglielo tu se serve (il coordinatore è avvisato).
 - **immagine**: si apre in grande. Esc chiude.
 - **link**: basta un clic, senza ⌘. Sul Mac la pagina si apre sopra il mosaico. **Stacca** la sposta in una finestra legata a Jarvis CCode, che si chiude con lui. ⌘W o ✕ chiude. Il browser di sistema non si apre da solo. Gli accessi ai siti restano salvati, separati da quelli di Safari e Chrome. Alcuni siti, come Google, possono rifiutare il login in una pagina incorporata: in quel caso usa un altro metodo, per esempio l’email. Su Linux e Windows trovi **Apri nel browser**.
-- **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
+- **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. **—** lo riduce a un pulsante in basso, ⌘W lo chiude.
 
 ### Terminali di servizio
 
-Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, utile per login, `sudo` e programmi interattivi. Parte nella cartella della sessione attiva, oppure nella tua casa se la sessione è bloccata o non ce n’è una. **+ Nuovo** ne apre un altro, fino a otto, e le schede passano dall’uno all’altro. ✕ li nasconde senza fermarli: li ritrovi dallo stesso pulsante. ⌘W chiude quello in vista. Sono fuori dalla gabbia e il coordinatore non li vede.
+Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, utile per login, `sudo` e programmi interattivi. Parte nella cartella della sessione attiva, oppure nella tua casa se la sessione è bloccata o non ce n’è una. **+ Nuovo**, in basso a destra, ne apre un altro, fino a otto.
+
+Ogni terminale è una finestra libera: trascinala dal titolo, ridimensionala dall’angolo in basso a destra e continua a usare le sessioni accanto. I tasti vanno dove hai fatto l’ultimo clic. **—** la riduce a un pulsante in basso, senza fermare niente; un clic sul pulsante la riapre dov’era. **▣ Terminale** le apre tutte a ventaglio e, se sono già tutte aperte, le riduce. ⌘W chiude il terminale che ha la tastiera. Sono fuori dalla gabbia e il coordinatore non li vede.
 
 ### Comandi da eseguire a mano
 
@@ -239,9 +248,11 @@ Apri **◆ Coordinatore ▾** (o **◆ Menu ▾** se lo spazio è poco) nella su
 
 - **Fascia in basso** è la disposizione iniziale. Trascina il bordo superiore per cambiarne l’altezza.
 - **Colonna a sinistra** e **Colonna a destra** occupano tutta l’altezza del mosaico. Trascina il bordo interno per cambiare la larghezza.
-- **Riquadro in basso a destra** lascia spazio alle tessere anche sopra il coordinatore. Trascina l’angolo in alto a sinistra per cambiare larghezza e altezza.
+- **Riquadro in basso a destra** lascia spazio alle tessere anche sopra il coordinatore. Trascina l’angolo in alto a sinistra per cambiare larghezza e altezza. L’altezza va a un quarto, un terzo, metà, due terzi o tre quarti: così le schede sopra restano in linea con quelle accanto.
 - **Riquadro in basso a sinistra** è lo stesso, dall’altra parte: la sessione attiva sta a destra, a tutta altezza, e le altre fra lei e il bordo sinistro, anche sopra il coordinatore. Si ridimensiona dall’angolo in alto a destra.
 - **Finestra separata** libera tutto il mosaico. Puoi spostarla su un altro schermo, ridimensionarla dai bordi e scegliere **Sempre in primo piano** dal suo menu. Su Linux il risultato dipende dal gestore delle finestre. Se chiudi questa finestra, anche con **⌘W**, il coordinatore torna alla posizione precedente e continua la stessa conversazione.
+
+**Chi ti aspetta.** Accanto al coordinatore c’è una pila di tasselli ambra che pulsano: uno per ogni sessione che attende una tua risposta (permesso, domanda, progetto da aprire, mockup, deploy o un dialogo nel terminale), dalla più vecchia. Ogni tassello dice quale sessione è, che cosa chiede e da quanto. Un clic la porta in primo piano; quando hai risposto il tassello sparisce. Se non entrano tutte, **+N** apre «Da fare». Con il coordinatore a tutta larghezza la pila è alla sua destra, nelle altre posizioni sotto di lui; a coordinatore spento i primi tasselli stanno nella sua barra. Chi aspetta solo un nuovo prompt non compare.
 
 Con **Auto** il testo del coordinatore si adatta alla larghezza disponibile e punta a circa 60 colonne, tenendo conto del fattore di ingrandimento. Nella fascia larga i caratteri superano quelli del mosaico al massimo del 25%. In una colonna stretta si riducono per lasciare almeno 40 colonne, se la dimensione minima lo consente. Per scegliere liberamente la grandezza usa **A−** e **A+** nella sua barra oppure, quando scrivi al coordinatore, **⌘−** e **⌘+** (Ctrl su Linux e Windows). La scelta resta salvata anche dopo la chiusura. Nelle altre tessere le scorciatoie continuano a regolare i caratteri del mosaico.
 

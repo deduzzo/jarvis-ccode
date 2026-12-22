@@ -154,6 +154,9 @@ pub enum Richiesta {
     ConfermaDomande { attivo: bool },
     /// Dalla finestra o da `regia` (solo porta comandi): mette subito in standby una sessione ferma.
     Sospendi { id: u64 },
+    /// Dalla finestra (solo porta comandi): ogni agente riparte con la stessa conversazione, per
+    /// usare i programmi aggiornati. Chi lavora riparte quando ha finito.
+    RiavviaSessioni,
     /// Dalla finestra: riporta nel mosaico una sessione della pila.
     Riprendi { id: u64 },
     /// Dalla finestra: la sessione con la tastiera (non va nella pila).
@@ -857,6 +860,8 @@ pub enum Evento {
     /// Turni ancora al lavoro. Zero conferma il salvataggio e lo spegnimento.
     Ibernazione { restano: usize },
     IbernazioneFallita { messaggio: String },
+    /// Quante sessioni aspettano ancora di ripartire dopo `RiavviaSessioni`.
+    Riavvio { restano: usize },
     Interruzione { id: u64, interrotta: bool },
     /// Testo da recuperare nella finestra. Vuoto quando viene scartato.
     Bozza { id: u64, testo: String },
@@ -1304,6 +1309,7 @@ mod tests {
             Richiesta::Apri { cartella: "/tmp/àè".into() },
             Richiesta::Chiudi { id: 1 },
             Richiesta::Sospendi { id: 3 },
+            Richiesta::RiavviaSessioni,
             Richiesta::Ingrandita { id: Some(3) },
             Richiesta::Ingrandita { id: None },
             Richiesta::Tasti { id: 1, b64: "YQ==".into(), prompt: None },
