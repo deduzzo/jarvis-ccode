@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- I comandi che hanno bisogno di un terminale vero (`sudo`, accessi come `gh auth login`, `ssh`, `docker exec -it`…) sono evidenziati nelle sessioni. Con un clic si aprono in un terminale di Jarvis CCode già scritti, e partono quando premi Invio.
 - Con **▣ Terminale** nella barra apri uno o più terminali di servizio dentro Jarvis CCode, anche senza sessioni aperte. Partono nella cartella della sessione attiva. Passi da uno all'altro con le schede, ✕ li nasconde e ⌘W chiude quello in vista.
 - Sul Mac i link nei terminali sono sottolineati e si aprono con un clic in una pagina dentro Jarvis CCode, anche dal coordinatore. Funzionano pure gli indirizzi spezzati su più righe e quelli nascosti sotto un testo. Al passaggio del puntatore leggi l'indirizzo vero.
 - Dalla pagina puoi tornare indietro, ricaricare e copiare l'indirizzo. **Stacca** la sposta in una finestra di sistema che resta legata a Jarvis CCode e si chiude con lui. Gli accessi ai siti restano salvati, così entri in claude.ai una volta sola.

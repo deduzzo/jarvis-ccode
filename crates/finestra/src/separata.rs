@@ -217,7 +217,7 @@ impl Finestra {
             }))
             .on_key_down(cx.listener(Self::tasto))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| {
-                if this.rilascia_link(ev.position, cx) {
+                if this.rilascia_link(ev.position, window, cx) {
                     // La pagina sta nella finestra principale: la si porta davanti.
                     this.mostra_principale(window, cx);
                 }

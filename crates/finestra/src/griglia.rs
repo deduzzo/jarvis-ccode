@@ -48,6 +48,11 @@ impl Griglia {
         }
         if *completo || !linee.is_empty() {
             self.link = link::trova(&self.linee, self.cols);
+            let occupa = |a: &Link, b: &Link| a.tratti.iter().any(|(r, t)| b.tratti.iter().any(|(q, u)| r == q && t.start < u.end && u.start < t.end));
+            let comandi = crate::comandi::trova(&self.linee, self.cols);
+            // Un link dentro un comando ne farebbe parte: vale il comando intero.
+            self.link.retain(|l| !comandi.iter().any(|c| occupa(c, l)));
+            self.link.extend(comandi);
         }
         self.cursore = *cursore;
         self.app_cursore = *app_cursore;

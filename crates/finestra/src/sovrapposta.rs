@@ -72,10 +72,27 @@ impl Finestra {
     }
 
     /// ⌘+clic sul punto `p` della tessera `id`.
+    /// Un link apre la sua pagina; un comando si scrive in un terminale e parte solo con Invio.
+    pub(crate) fn apri_link(&mut self, id: u64, l: crate::link::Link, window: &mut Window, cx: &mut Context<Self>) {
+        if l.comando {
+            self.scrivi_comando(id, l.indirizzo, window, cx);
+        } else {
+            self.apri_pagina(l.indirizzo, cx);
+        }
+    }
+
+    fn scrivi_comando(&mut self, id: u64, comando: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tessera(id).is_none_or(|t| t.info.sola_lettura) {
+            self.avviso = Some(("La sessione è in sola lettura. Sbloccala, oppure copia il comando in un terminale di servizio.".into(), Instant::now()));
+            return cx.notify();
+        }
+        self.chiedi_terminale(Richiesta::ApriLibero { da: id, comando }, window, cx);
+    }
+
     pub(crate) fn apri_bersaglio(&mut self, id: u64, p: Punto, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.tessera(id) else { return };
-        if let Some(url) = crate::link::sotto(&t.griglia.link, p).map(str::to_string) {
-            return self.apri_pagina(url, cx);
+        if let Some(l) = crate::link::sotto(&t.griglia.link, p).cloned() {
+            return self.apri_link(id, l, window, cx);
         }
         let fine = Punto { riga: p.riga, car: t.griglia.cols.saturating_sub(1) };
         let riga = t.griglia.testo(Punto { riga: p.riga, car: 0 }, fine);
@@ -94,12 +111,7 @@ impl Finestra {
                 self.sopra = Some(Sopra::Immagine { percorso, nome });
                 self.fuoco.focus(window, cx);
             }
-            Some(Bersaglio::Comando(_)) if t.info.sola_lettura => {
-                self.avviso = Some(("La sessione è in sola lettura. Sbloccala per aprire un terminale libero.".into(), Instant::now()));
-            }
-            Some(Bersaglio::Comando(comando)) => {
-                self.chiedi_terminale(Richiesta::ApriLibero { da: id, comando }, window, cx);
-            }
+            Some(Bersaglio::Comando(comando)) => self.scrivi_comando(id, comando, window, cx),
             None => {}
         }
         cx.notify();

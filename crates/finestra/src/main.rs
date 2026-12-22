@@ -8,6 +8,7 @@ mod benvenuto;
 mod bersaglio;
 mod bordi;
 mod collegamento;
+mod comandi;
 mod coordinatore_vista;
 mod decisioni_vista;
 mod disposizione;
@@ -267,7 +268,7 @@ pub struct Finestra {
     pub(crate) ancora: Option<(u64, Punto)>,
     selezione: Option<(u64, Punto, Punto)>,
     /// Il link su cui è cominciato il clic.
-    link_premuto: Option<(u64, String)>,
+    link_premuto: Option<(u64, link::Link)>,
     /// Il coordinatore e dove comincia il suo testo nella finestra che lo mostra.
     testo_coord: Option<(u64, f32, f32)>,
     pub(crate) carattere: SharedString,
@@ -1681,38 +1682,39 @@ impl Finestra {
     }
 
     /// Il link proprio sotto il puntatore (non quello più vicino).
-    fn link_sotto(&self, id: u64, p: gpui::Point<Pixels>) -> Option<String> {
+    fn link_sotto(&self, id: u64, p: gpui::Point<Pixels>) -> Option<link::Link> {
         let ((x, y), (cw, ch), t) = (self.origine_testo(id)?, self.celle.get(&id)?, self.tessera(id)?);
         let (car, riga) = ((f32::from(p.x) - x) / cw, (f32::from(p.y) - y) / ch);
         if car < 0. || riga < 0. {
             return None;
         }
-        link::sotto(&t.griglia.link, Punto { riga: riga as u16, car: car as u16 }).map(str::to_string)
+        link::sotto(&t.griglia.link, Punto { riga: riga as u16, car: car as u16 }).cloned()
     }
 
     /// Il clic comincia su un link? Si apre al rilascio, se non si è trascinato.
     fn premi_link(&mut self, id: u64, p: gpui::Point<Pixels>) {
-        self.link_premuto = self.link_sotto(id, p).map(|url| (id, url));
+        self.link_premuto = self.link_sotto(id, p).map(|l| (id, l));
     }
 
-    fn rilascia_link(&mut self, p: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let Some((id, url)) = self.link_premuto.take() else { return false };
+    fn rilascia_link(&mut self, p: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((id, l)) = self.link_premuto.take() else { return false };
         let trascinato = self.selezione.is_some_and(|(_, a, b)| a != b);
-        if trascinato || self.sopra.is_some() || self.link_sotto(id, p).as_ref() != Some(&url) {
+        if trascinato || self.sopra.is_some() || self.link_sotto(id, p).as_ref() != Some(&l) {
             return false;
         }
         (self.ancora, self.selezione) = (None, None);
-        self.apri_pagina(url, cx);
+        self.apri_link(id, l, window, cx);
         true
     }
 
     /// Le zone dei link sopra il testo: la mano e l'indirizzo vero, anche quando il testo ne
     /// mostra un altro. `dx` e `dy`: dove comincia il testo nel suo contenitore.
     fn zone_link(id: u64, link: &[link::Link], (cw, ch): (f32, f32), dx: f32, dy: f32) -> Vec<gpui::AnyElement> {
-        let zone = link.iter().flat_map(|l| l.tratti.iter().map(move |t| (&l.indirizzo, t)));
+        let zone = link.iter().flat_map(|l| l.tratti.iter().map(move |t| (l, t)));
         zone.enumerate()
-            .map(|(n, (url, (riga, car)))| {
-                let url = richieste::accorciato(url, 200);
+            .map(|(n, (l, (riga, car)))| {
+                let testo = richieste::accorciato(&l.indirizzo, 200);
+                let aiuto = if l.comando { format!("Scrivi in un terminale, parte con Invio: {testo}") } else { testo };
                 div()
                     .id(SharedString::from(format!("link-{id}-{n}")))
                     .absolute()
@@ -1721,7 +1723,9 @@ impl Finestra {
                     .w(px(car.len() as f32 * cw))
                     .h(px(ch))
                     .cursor_pointer()
-                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(url.clone())).into())
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(aiuto.clone())).into())
+                    // I comandi si distinguono dai link: oltre alla riga sotto, un velo di colore.
+                    .when(l.comando, |d| d.rounded_sm().bg(gpui::rgba(0x5ee0d024)))
                     .into_any_element()
             })
             .collect()
@@ -3003,8 +3007,8 @@ impl Render for Finestra {
             }))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
-                this.rilascia_link(ev.position, cx);
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                this.rilascia_link(ev.position, window, cx);
                 this.rilascia_bordo(cx);
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
