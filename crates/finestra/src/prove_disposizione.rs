@@ -103,7 +103,9 @@ fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
     let file = d.path().join("impostazioni.json");
     let (vista, cx, _) = banco(cx, file.clone());
     trascina(cx, "presa-coord", 0., -40.);
-    assert_eq!(Impostazioni::carica(&file).coordinatore.fascia, Some(205.));
+    // Un ventesimo di 698 è 34,9.
+    let fascia = Impostazioni::carica(&file).coordinatore.fascia.unwrap();
+    assert!((fascia - 6. * 34.9).abs() < 0.01, "{fascia}");
     for (nome, preset) in [
         ("coord-destra", Preset::Destra),
         ("coord-sinistra", Preset::Sinistra),
@@ -125,10 +127,13 @@ fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
         });
     }
     let c = Impostazioni::carica(&file).coordinatore;
-    assert_eq!(c.fascia, Some(205.));
-    assert_eq!(c.destra, Some(360.));
-    assert_eq!(c.sinistra, Some(400.));
-    assert_eq!(c.riquadro, Some((280., 440.)));
+    assert_eq!(c.fascia, Some(fascia));
+    // Larghezze in ventesimi degli 824 punti utili, altezza del riquadro in parti semplici di 698.
+    let circa = |v: Option<f32>, atteso: f32| assert!((v.unwrap() - atteso).abs() < 0.1, "{v:?} e {atteso}");
+    circa(c.destra, 9. * 41.2);
+    circa(c.sinistra, 9. * 41.2);
+    circa(c.riquadro.map(|r| r.0), 7. * 41.2);
+    circa(c.riquadro.map(|r| r.1), 698. * 2. / 3.);
 }
 
 /// Accanto al coordinatore c'è chi aspetta l'utente, dalla più vecchia; un clic porta lì.
@@ -257,9 +262,9 @@ fn il_coordinatore_va_anche_in_basso_a_sinistra(cx: &mut TestAppContext) {
     // I bordi seguono il mouse anche da questo lato.
     trascina(cx, "presa-attiva", -50., 0.);
     let dopo = vista.update(cx, |f, _| f.rett[&1]);
-    assert!((dopo.w - scelta.w - 50.).abs() < 1., "{scelta:?} {dopo:?}");
+    assert!((dopo.w - scelta.w - 1384. / 20.).abs() < 0.1, "uno scatto: {scelta:?} {dopo:?}");
     let prima = cx.debug_bounds("terminale-coord").unwrap().size;
-    trascina(cx, "presa-coord", 40., -40.);
+    trascina(cx, "presa-coord", 40., -160.);
     let ora = cx.debug_bounds("terminale-coord").unwrap().size;
     assert!(ora.width > prima.width + px(20.) && ora.height > prima.height + px(20.), "{prima:?} {ora:?}");
 }
@@ -320,7 +325,7 @@ fn il_bordo_dell_attiva_si_trascina_si_ricorda_e_si_azzera(cx: &mut TestAppConte
     assert_eq!(Impostazioni::carica(&file).larghezza_attiva, 0.6, "un clic non cambia la misura");
     trascina(cx, "presa-attiva", 100., 0.);
     let imp = Impostazioni::carica(&file);
-    assert!((imp.larghezza_attiva - 0.7).abs() < 0.001 && imp.proporzioni.is_empty(), "{}", imp.larghezza_attiva);
+    assert!((imp.larghezza_attiva - 0.7).abs() < 0.001 && imp.confine.is_none(), "{}", imp.larghezza_attiva);
     // Vale per la prossima tessera scelta, non solo per questa.
     vista.update(cx, |f, cx| {
         assert!((f.rett[&1].w - 700.).abs() < 0.1);
@@ -691,48 +696,56 @@ fn chi_lavora_ha_la_stellina_e_l_animazione_si_ferma_con_lui(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn ridimensiona_tessere_e_azzera_col_doppio_clic_o_dal_menu(cx: &mut TestAppContext) {
+fn il_confine_fra_le_zone_si_sposta_a_scatti_e_si_azzera(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("impostazioni.json");
-    let (vista, cx, _) = banco(cx, file.clone());
-    let prima = vista.update(cx, |f, _| f.rett[&1]);
+    let (vista, cx) = banco_zone(cx, file.clone());
+    let prima = posti(&vista, cx);
+    let uguali = |p: &std::collections::BTreeMap<u64, Rett>| {
+        for zona in [&[4, 5][..], &[2, 6, 7]] {
+            let min = zona.iter().map(|id| p[id].h).fold(f32::INFINITY, f32::min);
+            for id in zona {
+                let celle = p[id].h / min;
+                assert!((p[id].w - p[&zona[0]].w).abs() < 0.1 && (celle - celle.round()).abs() < 0.01, "{p:?}");
+            }
+        }
+    };
+    uguali(&prima);
+    let affiancate = prima[&2].x > prima[&4].x + 1. && prima[&6].x > prima[&4].x + 1.;
+    let di = |n: f32| if affiancate { (n, 0.) } else { (0., n) };
     for menu in [false, true] {
-        trascina(cx, "presa-tessera", -55., -55.);
-        assert_eq!(Impostazioni::carica(&file).proporzioni.len(), 2);
-        vista.update(cx, |f, _| {
-            assert_eq!(f.attivo, None);
-            assert!(f.rett[&1].w * f.rett[&1].h < prima.w * prima.h);
-            assert!(f.selezione.is_none());
-        });
+        trascina(cx, "presa-zone", 1., 1.);
+        assert_eq!(Impostazioni::carica(&file).confine, None, "un clic non cambia niente");
+        trascina(cx, "presa-zone", di(70.).0, di(70.).1);
+        let (verso, quota) = Impostazioni::carica(&file).confine.expect("si ricorda");
+        assert!(verso == affiancate && (quota * zone::PARTI - (quota * zone::PARTI).round()).abs() < 0.001, "{quota}");
+        let dopo = posti(&vista, cx);
+        uguali(&dopo);
+        assert!(dopo[&1] == prima[&1] && dopo[&4].w * dopo[&4].h > prima[&4].w * prima[&4].h, "{dopo:?}");
         if menu {
             clic(cx, "coord-menu");
             clic(cx, "coord-azzera");
         } else {
-            let p = cx.debug_bounds("presa-tessera").unwrap().center();
+            let p = cx.debug_bounds("presa-zone").unwrap().center();
             cx.simulate_mouse_move(p, None, Default::default());
             cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: 2, ..Default::default() });
             cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
             cx.run_until_parked();
         }
-        assert!(Impostazioni::carica(&file).proporzioni.is_empty());
-        vista.update(cx, |f, _| assert_eq!(f.rett[&1], prima));
+        assert!(Impostazioni::carica(&file).confine.is_none());
+        assert_eq!(posti(&vista, cx), prima);
     }
 }
 
 #[gpui::test]
-fn il_clic_non_riscrive_le_proporzioni_e_lo_zoom_conserva_sei_righe(cx: &mut TestAppContext) {
+fn lo_zoom_conserva_sei_righe(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("impostazioni.json");
-    let imp = Impostazioni { automatica: false, fissa: 12., proporzioni: [(1, 2.)].into(), ..Default::default() };
+    let imp = Impostazioni { automatica: false, fissa: 12., ..Default::default() };
     imp.salva(&file).unwrap();
     let (vista, cx, _) = banco(cx, file.clone());
     cx.simulate_resize(size(px(416.), px(537.)));
     cx.run_until_parked();
-    let p = cx.debug_bounds("presa-tessera").unwrap().center();
-    cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
-    let fine = p + point(px(1.), px(1.));
-    cx.simulate_mouse_move(fine, MouseButton::Left, Default::default());
-    cx.simulate_mouse_up(fine, MouseButton::Left, Default::default());
     cx.simulate_click(point(px(120.), px(110.)), Default::default());
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(550));
@@ -745,21 +758,18 @@ fn il_clic_non_riscrive_le_proporzioni_e_lo_zoom_conserva_sei_righe(cx: &mut Tes
         });
         cx.run_until_parked();
         vista.update(cx, |f, _| {
-            assert_eq!(f.imp.proporzioni, imp.proporzioni);
             for id in [1, 2] {
                 let (cols, righe) = f.tessera(id).unwrap().inviate;
                 assert!(cols >= 30 && righe >= 6, "tessera {id} a {fissa} pt: {cols}×{righe}");
             }
         });
     }
-    assert_eq!(Impostazioni::carica(&file).proporzioni, imp.proporzioni);
 }
 
 #[gpui::test]
 fn la_tessera_attiva_al_minimo_mantiene_il_testo_anche_con_consiglio_e_retro(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("impostazioni.json");
-    Impostazioni { proporzioni: [(2, 0.01)].into(), ..Default::default() }.salva(&file).unwrap();
     let (vista, cx, _) = banco(cx, file);
     cx.simulate_resize(size(px(300.), px(537.)));
     for (attiva, consiglio, retro) in [(true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
@@ -780,26 +790,23 @@ fn la_tessera_attiva_al_minimo_mantiene_il_testo_anche_con_consiglio_e_retro(cx:
 #[gpui::test]
 fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
-    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
-    let p = cx.debug_bounds("presa-tessera").unwrap().center();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let p = cx.debug_bounds("presa-zone").unwrap().center();
     cx.simulate_mouse_move(p, None, Default::default());
     cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
-    let fine = p + point(px(40.), px(40.));
+    let fine = p + point(px(70.), px(70.));
     cx.simulate_mouse_move(fine, MouseButton::Left, Default::default());
     cx.run_until_parked();
-    let durante = vista.update(cx, |f, cx| {
-        f.tessera_mut(2).unwrap().info.sintesi = protocollo::Sintesi::AspettaTe;
-        cx.notify();
-        f.rett[&1]
-    });
-    cx.run_until_parked();
-    vista.update(cx, |f, _| assert_eq!(f.rett[&1], durante));
+    let durante = posti(&vista, cx);
+    stato(&vista, cx, 2, protocollo::Sintesi::AspettaTe);
+    passa(&vista, cx, vicinanza::PRESTO);
+    assert_eq!(posti(&vista, cx), durante);
     cx.simulate_mouse_up(fine, MouseButton::Left, Default::default());
     passa(&vista, cx, vicinanza::PRESTO);
-    vista.update(cx, |f, _| assert_eq!(f.rett[&1], durante, "il mouse è ancora sopra una tessera"));
+    assert_eq!(posti(&vista, cx), durante, "il mouse è ancora sopra una tessera");
     cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
     cx.run_until_parked();
-    vista.update(cx, |f, _| assert_ne!(f.rett[&1], durante));
+    assert_ne!(posti(&vista, cx), durante);
 }
 
 /// Fa passare il tempo per le zone del mosaico e ridisegna.
@@ -945,7 +952,7 @@ fn ridisporre_non_sblocca_la_sessione_in_cui_si_scrive(cx: &mut TestAppContext) 
     assert!(rx.try_iter().any(|r| matches!(r, Richiesta::Ferma { id: 1, ferma: true })));
     trascina(cx, "presa-coord", 0., -50.);
     assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Ferma { id: 1, ferma: false })));
-    assert!(cx.debug_bounds("presa-tessera").is_none());
+    assert!(cx.debug_bounds("presa-attiva").is_none());
     cx.simulate_keystrokes("enter");
     assert!(rx.try_iter().any(|r| matches!(r, Richiesta::Ferma { id: 1, ferma: false })));
 }
@@ -1161,20 +1168,14 @@ fn la_misura_della_separata_si_salva_anche_senza_chiuderla(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn dopo_il_riavvio_le_proporzioni_seguono_gli_id_anche_se_le_tessere_si_scambiano(cx: &mut TestAppContext) {
+fn dopo_il_riavvio_il_confine_resta_dove_era(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("impostazioni.json");
-    let (vista, principale, _) = banco(cx, file.clone());
-    trascina(principale, "presa-tessera", -55., -55.);
-    let superfici = |f: &Finestra| [1, 2].map(|id| f.rett[&id].w * f.rett[&id].h);
-    let scelte = vista.update(principale, |f, _| superfici(f));
-    assert!(scelte[0] < scelte[1]);
-
-    let (nuova, principale, _) = banco(cx, file);
-    let rilette = nuova.update(principale, |f, _| superfici(f));
-    for (prima, dopo) in scelte.into_iter().zip(rilette) {
-        assert!((prima - dopo).abs() < 1., "{prima} e {dopo}");
-    }
+    let (vista, principale) = banco_zone(cx, file.clone());
+    trascina(principale, "presa-zone", 70., 70.);
+    let scelte = posti(&vista, principale);
+    let (nuova, principale) = banco_zone(cx, file);
+    assert_eq!(posti(&nuova, principale), scelte);
 }
 
 #[gpui::test]

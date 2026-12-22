@@ -1,94 +1,69 @@
 //! Dove stanno le tessere accanto alla scelta: le vicine grandi, le lontane piccole verso l'esterno.
-//! Funzione pura: il taglio dipende da quante sono, mai dall'ordine o dalle proporzioni manuali.
+//! Ogni zona è una griglia di celle uguali: una tessera ne occupa una, o due se avanza posto. Così
+//! i bordi cadono sempre sulle stesse righe e non ci sono misure diverse per pochi punti.
 
-use mosaico::{Minimi, Posto, Rett, Tessera};
+use mosaico::{Minimi, Posto, Rett, TITOLO_H, Tessera};
 
-/// Quanto pesa una vicina rispetto a una lontana.
+/// Quanto pesa una vicina rispetto a una lontana, quando non entrano tutte leggibili.
 pub const PESO_VICINA: f32 = 2.5;
 pub const PESO_LONTANA: f32 = 1.;
+/// Le proporzioni ammesse fra una colonna (o riga) delle vicine e una delle lontane.
+const RAPPORTI: [f32; 6] = [1., 1.25, 1.5, 1.75, 2., 3.];
 /// Una vicina deve restare almeno tanto più grande di una lontana.
 const DISTACCO: f32 = 1.5;
 /// Larghezza su altezza che fa leggere meglio un terminale.
 const FORMA: f32 = 1.5;
+/// In quante parti si divide lo spazio quando il confine fra le zone si sposta a mano.
+pub const PARTI: f32 = 12.;
+pub const PRESA: f32 = 6.;
+/// Come per il trascinamento GPUI, tollera il tremolio del clic.
+pub const SOGLIA_TRASCINAMENTO: f32 = 2.;
 
-/// Divide `lungo` in proporzione ai pesi, senza scendere sotto i minimi.
-fn dividi(lungo: f32, parti: &[(f32, f32)]) -> Vec<f32> {
-    let mut fisse = vec![false; parti.len()];
-    loop {
-        let (mut spazio, mut peso) = (lungo, 0.);
-        for (f, (p, min)) in fisse.iter().zip(parti) {
-            if *f { spazio -= min } else { peso += p }
-        }
-        let quota = |p: f32| if peso > 0. { spazio * p / peso } else { 0. };
-        let mut stretta = false;
-        for (f, (p, min)) in fisse.iter_mut().zip(parti) {
-            if !*f && quota(*p) < min - 0.001 {
-                (*f, stretta) = (true, true);
-            }
-        }
-        if !stretta {
-            return fisse.iter().zip(parti).map(|(f, (p, min))| if *f { *min } else { quota(*p) }).collect();
-        }
+/// `n` tessere in `c` colonne, dall'alto in basso; quelle in più vanno nelle colonne esterne.
+/// Una colonna con una tessera in meno dà due celle alla prima.
+fn griglia(r: Rett, ts: &[Tessera], c: usize) -> Vec<(u64, Rett)> {
+    if ts.is_empty() {
+        return Vec::new();
     }
-}
-
-/// Le tessere in `c` colonne, dall'alto in basso; quelle in più vanno nelle colonne esterne.
-fn colonne(ts: &[Tessera], c: usize) -> Vec<&[Tessera]> {
     let (per, resto) = (ts.len() / c, ts.len() % c);
-    let mut da = 0;
-    (0..c)
-        .map(|i| {
-            let n = per + usize::from(i >= c - resto);
-            da += n;
-            &ts[da - n..da]
-        })
-        .collect()
-}
-
-fn peso(ts: &[Tessera]) -> f32 {
-    ts.iter().map(|t| t.peso).sum()
-}
-
-fn affianca(r: Rett, colonne: &[&[Tessera]], m: Minimi) -> Vec<(u64, Rett)> {
-    let larghe = dividi(r.w, &colonne.iter().map(|c| (peso(c), m.w)).collect::<Vec<_>>());
+    let righe = ts.len().div_ceil(c);
+    let (w, h) = (r.w / c as f32, r.h / righe as f32);
     let mut fuori = Vec::new();
-    let mut x = r.x;
-    for (c, w) in colonne.iter().zip(larghe) {
-        let mut y = r.y;
-        for (t, h) in c.iter().zip(dividi(r.h, &c.iter().map(|t| (t.peso, m.h)).collect::<Vec<_>>())) {
-            fuori.push((t.id, Rett { x, y, w, h }));
-            y += h;
+    let mut ts = ts.iter();
+    for i in 0..c {
+        let n = per + usize::from(i >= c - resto);
+        let mut riga = 0;
+        for (j, t) in ts.by_ref().take(n).enumerate() {
+            let celle = if j == 0 { 1 + righe - n } else { 1 };
+            fuori.push((t.id, Rett { x: r.x + w * i as f32, y: r.y + h * riga as f32, w, h: h * celle as f32 }));
+            riga += celle;
         }
-        x += w;
     }
     fuori
 }
 
-/// Quante colonne per zona e se le lontane stanno a destra o sotto.
+/// Quante colonne per zona, se le lontane stanno a destra o sotto, e la parte delle vicine.
 #[derive(Clone, Copy, Debug)]
 struct Taglio {
     vicine: usize,
     lontane: usize,
     sotto: bool,
+    quota: f32,
 }
 
-fn applica(r: Rett, v: &[Tessera], l: &[Tessera], t: Taglio, m: Minimi) -> Option<Vec<(u64, Rett)>> {
-    let alte = |n: usize, c: usize| if n == 0 { 0. } else { n.div_ceil(c) as f32 * m.h };
-    let (cv, cl) = (if v.is_empty() { 0 } else { t.vicine }, if l.is_empty() { 0 } else { t.lontane });
-    let (hv, hl) = (alte(v.len(), t.vicine), alte(l.len(), t.lontane));
-    let (w, h) = if t.sotto { (cv.max(cl), hv + hl) } else { (cv + cl, hv.max(hl)) };
-    if w as f32 * m.w > r.w + 0.01 || h > r.h + 0.01 {
-        return None;
-    }
-    let (mut colv, coll) = (if cv > 0 { colonne(v, cv) } else { vec![] }, if cl > 0 { colonne(l, cl) } else { vec![] });
-    if !t.sotto {
-        colv.extend(coll);
-        return Some(affianca(r, &colv, m));
-    }
-    let h = dividi(r.h, &[(peso(v), hv), (peso(l), hl)]);
-    let mut fuori = affianca(Rett { h: h[0], ..r }, &colv, m);
-    fuori.extend(affianca(Rett { y: r.y + h[0], h: h[1], ..r }, &coll, m));
-    Some(fuori)
+fn applica(r: Rett, v: &[Tessera], l: &[Tessera], t: Taglio) -> Vec<(u64, Rett)> {
+    let (a, b) = if v.is_empty() || l.is_empty() {
+        (r, r)
+    } else if t.sotto {
+        let h = r.h * t.quota;
+        (Rett { h, ..r }, Rett { y: r.y + h, h: r.h - h, ..r })
+    } else {
+        let w = r.w * t.quota;
+        (Rett { w, ..r }, Rett { x: r.x + w, w: r.w - w, ..r })
+    };
+    let mut fuori = griglia(a, v, t.vicine);
+    fuori.extend(griglia(b, l, t.lontane));
+    fuori
 }
 
 /// Più è basso, meglio è: prima il distacco fra le zone, poi la forma dei terminali.
@@ -106,53 +81,188 @@ fn costo(posti: &[(u64, Rett)], vicine: usize) -> f32 {
     10. * distacco + storta(v) + 0.3 * storta(l)
 }
 
-fn con(ts: &[Tessera], base: f32, manuali: bool) -> Vec<Tessera> {
-    ts.iter().map(|t| Tessera { id: t.id, peso: if manuali { base * t.peso } else { base } }).collect()
+/// Due misure o due bordi che differiscono di poco sembrano un errore: o uguali, o ben diversi.
+pub fn quasi(a: Rett, b: Rett) -> bool {
+    [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().any(|(x, y)| (0.5..12.).contains(&(x - y).abs()))
+}
+
+/// Quanto pesa, in [`costo`], una disposizione con misure quasi uguali.
+const QUASI: f32 = 4.;
+
+fn sfalsati(p: &[(u64, Rett)]) -> f32 {
+    let c_e = p.iter().enumerate().any(|(i, (_, a))| p[..i].iter().any(|(_, b)| quasi(*a, *b)));
+    if c_e { QUASI } else { 0. }
+}
+
+/// Una zona sola sui due bracci dell'area a L: la divisione con più tessere intere, e fra quelle
+/// la più regolare. Le ultime sono le prime a ridursi al titolo.
+pub fn in_due_bracci(coppie: &[(Rett, Rett)], ts: &[Tessera], m: Minimi) -> Option<Vec<(u64, Posto)>> {
+    let mut migliore: Option<(f32, Vec<(u64, Posto)>)> = None;
+    for &(a, b) in coppie {
+        for i in 0..=ts.len() {
+            let (Some(mut pa), Some(mut pb)) = (con_titoli(a, &ts[..i], m), con_titoli(b, &ts[i..], m)) else { continue };
+            // Una riga di titoli in un braccio solo accorcia di poco le sue tessere: le altre si
+            // adeguano, meglio un filo di spazio vuoto che righe sfalsate.
+            let cella = |p: &[(u64, Posto)]| p.iter().filter_map(|(_, q)| if let Posto::Intera(r) = q { Some(r.h) } else { None }).fold(f32::INFINITY, f32::min);
+            let (ha, hb) = (cella(&pa), cella(&pb));
+            if (0.5..12.).contains(&(ha - hb).abs()) {
+                let accorcia = |r: Rett, ts, f| con_titoli(Rett { h: r.h * f, ..r }, ts, m);
+                if ha > hb {
+                    pa = accorcia(a, &ts[..i], hb / ha).unwrap_or(pa);
+                } else {
+                    pb = accorcia(b, &ts[i..], ha / hb).unwrap_or(pb);
+                }
+            }
+            // Un braccio vuoto lascia un buco: solo se lì non si leggerebbe niente.
+            if (pa.is_empty() && m.leggibile(a)) || (pb.is_empty() && m.leggibile(b)) && ts.len() > 1 {
+                continue;
+            }
+            let p: Vec<_> = pa.into_iter().chain(pb).collect();
+            let r: Vec<_> = p.iter().filter_map(|(id, q)| if let Posto::Intera(r) = q { Some((*id, *r)) } else { None }).collect();
+            let aree = || r.iter().map(|(_, r)| r.w * r.h);
+            let c = 100. * (p.len() - r.len()) as f32
+                + costo(&r, r.len())
+                + (aree().fold(0., f32::max) / aree().fold(f32::INFINITY, f32::min)).ln()
+                + sfalsati(&r);
+            if migliore.as_ref().is_none_or(|(m, _)| c < m - 0.0001) {
+                migliore = Some((c, p));
+            }
+        }
+    }
+    migliore.map(|(_, p)| p)
 }
 
 /// I due bracci dell'area a L: prova le coppie (vicine, lontane) e tiene la migliore.
 pub fn disponi_in_due(coppie: &[(Rett, Rett)], vicine: &[Tessera], lontane: &[Tessera], m: Minimi) -> Option<Vec<(u64, Posto)>> {
-    let rett = |p: Vec<(u64, Posto)>| p.into_iter().map(|(id, Posto::Intera(r) | Posto::SoloTitolo(r))| (id, r));
-    let (v, l) = (con(vicine, 1., false), con(lontane, 1., false));
-    let mut migliore: Option<(f32, Rett, Rett)> = None;
+    let mut migliore: Option<(f32, Vec<(u64, Rett)>)> = None;
     for &(a, b) in coppie {
-        let (Some(pv), Some(pl)) = (disponi(a, &v, &[], m), disponi(b, &[], &l, m)) else { continue };
-        let c = costo(&rett(pv).chain(rett(pl)).collect::<Vec<_>>(), v.len());
-        if migliore.is_none_or(|(m, ..)| c < m) {
-            migliore = Some((c, a, b));
+        let (Some(mut p), Some(pl)) = (scegli(a, vicine, &[], None, m), scegli(b, &[], lontane, None, m)) else { continue };
+        p.extend(pl);
+        let c = costo(&p, vicine.len()) + sfalsati(&p);
+        if migliore.as_ref().is_none_or(|(m, _)| c < *m) {
+            migliore = Some((c, p));
         }
     }
-    let (_, a, b) = migliore?;
-    let mut posti = disponi(a, vicine, &[], m)?;
-    posti.extend(disponi(b, &[], lontane, m)?);
-    Some(posti)
+    Some(intere(migliore?.1))
 }
 
-/// `None` se non entrano tutte leggibili. I pesi delle tessere sono i fattori manuali.
-pub fn disponi(r: Rett, vicine: &[Tessera], lontane: &[Tessera], m: Minimi) -> Option<Vec<(u64, Posto)>> {
-    let (v, l) = (con(vicine, PESO_VICINA, false), con(lontane, PESO_LONTANA, false));
-    let massime = ((r.w / m.w) as usize).max(1);
+fn intere(p: Vec<(u64, Rett)>) -> Vec<(u64, Posto)> {
+    p.into_iter().map(|(id, r)| (id, Posto::Intera(r))).collect()
+}
+
+/// Il confine scelto a mano: se le zone sono affiancate e la parte delle vicine.
+pub type Confine = (bool, f32);
+
+/// Lo scatto più vicino, lasciando almeno una parte a ciascuna zona.
+pub fn scatto(quota: f32) -> f32 {
+    (quota * PARTI).round().clamp(1., PARTI - 1.) / PARTI
+}
+
+/// `None` se non entrano tutte leggibili.
+pub fn disponi(r: Rett, vicine: &[Tessera], lontane: &[Tessera], confine: Option<Confine>, m: Minimi) -> Option<Vec<(u64, Posto)>> {
+    scegli(r, vicine, lontane, confine, m).or_else(|| scegli(r, vicine, lontane, None, m)).map(intere)
+}
+
+fn scegli(r: Rett, v: &[Tessera], l: &[Tessera], confine: Option<Confine>, m: Minimi) -> Option<Vec<(u64, Rett)>> {
+    let massime = ((r.w / m.w + 0.001) as usize).max(1);
+    let due = !v.is_empty() && !l.is_empty();
+    let entrano = |t| Some(applica(r, v, l, t)).filter(|p| p.iter().all(|(_, r)| m.leggibile(*r)));
     let mut migliore: Option<(f32, Taglio)> = None;
     for sotto in [false, true] {
-        // Con una zona sola «sotto» è lo stesso taglio.
-        if sotto && (v.is_empty() || l.is_empty()) {
+        // Con una zona sola «sotto» è lo stesso taglio. Chi ha spostato il confine ha scelto il verso.
+        if (sotto && !due) || (due && confine.is_some_and(|(affiancate, _)| affiancate == sotto)) {
             continue;
         }
         for cv in 1..=massime.min(v.len().max(1)) {
             for cl in 1..=massime.min(l.len().max(1)) {
-                let t = Taglio { vicine: cv, lontane: cl, sotto };
-                let Some(p) = applica(r, &v, &l, t, m) else { continue };
-                // A parità si preferisce tenere le lontane sul bordo esterno.
-                let c = costo(&p, v.len()) + if sotto { 0.4 } else { 0. };
-                if migliore.is_none_or(|(m, _)| c < m) {
-                    migliore = Some((c, t));
+                let (rv, rl) = (v.len().div_ceil(cv), l.len().div_ceil(cl));
+                // Le celle in fila attraverso il confine, e quelle lungo il confine.
+                let ((nv, nl), (a, b)) = if sotto { ((rv, rl), (cv, cl)) } else { ((cv, cl), (rv, rl)) };
+                // Le righe delle due zone cadono insieme se un numero divide l'altro.
+                let sfalsate = if due && b % a != 0 { 0.5 } else { 0. };
+                for k in RAPPORTI {
+                    let quota = nv as f32 * k / (nv as f32 * k + nl as f32);
+                    let t = Taglio { vicine: cv, lontane: cl, sotto, quota };
+                    let Some(p) = entrano(t) else { continue };
+                    // A parità si preferisce tenere le lontane sul bordo esterno.
+                    let c = costo(&p, v.len()) + if sotto { 0.4 } else { 0. } + sfalsate;
+                    if migliore.is_none_or(|(m, _)| c < m - 0.0001 && c + sfalsati(&p) < m - 0.0001) {
+                        let c = c + sfalsati(&p);
+                        migliore = Some((c, t));
+                    }
                 }
             }
         }
     }
     let (_, t) = migliore?;
-    let posti = applica(r, &con(vicine, PESO_VICINA, true), &con(lontane, PESO_LONTANA, true), t, m)?;
-    Some(posti.into_iter().map(|(id, r)| (id, Posto::Intera(r))).collect())
+    if let Some((_, scelta)) = confine.filter(|_| due) {
+        // Se allo scatto scelto una tessera non si leggerebbe, il più vicino che va bene.
+        let (scelta, verso) = (scatto(scelta) * PARTI, if scatto(scelta) < t.quota { 1. } else { -1. });
+        for i in 0..PARTI as usize {
+            let quota = (scelta + verso * i as f32) / PARTI;
+            if (quota - t.quota) * verso >= 0. {
+                break;
+            }
+            if let Some(p) = entrano(Taglio { quota, ..t }) {
+                return Some(p);
+            }
+        }
+    }
+    entrano(t)
+}
+
+/// Quando non entrano tutte: più tessere intere possibile, uguali fra loro, e in basso i titoli
+/// delle ultime. `None` se non ne entra neanche una.
+pub fn con_titoli(r: Rett, ts: &[Tessera], m: Minimi) -> Option<Vec<(u64, Posto)>> {
+    if ts.is_empty() {
+        return Some(Vec::new());
+    }
+    let colonne = ((r.w / m.w + 0.001) as usize).max(1);
+    (1..=ts.len()).rev().find_map(|n| {
+        let (si, no) = ts.split_at(n);
+        let h = no.len().div_ceil(colonne) as f32 * TITOLO_H;
+        let mut posti = intere(scegli(Rett { h: r.h - h, ..r }, si, &[], None, m)?);
+        let w = r.w / colonne.min(no.len()).max(1) as f32;
+        posti.extend(no.iter().enumerate().map(|(i, t)| {
+            let (x, y) = ((i % colonne) as f32 * w, (i / colonne) as f32 * TITOLO_H);
+            (t.id, Posto::SoloTitolo(Rett { x: r.x + x, y: r.y + r.h - h + y, w, h: TITOLO_H }))
+        }));
+        Some(posti)
+    })
+}
+
+/// Il bordo trascinabile fra le due zone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bordo {
+    pub presa: Rett,
+    pub affiancate: bool,
+    /// La misura delle vicine attraverso il confine, e quella delle due zone insieme.
+    pub vicine: f32,
+    pub totale: f32,
+    /// Le vicine vengono prima, da sinistra o dall'alto.
+    pub prima: bool,
+}
+
+/// Manca se le zone non formano insieme un rettangolo (area a L) o se una è vuota.
+pub fn bordo(vicine: &[Rett], lontane: &[Rett]) -> Option<Bordo> {
+    let attorno = |rs: &[Rett]| {
+        let p = *rs.first()?;
+        Some(rs.iter().fold(p, |a, r| {
+            let (x, y) = (a.x.min(r.x), a.y.min(r.y));
+            Rett { x, y, w: (a.x + a.w).max(r.x + r.w) - x, h: (a.y + a.h).max(r.y + r.h) - y }
+        }))
+    };
+    let (v, l) = (attorno(vicine)?, attorno(lontane)?);
+    let uguali = |a: f32, b: f32| (a - b).abs() < 0.1;
+    if uguali(v.y, l.y) && uguali(v.h, l.h) && (uguali(v.x + v.w, l.x) || uguali(l.x + l.w, v.x)) {
+        let x = v.x.max(l.x);
+        return Some(Bordo { presa: Rett { x: x - PRESA / 2., w: PRESA, ..v }, affiancate: true, vicine: v.w, totale: v.w + l.w, prima: v.x < l.x });
+    }
+    if uguali(v.x, l.x) && uguali(v.w, l.w) && (uguali(v.y + v.h, l.y) || uguali(l.y + l.h, v.y)) {
+        let y = v.y.max(l.y);
+        return Some(Bordo { presa: Rett { y: y - PRESA / 2., h: PRESA, ..v }, affiancate: false, vicine: v.h, totale: v.h + l.h, prima: v.y < l.y });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -181,7 +291,7 @@ mod tests {
         for r in [R, Rett { w: 1600., ..R }, Rett { w: 250., ..R }, Rett { h: 300., ..R }] {
             for v in 0..8 {
                 for l in 0..8 {
-                    let Some(p) = disponi(r, &ts(0..v), &ts(v..v + l), M) else { continue };
+                    let Some(p) = disponi(r, &ts(0..v), &ts(v..v + l), None, M) else { continue };
                     assert_eq!(p.len() as u64, v + l);
                     let tutte: f32 = p.iter().map(|(id, _)| area(rett(&p, *id))).sum();
                     assert!(v + l == 0 || (tutte - area(r)).abs() < 5., "{v}+{l}: buchi o sovrapposizioni {p:?}");
@@ -198,7 +308,7 @@ mod tests {
     fn le_vicine_sono_piu_grandi_e_toccano_la_scelta() {
         for v in 1..=4 {
             for l in 1..=5 {
-                let p = disponi(R, &ts(0..v), &ts(v..v + l), M).unwrap();
+                let p = disponi(R, &ts(0..v), &ts(v..v + l), None, M).unwrap();
                 let piccola = (0..v).map(|id| area(rett(&p, id))).fold(f32::INFINITY, f32::min);
                 let grande = (v..v + l).map(|id| area(rett(&p, id))).fold(0., f32::max);
                 assert!(piccola > 1.2 * grande, "{v}+{l}: {piccola} contro {grande}, {p:?}");
@@ -215,40 +325,89 @@ mod tests {
     /// Chi scambia il posto muove solo due tessere.
     #[test]
     fn lo_scambio_lascia_ferme_le_altre() {
-        let a = disponi(R, &ts(0..3), &ts(3..6), M).unwrap();
+        let a = disponi(R, &ts(0..3), &ts(3..6), None, M).unwrap();
         let (mut v, mut l) = (ts(0..3), ts(3..6));
         (v[1], l[2]) = (l[2], v[1]);
-        let b = disponi(R, &v, &l, M).unwrap();
+        let b = disponi(R, &v, &l, None, M).unwrap();
         for id in [0, 2, 3, 4] {
             assert_eq!(rett(&a, id), rett(&b, id));
         }
         assert_eq!((rett(&a, 1), rett(&a, 5)), (rett(&b, 5), rett(&b, 1)));
     }
 
+    /// In ogni zona una cella sola: le misure sono quella o il suo doppio, mai qualcosa in mezzo.
     #[test]
-    fn le_proporzioni_manuali_spostano_i_bordi_ma_non_il_taglio() {
-        let a = disponi(R, &ts(0..2), &ts(2..5), M).unwrap();
-        for fattore in [0.01, 0.8, 1.3, 100.] {
-            let mut v = ts(0..2);
-            v[0].peso = fattore;
-            let b = disponi(R, &v, &ts(2..5), M).unwrap();
-            assert!(b.iter().all(|(id, _)| M.leggibile(rett(&b, *id))), "{b:?}");
-            assert!((area(rett(&b, 0)) > area(rett(&a, 0))) == (fattore > 1.), "{fattore}");
-            for (id, vicino) in [(0, 1), (2, 3), (3, 4)] {
-                assert_eq!(rett(&a, id).x == rett(&a, vicino).x, rett(&b, id).x == rett(&b, vicino).x);
+    fn in_una_zona_le_misure_sono_una_o_due_celle() {
+        for r in [R, Rett { w: 1000., ..R }, Rett { w: 317., ..R }, Rett { w: 1584., h: 700., ..R }] {
+            for v in 0..7 {
+                for l in 0..9 {
+                    for quota in [None, Some((true, 0.61)), Some((false, 0.4))] {
+                        let Some(p) = disponi(r, &ts(0..v), &ts(v..v + l), quota, M) else { continue };
+                        for zona in [0..v, v..v + l] {
+                            let rs: Vec<_> = zona.map(|id| rett(&p, id)).collect();
+                            let cella = rs.iter().map(|r| r.h).fold(f32::INFINITY, f32::min);
+                            for q in &rs {
+                                let n = q.h / cella;
+                                assert!((q.w - rs[0].w).abs() < 0.01, "larghezze diverse: {rs:?}");
+                                assert!((n - 1.).abs() < 0.001 || (n - 2.).abs() < 0.001, "{v}+{l}: {n} celle, {rs:?}");
+                                let riga = (q.y - rs.iter().map(|r| r.y).fold(f32::INFINITY, f32::min)) / cella;
+                                assert!((riga - riga.round()).abs() < 0.001, "fuori riga: {rs:?}");
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     #[test]
+    fn il_confine_fra_le_zone_va_a_scatti() {
+        let r = Rett { w: 1200., ..R };
+        let larga = |q| rett(&disponi(r, &ts(0..1), &ts(1..3), Some((true, q)), M).unwrap(), 0);
+        assert_eq!(larga(0.6), larga(0.57), "stesso scatto");
+        assert!((larga(0.6).w - 700.).abs() < 0.01, "{:?}", larga(0.6));
+        assert!(larga(0.75).w > larga(0.6).w);
+        // Uno scatto impossibile non nasconde nessuno: si ferma al più vicino che si legge.
+        let p = disponi(r, &ts(0..1), &ts(1..3), Some((true, 0.99)), M).unwrap();
+        assert!((0..3).all(|id| M.leggibile(rett(&p, id))) && rett(&p, 0).w > 800., "{p:?}");
+        // Il verso scelto resta quello.
+        let p = disponi(r, &ts(0..1), &ts(1..3), Some((false, 0.5)), M).unwrap();
+        assert!((rett(&p, 0).w - 1200.).abs() < 0.01 && (rett(&p, 0).h - 400.).abs() < 0.01, "{p:?}");
+    }
+
+    #[test]
+    fn il_bordo_sta_fra_le_due_zone() {
+        for (v, l, affiancate) in [(0..1, 1..3, true), (0..2, 2..5, false)] {
+            let p = disponi(R, &ts(v.clone()), &ts(l.clone()), Some((affiancate, 0.6)), M).unwrap();
+            let rs = |q: std::ops::Range<u64>| q.map(|id| rett(&p, id)).collect::<Vec<_>>();
+            let b = bordo(&rs(v), &rs(l)).unwrap();
+            assert!(b.affiancate == affiancate && b.prima && (b.totale - if affiancate { R.w } else { R.h }).abs() < 0.1, "{b:?}");
+        }
+        assert_eq!(bordo(&[R], &[]), None);
+        assert_eq!(bordo(&[R], &[Rett { x: R.x + R.w, h: 300., ..R }]), None, "area a L");
+    }
+
+    #[test]
+    fn quelle_che_non_entrano_lasciano_il_titolo_e_le_altre_restano_uguali() {
+        let p = con_titoli(R, &ts(0..20), M).unwrap();
+        let intere: Vec<_> = p.iter().filter_map(|(_, q)| if let Posto::Intera(r) = q { Some(*r) } else { None }).collect();
+        assert!(intere.len() >= 10 && intere.len() < 20, "{}", intere.len());
+        assert!(intere.iter().all(|r| M.leggibile(*r) && (r.w - intere[0].w).abs() < 0.01));
+        assert!(p[..intere.len()].iter().all(|(_, q)| matches!(q, Posto::Intera(_))), "restano i titoli delle ultime");
+        assert!(p.iter().all(|(_, Posto::Intera(r) | Posto::SoloTitolo(r))| r.y + r.h <= R.y + R.h + 0.1 && r.x + r.w <= R.x + R.w + 0.1));
+        assert_eq!(con_titoli(Rett { h: 60., ..R }, &ts(0..2), M), None);
+    }
+
+    #[test]
     fn se_non_entrano_non_si_forza() {
-        assert!(disponi(R, &ts(0..20), &ts(20..30), M).is_none());
-        assert!(disponi(Rett { w: 200., ..R }, &ts(0..1), &[], M).is_none());
-        assert_eq!(disponi(R, &[], &[], M), Some(vec![]));
+        assert!(disponi(R, &ts(0..20), &ts(20..30), None, M).is_none());
+        assert!(disponi(Rett { w: 200., ..R }, &ts(0..1), &[], None, M).is_none());
+        assert_eq!(disponi(R, &[], &[], None, M), Some(vec![]));
         for (v, l) in [(15, 15), (1, 29), (29, 1)] {
             let t = std::time::Instant::now();
-            disponi(Rett { w: 3000., h: 1800., ..R }, &ts(0..v), &ts(v..v + l), M).unwrap();
+            disponi(Rett { w: 3000., h: 1800., ..R }, &ts(0..v), &ts(v..v + l), None, M).unwrap();
             assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
         }
     }
 }
+

@@ -30,11 +30,11 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 - **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
 
-Per allargare o stringere la sessione attiva, trascina il suo bordo destro: la misura vale anche per le prossime che scegli. Mentre hai un testo non inviato il bordo resta fisso. In una finestra troppo stretta per due colonne, le altre vanno sotto e il bordo da trascinare è quello in basso.
+Per allargare o stringere la sessione attiva, trascina il suo bordo destro (va a scatti, un ventesimo alla volta): la misura vale anche per le prossime che scegli. Mentre hai un testo non inviato il bordo resta fisso. In una finestra troppo stretta per due colonne, le altre vanno sotto e il bordo da trascinare è quello in basso.
 
-Per dare più spazio a un'altra tessera, trascina il bordo tra due tessere vicine quando compare il cursore di ridimensionamento. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato. Le proporzioni valgono per le tessere a destra e non cambiano quando scegli un'altra sessione. Quando lo spazio si riduce, il mosaico avvicina le dimensioni delle tessere per lasciare a ciascun terminale almeno sei righe di testo e circa trenta colonne. Anche il trascinamento si ferma a questo limite. Se i terminali non entrano tutti, delle sessioni con priorità minore resta visibile il titolo.
+Le altre schede stanno su una griglia: in ogni zona sono tutte uguali, oppure una occupa esattamente due posti. Per dare più spazio a quelle grandi o a quelle piccole trascina il confine fra le due zone: va a scatti e resta dove lo lasci. Manca quando il coordinatore è in un riquadro e le schede gli stanno attorno, o quando non entrano tutte. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato.
 
-Per azzerare tutte le proporzioni e tornare al 60% fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
+Per tornare alle misure automatiche fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
 
 Passando il mouse su una tessera, il bordo e la barra del titolo si illuminano leggermente. Con un **clic** la tessera riceve subito la tastiera e passa a sinistra.
 
@@ -239,7 +239,7 @@ Apri **◆ Coordinatore ▾** (o **◆ Menu ▾** se lo spazio è poco) nella su
 
 - **Fascia in basso** è la disposizione iniziale. Trascina il bordo superiore per cambiarne l’altezza.
 - **Colonna a sinistra** e **Colonna a destra** occupano tutta l’altezza del mosaico. Trascina il bordo interno per cambiare la larghezza.
-- **Riquadro in basso a destra** lascia spazio alle tessere anche sopra il coordinatore. Trascina l’angolo in alto a sinistra per cambiare larghezza e altezza.
+- **Riquadro in basso a destra** lascia spazio alle tessere anche sopra il coordinatore. Trascina l’angolo in alto a sinistra per cambiare larghezza e altezza. L’altezza va a un quarto, un terzo, metà, due terzi o tre quarti: così le schede sopra restano in linea con quelle accanto.
 - **Riquadro in basso a sinistra** è lo stesso, dall’altra parte: la sessione attiva sta a destra, a tutta altezza, e le altre fra lei e il bordo sinistro, anche sopra il coordinatore. Si ridimensiona dall’angolo in alto a destra.
 - **Finestra separata** libera tutto il mosaico. Puoi spostarla su un altro schermo, ridimensionarla dai bordi e scegliere **Sempre in primo piano** dal suo menu. Su Linux il risultato dipende dal gestore delle finestre. Se chiudi questa finestra, anche con **⌘W**, il coordinatore torna alla posizione precedente e continua la stessa conversazione.
 

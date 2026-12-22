@@ -236,3 +236,4 @@ L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-2
 | 2026-12-22 | Coordinatore in basso a sinistra | Specchio esatto del riquadro a destra, calcolato ribaltando l'area. In alto a sinistra la sessione attiva non avrebbe tutta l'altezza, quindi qui sta a destra. |
 | 2026-12-22 | Shell dei deploy con `env` | Prima quella del sistema, senza cercare nel `PATH`: una sessione può scrivere in Homebrew e cambiare l'interprete di uno script già approvato. |
 | 2026-12-22 | Pila di chi aspetta | Una per sessione, in ordine di attesa, dentro il pannello del coordinatore. Il posto è sempre riservato: se comparisse solo al bisogno, a ogni attesa il terminale cambierebbe misura. |
+| 2026-12-22 | Griglia e scatti nel mosaico | Celle uguali per zona e misure in parti semplici del totale. I fattori liberi per singola tessera producevano colonne diverse per pochi punti, e seguivano la tessera quando cambiava posto. |

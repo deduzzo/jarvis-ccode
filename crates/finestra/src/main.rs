@@ -7,7 +7,6 @@ mod attese;
 mod aspetto;
 mod benvenuto;
 mod bersaglio;
-mod bordi;
 mod collegamento;
 mod comandi;
 mod coordinatore_vista;

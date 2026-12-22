@@ -15,6 +15,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Accanto al coordinatore c'è la pila di chi ti aspetta: un tassello ambra che pulsa per ogni sessione che attende una tua risposta, dalla più vecchia. Un clic la porta in primo piano; quando hai risposto il tassello sparisce.
 
+### Miglioramenti
+
+- Le schede piccole sono tutte allineate a una griglia: in ogni zona hanno la stessa misura, oppure esattamente il doppio. Niente più schede diverse per pochi punti.
+- I bordi si trascinano a scatti: la sessione attiva e il coordinatore di un ventesimo alla volta, il confine fra schede grandi e piccole di un dodicesimo, l'altezza del riquadro del coordinatore a un quarto, un terzo, metà, due terzi o tre quarti. Le misure salvate si portano da sole allo scatto più vicino. Le singole schede piccole non si ridimensionano più una per una.
+
 ## [v0.5.21] - 2026-12-22 14:47
 
 ### Novità
