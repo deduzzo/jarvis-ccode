@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.21] - 2026-12-22 14:47
+
 ### Novità
 
 - Il coordinatore può stare anche nel riquadro in basso a sinistra: **◆ Coordinatore → Riquadro in basso a sinistra**. La sessione attiva sta allora a destra, a tutta altezza, con le altre accanto e sopra il coordinatore.
