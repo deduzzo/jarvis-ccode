@@ -228,6 +228,87 @@ fn il_secondo_clic_non_sceglie_la_tessera_che_ha_preso_il_posto(cx: &mut TestApp
     // Un clic nuovo nello stesso punto sceglie davvero la 1.
     premi(cx, r, 200., 1);
     vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1)));
+fn info_nuova(id: u64, cartella: &std::path::Path) -> Info {
+    Info {
+        id,
+        cartella: cartella.into(),
+        nome: format!("sessione {id}"),
+        uuid: format!("prova-{id}"),
+        sintesi: protocollo::Sintesi::AspettaPrompt,
+        libera: false,
+        coordinatore: false,
+        sola_lettura: false,
+        locale: None,
+        codex: false,
+        goose: false,
+    }
+}
+
+#[gpui::test]
+fn la_sessione_aperta_da_qui_diventa_attiva_e_riceve_i_tasti(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir(&progetto).unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    // Con un'altra in primo piano la nuova resterebbe nella striscia, senza poterci scrivere.
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        f.primo_piano.alterna(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, cx| {
+        f.chiedi_apertura(Richiesta::Apri { cartella: progetto.clone() });
+        assert_eq!(f.attivo, Some(1), "finché non è aperta si scrive dove si era");
+        // Il custode può rispondere con il percorso senza collegamenti.
+        f.evento(Evento::Aperta { info: info_nuova(9, &progetto.canonicalize().unwrap()) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!((f.attivo, f.primo_piano.contiene(1), f.attivo_visibile), (Some(9), false, true)));
+    cx.simulate_input("ciao");
+    let inviati: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::Tasti { id, .. } = r { Some(id) } else { None }).collect();
+    assert!(!inviati.is_empty() && inviati.iter().all(|id| *id == 9), "{inviati:?}");
+}
+
+#[gpui::test]
+fn la_sessione_ripresa_dallo_standby_diventa_attiva(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, _| {
+        f.attiva(1);
+        f.chiedi_apertura(Richiesta::Riprendi { id: 7 });
+        f.evento(Evento::Aperta { info: info_nuova(8, d.path()) });
+        assert_eq!(f.attivo, Some(1), "la 8 non l'ha chiesta nessuno da qui");
+        f.evento(Evento::Aperta { info: info_nuova(7, d.path()) });
+        assert_eq!(f.attivo, Some(7));
+    });
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::Riprendi { id: 7 })));
+}
+
+/// Chi sta scrivendo non deve ritrovarsi altrove per una scelta che non ha fatto.
+#[gpui::test]
+fn le_sessioni_aperte_da_altri_o_superate_da_un_clic_non_prendono_la_tastiera(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, _| {
+        f.attiva(1);
+        f.evento(Evento::Aperta { info: info_nuova(9, d.path()) });
+        assert_eq!(f.attivo, Some(1), "aperta dal coordinatore");
+        f.chiedi_apertura(Richiesta::Apri { cartella: d.path().join("altro") });
+        f.evento(Evento::Aperta { info: info_nuova(10, d.path()) });
+        assert_eq!(f.attivo, Some(1), "un'altra cartella");
+        f.chiedi_apertura(Richiesta::Apri { cartella: d.path().into() });
+    });
+    cx.run_until_parked();
+    let r = vista.update(cx, |f, _| f.rett[&2]);
+    cx.simulate_click(point(px(r.x + 60.), px(r.y + 40.)), Default::default());
+    cx.run_until_parked();
+    vista.update(cx, |f, _| {
+        assert_eq!(f.attivo, Some(2));
+        f.evento(Evento::Aperta { info: info_nuova(11, d.path()) });
+        assert_eq!(f.attivo, Some(2), "dopo la richiesta l'utente ha scelto un'altra sessione");
+    });
 }
 
 #[gpui::test]

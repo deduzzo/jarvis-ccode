@@ -132,7 +132,7 @@ impl Finestra {
     /// Scelto il profilo: la cartella, poi `ApriProfilo` al custode.
     fn avvia_profilo(&mut self, profilo: String, cx: &mut Context<Self>) {
         if let Some(cartella) = self.locali.take().and_then(|p| p.cartella) {
-            self.coll.manda(Richiesta::ApriProfilo { cartella, profilo });
+            self.chiedi_apertura(Richiesta::ApriProfilo { cartella, profilo });
             cx.notify();
             return;
         }
@@ -147,7 +147,7 @@ impl Finestra {
                 && let Some(cartella) = cartelle.pop()
             {
                 let _ = this.update(cx, |this, cx| {
-                    this.coll.manda(Richiesta::ApriProfilo { cartella, profilo });
+                    this.chiedi_apertura(Richiesta::ApriProfilo { cartella, profilo });
                     cx.notify();
                 });
             }
@@ -159,7 +159,7 @@ impl Finestra {
     /// Scelto il modello: la cartella, poi `ApriLocale` al custode.
     fn avvia_locale(&mut self, modello: String, cx: &mut Context<Self>) {
         if let Some(cartella) = self.locali.take().and_then(|p| p.cartella) {
-            self.coll.manda(Richiesta::ApriLocale { cartella, modello, compito: None });
+            self.chiedi_apertura(Richiesta::ApriLocale { cartella, modello, compito: None });
             self.avviso = Some(("Carico il modello ottimizzato e apro la sessione locale: la prima volta ci vuole un po'.".into(), std::time::Instant::now()));
             cx.notify();
             return;
@@ -175,7 +175,7 @@ impl Finestra {
                 && let Some(cartella) = cartelle.pop()
             {
                 let _ = this.update(cx, |this, cx| {
-                    this.coll.manda(Richiesta::ApriLocale { cartella, modello, compito: None });
+                    this.chiedi_apertura(Richiesta::ApriLocale { cartella, modello, compito: None });
                     this.avviso = Some(("Carico il modello ottimizzato e apro la sessione locale: la prima volta ci vuole un po'.".into(), std::time::Instant::now()));
                     cx.notify();
                 });

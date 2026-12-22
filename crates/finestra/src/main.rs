@@ -135,6 +135,15 @@ impl Tessera {
     }
 }
 
+/// Che cosa si aspetta dopo aver chiesto un'apertura: l'id si sa già solo riprendendo.
+enum Attesa {
+    Cartella(PathBuf),
+    Sessione(u64),
+}
+
+/// Un modello locale può metterci minuti a caricarsi.
+const ATTESA_APERTURA: Duration = Duration::from_secs(300);
+
 pub struct Finestra {
     tessere: Vec<Tessera>,
     coll: Collegamento,
@@ -151,6 +160,8 @@ pub struct Finestra {
     scelta_col_clic: Option<u64>,
     /// La tessera a sinistra, a tutta altezza: l'ultima attiva nel mosaico.
     a_sinistra: Option<u64>,
+    /// Le sessioni chieste da questa finestra e non ancora aperte.
+    da_attivare: Vec<(Attesa, Instant)>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -509,8 +520,8 @@ impl Finestra {
                 self.attiva(id);
             }
             // Riprende con lo stesso id: la tessera torna con `Aperta`.
-            ricerca::Voce::Standby { id, .. } => self.coll.manda(Richiesta::Riprendi { id }),
-            ricerca::Voce::Progetto { cartella, .. } => self.coll.manda(Richiesta::Apri { cartella }),
+            ricerca::Voce::Standby { id, .. } => self.chiedi_apertura(Richiesta::Riprendi { id }),
+            ricerca::Voce::Progetto { cartella, .. } => self.chiedi_apertura(Richiesta::Apri { cartella }),
         }
         self.ricerca = None;
         cx.notify();
@@ -538,7 +549,7 @@ impl Finestra {
                     _ => None,
                 };
                 if let Some(cartella) = cartella {
-                    self.coll.manda(Richiesta::ApriSolaLettura { cartella });
+                    self.chiedi_apertura(Richiesta::ApriSolaLettura { cartella });
                     self.ricerca = None;
                 }
             }
@@ -982,7 +993,7 @@ impl Finestra {
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         if this.standby.contiene(id) {
-                            this.coll.manda(Richiesta::Riprendi { id });
+                            this.chiedi_apertura(Richiesta::Riprendi { id });
                         } else {
                             this.porta_avanti(id);
                         }
@@ -1110,6 +1121,32 @@ impl Finestra {
             return;
         }
         self.evidenza.chiedi(id, Instant::now());
+    }
+
+    /// Una sessione voluta da questa finestra: appena si apre prende la tastiera. Quelle aperte
+    /// dal coordinatore, dal telefono o da un'altra sessione non la tolgono a chi scrive.
+    fn chiedi_apertura(&mut self, r: Richiesta) {
+        let attesa = match &r {
+            Richiesta::Riprendi { id } => Some(Attesa::Sessione(*id)),
+            Richiesta::Apri { cartella }
+            | Richiesta::ApriSolaLettura { cartella }
+            | Richiesta::ApriProfilo { cartella, .. }
+            | Richiesta::ApriLocale { cartella, .. } => Some(Attesa::Cartella(cartella.clone())),
+            _ => None,
+        };
+        self.da_attivare.extend(attesa.map(|a| (a, Instant::now())));
+        self.coll.manda(r);
+    }
+
+    /// `true` una volta sola per ogni apertura chiesta da qui. Una richiesta fallita scade.
+    fn attesa_da_qui(&mut self, info: &Info) -> bool {
+        self.da_attivare.retain(|(_, quando)| quando.elapsed() < ATTESA_APERTURA);
+        let vera = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let trovata = self.da_attivare.iter().position(|(a, _)| match a {
+            Attesa::Sessione(id) => *id == info.id,
+            Attesa::Cartella(c) => *c == info.cartella || vera(c) == vera(&info.cartella),
+        });
+        trovata.map(|i| self.da_attivare.remove(i)).is_some()
     }
 
     /// In primo piano, anche se era nella pila.
@@ -1275,8 +1312,15 @@ impl Finestra {
                         self.da_chiudere = None;
                     }
                 } else {
+                    let voluta = !info.coordinatore && self.attesa_da_qui(&info);
                     self.tessere.push(Tessera::nuova(info));
                     self.tessere.sort_by_key(|t| t.info.id);
+                    if voluta {
+                        // Un filtro o un'altra in primo piano la nasconderebbero, tastiera compresa.
+                        self.filtro_tag = None;
+                        self.primo_piano = Default::default();
+                        self.attiva(id);
+                    }
                 }
                 self.coll.manda(Richiesta::Schermo { id });
             }
@@ -1435,7 +1479,9 @@ impl Finestra {
             // custode non ne apre una seconda, si porta in vista quella.
             Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } } => {
                 if let Some(t) = self.tessera(id) {
-                    let nome = t.info.nome.clone();
+                    let info = t.info.clone();
+                    let nome = &info.nome;
+                    self.attesa_da_qui(&info);
                     self.pila.evento(id, false);
                     self.attiva(id);
                     self.avviso = Some((scorciatoie::etichetta(&format!("«{nome}» ha già una sessione in scrittura: eccola. Per un'altra, in sola lettura, ⌘↩ nella ricerca (⌘K).")).into_owned(), Instant::now()));
@@ -1507,6 +1553,8 @@ impl Finestra {
         self.clic_premuto = false;
         self.ancora = None;
         self.selezione = None;
+        // Chi ha scelto un'altra sessione dopo la richiesta vuole restare lì.
+        self.da_attivare.clear();
         self.attiva(id);
         self.fuoco.focus(window, cx);
         cx.stop_propagation();
@@ -1644,7 +1692,7 @@ impl Finestra {
             if let Ok(Ok(Some(mut cartelle))) = scelta.await
                 && let Some(cartella) = cartelle.pop()
             {
-                let _ = this.update(cx, |this, _| this.coll.manda(Richiesta::Apri { cartella }));
+                let _ = this.update(cx, |this, _| this.chiedi_apertura(Richiesta::Apri { cartella }));
             }
         })
         .detach();
@@ -3343,6 +3391,7 @@ impl Finestra {
             primo_clic_barra: None,
             scelta_col_clic: None,
             a_sinistra: None,
+            da_attivare: Vec::new(),
             fermo: Fermo::default(),
             ferma_inviata: None,
             trovati: Vec::new(),
