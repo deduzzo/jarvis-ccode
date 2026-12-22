@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- L'uscita e l'ibernazione non restano più appese quando il custode non riesce a chiudere subito le sue connessioni, per esempio con troppi file aperti.
+
 ## [v0.5.20] - 2026-12-22 11:43
 
 ### Novità
