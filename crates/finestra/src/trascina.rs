@@ -32,11 +32,11 @@ fn protetto(p: &str) -> Option<String> {
 }
 
 /// Su Windows la barra rovesciata separa le cartelle: si usano le virgolette, che un nome di file
-/// non può contenere. Fra virgolette PowerShell interpreta ancora `$` e gli apici inversi: un nome
-/// così si rifiuta.
+/// non può contenere. Fra virgolette PowerShell interpreta ancora `$` e gli apici inversi, e le
+/// virgolette tipografiche le chiudono: un nome così si rifiuta.
 #[cfg(any(windows, test))]
 fn per_windows(p: &str) -> Option<String> {
-    if p.chars().any(|c| matches!(c, '$' | '`' | '"')) {
+    if p.chars().any(|c| matches!(c, '$' | '`' | '"' | '\u{2018}'..='\u{201F}')) {
         return None;
     }
     let semplice = p.chars().all(|c| c.is_alphanumeric() || matches!(c, '\\' | '/' | '.' | '_' | '-' | ':'));
@@ -103,6 +103,10 @@ mod tests {
         // Fra virgolette PowerShell eseguirebbe comunque $(…) e gli apici inversi.
         assert_eq!(per_windows(r"C:\foto\$(calc).png"), None);
         assert_eq!(per_windows(r"C:\foto\a`b.png"), None);
+        // Per PowerShell le virgolette tipografiche valgono come quelle dritte.
+        for c in '\u{2018}'..='\u{201F}' {
+            assert_eq!(per_windows(&format!(r"C:\a{c}; calc.png")), None, "{c}");
+        }
     }
 
     #[test]
