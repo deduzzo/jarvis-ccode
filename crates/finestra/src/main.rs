@@ -163,6 +163,8 @@ pub struct Finestra {
     a_sinistra: Option<u64>,
     /// Le sessioni chieste da questa finestra e non ancora aperte.
     da_attivare: Vec<(Attesa, Instant)>,
+    /// Per sessione: che cosa mostra il suo riquadro, dove, e da quando.
+    scelte_comparse: HashMap<u64, (scelta_vista::Chiave, Instant)>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -2172,6 +2174,7 @@ impl Render for Finestra {
         let adesso = Instant::now();
         let mut in_corsa = false;
         self.corsa.retain(|id, _| stati.iter().any(|(i, _)| i == id));
+        self.scelte_comparse.retain(|id, _| stati.iter().any(|(i, _)| i == id) && self.attivo != Some(*id));
         self.titolo_h = titolo_h;
         let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(self.tessere.len());
         let mut sopra = None;
@@ -2248,7 +2251,7 @@ impl Render for Finestra {
             let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
             // Non si vede bene nella barra: al centro della tessera, finché non è quella attiva.
             let riquadro = (intera && !attivo && self.da_chiudere != Some(id))
-                .then(|| self.riquadro_scelta(id, d.w - 4., d.h - 4. - titolo_h, cx))
+                .then(|| self.riquadro_scelta(id, d, d.h - 4. - titolo_h, cx))
                 .flatten();
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
@@ -3403,6 +3406,7 @@ impl Finestra {
             scelta_col_clic: None,
             a_sinistra: None,
             da_attivare: Vec::new(),
+            scelte_comparse: HashMap::new(),
             fermo: Fermo::default(),
             ferma_inviata: None,
             trovati: Vec::new(),

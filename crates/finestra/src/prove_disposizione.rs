@@ -339,6 +339,7 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     let (centro, c) = (riquadro.center(), point(px(r.x + r.w / 2.), px(r.y + r.h / 2.)));
     assert!((centro.x - c.x).abs() < px(3.) && (centro.y - c.y).abs() < px(14.), "{centro:?} e {c:?}");
     assert!(cx.debug_bounds("scelta-1").is_none() && cx.debug_bounds("barra-richiesta-2").is_none());
+    aspetta_riquadro(&vista, cx);
     clic(cx, "scelta-2-0");
     assert!(rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, consenti: true })));
     assert!(cx.debug_bounds("scelta-2").is_none());
@@ -358,6 +359,40 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { .. })));
 }
 
+/// Come se il riquadro fosse in vista da un po'.
+fn aspetta_riquadro(vista: &Entity<Finestra>, cx: &mut VisualTestContext) {
+    vista.update(cx, |f, _| f.scelte_comparse.values_mut().for_each(|(_, da)| *da -= Duration::from_secs(1)));
+}
+
+/// Un clic partito prima che il riquadro comparisse non deve aprire progetti né discussioni.
+#[gpui::test]
+fn i_pulsanti_del_riquadro_ignorano_i_clic_appena_compare(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let discussione = protocollo::InfoDiscussione {
+        discussione: 4, da: 2, a: 0, progetto: "altro".into(), argomento: "come va?".into(), confermata: false, attesa: None,
+    };
+    for apertura in [true, false] {
+        vista.update(cx, |f, cx| {
+            f.attiva(1);
+            if apertura {
+                f.domande.push((3, 2, "altro".into(), String::new()));
+            } else {
+                f.evento(Evento::Discussione { info: discussione.clone() });
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let si = |r: Richiesta| matches!(r, Richiesta::Rispondi { domanda: 3, si: true } | Richiesta::ConfermaDiscussione { discussione: 4, si: true });
+        clic(cx, "scelta-2-0");
+        assert!(!rx.try_iter().any(si), "apertura {apertura}: il clic è arrivato troppo presto");
+        aspetta_riquadro(&vista, cx);
+        clic(cx, "scelta-2-0");
+        assert!(rx.try_iter().any(si), "apertura {apertura}");
+    }
+}
+
 #[gpui::test]
 fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
@@ -371,6 +406,7 @@ fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge
         cx.notify();
     });
     cx.run_until_parked();
+    aspetta_riquadro(&vista, cx);
     clic(cx, "scelta-2-1");
     let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiDomanda { richiesta: 7, risposte } = r { Some(risposte) } else { None }).collect();
     assert_eq!(risposte, [vec!["SQLite".to_string()]]);
@@ -381,6 +417,7 @@ fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge
             cx.notify();
         });
         cx.run_until_parked();
+        aspetta_riquadro(&vista, cx);
         clic(cx, "scelta-2-0");
         let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiPermesso { richiesta, consenti } = r { Some((richiesta, consenti)) } else { None }).collect();
         assert_eq!(risposte, [(n, false)]);
