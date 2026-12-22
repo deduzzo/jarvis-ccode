@@ -2369,7 +2369,8 @@ impl Render for Finestra {
                 nome
             };
             let sintesi = t.info.sintesi;
-            let in_attesa = self.richieste.della(id).is_some() || self.domande.iter().any(|q| q.1 == id);
+            let deploy = self.deploy.values().any(|(d, _)| d.id == id && d.terminale.is_none());
+            let in_attesa = deploy || self.richieste.della(id).is_some() || self.domande.iter().any(|q| q.1 == id);
             let lavora = lavoro::lavora(sintesi, in_attesa);
             lavorano |= lavora;
             let fondo_titolo = if lavora { lavoro::barra(tema, forza) } else { tema.titolo };
