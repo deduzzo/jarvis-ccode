@@ -2213,11 +2213,11 @@ fn apri_shell(st: &Condiviso, cartella: &Path, comando: &str, chi: Arc<Cliente>)
 
 /// Un terminale dell'utente che esegue subito il copione di un deploy già autorizzato. Restituisce
 /// anche il file in cui il copione scrive l'esito. La pubblica chi chiama.
-pub(crate) fn apri_deploy(st: &Condiviso, cartella: &Path, copione: impl FnOnce(&Path, &Path) -> String) -> Result<(Arc<Sessione>, PathBuf), String> {
+pub(crate) fn apri_deploy(st: &Condiviso, cartella: &Path, copione: impl FnOnce(&Path, &Path) -> std::io::Result<String>) -> Result<(Arc<Sessione>, PathBuf), String> {
     let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
     let dir = st.cfg.dati.join("sessioni").join(id.to_string());
     let file = dir.join("deploy.sh");
-    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, copione(&dir, &st.cfg.libera.shell))).map_err(|e| format!("deploy: {e}"))?;
+    std::fs::create_dir_all(&dir).and_then(|()| copione(&dir, &st.cfg.libera.shell)).and_then(|c| std::fs::write(&file, c)).map_err(|e| format!("deploy: {e}"))?;
     let s = shell(st, id, cartella, crate::sessione::Libero { shell: &st.cfg.libera.shell, zdotdir: None, comando: "", esegui: Some(&file) })?;
     Ok((s, dir.join("esito")))
 }
