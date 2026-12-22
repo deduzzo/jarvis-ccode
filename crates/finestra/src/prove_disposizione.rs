@@ -311,6 +311,80 @@ fn le_sessioni_aperte_da_altri_o_superate_da_un_clic_non_prendono_la_tastiera(cx
     });
 }
 
+fn chiede(f: &mut Finestra, richiesta: u64, id: u64, tipo: TipoRichiesta) {
+    // Comparsa da un po': subito dopo i clic si ignorano.
+    let prima = Instant::now() - Duration::from_secs(2);
+    f.richieste.evento(&Evento::RichiestaAperta { info: protocollo::InfoRichiesta { richiesta, id, aperta_da_s: 0, tipo } }, prima);
+}
+
+fn permesso(dettaglio: &str, completo: bool) -> TipoRichiesta {
+    TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: dettaglio.into(), completo }
+}
+
+#[gpui::test]
+fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 5, 2, permesso("cargo test", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let r = vista.update(cx, |f, _| f.rett[&2]);
+    let riquadro = cx.debug_bounds("scelta-2").expect("manca il riquadro");
+    let (centro, c) = (riquadro.center(), point(px(r.x + r.w / 2.), px(r.y + r.h / 2.)));
+    assert!((centro.x - c.x).abs() < px(3.) && (centro.y - c.y).abs() < px(14.), "{centro:?} e {c:?}");
+    assert!(cx.debug_bounds("scelta-1").is_none() && cx.debug_bounds("barra-richiesta-2").is_none());
+    clic(cx, "scelta-2-0");
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, consenti: true })));
+    assert!(cx.debug_bounds("scelta-2").is_none());
+    vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1), "rispondere non sposta la tastiera"));
+
+    // Un clic sul riquadro, fuori dai pulsanti, porta alla sessione: lì torna la barra.
+    vista.update(cx, |f, cx| {
+        chiede(f, 6, 2, permesso("cargo build", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let p = cx.debug_bounds("scelta-2").unwrap().origin + point(px(6.), px(6.));
+    cx.simulate_click(p, Default::default());
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!(f.attivo, Some(2)));
+    assert!(cx.debug_bounds("scelta-2").is_none() && cx.debug_bounds("barra-richiesta-2").is_some());
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { .. })));
+}
+
+#[gpui::test]
+fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let opzioni: Vec<String> = vec!["PostgreSQL".into(), "SQLite".into()];
+    let domanda = protocollo::DomandaClaude { testo: "Quale database?".into(), intestazione: "Database".into(), opzioni, multipla: false };
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 7, 2, TipoRichiesta::Domanda { domande: vec![domanda] });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "scelta-2-1");
+    let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiDomanda { richiesta: 7, risposte } = r { Some(risposte) } else { None }).collect();
+    assert_eq!(risposte, [vec!["SQLite".to_string()]]);
+    // Il primo pulsante è «Nega» se il comando non è completo o non entra tutto.
+    for (n, tipo) in [(8, permesso("rm x", false)), (9, permesso(&"echo ciao ".repeat(900), true))] {
+        vista.update(cx, |f, cx| {
+            chiede(f, n, 2, tipo);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        clic(cx, "scelta-2-0");
+        let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiPermesso { richiesta, consenti } = r { Some((richiesta, consenti)) } else { None }).collect();
+        assert_eq!(risposte, [(n, false)]);
+    }
+}
+
 #[gpui::test]
 fn ridimensiona_tessere_e_azzera_col_doppio_clic_o_dal_menu(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();

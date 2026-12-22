@@ -22,6 +22,10 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 - La **sessione attiva** sta in alto a sinistra e prende tutta l'altezza, fino al coordinatore se è in basso. Occupa il 60% della larghezza e non si riduce quando le altre cambiano stato. Le altre si dividono lo spazio a destra. Se passi a scrivere al coordinatore, resta al suo posto.
 - Quando scegli un'altra sessione, quella passa a sinistra e la precedente va fra le altre. Finché non ne scegli una, tutte si dividono il mosaico.
 - Nella disposizione automatica, una sessione che chiede un **permesso** o fa una **domanda** passa in primo piano, con i pulsanti delle risposte. Puoi rispondere dalla scheda o dal terminale: vale la prima risposta.
+- La tessera in cui stai scrivendo resta ferma finché non invii: il mosaico non te la sposta sotto le dita.
+- Una sessione che aspetta una tua scelta (**permesso**, **domanda**, apertura di un progetto, mockup) mostra un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Vale la prima risposta, anche se arriva dal terminale.
+- Sulla sessione attiva il riquadro non copre il testo: la richiesta sta nella barra del titolo. Ci resta anche nelle tessere troppo piccole per il riquadro.
+- **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
 
 Per allargare o stringere la sessione attiva, trascina il suo bordo destro: la misura vale anche per le prossime che scegli. Mentre hai un testo non inviato il bordo resta fisso. In una finestra troppo stretta per due colonne, le altre vanno sotto e il bordo da trascinare è quello in basso.

@@ -46,6 +46,7 @@ mod aggiornamenti;
 mod novita;
 mod aggiornamento_vista;
 mod retro;
+mod scelta_vista;
 mod scorciatoie;
 mod revisioni_vista;
 mod telefono_vista;
@@ -2245,6 +2246,10 @@ impl Render for Finestra {
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
             let segno_revisione = self.segno_revisione(id, cx);
             let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
+            // Non si vede bene nella barra: al centro della tessera, finché non è quella attiva.
+            let riquadro = (intera && !attivo && self.da_chiudere != Some(id))
+                .then(|| self.riquadro_scelta(id, d.w - 4., d.h - 4. - titolo_h, cx))
+                .flatten();
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             let mut zone = Vec::new();
@@ -2343,7 +2348,7 @@ impl Render for Finestra {
                 mosaico_vista::stato(sintesi, protocollo::stato::in_discussione(id, self.discussioni.values()))
             };
             // Una sessione ha chiesto di aprire un progetto e il coordinatore ha un dubbio.
-            let domanda = self.domande.iter().find(|q| q.1 == id).map(|(n, _, progetto, motivo)| {
+            let domanda = self.domande.iter().find(|q| q.1 == id && riquadro.is_none()).map(|(n, _, progetto, motivo)| {
                 let n = *n;
                 let bottone = |testo: &'static str, si: bool| {
                     div()
@@ -2376,9 +2381,11 @@ impl Render for Finestra {
                     .child(bottone("Sì", true))
                     .child(bottone("No", false))
             });
-            let segno_mockup = Self::segno_mockup(&self.mockup, id, cx);
-            let richiesta = self.richieste.della(id);
-            let avviso = if primo_piano.is_some_and(|p| p != id) {
+            let segno_mockup = Self::segno_mockup(&self.mockup, id, cx).filter(|_| riquadro.is_none());
+            let richiesta = self.richieste.della(id).filter(|_| riquadro.is_none());
+            let avviso = if riquadro.is_some() {
+                None
+            } else if primo_piano.is_some_and(|p| p != id) {
                 mosaico_vista::avviso_striscia(sintesi, richiesta.map(|i| &i.tipo), domanda.is_some(), segno_mockup.is_some())
             } else {
                 None
@@ -2451,6 +2458,7 @@ impl Render for Finestra {
                         div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, TITOLO_RICHIESTA))
                     })
                     .id(("richiesta", n))
+                    .debug_selector(|| format!("barra-richiesta-{id}"))
                     .tooltip(move |_, cx| cx.new(|_| Suggerimento(suggerimento.clone())).into())
                     .children(pulsanti.into_iter().map(|b| b.flex_none()))
             });
@@ -2502,7 +2510,7 @@ impl Render for Finestra {
                 .text_size(px(f))
                 .line_height(px(ch))
                 .border_1()
-                .border_color(rgb(if avviso.is_some() {
+                .border_color(rgb(if avviso.is_some() || riquadro.is_some() {
                     mosaico_vista::CALDO
                 } else if attivo {
                     tema.bordo_attivo
@@ -2513,7 +2521,7 @@ impl Render for Finestra {
                     tema.bordo
                 }))
                 .group("tessera")
-                .when(!attivo && avviso.is_none() && evidenziata != Some(id), |d| d.hover(|d| d.border_color(rgb(bordo_sotto(tema)))))
+                .when(!attivo && avviso.is_none() && riquadro.is_none() && evidenziata != Some(id), |d| d.hover(|d| d.border_color(rgb(bordo_sotto(tema)))))
                 .rounded_md()
                 .overflow_hidden()
                 .on_mouse_down(
@@ -2607,6 +2615,7 @@ impl Render for Finestra {
                 .children(strato)
                 .children(avvisi_ibernazione.map(|c| div().absolute().left_0().right_0().bottom(px(riga_h)).child(c)))
                 .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)))
+                .children(riquadro.map(|c| div().absolute().left_0().right_0().top(px(titolo_h)).bottom_0().child(c)))
                 .children(scelta_aspetto);
             if attivo {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
