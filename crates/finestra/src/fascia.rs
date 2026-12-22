@@ -15,7 +15,7 @@ use crate::{Finestra, MARGINE, Suggerimento, impostazioni::Preset, mosaico_vista
 const VIOLA: u32 = 0xb59cff;
 const FONDO_FASCIA: u32 = 0x0b1222;
 
-fn bottone(testo: &str, colore: u32) -> gpui::Div {
+pub(crate) fn bottone(testo: &str, colore: u32) -> gpui::Div {
     div().flex_none().px_1().rounded_sm().bg(rgb(colore)).text_color(rgb(0xe8f0ff)).cursor_pointer().child(testo.to_string())
 }
 

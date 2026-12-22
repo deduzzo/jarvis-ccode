@@ -202,6 +202,7 @@ fn ripulisci(v: &mut VoceDecisione) {
             }
         }
         TipoDecisione::Discussione { progetto } => *progetto = breve(progetto, 80),
+        TipoDecisione::Deploy { comando } => *comando = percorso_breve(comando, 200),
     }
     v.nome = breve(&v.nome, 100);
     v.cartella = percorso_breve(&v.cartella, CARTELLA_MAX);
@@ -274,6 +275,7 @@ fn messaggio(v: &VoceDecisione, nuova: &str) -> String {
     let oggetto = match &v.tipo {
         TipoDecisione::Permesso { strumento, .. } => format!("permesso per {strumento}"),
         TipoDecisione::Discussione { progetto } => format!("discussione con {progetto}"),
+        TipoDecisione::Deploy { comando } => format!("deploy {comando}"),
         TipoDecisione::Mockup { domanda, .. } => domanda.clone(),
         TipoDecisione::Domanda { domande } => domande.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>().join(" · "),
     };
@@ -328,8 +330,21 @@ pub(crate) fn prepara(st: &Condiviso, r: &Richiesta) -> Option<VoceDecisione> {
             let tipo = TipoDecisione::Discussione { progetto: info.progetto };
             (info.da, tipo, if *si { "accettata" } else { "rifiutata" }.to_owned())
         }
+        Richiesta::RispondiDeploy { deploy, si } => {
+            let info = blocca(&st.deploy).info(*deploy)?;
+            return voce_deploy(st, &info, if *si { "consentito" } else { "negato" }, "");
+        }
         _ => return None,
     };
+    voce(st, id, tipo, esito, foto)
+}
+
+pub(crate) fn voce_deploy(st: &Condiviso, info: &protocollo::InfoDeploy, esito: &str, provenienza: &str) -> Option<VoceDecisione> {
+    let v = voce(st, info.id, TipoDecisione::Deploy { comando: info.comando.clone() }, esito.into(), None)?;
+    Some(VoceDecisione { provenienza: provenienza.into(), ..v })
+}
+
+fn voce(st: &Condiviso, id: u64, tipo: TipoDecisione, esito: String, foto: Option<String>) -> Option<VoceDecisione> {
     let s = st.trova(id)?;
     Some(VoceDecisione {
         n: 0,

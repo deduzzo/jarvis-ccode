@@ -422,6 +422,65 @@ fn la_pausa_sui_clic_riparte_se_il_riquadro_cambia(cx: &mut TestAppContext) {
     assert!(rx.try_iter().any(risponde));
 }
 
+fn deploy(n: u64, dal_coordinatore: bool, terminale: Option<u64>) -> Evento {
+    let (comando, motivo) = ("./rilascia.sh 0.5.22".into(), "lo hai chiesto tu".into());
+    Evento::Deploy { info: protocollo::InfoDeploy { deploy: n, id: 2, comando, cartella: "/p/jarvis".into(), motivo, dal_coordinatore, primo: true, terminale } }
+}
+
+#[gpui::test]
+fn un_deploy_si_autorizza_dal_riquadro_o_dalla_barra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let arriva = |cx: &mut VisualTestContext, attiva: u64, e: Evento| {
+        vista.update(cx, |f, cx| {
+            f.attiva(attiva);
+            f.evento(e);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let risposta = || rx.try_iter().find_map(|r| if let Richiesta::RispondiDeploy { deploy, si } = r { Some((deploy, si)) } else { None });
+    // Finché decide il coordinatore non c'è niente da premere.
+    arriva(cx, 1, deploy(1, true, None));
+    assert!(cx.debug_bounds("scelta-2").is_none() && cx.debug_bounds("barra-deploy-2").is_some() && cx.debug_bounds("deploy-true-2").is_none());
+    // Il coordinatore ha passato la scelta all'utente.
+    arriva(cx, 1, deploy(1, false, None));
+    assert!(cx.debug_bounds("barra-deploy-2").is_none(), "non si ripete nella barra");
+    clic(cx, "scelta-2-0");
+    assert_eq!(risposta(), None, "troppo presto");
+    aspetta_riquadro(&vista, cx);
+    clic(cx, "scelta-2-0");
+    assert_eq!(risposta(), Some((1, true)));
+    // Sulla sessione attiva sta nella barra, con la stessa pausa.
+    arriva(cx, 2, deploy(1, false, None));
+    assert!(cx.debug_bounds("scelta-2").is_none());
+    vista.update(cx, |f, _| f.deploy.get_mut(&1).unwrap().1 = Instant::now());
+    clic(cx, "deploy-true-2");
+    assert_eq!(risposta(), None, "troppo presto");
+    vista.update(cx, |f, _| f.deploy.get_mut(&1).unwrap().1 -= Duration::from_secs(1));
+    clic(cx, "deploy-false-2");
+    assert_eq!(risposta(), Some((1, false)));
+}
+
+#[gpui::test]
+fn il_terminale_di_un_deploy_non_copre_il_mosaico_e_si_apre_dalla_barra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        f.evento(deploy(1, false, Some(9)));
+        let info = Info { libera: true, coordinatore: false, id: 9, ..f.tessera(1).unwrap().info.clone() };
+        f.evento(Evento::Aperta { info });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert!(f.sopra.is_none() && f.attivo == Some(1) && f.quanti_terminali() == 1));
+    clic(cx, "barra-deploy-2");
+    vista.update(cx, |f, _| assert!(f.sopra.is_some() && f.libero.as_ref().is_some_and(|t| t.info.id == 9)));
+}
+
 #[gpui::test]
 fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();

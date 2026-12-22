@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Le sessioni possono fare deploy e rilasci: chiedono di eseguire uno script del progetto fuori dalla gabbia, in un terminale che puoi guardare. La prima volta decidi tu, poi basta il coordinatore finché lo script non cambia. Ogni scelta resta nel registro delle decisioni.
 - Quando una sessione che non è quella attiva aspetta una tua scelta, al suo centro compare un riquadro ben visibile con i pulsanti per rispondere. Se la porti in primo piano, la richiesta torna nella barra in alto.
 
 ### Miglioramenti

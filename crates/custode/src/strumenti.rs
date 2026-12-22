@@ -1,5 +1,6 @@
 //! Gli strumenti MCP del coordinatore, eseguiti nel custode. Nessuno approva un permesso,
-//! scrive a una sessione o conferma una discussione: per quello serve un clic dell'utente.
+//! scrive a una sessione o conferma una discussione: per quello serve un clic dell'utente. I deploy
+//! già approvati dall'utente li autorizza anche il coordinatore (vedi `deploy`).
 
 use protocollo::{CambioScheda, Evento, InfoProposta};
 use serde_json::{Value, json};

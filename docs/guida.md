@@ -163,6 +163,19 @@ Con il lucchetto aperto le sessioni possono leggere anche gli altri progetti. Pe
 - Se manca la sessione, chiedono al coordinatore di aprirla con `regia apri-progetto <nome> --motivo "…"`. Puoi ricevere la richiesta in **Da fare**. Per le modifiche il lavoro resta alla sessione del progetto interessato.
 - Se il coordinatore è spento e nessuna sessione può aiutare, chiedono a te.
 
+### Deploy e rilasci
+
+La gabbia impedisce a una sessione di firmare, pubblicare o modificare altri progetti. Quando le chiedi un deploy, la sessione può domandare di eseguire **uno script del progetto fuori dalla gabbia**, con lo strumento `esegui_deploy` o con `regia deploy --motivo "…" ./rilascia.sh 1.2.0`.
+
+- **La prima volta decidi tu.** Vedi comando, cartella e motivo, con **Esegui** e **Nega**. Con il tuo sì lo script resta approvato.
+- **Poi basta il coordinatore**, finché lo script non cambia. Se è spento, ha un dubbio o non risponde entro 5 minuti, la scelta torna a te.
+- Il deploy gira in un **terminale di servizio**: aprilo con un clic su **▶** nella barra della sessione. Alla fine la sessione riceve l'esito e le ultime righe. Il terminale resta aperto.
+- Si accettano solo script eseguibili dentro la cartella del progetto, con argomenti semplici: niente variabili, apici o comandi concatenati. Un deploy per volta in ogni progetto.
+- Le sessioni in sola lettura non possono chiederlo e dal telefono non si può autorizzare. Per ora funziona su Mac e Linux.
+- Se chiudi il terminale o fermi il custode, il deploy si interrompe.
+
+**Che cosa controlla Jarvis CCode.** L'approvazione riguarda lo script indicato, non i file che lo script usa a sua volta: una sessione può modificarli, come ogni altro file del progetto. Lo script gira con le tue credenziali e può toccare tutto ciò che puoi toccare tu. Approva solo script di progetti di cui ti fidi. Per togliere le approvazioni cancella `deploy.json` nella cartella dei dati.
+
 ### Registro delle decisioni
 
 Apri **Sessione → Decisioni…** (⇧⌘D) per ritrovare le ultime 500 scelte su permessi, domande, mockup e discussioni fra sessioni. Puoi scegliere una sessione, filtrare per **Oggi**, **Ieri**, **7 giorni** o **Tutto** e cercare una parola nella domanda, nell’esito, nel nome della sessione o dello strumento. Seleziona una voce per vedere i dettagli e, se disponibile, la foto del mockup. **Esc** chiude il pannello.

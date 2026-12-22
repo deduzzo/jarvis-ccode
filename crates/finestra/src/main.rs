@@ -11,6 +11,7 @@ mod collegamento;
 mod comandi;
 mod coordinatore_vista;
 mod decisioni_vista;
+mod deploy_vista;
 mod disposizione;
 mod fascia;
 mod foto_mockup;
@@ -215,6 +216,8 @@ pub struct Finestra {
     spegni_coord: bool,
     /// Discussioni fra sessioni, per numero.
     discussioni: std::collections::BTreeMap<u64, protocollo::InfoDiscussione>,
+    /// I deploy chiesti dalle sessioni, e da quando sono come si vedono.
+    deploy: std::collections::BTreeMap<u64, (protocollo::InfoDeploy, Instant)>,
     /// Il tag che filtra il mosaico (un clic nella fascia del coordinatore).
     filtro_tag: Option<String>,
     /// I temi disponibili e quello in uso.
@@ -615,7 +618,8 @@ impl Finestra {
             div().text_color(rgb(0x7f8ea8)).child(scorciatoie::etichetta("Cerca progetti e sessioni   ⌘K").into_owned())
         };
         let n_pila = self.pila.quante() + self.standby.quante();
-        let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti() + self.discussioni.values().filter(|d| !d.confermata).count();
+        let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti() + self.discussioni.values().filter(|d| !d.confermata).count()
+            + self.tessere.iter().filter(|t| self.deploy_da_decidere(t.info.id).is_some()).count();
         let (in_corso, in_standby) = self.lavori();
         let lavori = in_corso.len() + in_standby.len();
         let larga = (vw - 2. * MARGINE).max(0.);
@@ -970,6 +974,7 @@ impl Finestra {
             progetto: d.progetto.clone(),
             argomento: d.argomento.clone(),
         }));
+        voci.extend(self.tessere.iter().filter_map(|t| self.deploy_da_decidere(t.info.id)).map(|d| richieste::DaFare::Deploy { id: d.id, comando: d.comando.clone() }));
         let (in_corso, in_standby) = self.lavori();
         let sezione = |titolo: &str| {
             div().px_3().pt_2().pb(px(2.)).text_size(px(11.)).text_color(rgb(0x7f8ea8)).font_weight(FontWeight::SEMIBOLD).child(titolo.to_string())
@@ -1042,6 +1047,7 @@ impl Finestra {
                     }
                     richieste::DaFare::Apertura { progetto, .. } => ("↗", format!("Aprire «{progetto}»?"), String::new()),
                     richieste::DaFare::Mockup { domanda, .. } => ("◆", richieste::accorciato(&format!("Mockup: {domanda}"), 70), String::new()),
+                    richieste::DaFare::Deploy { comando, .. } => ("▶", richieste::accorciato(&format!("Deploy: {comando}"), 70), String::new()),
                     richieste::DaFare::Discussione { progetto, argomento, .. } => {
                         ("⇄", richieste::accorciato(&format!("Chiedere a «{progetto}»: {argomento}"), 70), String::new())
                     }
@@ -1238,6 +1244,7 @@ impl Finestra {
                 // Il custode le rimanda all'iscrizione.
                 self.domande.clear();
                 self.discussioni.clear();
+                self.deploy.clear();
                 self.proposte.clear();
                 self.revisioni = Default::default();
                 self.pila.scollegato();
@@ -1379,6 +1386,10 @@ impl Finestra {
             }
             Evento::Discussione { info } => {
                 self.discussioni.insert(info.discussione, info);
+            }
+            Evento::Deploy { info } => self.deploy_arrivato(info),
+            Evento::DeployChiuso { deploy } => {
+                self.deploy.remove(&deploy);
             }
             Evento::DiscussioneChiusa { discussione } => {
                 self.discussioni.remove(&discussione);
@@ -2253,6 +2264,7 @@ impl Render for Finestra {
             let riquadro = (intera && !attivo && self.da_chiudere != Some(id))
                 .then(|| self.riquadro_scelta(id, d, d.h - 4. - titolo_h, cx))
                 .flatten();
+            let segno_deploy = if riquadro.is_none() { self.segno_deploy(id, cx) } else { None };
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             let mut zone = Vec::new();
@@ -2495,6 +2507,7 @@ impl Render for Finestra {
                     barra.children(marchio)
                         .children(segno_mockup)
                         .children(segno_discussione)
+                        .children(segno_deploy)
                         .children(richiesta)
                         .children(domanda)
                         .children(segno_revisione)
@@ -3434,6 +3447,7 @@ impl Finestra {
             coord: Default::default(),
             spegni_coord: false,
             discussioni: Default::default(),
+            deploy: Default::default(),
             filtro_tag: None,
             pulizia: None,
             decisioni: None,

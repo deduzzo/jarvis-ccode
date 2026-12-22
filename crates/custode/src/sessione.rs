@@ -462,6 +462,8 @@ pub struct Libero<'a> {
     /// Con zsh: la cartella dei file che scrivono il comando nella riga (`print -z`).
     pub zdotdir: Option<&'a Path>,
     pub comando: &'a str,
+    /// Un copione da eseguire subito, al posto della shell pronta.
+    pub esegui: Option<&'a Path>,
 }
 
 /// Variabili del custode che i processi figli non devono vedere: dicono dove stanno i dati, i
@@ -687,7 +689,9 @@ impl Sessione {
             programma(a.comando, nome, argomenti, sola)
         };
         let (p, args) = if let Some(l) = &a.libero {
-            (l.shell.to_path_buf(), vec!["-il".into()])
+            // La shell di login dà allo script il `PATH` dell'utente.
+            let copione = l.esegui.map(|c| format!("exec /bin/sh '{}'", c.display().to_string().replace('\'', "'\\''")));
+            (l.shell.to_path_buf(), std::iter::once("-il".to_string()).chain(copione.into_iter().flat_map(|c| ["-c".to_string(), c])).collect())
         } else {
             avvia(if sola { PermessiCodex::SolaLettura } else { PermessiCodex::GabbiaProgetto })?
         };

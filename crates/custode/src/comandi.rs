@@ -5,6 +5,7 @@
 //! `Richiesta::Mockup`) che manda `regia mcp`, con il segreto della sessione in cui gira. I
 //! controlli restano nel custode: uno strumento del coordinatore chiamato da un'altra sessione è
 //! rifiutato là, come via MCP. Nessun comando approva un permesso: non c'è uno strumento per farlo.
+//! I deploy hanno regole proprie, in `deploy`.
 
 use protocollo::Variante;
 use serde_json::{Map, Value, json};
@@ -43,6 +44,8 @@ strumenti (dentro una sessione di Jarvis CCode; quelli del coordinatore solo dal
   regia direttiva <id> <testo…>                    dai_direttiva (solo sessioni locali)
   regia chiedi <sessione> <domanda…>               chiedi_a_sessione (aspetta la risposta)
   regia rispondi <n> <risposta…>                   rispondi_a_sessione
+  regia deploy --motivo \"…\" <script> [argomenti]   esegui_deploy (aspetta l'autorizzazione e la fine)
+  regia autorizza-deploy <n> <consenti|nega|utente>
   regia mockup --domanda \"…\" <nome>=<url>…         mostra_mockup (aspetta l'utente)
   regia strumento <nome> [argomenti JSON]          qualsiasi altro strumento MCP";
 
@@ -121,7 +124,7 @@ impl Argomenti<'_> {
 }
 
 fn strumento(nome: &str, argomenti: Value) -> Operazione {
-    let aspetta_utente = nome == "chiedi_a_sessione";
+    let aspetta_utente = matches!(nome, "chiedi_a_sessione" | "esegui_deploy");
     Operazione::Strumento { nome: nome.into(), argomenti, aspetta_utente }
 }
 
@@ -224,6 +227,14 @@ pub fn da_argomenti(args: &[&str]) -> Option<Result<Operazione, String>> {
             a.solo(usize::MAX, &[])?;
             Ok(strumento("rispondi_a_sessione", json!({ "domanda": a.id(0, "il numero della domanda")?, "risposta": a.testo_da(1, "la risposta")? })))
         }),
+        "deploy" => traduci(|a| {
+            a.solo(usize::MAX, &["motivo"])?;
+            Ok(strumento("esegui_deploy", json!({ "comando": a.testo_da(0, "lo script")?, "motivo": a.richiesta("motivo")? })))
+        }),
+        "autorizza-deploy" => traduci(|a| {
+            a.solo(2, &[])?;
+            Ok(strumento("autorizza_deploy", json!({ "deploy": a.id(0, "il numero del deploy")?, "decisione": a.testo_da(1, "la decisione")? })))
+        }),
         "mockup" => traduci(|a| {
             a.solo(usize::MAX, &["domanda"])?;
             let varianti = a
@@ -310,6 +321,12 @@ mod tests {
             op(&["sessione-locale", "api", "--modello", "qwen", "scrivi", "un", "test"]),
             s("apri_sessione_locale", json!({ "progetto": "api", "modello": "qwen", "compito": "scrivi un test" }))
         );
+        // La risposta arriva a deploy finito: può volerci molto.
+        assert_eq!(
+            op(&["deploy", "--motivo", "lo hai chiesto", "./rilascia.sh", "1.2.0"]),
+            Operazione::Strumento { nome: "esegui_deploy".into(), argomenti: json!({ "comando": "./rilascia.sh 1.2.0", "motivo": "lo hai chiesto" }), aspetta_utente: true }
+        );
+        assert_eq!(op(&["autorizza-deploy", "3", "nega"]), s("autorizza_deploy", json!({ "deploy": 3, "decisione": "nega" })));
         assert_eq!(op(&["direttiva", "8", "esegui", "cargo", "test"]), s("dai_direttiva", json!({ "id": 8, "testo": "esegui cargo test" })));
         assert_eq!(
             op(&["chiedi", "api", "che", "formato?"]),

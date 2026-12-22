@@ -63,6 +63,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         // ciò che la spec non ha ancora assegnato. Un «Consenti» senza impronta potrebbe valere
         // per un comando mai letto (un custode riavviato riusa i numeri): dal telefono no.
         R::RispondiPermesso { consenti: true, .. }
+        | R::RispondiDeploy { .. }
         | R::Iberna { .. }
         | R::Continua { .. }
         | R::IgnoraInterruzione { .. }
@@ -128,6 +129,8 @@ pub fn evento_al_telefono(e: &Evento) -> bool {
         E::PrimoPiano { .. } => false,
         // Il registro e le sue notifiche restano nella finestra.
         E::Decisioni { .. } | E::DecisioneRegistrata { .. } => false,
+        // Un deploy si autorizza solo dalla finestra.
+        E::Deploy { .. } | E::DeployChiuso { .. } => false,
         // Arrivano al telefono come notifiche push; l'app aperta vede già la sessione sparire e il
         // coordinatore spento, e una versione precedente non conosce questi eventi.
         E::UscitaConErrore { .. } | E::CoordinatoreFermo { .. } => false,

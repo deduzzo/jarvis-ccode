@@ -134,7 +134,7 @@ enum Azione {
     /// La risposta a un permesso o a una domanda, col suo numero.
     Risponde(u64, Richiesta),
     Apertura { domanda: u64, si: bool },
-    Discussione(Richiesta),
+    Manda(Richiesta),
     Mockup(u64),
     /// Porta alla sessione, dove c'è tutto.
     Vai,
@@ -189,8 +189,13 @@ impl Finestra {
             let risposte = vec![("Guarda".to_string(), SI, Azione::Mockup(m.mockup))];
             return Some(Scelta { numero: m.mockup, segno: "◆", tipo: "Ha un mockup da mostrarti", testo: m.domanda.clone(), risposte });
         }
+        if let Some(d) = self.deploy_da_decidere(id) {
+            let r = |si| Azione::Manda(Richiesta::RispondiDeploy { deploy: d.deploy, si });
+            let risposte = vec![("Esegui".to_string(), SI, r(true)), ("Nega".to_string(), NO, r(false))];
+            return Some(Scelta { numero: d.deploy, segno: "▶", tipo: "Chiede un deploy", testo: crate::deploy_vista::testo(d), risposte });
+        }
         let d = self.discussioni.values().find(|d| d.da == id && !d.confermata)?;
-        let risposte = si_no(&|si| Azione::Discussione(Richiesta::ConfermaDiscussione { discussione: d.discussione, si }));
+        let risposte = si_no(&|si| Azione::Manda(Richiesta::ConfermaDiscussione { discussione: d.discussione, si }));
         Some(Scelta { numero: d.discussione, segno: "⇄", tipo: "Vuole chiedere a un'altra", testo: format!("«{}»: {}", d.progetto, d.argomento), risposte })
     }
 
@@ -218,13 +223,18 @@ impl Finestra {
         let p = piano(&s.testo, &etichette, w - 2. * BORDO, h - BORDO)?;
         if !p.intero {
             // Non si consente ciò che non si legge.
-            s.risposte.retain(|r| !matches!(&r.2, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: true, .. })));
+            s.risposte.retain(|r| {
+                !matches!(&r.2, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: true, .. }) | Azione::Manda(Richiesta::RispondiDeploy { si: true, .. }))
+            });
         }
         if !p.risposte {
             s.risposte.clear();
         }
-        let permesso = matches!(s.risposte.first(), Some((_, _, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: false, .. }))));
-        if permesso || s.risposte.is_empty() {
+        let solo_no = matches!(
+            s.risposte.first(),
+            Some((_, _, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: false, .. }) | Azione::Manda(Richiesta::RispondiDeploy { si: false, .. })))
+        );
+        if solo_no || s.risposte.is_empty() {
             s.risposte.push(("Apri".into(), OPZIONI, Azione::Vai));
         }
         let testi = s.risposte.iter().map(|r| r.0.clone()).collect();
@@ -263,7 +273,7 @@ impl Finestra {
                                 this.coll.manda(Richiesta::Rispondi { domanda, si });
                                 this.domande.retain(|q| q.0 != domanda);
                             }
-                            Azione::Discussione(r) => this.coll.manda(r),
+                            Azione::Manda(r) => this.coll.manda(r),
                             Azione::Mockup(n) => this.apri_mockup(n, window, cx),
                             Azione::Vai => this.clic_tessera(id, window, cx),
                         }

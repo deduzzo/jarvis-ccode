@@ -104,7 +104,7 @@ impl Finestra {
         self.altri_liberi.len() + usize::from(self.libero.is_some())
     }
 
-    fn scegli_terminale(&mut self, id: u64) {
+    pub(crate) fn scegli_terminale(&mut self, id: u64) {
         if let Some(i) = self.altri_liberi.iter().position(|t| t.info.id == id) {
             let scelto = self.altri_liberi.remove(i);
             self.altri_liberi.extend(self.libero.replace(scelto));

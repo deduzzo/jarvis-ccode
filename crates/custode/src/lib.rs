@@ -18,6 +18,7 @@ pub mod avvisi;
 pub mod comandi;
 pub mod coordinatore;
 mod decisioni;
+pub mod deploy;
 pub mod discussioni;
 pub mod mcp;
 pub mod misure;
@@ -704,6 +705,7 @@ impl Custode {
             consegna_coord: Arc::new(AtomicBool::new(false)),
             discussioni: Mutex::new(discussioni),
             attese_domande: Default::default(),
+            deploy: Default::default(),
             decisioni: Mutex::new(decisioni),
             revisioni_da_consegnare: Default::default(),
             consegne_domande: Default::default(),

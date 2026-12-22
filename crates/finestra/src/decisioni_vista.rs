@@ -184,6 +184,7 @@ fn titolo(v: &VoceDecisione) -> String {
     match &v.tipo {
         TipoDecisione::Permesso { strumento, .. } => format!("Permesso per {strumento}"),
         TipoDecisione::Discussione { progetto } => format!("Discussione con {progetto}"),
+        TipoDecisione::Deploy { comando } => format!("Deploy {comando}"),
         TipoDecisione::Mockup { domanda, .. } => domanda.clone(),
         TipoDecisione::Domanda { domande } => domande.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>().join(" · "),
     }
@@ -446,6 +447,7 @@ impl Finestra {
             TipoDecisione::Domanda { .. } => "Domanda",
             TipoDecisione::Mockup { .. } => "Mockup",
             TipoDecisione::Discussione { .. } => "Discussione",
+            TipoDecisione::Deploy { .. } => "Deploy",
             TipoDecisione::Permesso { .. } => "Permesso",
         };
         let mut d = div()
