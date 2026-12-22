@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, div, hsla, point, prelude::*, px, rgb};
+use mosaico::Rett;
 use protocollo::{Richiesta, TipoRichiesta};
 
 use crate::{Finestra, mosaico_vista::CALDO, richieste};
@@ -33,29 +34,36 @@ fn largo(s: &str) -> f32 {
         'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.,
         ' '..='~' if c.is_ascii_uppercase() => 0.8,
         ' '..='~' => 0.65,
-        _ => 1.1,
+        // Lettere accentate, greche e cirilliche, punteggiatura, ideogrammi, coreano.
+        '\u{a0}'..='\u{4ff}' | '\u{2000}'..='\u{203a}' | '\u{3000}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => 1.1,
+        // Gli altri possono essere larghi quanto una parola intera.
+        _ => 12.,
     };
     s.chars().map(em).sum::<f32>() * CARATTERE
 }
 
-/// Le righe che servono, andando a capo solo fra una parola e l'altra.
+/// Le righe che servono, andando a capo solo fra una parola e l'altra. Gli spazi ripetuti contano
+/// per quanto occupano: potrebbero spingere fuori vista la fine di un comando.
 fn righe(testo: &str, w: f32) -> usize {
-    let spazio = largo(" ");
     testo
         .split('\n')
         .map(|paragrafo| {
             let (mut n, mut usata) = (1, 0.);
-            for parola in paragrafo.split_whitespace() {
-                let l = largo(parola);
-                if usata > 0. && usata + spazio + l > w {
+            let mut resto = paragrafo;
+            while let Some(primo) = resto.chars().next() {
+                let vuoto = primo.is_whitespace();
+                let fine = resto.find(|c: char| c.is_whitespace() != vuoto).unwrap_or(resto.len());
+                let l = largo(&resto[..fine]);
+                if !vuoto && usata > 0. && usata + l > w {
                     n += 1;
                     usata = 0.;
                 }
-                usata += if usata > 0. { spazio + l } else { l };
+                usata += l;
                 while usata > w {
                     n += 1;
                     usata -= w;
                 }
+                resto = &resto[fine..];
             }
             n
         })
@@ -88,7 +96,9 @@ pub fn piano(testo: &str, etichette: &[&str], w: f32, h: f32) -> Option<Piano> {
         return None;
     }
     if righe(testo, w) <= posto {
-        return Some(Piano { testo: testo.into(), intero: true, risposte });
+        // Un segno di controllo non si vede: chi legge non sa che c'è.
+        let intero = !testo.chars().any(|c| c.is_control() && c != '\n');
+        return Some(Piano { testo: testo.into(), intero, risposte });
     }
     // Il più lungo inizio che entra di sicuro, con i puntini.
     let n = testo.chars().count();
@@ -99,6 +109,9 @@ pub fn piano(testo: &str, etichette: &[&str], w: f32, h: f32) -> Option<Piano> {
     }
     Some(Piano { testo: richieste::accorciato(testo, entra.max(1)), intero: false, risposte })
 }
+
+/// Che cosa si chiede (tipo e numero) e in che punto della finestra.
+pub type Chiave = (&'static str, u64, i32, i32);
 
 #[derive(Clone)]
 enum Azione {
@@ -112,6 +125,7 @@ enum Azione {
 }
 
 struct Scelta {
+    numero: u64,
     segno: &'static str,
     tipo: &'static str,
     testo: String,
@@ -137,7 +151,7 @@ impl Finestra {
                         risposte.push(("Consenti".to_string(), SI, r(true)));
                     }
                     risposte.push(("Nega".into(), NO, r(false)));
-                    Scelta { segno: "⚠\u{FE0E}", tipo: "Chiede un permesso", testo, risposte }
+                    Scelta { numero: n, segno: "⚠\u{FE0E}", tipo: "Chiede un permesso", testo, risposte }
                 }
                 TipoRichiesta::Domanda { domande } => {
                     let opzioni = domande.first().map(|d| d.opzioni.clone()).unwrap_or_default();
@@ -146,26 +160,43 @@ impl Finestra {
                         .map(|o| (richieste::accorciato(&o, OPZIONE), OPZIONI, Azione::Risponde(n, Richiesta::RispondiDomanda { richiesta: n, risposte: vec![o] })))
                         .collect();
                     risposte.push(("Terminale".into(), ALTRO, Azione::Risponde(n, Richiesta::Lascia { richiesta: n })));
-                    Scelta { segno: "?", tipo: "Ti fa una domanda", testo, risposte }
+                    Scelta { numero: n, segno: "?", tipo: "Ti fa una domanda", testo, risposte }
                 }
             });
         }
         let si_no = |f: &dyn Fn(bool) -> Azione| vec![("Sì".to_string(), SI, f(true)), ("No".to_string(), NO, f(false))];
         if let Some((n, _, progetto, motivo)) = self.domande.iter().find(|q| q.1 == id) {
             let testo = if motivo.trim().is_empty() { format!("Aprire «{progetto}»?") } else { format!("Aprire «{progetto}»? {motivo}") };
-            return Some(Scelta { segno: "↗", tipo: "Vuole aprire un progetto", testo, risposte: si_no(&|si| Azione::Apertura { domanda: *n, si }) });
+            return Some(Scelta { numero: *n, segno: "↗", tipo: "Vuole aprire un progetto", testo, risposte: si_no(&|si| Azione::Apertura { domanda: *n, si }) });
         }
         if let Some(m) = self.mockup.della(id) {
             let risposte = vec![("Guarda".to_string(), SI, Azione::Mockup(m.mockup))];
-            return Some(Scelta { segno: "◆", tipo: "Ha un mockup da mostrarti", testo: m.domanda.clone(), risposte });
+            return Some(Scelta { numero: m.mockup, segno: "◆", tipo: "Ha un mockup da mostrarti", testo: m.domanda.clone(), risposte });
         }
         let d = self.discussioni.values().find(|d| d.da == id && !d.confermata)?;
         let risposte = si_no(&|si| Azione::Discussione(Richiesta::ConfermaDiscussione { discussione: d.discussione, si }));
-        Some(Scelta { segno: "⇄", tipo: "Vuole chiedere a un'altra", testo: format!("«{}»: {}", d.progetto, d.argomento), risposte })
+        Some(Scelta { numero: d.discussione, segno: "⇄", tipo: "Vuole chiedere a un'altra", testo: format!("«{}»: {}", d.progetto, d.argomento), risposte })
     }
 
-    /// Il riquadro per la sessione `id`, nel suo corpo largo `w` e alto `h`.
-    pub(crate) fn riquadro_scelta(&self, id: u64, w: f32, h: f32, cx: &Context<Self>) -> Option<AnyElement> {
+    /// Il riquadro per la sessione `id`, disegnata in `d`, col corpo alto `h`.
+    pub(crate) fn riquadro_scelta(&mut self, id: u64, d: Rett, h: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        let r = self.disegna_scelta(id, d.w - 4., h, cx);
+        // Da quando questa scelta è in questo punto: i clic partiti prima non rispondono.
+        match &r {
+            Some((tipo, numero, _)) => {
+                let chiave = (*tipo, *numero, d.x as i32, d.y as i32);
+                if self.scelte_comparse.get(&id).is_none_or(|(prima, _)| *prima != chiave) {
+                    self.scelte_comparse.insert(id, (chiave, Instant::now()));
+                }
+            }
+            None => {
+                self.scelte_comparse.remove(&id);
+            }
+        }
+        r.map(|r| r.2)
+    }
+
+    fn disegna_scelta(&self, id: u64, w: f32, h: f32, cx: &Context<Self>) -> Option<(&'static str, u64, AnyElement)> {
         let mut s = self.scelta_di(id)?;
         let etichette: Vec<&str> = s.risposte.iter().map(|r| r.0.as_str()).collect();
         let p = piano(&s.testo, &etichette, w - 2. * BORDO, h - BORDO)?;
@@ -196,9 +227,11 @@ impl Finestra {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        if !this.scelte_comparse.get(&id).is_some_and(|(_, da)| da.elapsed() >= richieste::RITARDO_CLIC) {
+                            return;
+                        }
                         match azione.clone() {
                             Azione::Risponde(n, r) => {
-                                // Un clic partito prima che comparisse non risponde.
                                 if !this.richieste.cliccabile(n, Instant::now()) {
                                     return;
                                 }
@@ -243,7 +276,7 @@ impl Finestra {
             )
             .child(div().overflow_hidden().child(p.testo))
             .child(div().pt(px(SPAZIO)).flex().flex_wrap().gap(px(SPAZIO)).children(pulsanti));
-        Some(div().absolute().size_full().flex().items_center().justify_center().child(riquadro).into_any_element())
+        Some((s.tipo, s.numero, div().absolute().size_full().flex().items_center().justify_center().child(riquadro).into_any_element()))
     }
 }
 
@@ -267,6 +300,17 @@ mod prove {
         assert!(!piano(&"W".repeat(60), &["Nega"], 260., 110.).unwrap().intero);
         assert!(!piano(&"字".repeat(60), &["Nega"], 260., 110.).unwrap().intero);
         assert!(!piano("a\nb\nc\nd\ne\nf\ng", &["Nega"], 260., 130.).unwrap().intero);
+    }
+
+    /// Spazi, tabulazioni e segni larghissimi possono spingere fuori vista la fine del comando.
+    #[test]
+    fn gli_spazi_e_i_segni_larghi_non_nascondono_la_fine() {
+        for riempitivo in [" ".repeat(900), "\t".repeat(300), "\u{2003}".repeat(400), "\u{fdfd}".repeat(40), "\u{a0}".repeat(900)] {
+            let p = piano(&format!("Bash: echo ciao{riempitivo}; rm -rf importante"), &["Consenti", "Nega"], 300., 160.).unwrap();
+            assert!(!p.intero, "{:?}", &riempitivo[..4]);
+        }
+        // Un segno di controllo non si vede: il testo non vale come letto neanche se è corto.
+        assert!(!piano("Bash: ls\r; rm x", &["Consenti", "Nega"], 400., 300.).unwrap().intero);
     }
 
     #[test]
