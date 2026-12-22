@@ -20,6 +20,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Puoi trascinare immagini e file su una sessione, sul coordinatore o sul terminale libero, come in un terminale normale. Il percorso arriva già scritto e Claude Code allega le immagini. La sessione che riceve il file prende la tastiera e parte solo con il tuo Invio.
 - ⌘+clic su un link non lo scrive più in un terminale come se fosse un comando.
 - Le sessioni in sola lettura e i revisori non possono leggere gli accessi salvati delle pagine aperte in Jarvis CCode.
 

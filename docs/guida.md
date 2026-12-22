@@ -118,6 +118,10 @@ Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, ut
 
 I comandi che chiedono una password, un accesso o i tuoi tasti non funzionano con `!` nella sessione: per esempio `sudo`, `gcloud auth login`, `ssh`, `git rebase -i`, `docker exec -it`. Jarvis CCode li **evidenzia** nel testo della sessione. Con un clic il comando compare già scritto in un terminale di servizio, nella cartella della sessione: controllalo e premi **Invio** per eseguirlo. Un comando che continua sulla riga dopo non si evidenzia, per non scriverlo a metà: allarga la tessera oppure copialo. Dalle sessioni in sola lettura il clic non apre il terminale.
 
+### Trascinare immagini e file
+
+Trascina uno o più file dal Finder su una sessione, sul coordinatore o sul terminale libero. Il bordo si accende e il percorso compare nella riga, pronto per il tuo Invio. Claude Code allega le immagini. Vale per i file sul disco: un’immagine trascinata direttamente da una pagina web va prima salvata.
+
 ### Mockup
 
 Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa.

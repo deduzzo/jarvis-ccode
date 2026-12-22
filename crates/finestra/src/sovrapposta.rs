@@ -487,10 +487,12 @@ impl Finestra {
                                 div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
                             })
                             .collect();
+                        let id = t.info.id;
                         div()
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
+                            .on_drop(cx.listener(move |this, file: &gpui::ExternalPaths, window, cx| this.ricevi_file(id, file, window, cx)))
                             .font_family(self.carattere.clone())
                             .text_size(px(f))
                             .line_height(px(ch))
