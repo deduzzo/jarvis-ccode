@@ -46,7 +46,7 @@ Avec un modèle local ou d'entreprise **la session écrit le code et le coordina
 
 - **fichier** → éditeur avec numéros de ligne, recherche et enregistrement ;
 - **image** → aperçu en grand ;
-- **lien** → navigateur, après confirmation ;
+- **lien** → page dans Jarvis CCode, d’un simple clic (sous Linux et Windows : navigateur, sur demande) ;
 - **commande** → terminal libre avec la commande déjà écrite, qui ne part qu'avec votre Entrée ;
 - **maquette** → une session vous montre les variantes d'une page, vous approuvez, demandez une modification ou reportez, et la réponse revient à la session.
 

@@ -215,10 +215,13 @@ impl Finestra {
             .enumerate()
             .map(|(i, l)| {
                 let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
-                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &tema);
+                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &g.link_in_riga(i as u16), &tema);
                 div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl)).into_any_element()
             })
             .collect();
+        let zone = Self::zone_link(id, &g.link, (cw, ch), 8., 4.);
+        // Bordo, margine e testata: da qui comincia il testo.
+        self.testo_coord = Some((id, r.x + sx + 9., r.y + su + 1. + testa_h + 4.));
         let sintesi = t.info.sintesi;
         let chi = match self.coord.0 {
             ModoCoordinatore::Codex => "ChatGPT (Codex)",
@@ -287,7 +290,8 @@ impl Finestra {
                 .overflow_hidden()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        this.premi_link(id, ev.position);
                         // Un clic dà la tastiera al coordinatore.
                         if !this.nella_separata(window) {
                             this.ricerca = None;
@@ -313,12 +317,14 @@ impl Finestra {
                 )
                 .child(
                     div()
+                        .relative()
                         .px_2()
                         .pt_1()
                         .text_size(px(f))
                         .line_height(px(ch))
                         .when(!attivo, |d| d.opacity(0.85))
-                        .children(linee),
+                        .children(linee)
+                        .children(zone),
                 )
                 .children(avvisi.map(|el| div().absolute().bottom_0().left_0().right_0().child(el)))
                 .into_any_element(),

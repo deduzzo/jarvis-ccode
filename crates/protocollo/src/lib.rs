@@ -805,6 +805,18 @@ pub struct Tratto {
 pub struct Linea {
     pub t: String,
     pub s: Vec<Tratto>,
+    /// Link che il programma ha messo sotto un testo (OSC 8). Quelli scritti per esteso li
+    /// riconosce la finestra.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub l: Vec<Collegamento>,
+}
+
+/// L'indirizzo sotto i caratteri da `da` (compreso) ad `a` (escluso).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Collegamento {
+    pub da: u16,
+    pub a: u16,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1304,7 +1316,7 @@ mod tests {
             },
             Evento::Righe {
                 id: 1, cols: 80, righe: 24, cursore: Some((3, 4)), completo: false, app_cursore: true, scorrimento: 5,
-                linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true }] })],
+                linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true }], l: vec![] })],
             },
             Evento::Uscita { id: 1 },
             Evento::Errore { messaggio: "no".into() },
@@ -1329,7 +1341,7 @@ mod tests {
             },
             Evento::UscitaConErrore { id: 2, codice: 1 },
             Evento::CoordinatoreFermo { motivo: "cade".into() },
-            Evento::Anteprime { anteprime: vec![Anteprima { id: 1, cols: 40, linee: vec![Linea { t: "ciao".into(), s: vec![] }] }] },
+            Evento::Anteprime { anteprime: vec![Anteprima { id: 1, cols: 40, linee: vec![Linea { t: "ciao".into(), s: vec![], l: vec![] }] }] },
         ];
         for e in eventi {
             let j = serde_json::to_string(&e).unwrap();

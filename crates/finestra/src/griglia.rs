@@ -1,12 +1,18 @@
 //! Lo schermo di una sessione come lo manda il custode, più la selezione locale.
 
+use std::ops::Range;
+
 use protocollo::{Evento, Linea};
+
+use crate::link::{self, Link};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Griglia {
     pub cols: u16,
     pub righe: u16,
     pub linee: Vec<Linea>,
+    /// I link visibili, ricalcolati quando cambiano le righe.
+    pub link: Vec<Link>,
     /// (riga, carattere)
     pub cursore: Option<(u16, u16)>,
     pub app_cursore: bool,
@@ -40,9 +46,17 @@ impl Griglia {
                 *dove = l.clone();
             }
         }
+        if *completo || !linee.is_empty() {
+            self.link = link::trova(&self.linee, self.cols);
+        }
         self.cursore = *cursore;
         self.app_cursore = *app_cursore;
         self.scorrimento = *scorrimento;
+    }
+
+    /// I caratteri della riga `r` che fanno parte di un link.
+    pub fn link_in_riga(&self, r: u16) -> Vec<Range<usize>> {
+        self.link.iter().flat_map(|l| &l.tratti).filter(|t| t.0 == r).map(|t| t.1.start as usize..t.1.end as usize).collect()
     }
 
     /// Estremi inclusivi della parola sotto il puntatore, nella stessa riga.
@@ -90,7 +104,7 @@ mod tests {
             righe: n,
             cursore: Some((0, 0)),
             completo,
-            linee: linee.iter().map(|(i, t)| (*i, Linea { t: t.to_string(), s: vec![] })).collect(),
+            linee: linee.iter().map(|(i, t)| (*i, Linea { t: t.to_string(), s: vec![], l: vec![] })).collect(),
             app_cursore: false,
             scorrimento: 0,
         }

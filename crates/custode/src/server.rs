@@ -2424,6 +2424,8 @@ pub fn anteprima(id: u64, schermo: &crate::sessione::Schermo) -> protocollo::Ant
         .map(|l| protocollo::Linea {
             t: l.t.chars().take(cols as usize).collect::<String>().trim_end().to_string(),
             s: l.s.iter().filter(|t| t.da < cols).map(|t| protocollo::Tratto { a: t.a.min(cols), ..t.clone() }).collect(),
+            // L'anteprima è un riassunto: i link si aprono dal terminale intero.
+            l: vec![],
         })
         .collect();
     protocollo::Anteprima { id, cols, linee }

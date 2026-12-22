@@ -216,3 +216,11 @@ L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-2
 | 2026-12-20 | Varianti affiancate | La posizione si legge con `evaluateJavaScript` come numero, validato e riportato tra 0 e 1. Niente gestori di messaggi né script permanenti, solo pagine locali. Fuori dal Mac le colonne si aprono nel browser. |
 | 2026-12-20 | «Sospendi ora» | Solo l'utente può chiederlo dalla tessera, dal menu Sessione o con `regia sospendi`. Valgono le regole dello standby automatico, con un'eccezione per la sessione che ha la tastiera. La tessera ingrandita in una finestra resta protetta anche se la tastiera passa altrove. Il coordinatore ha già `standby`. Il comando manuale è escluso dal telefono. |
 | 2026-12-20 | Registro delle decisioni | `decisioni.jsonl` con permessi 0600, si tiene 90 giorni. Per i permessi registra solo il programma o il percorso, con i segreti oscurati. «Rivedi decisione» non concede mai nulla a posteriori: manda alla sessione un messaggio, consegnato solo quando la sessione aspetta un prompt. La coda vive in memoria. Sul telefono il registro non c'è ancora: serve l'interfaccia in Flutter. |
+
+## Link e pagine web (22 dicembre 2026)
+
+| Data | Decisione | Scelta |
+| --- | --- | --- |
+| 2026-12-22 | Link nei terminali | Un clic semplice li apre dentro Jarvis CCode, mai nel browser di sistema senza una richiesta. Sostituisce «conferma e apri nel browser», che per i terminali non era mai stato realizzato. |
+| 2026-12-22 | Accessi ai siti | La vista delle pagine usa l'archivio persistente di WebKit dell'app, separato da quello temporaneo dei mockup. `Library/WebKit` e `Library/HTTPStorages` sono fra i percorsi riservati: revisori e sessioni in sola lettura non li leggono. Le sessioni in scrittura restano fidate come gli altri processi dell'utente. |
+| 2026-12-22 | Finestre staccate | Sono finestre dello stesso processo, figlie della principale (`addChildWindow`). Una pagina che ne apre un'altra resta nella stessa vista. |

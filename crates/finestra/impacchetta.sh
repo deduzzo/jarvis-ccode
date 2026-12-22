@@ -44,6 +44,7 @@ cat > "$A/Contents/Info.plist" <<P
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleIconFile</key><string>icona</string>
 <key>CFBundleDisplayName</key><string>Jarvis CCode</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 <key>NSMicrophoneUsageDescription</key><string>Per la dettatura nelle sessioni (⌃⌥D).</string>
 </dict></plist>
 P

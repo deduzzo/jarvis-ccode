@@ -46,7 +46,7 @@ Con ⌘+clic sobre lo que aparece en un terminal:
 
 - **archivo** → editor con números de línea, búsqueda y guardado;
 - **imagen** → vista previa en grande;
-- **enlace** → navegador, tras confirmar;
+- **enlace** → página dentro de Jarvis CCode, con un clic simple (en Linux y Windows: navegador, si lo pides);
 - **comando** → terminal libre con el comando ya escrito, que solo arranca con tu Intro;
 - **mockup** → una sesión te muestra las variantes de una página, tú apruebas, pides un cambio o lo aplazas, y la respuesta vuelve a la sesión.
 

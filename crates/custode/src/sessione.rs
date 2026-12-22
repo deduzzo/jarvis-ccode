@@ -43,6 +43,9 @@ impl Dimensions for Dim {
     }
 }
 
+/// Un indirizzo più lungo non arriva alla finestra: ogni riga lo ripete.
+const LINK_MAX: usize = 2048;
+
 /// I 256 colori: i primi 16 e il testo predefinito restano indici, li risolve il tema della finestra.
 fn indice(i: usize) -> u32 {
     match i {
@@ -1111,7 +1114,7 @@ impl Sessione {
         let off = c.display_offset as i32;
         let cur = c.cursor.point;
         let cur_visibile = c.cursor.shape != alacritty_terminal::vte::ansi::CursorShape::Hidden;
-        let mut linee: Vec<Linea> = (0..righe).map(|_| Linea { t: String::with_capacity(cols), s: Vec::new() }).collect();
+        let mut linee: Vec<Linea> = (0..righe).map(|_| Linea { t: String::with_capacity(cols), ..Default::default() }).collect();
         let mut conta = vec![0u16; righe];
         let mut cursore = None;
         for ic in c.display_iter {
@@ -1145,6 +1148,16 @@ impl Sessione {
                 }
             }
             let fine = conta[r];
+            if !nascosto && let Some(h) = cell.hyperlink() {
+                let url = h.uri();
+                match linee[r].l.last_mut() {
+                    Some(l) if l.a == i && l.url == url => l.a = fine,
+                    _ if url.len() <= LINK_MAX && sistema::link::apribile(url) => {
+                        linee[r].l.push(protocollo::Collegamento { da: i, a: fine, url: url.to_string() });
+                    }
+                    _ => {}
+                }
+            }
             let grassetto = cell.flags.contains(Flags::BOLD);
             if fg == PREDEFINITO_TESTO && bg.is_none() && !grassetto {
                 continue;
