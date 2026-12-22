@@ -1823,6 +1823,24 @@ impl Finestra {
         Some(Punto { riga: riga as u16, car: car as u16 })
     }
 
+    fn scorri(&mut self, id: u64, ev: &ScrollEvent) {
+        let ch = self.celle.get(&id).map_or(13., |c| c.1);
+        let righe = match ev.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / ch,
+        };
+        // Il punto sotto il puntatore: ai programmi che usano il mouse arriva lì la rotella.
+        let punto = self.punto_sotto(id, ev.position).map(|p| (p.riga, p.car));
+        let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { return };
+        // Il trackpad manda pochi punti alla volta: si accumula il resto.
+        t.resto += righe;
+        let intere = t.resto.trunc();
+        if intere != 0. {
+            t.resto -= intere;
+            self.coll.manda(Richiesta::Scorri { id, righe: intere as i32, punto });
+        }
+    }
+
     fn tasto(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
@@ -2605,21 +2623,7 @@ impl Render for Finestra {
                     if this.attivo != Some(id) {
                         return;
                     }
-                    let ch = this.celle.get(&id).map_or(13., |c| c.1);
-                    let righe = match ev.delta {
-                        ScrollDelta::Lines(p) => p.y,
-                        ScrollDelta::Pixels(p) => f32::from(p.y) / ch,
-                    };
-                    // Il punto sotto il puntatore: ai programmi che usano il mouse arriva lì la rotella.
-                    let punto = this.punto_sotto(id, ev.position).map(|p| (p.riga, p.car));
-                    let Some(t) = this.tessere.iter_mut().find(|t| t.info.id == id) else { return };
-                    // Il trackpad manda pochi punti alla volta: si accumula il resto.
-                    t.resto += righe;
-                    let intere = t.resto.trunc();
-                    if intere != 0. {
-                        t.resto -= intere;
-                        this.coll.manda(Richiesta::Scorri { id, righe: intere as i32, punto });
-                    }
+                    this.scorri(id, ev);
                 }))
                 // Riserva il posto al pulsante anche nelle barre strette e nella striscia degli avvisi.
                 .child(

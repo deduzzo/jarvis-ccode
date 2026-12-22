@@ -124,6 +124,7 @@ impl Finestra {
             ("coord-sinistra", "Colonna a sinistra", Posizione(Preset::Sinistra)),
             ("coord-destra", "Colonna a destra", Posizione(Preset::Destra)),
             ("coord-riquadro", "Riquadro in basso a destra", Posizione(Preset::Riquadro)),
+            ("coord-riquadro-sinistra", "Riquadro in basso a sinistra", Posizione(Preset::RiquadroSinistra)),
             ("coord-separata", "Finestra separata", Posizione(Preset::Separata)),
         ];
         if c.preset == Preset::Separata {
@@ -189,6 +190,7 @@ impl Finestra {
             Preset::Sinistra => (0., 4., 0.),
             Preset::Destra => (4., 0., 0.),
             Preset::Riquadro => (4., 0., 4.),
+            Preset::RiquadroSinistra => (0., 4., 4.),
             Preset::Separata => (0., 0., 0.),
         };
         let (w, h) = ((r.w - sx - dx).max(0.), (r.h - su).max(0.));
@@ -290,6 +292,11 @@ impl Finestra {
                 .overflow_hidden()
                 .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.border_color(rgb(0x5ee0d0)))
                 .on_drop(cx.listener(move |this, file: &gpui::ExternalPaths, window, cx| this.ricevi_file(id, file, window, cx)))
+                // Anche senza tastiera: chi ci tiene il mouse sopra lo sta leggendo.
+                .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.scorri(id, ev);
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {

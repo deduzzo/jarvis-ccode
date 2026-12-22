@@ -131,6 +131,61 @@ fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
     assert_eq!(c.riquadro, Some((280., 440.)));
 }
 
+#[gpui::test]
+fn sul_coordinatore_la_rotella_scorre_anche_senza_tastiera(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    let p = cx.debug_bounds("terminale-coord").unwrap().center();
+    let gira = |cx: &mut VisualTestContext, dy: f32| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(dy)));
+        cx.simulate_event(ScrollEvent { position: p, delta, ..Default::default() });
+        cx.run_until_parked();
+        rx.try_iter().filter_map(|r| if let Richiesta::Scorri { id, righe, .. } = r { Some((id, righe)) } else { None }).collect::<Vec<_>>()
+    };
+    for attiva in [1, 3] {
+        let ch = vista.update(cx, |f, cx| {
+            f.attiva(attiva);
+            cx.notify();
+            f.celle[&3].1
+        });
+        cx.run_until_parked();
+        assert_eq!(gira(cx, 3. * ch + 0.5), [(3, 3)], "attiva {attiva}");
+        assert_eq!(gira(cx, -2. * ch - 0.5), [(3, -2)]);
+        // Il trackpad manda pochi punti alla volta.
+        assert_eq!(gira(cx, 0.6 * ch), []);
+        assert_eq!(gira(cx, 0.6 * ch), [(3, 1)]);
+        gira(cx, -0.2 * ch);
+    }
+}
+
+#[gpui::test]
+fn il_coordinatore_va_anche_in_basso_a_sinistra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, _) = banco(cx, file.clone());
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "coord-menu");
+    clic(cx, "coord-riquadro-sinistra");
+    assert_eq!(Impostazioni::carica(&file).coordinatore.preset, impostazioni::Preset::RiquadroSinistra);
+    let c = cx.debug_bounds("terminale-coord").unwrap();
+    assert!(f32::from(c.origin.x) < 20. && f32::from(c.bottom()) > 880., "{c:?}");
+    let scelta = vista.update(cx, |f, _| f.rett[&1]);
+    assert!((scelta.x + scelta.w - 1392.).abs() < 0.1 && scelta.h > 800., "a tutta altezza dall'altra parte: {scelta:?}");
+    // I bordi seguono il mouse anche da questo lato.
+    trascina(cx, "presa-attiva", -50., 0.);
+    let dopo = vista.update(cx, |f, _| f.rett[&1]);
+    assert!((dopo.w - scelta.w - 50.).abs() < 1., "{scelta:?} {dopo:?}");
+    let prima = cx.debug_bounds("terminale-coord").unwrap().size;
+    trascina(cx, "presa-coord", 40., -40.);
+    let ora = cx.debug_bounds("terminale-coord").unwrap().size;
+    assert!(ora.width > prima.width + px(20.) && ora.height > prima.height + px(20.), "{prima:?} {ora:?}");
+}
+
 fn premi(cx: &mut VisualTestContext, r: Rett, dy: f32, numero: usize) {
     let p = point(px(r.x + 60.), px(r.y + dy));
     cx.simulate_mouse_move(p, None, Default::default());

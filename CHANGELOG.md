@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Il coordinatore può stare anche nel riquadro in basso a sinistra: **◆ Coordinatore → Riquadro in basso a sinistra**. La sessione attiva sta allora a destra, a tutta altezza, con le altre accanto e sopra il coordinatore.
 - Le sessioni possono fare deploy e rilasci: chiedono di eseguire uno script del progetto fuori dalla gabbia, in un terminale che puoi guardare. La prima volta decidi tu, poi basta il coordinatore finché lo script non cambia. Ogni scelta resta nel registro delle decisioni.
 - Quando una sessione che non è quella attiva aspetta una tua scelta, al suo centro compare un riquadro ben visibile con i pulsanti per rispondere. Se la porti in primo piano, la richiesta torna nella barra in alto.
 - Chi sta lavorando si riconosce a colpo d'occhio: una stellina verde animata accanto al nome e la barra del titolo che si colora di verde. Con «Riduci movimento» il segno resta, ma fermo.
@@ -28,6 +29,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Correzioni
 
+- Il pannello del coordinatore scorre con il trackpad e la rotella, con Claude e con Codex, anche se la tastiera è su un'altra sessione.
 - Il secondo clic di un doppio clic non sceglie più la sessione che nel frattempo è finita sotto il puntatore.
 - L'uscita e l'ibernazione non restano più appese quando il custode non riesce a chiudere subito le sue connessioni, per esempio con troppi file aperti.
 - I suggerimenti che Claude Code propone nella riga del prompt sono più spenti del testo normale: prima sembravano già scritti. Vale per tutto il testo attenuato nei terminali.

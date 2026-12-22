@@ -282,6 +282,7 @@ impl Finestra {
             Preset::Sinistra => (r.x + r.w - 5., r.y, 7., r.h, CursorStyle::ResizeLeftRight),
             Preset::Destra => (r.x - 2., r.y, 7., r.h, CursorStyle::ResizeLeftRight),
             Preset::Riquadro => (r.x - 3., r.y - 3., 15., 15., CursorStyle::ResizeUpLeftDownRight),
+            Preset::RiquadroSinistra => (r.x + r.w - 12., r.y - 3., 15., 15., CursorStyle::ResizeUpRightDownLeft),
             Preset::Separata => unreachable!("la finestra ha già i suoi bordi"),
         };
         let (presa_w, presa_h) = if w > h {
@@ -329,7 +330,7 @@ impl Finestra {
                 let distanza = match self.imp.coordinatore.preset {
                     Preset::Fascia => dy.abs(),
                     Preset::Sinistra | Preset::Destra => dx.abs(),
-                    Preset::Riquadro => dx.abs().max(dy.abs()),
+                    Preset::Riquadro | Preset::RiquadroSinistra => dx.abs().max(dy.abs()),
                     Preset::Separata => return,
                 };
                 if !*mosso && distanza <= bordi::SOGLIA_TRASCINAMENTO {
@@ -346,6 +347,8 @@ impl Finestra {
                 }
                 *mosso = true;
                 if let Some(d) = &self.disposizione {
+                    // Dallo specchio l'attiva si allarga verso sinistra.
+                    let delta = if *verticale && d.aree.specchiata() { -delta } else { delta };
                     self.imp.larghezza_attiva = d.aree.quota_attiva(*verticale, *lunga + delta, d.minimi);
                 }
             }
