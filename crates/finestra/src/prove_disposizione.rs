@@ -393,6 +393,33 @@ fn i_pulsanti_del_riquadro_ignorano_i_clic_appena_compare(cx: &mut TestAppContex
     }
 }
 
+/// Se cambiano misure o pulsanti, sotto il puntatore può esserci un'altra risposta.
+#[gpui::test]
+fn la_pausa_sui_clic_riparte_se_il_riquadro_cambia(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 5, 2, permesso("cargo test", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let risponde = |r: Richiesta| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, .. });
+    // Più alta: la tessera comincia nello stesso punto, ma i pulsanti al centro si spostano.
+    aspetta_riquadro(&vista, cx);
+    let prima = vista.update(cx, |f, _| f.rett[&2]);
+    cx.simulate_resize(size(px(1400.), px(980.)));
+    cx.run_until_parked();
+    let dopo = vista.update(cx, |f, _| f.rett[&2]);
+    assert!((prima.x, prima.y) == (dopo.x, dopo.y) && prima.h != dopo.h, "{prima:?} {dopo:?}");
+    clic(cx, "scelta-2-0");
+    assert!(!rx.try_iter().any(risponde));
+    aspetta_riquadro(&vista, cx);
+    clic(cx, "scelta-2-0");
+    assert!(rx.try_iter().any(risponde));
+}
+
 #[gpui::test]
 fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();

@@ -28,14 +28,23 @@ pub struct Piano {
     pub risposte: bool,
 }
 
+/// I caratteri che si vedono e di cui si conosce l'ingombro. Un elenco chiuso: restano fuori
+/// quelli di controllo, invisibili, che invertono l'ordine, che si sovrappongono o larghissimi.
+fn si_vede(c: char) -> bool {
+    matches!(c,
+        ' '..='~' | '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{2ff}' | '\u{370}'..='\u{482}' | '\u{48a}'..='\u{52f}'
+        | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{203a}' | '€' | '\u{2190}'..='\u{21ff}' | '\u{2500}'..='\u{257f}'
+        | '\u{3001}'..='\u{3029}' | '\u{3041}'..='\u{3096}' | '\u{30a0}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}')
+}
+
 /// Larghezza mai inferiore a quella vera: se il conto sbaglia, sbaglia nascondendo «Consenti».
 fn largo(s: &str) -> f32 {
     let em = |c: char| match c {
         'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.,
         ' '..='~' if c.is_ascii_uppercase() => 0.8,
         ' '..='~' => 0.65,
-        // Lettere accentate, greche e cirilliche, punteggiatura, ideogrammi, coreano.
-        '\u{a0}'..='\u{4ff}' | '\u{2000}'..='\u{203a}' | '\u{3000}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => 1.1,
+        c if si_vede(c) => 1.1,
         // Gli altri possono essere larghi quanto una parola intera.
         _ => 12.,
     };
@@ -96,8 +105,8 @@ pub fn piano(testo: &str, etichette: &[&str], w: f32, h: f32) -> Option<Piano> {
         return None;
     }
     if righe(testo, w) <= posto {
-        // Un segno di controllo non si vede: chi legge non sa che c'è.
-        let intero = !testo.chars().any(|c| c.is_control() && c != '\n');
+        // Il custode li toglie già dai permessi: qui non ci si affida solo a lui.
+        let intero = testo.chars().all(|c| c == '\n' || si_vede(c));
         return Some(Piano { testo: testo.into(), intero, risposte });
     }
     // Il più lungo inizio che entra di sicuro, con i puntini.
@@ -110,8 +119,15 @@ pub fn piano(testo: &str, etichette: &[&str], w: f32, h: f32) -> Option<Piano> {
     Some(Piano { testo: richieste::accorciato(testo, entra.max(1)), intero: false, risposte })
 }
 
-/// Che cosa si chiede (tipo e numero) e in che punto della finestra.
-pub type Chiave = (&'static str, u64, i32, i32);
+/// Tutto ciò che decide quale risposta c'è sotto il puntatore.
+#[derive(PartialEq)]
+pub struct Chiave {
+    tipo: &'static str,
+    numero: u64,
+    tessera: Rett,
+    corpo_h: f32,
+    risposte: Vec<String>,
+}
 
 #[derive(Clone)]
 enum Azione {
@@ -183,8 +199,8 @@ impl Finestra {
         let r = self.disegna_scelta(id, d.w - 4., h, cx);
         // Da quando questa scelta è in questo punto: i clic partiti prima non rispondono.
         match &r {
-            Some((tipo, numero, _)) => {
-                let chiave = (*tipo, *numero, d.x as i32, d.y as i32);
+            Some((tipo, numero, risposte, _)) => {
+                let chiave = Chiave { tipo, numero: *numero, tessera: d, corpo_h: h, risposte: risposte.clone() };
                 if self.scelte_comparse.get(&id).is_none_or(|(prima, _)| *prima != chiave) {
                     self.scelte_comparse.insert(id, (chiave, Instant::now()));
                 }
@@ -193,10 +209,10 @@ impl Finestra {
                 self.scelte_comparse.remove(&id);
             }
         }
-        r.map(|r| r.2)
+        r.map(|r| r.3)
     }
 
-    fn disegna_scelta(&self, id: u64, w: f32, h: f32, cx: &Context<Self>) -> Option<(&'static str, u64, AnyElement)> {
+    fn disegna_scelta(&self, id: u64, w: f32, h: f32, cx: &Context<Self>) -> Option<(&'static str, u64, Vec<String>, AnyElement)> {
         let mut s = self.scelta_di(id)?;
         let etichette: Vec<&str> = s.risposte.iter().map(|r| r.0.as_str()).collect();
         let p = piano(&s.testo, &etichette, w - 2. * BORDO, h - BORDO)?;
@@ -211,6 +227,7 @@ impl Finestra {
         if permesso || s.risposte.is_empty() {
             s.risposte.push(("Apri".into(), OPZIONI, Azione::Vai));
         }
+        let testi = s.risposte.iter().map(|r| r.0.clone()).collect();
         let pulsanti = s.risposte.into_iter().enumerate().map(|(i, (testo, colore, azione))| {
             div()
                 .h(px(PULSANTE))
@@ -276,7 +293,7 @@ impl Finestra {
             )
             .child(div().overflow_hidden().child(p.testo))
             .child(div().pt(px(SPAZIO)).flex().flex_wrap().gap(px(SPAZIO)).children(pulsanti));
-        Some((s.tipo, s.numero, div().absolute().size_full().flex().items_center().justify_center().child(riquadro).into_any_element()))
+        Some((s.tipo, s.numero, testi, div().absolute().size_full().flex().items_center().justify_center().child(riquadro).into_any_element()))
     }
 }
 
@@ -309,8 +326,11 @@ mod prove {
             let p = piano(&format!("Bash: echo ciao{riempitivo}; rm -rf importante"), &["Consenti", "Nega"], 300., 160.).unwrap();
             assert!(!p.intero, "{:?}", &riempitivo[..4]);
         }
-        // Un segno di controllo non si vede: il testo non vale come letto neanche se è corto.
-        assert!(!piano("Bash: ls\r; rm x", &["Consenti", "Nega"], 400., 300.).unwrap().intero);
+        // Ciò che non si vede, va a capo di nascosto o inverte l'ordine: non vale come letto.
+        for c in ['\r', '\u{ad}', '\u{61c}', '\u{180e}', '\u{200b}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202e}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{3164}', '\u{feff}', '\u{fff9}', '\u{e0041}'] {
+            assert!(!piano(&format!("Bash: ls{c}; rm x"), &["Consenti", "Nega"], 400., 300.).unwrap().intero, "{c:?}");
+        }
+        assert!(piano("Bash: echo «perché così» — 日本語 Привет", &["Consenti", "Nega"], 400., 300.).unwrap().intero);
     }
 
     #[test]
