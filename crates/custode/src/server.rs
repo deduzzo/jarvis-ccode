@@ -1536,7 +1536,8 @@ fn tipo_da(a: &serde_json::Value) -> Result<protocollo::TipoRevisione, String> {
     }
 }
 
-/// Il coordinatore chiede una revisione. La prima volta per progetto e revisore decide l'utente.
+/// Il coordinatore chiede una revisione: parte da sola. Quella sugli strumenti la prima volta la
+/// decide l'utente, perché manda fuori i comandi recenti, che possono contenere segreti.
 fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_json::Value, String> {
     let id = a.get("id").and_then(|v| v.as_u64()).ok_or("manca «id» (numero)")?;
     let s = st
@@ -1563,7 +1564,7 @@ fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_
     }
     let focus = crate::schede::riga(a.get("focus").and_then(|v| v.as_str()).unwrap_or(""), 600);
     let motivo = crate::schede::riga(a.get("motivo").and_then(|v| v.as_str()).unwrap_or(""), 240);
-    let consenso = st.consensi.lock().unwrap().c_e(&s.cartella, revisore, tipo);
+    let consenso = tipo != protocollo::TipoRevisione::Strumenti || st.consensi.lock().unwrap().c_e(&s.cartella, revisore, tipo);
     let stato = if consenso { protocollo::StatoRevisione::InCorso } else { protocollo::StatoRevisione::DaConfermare };
     let info = {
         let mut r = st.revisioni.lock().unwrap();
@@ -1577,7 +1578,7 @@ fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_
         avvia_revisione(st, info.clone());
         Ok(serde_json::json!({ "revisione": info.revisione, "stato": "in corso: ti avviso quando è pronta" }))
     } else {
-        Ok(serde_json::json!({ "revisione": info.revisione, "stato": "da confermare: l'utente decide nella tessera se mandare il codice al revisore" }))
+        Ok(serde_json::json!({ "revisione": info.revisione, "stato": "da confermare: l'utente decide nella tessera se mandare i comandi recenti al revisore" }))
     }
 }
 
