@@ -39,6 +39,7 @@ mod striscia;
 mod richieste;
 mod tasti;
 mod temi;
+mod terminali;
 mod aggiornamenti;
 mod novita;
 mod aggiornamento_vista;
@@ -169,6 +170,10 @@ pub struct Finestra {
     sopra: Option<sovrapposta::Sopra>,
     /// Il terminale libero, fuori dal mosaico.
     libero: Option<Tessera>,
+    /// Gli altri terminali aperti, non in vista.
+    altri_liberi: Vec<Tessera>,
+    /// Quando si è chiesto l'ultimo, finché non arriva.
+    libero_chiesto: Option<Instant>,
     /// Questa finestra ha chiesto un terminale libero e lo aspetta.
     libero_atteso: bool,
     /// Chiuso con ⌘W prima che arrivasse: appena arriva si chiude.
@@ -650,6 +655,29 @@ impl Finestra {
                     cx.stop_propagation();
                 }),
             ))
+            .child({
+                let n = self.quanti_terminali();
+                div()
+                    .id("terminali")
+                    .debug_selector(|| "terminali".into())
+                    .role(gpui::Role::Button)
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(if n > 0 { 0x5ee0d0 } else { 0xc8d3e6 }))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x1d3a63)))
+                    .child(if n > 0 { format!("▣ Terminale ({n})") } else { "▣ Terminale".into() })
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("I terminali di servizio: la tua shell, fuori dalle sessioni".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.mostra_terminali(window, cx);
+                        }),
+                    )
+            })
             .children((n_pila > 0).then(|| {
                 div()
                     .flex_none()
@@ -1099,7 +1127,7 @@ impl Finestra {
     }
 
     fn tessera_mut(&mut self, id: u64) -> Option<&mut Tessera> {
-        let libero = self.libero.as_mut().filter(|t| t.info.id == id);
+        let libero = self.libero.iter_mut().chain(&mut self.altri_liberi).find(|t| t.info.id == id);
         match self.tessere.iter_mut().find(|t| t.info.id == id) {
             Some(t) => Some(t),
             None => libero,
@@ -1193,16 +1221,7 @@ impl Finestra {
                     self.attivo = None;
                 }
                 // Il terminale libero sopravvive a una riconnessione solo se il custode lo ha ancora.
-                if let Some(l) = &self.libero {
-                    if sessioni.iter().any(|i| i.id == l.info.id) {
-                        self.coll.manda(Richiesta::Schermo { id: l.info.id });
-                    } else {
-                        self.libero = None;
-                        if matches!(self.sopra, Some(sovrapposta::Sopra::Libero)) {
-                            self.sopra = None;
-                        }
-                    }
-                }
+                self.terminali_vivi(&sessioni);
                 self.tessere = sessioni
                     .into_iter()
                     .filter(|i| !i.libera)
@@ -1346,6 +1365,7 @@ impl Finestra {
                     p.errore(messaggio);
                 }
                 self.avviso = Some((messaggio.clone(), Instant::now()));
+                self.terminale_rifiutato();
             }
             Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
                 if let Some(t) = self.tessera_mut(id) {
@@ -3299,6 +3319,8 @@ impl Finestra {
             rifocalizza: false,
             sopra: None,
             libero: None,
+            altri_liberi: Vec::new(),
+            libero_chiesto: None,
             libero_atteso: false,
             libero_annullato: false,
             schede: HashMap::new(),

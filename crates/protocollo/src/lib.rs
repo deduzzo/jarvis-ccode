@@ -65,6 +65,8 @@ pub enum Richiesta {
     ScartaProposta { proposta: u64 },
     /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
     ApriLibero { da: u64, comando: String },
+    /// Dalla finestra: un terminale di servizio in `cartella`, o nella casa dell'utente.
+    ApriServizio { cartella: Option<PathBuf> },
     Chiudi { id: u64 },
     Tasti {
         id: u64,

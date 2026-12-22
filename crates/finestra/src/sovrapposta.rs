@@ -98,15 +98,7 @@ impl Finestra {
                 self.avviso = Some(("La sessione è in sola lettura. Sbloccala per aprire un terminale libero.".into(), Instant::now()));
             }
             Some(Bersaglio::Comando(comando)) => {
-                // Un terminale libero per volta: quello vecchio si chiude.
-                if let Some(v) = self.libero.take() {
-                    self.coll.manda(Richiesta::Chiudi { id: v.info.id });
-                }
-                self.libero_atteso = true;
-                self.libero_annullato = false;
-                self.coll.manda(Richiesta::ApriLibero { da: id, comando });
-                self.sopra = Some(Sopra::Libero);
-                self.fuoco.focus(window, cx);
+                self.chiedi_terminale(Richiesta::ApriLibero { da: id, comando }, window, cx);
             }
             None => {}
         }
@@ -262,7 +254,13 @@ impl Finestra {
                 // Ancora in arrivo: lo si chiude appena il custode lo annuncia.
                 None => self.libero_annullato = self.libero_atteso,
             }
-            self.chiudi_sopra(true, window, cx);
+            if self.libero_annullato {
+                self.chiudi_sopra(true, window, cx);
+            } else {
+                self.dopo_terminale();
+                self.fuoco.focus(window, cx);
+                cx.notify();
+            }
         } else {
             self.chiudi_sopra(false, window, cx);
         }
@@ -270,16 +268,17 @@ impl Finestra {
 
     /// Il terminale libero è arrivato dal custode (solo se l'ha chiesto questa finestra).
     pub(crate) fn libero_aperto(&mut self, info: protocollo::Info) {
-        if !self.libero_atteso {
+        if !self.e_quello_chiesto() {
             return;
         }
         self.libero_atteso = false;
         let id = info.id;
         if std::mem::take(&mut self.libero_annullato) {
             self.coll.manda(Richiesta::Chiudi { id });
+            self.riprendi_terminale();
             return;
         }
-        self.libero = Some(Tessera::nuova(info));
+        self.altri_liberi.extend(self.libero.replace(Tessera::nuova(info)));
         self.coll.manda(Richiesta::Schermo { id });
     }
 
@@ -287,12 +286,12 @@ impl Finestra {
     pub(crate) fn libero_uscito(&mut self, id: u64) -> bool {
         if self.libero.as_ref().is_some_and(|t| t.info.id == id) {
             self.libero = None;
-            if matches!(self.sopra, Some(Sopra::Libero)) {
-                self.sopra = None;
-            }
+            self.dopo_terminale();
             return true;
         }
-        false
+        let prima = self.altri_liberi.len();
+        self.altri_liberi.retain(|t| t.info.id != id);
+        self.altri_liberi.len() < prima
     }
 
     /// Byte al terminale libero, se è quello in vista.
@@ -307,10 +306,9 @@ impl Finestra {
         true
     }
 
-    /// Il riquadro sopra il mosaico, se ce n'è uno; altrimenti, se il terminale libero è
-    /// nascosto, la pillola per riaprirlo.
+    /// Il riquadro sopra il mosaico, se ce n'è uno. I terminali nascosti si riaprono dalla barra.
     pub(crate) fn vista_sopra(&mut self, vw: f32, vh: f32, f: f32, rapporto: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(sopra) = &self.sopra else { return self.pillola_libero(cx) };
+        let sopra = self.sopra.as_ref()?;
         let (x0, y0) = ((vw * 0.06).max(12.), (vh * 0.07).max(12.));
         let (w, h) = (vw - 2. * x0, vh - 2. * y0);
         let bottone = |testo: String, colore: u32| {
@@ -461,7 +459,7 @@ impl Finestra {
                     None => div().text_color(rgb(0x9fb0c8)).child("Apro il terminale…").into_any_element(),
                     Some(t) => {
                         let cols = (((w - 40.) / cw) as u16).max(10);
-                        let righe = (((h - 90.) / ch) as u16).max(3);
+                        let righe = (((h - 126.) / ch) as u16).max(3);
                         if t.inviate != (cols, righe) {
                             t.inviate = (cols, righe);
                             self.coll.manda(Richiesta::Dimensione { id: t.info.id, cols, righe });
@@ -489,9 +487,10 @@ impl Finestra {
                             .into_any_element()
                     }
                 };
+                let corpo = div().flex_1().min_h_0().flex().flex_col().gap_2().child(self.schede_terminali(cx)).child(corpo).into_any_element();
                 let nome = self.libero.as_ref().map(|t| t.info.nome.clone()).unwrap_or_default();
                 (
-                    format!("Terminale libero · {nome}"),
+                    format!("Terminale · {nome}"),
                     crate::scorciatoie::etichetta("Il comando parte solo con il tuo Invio · ✕ nasconde · ⌘W chiude").into_owned().into(),
                     corpo,
                 )
@@ -544,34 +543,6 @@ impl Finestra {
                     }),
                 )
                 .child(riquadro)
-                .into_any_element(),
-        )
-    }
-
-    /// Terminale libero nascosto: una pillola in basso a destra per riaprirlo.
-    fn pillola_libero(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.libero.as_ref()?;
-        Some(
-            div()
-                .absolute()
-                .bottom(px(14.))
-                .right(px(16.))
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(0x14294a))
-                .border_1()
-                .border_color(rgb(TEAL))
-                .font_family(".SystemUIFont")
-                .text_size(px(12.))
-                .cursor_pointer()
-                .child(format!("▣ Terminale libero · {}", t.info.nome))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.sopra = Some(Sopra::Libero);
-                    this.fuoco.focus(window, cx);
-                    cx.notify();
-                }))
                 .into_any_element(),
         )
     }
