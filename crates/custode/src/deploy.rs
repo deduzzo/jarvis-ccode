@@ -18,6 +18,8 @@ use crate::server::{self, Cliente, Condiviso, Ordine, blocca};
 use crate::sessione::Sessione;
 
 const COMANDO_MAX: usize = 200;
+const SHELL: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
+const CARTELLE_SHELL: [&str; 4] = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
 /// Su Linux un argomento non può superare 128 KiB.
 const SCRIPT_MAX: u64 = 100 * 1024;
 /// Se il coordinatore non decide entro questo tempo, decide l'utente.
@@ -328,11 +330,11 @@ fn da_eseguire(contenuto: &[u8]) -> Result<(String, String), String> {
     let shell = testo.and_then(|t| {
         let riga = t.lines().next()?.strip_prefix("#!")?.trim();
         let mut parole = riga.split_whitespace();
-        let mut nome = parole.next().filter(|p| p.starts_with('/') && p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)))?;
-        if nome == "/usr/bin/env" {
-            nome = parole.next()?;
-        }
-        let nota = ["sh", "bash", "zsh", "dash", "ksh"].contains(&nome.rsplit('/').next()?);
+        // Solo shell di sistema: il percorso finisce nel copione, e uno del progetto si può cambiare.
+        let nota = match parole.next()? {
+            "/usr/bin/env" => SHELL.contains(&parole.next()?),
+            p => p.rsplit_once('/').is_some_and(|(dir, nome)| CARTELLE_SHELL.contains(&dir) && SHELL.contains(&nome)),
+        };
         let opzioni = parole.all(|p| p.len() > 1 && p.starts_with('-') && p[1..].chars().all(|c| "eux".contains(c)));
         (nota && opzioni).then(|| riga.split_whitespace().collect::<Vec<_>>().join(" "))
     });
@@ -468,7 +470,7 @@ mod prove {
         assert_eq!(shell("#!/bin/zsh\nls\n").unwrap(), "/bin/zsh");
         assert_eq!(shell("#! /usr/bin/env  bash\n").unwrap(), "/usr/bin/env bash");
         assert_eq!(shell("#!/bin/bash -eu\n").unwrap(), "/bin/bash -eu");
-        for no in ["", "ls\n", "#!/usr/bin/env python3\n", "#!/usr/bin/env -S bash\n", "#!/bin/sh;ls\n", "#!/bin/bash -c\n", "#!/bin/bash x\n", "#!bash\n", "#!/bin/bash\necho ${#BASH_SOURCE[@]}\n", "#!/bin/sh\n\0"] {
+        for no in ["", "ls\n", "#!/usr/bin/env python3\n", "#!/usr/bin/env -S bash\n", "#!/bin/sh;ls\n", "#!/bin/bash -c\n", "#!/bin/bash x\n", "#!bash\n", "#!/usr/bin/env $(touch${IFS}x)/bash\n", "#!/usr/bin/env ./bash\n", "#!/usr/bin/env\n", "#!/Users/x/progetto/bash\n", "#!/bin/../x/bash\n", "#!/bin/bash\necho ${#BASH_SOURCE[@]}\n", "#!/bin/sh\n\0"] {
             assert!(shell(no).is_err(), "{no:?}");
         }
     }
