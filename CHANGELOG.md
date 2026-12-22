@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.22] - 2026-12-22 18:17
+
 ### Novità
 
 - **Sessione → Riavvia tutte le sessioni**: dopo aver aggiornato Claude Code, Codex o Goose, gli agenti ripartono con la versione nuova e la stessa conversazione, senza chiudere Jarvis CCode. Chi sta lavorando riparte appena ha finito.
