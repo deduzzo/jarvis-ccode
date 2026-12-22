@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- Chi sta lavorando si riconosce a colpo d'occhio: una stellina verde animata accanto al nome e la barra del titolo che si colora di verde. Con «Riduci movimento» il segno resta, ma fermo.
 - Quando una sessione che non è quella attiva aspetta una tua scelta, al suo centro compare un riquadro ben visibile con i pulsanti per rispondere. Se la porti in primo piano, la richiesta torna nella barra in alto.
 
 ### Miglioramenti

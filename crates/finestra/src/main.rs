@@ -15,6 +15,7 @@ mod disposizione;
 mod fascia;
 mod foto_mockup;
 mod pulizia_vista;
+mod lavoro;
 mod locali_vista;
 mod link;
 mod lucchetto;
@@ -2181,6 +2182,8 @@ impl Render for Finestra {
         let mut dimensioni_nuove = Vec::new();
         let ms_retro = self.retro_t0.elapsed().as_millis();
         let mut passo_retro: Option<u32> = None;
+        let (stella, forza) = lavoro::fotogramma((!movimento_ridotto).then_some(ms_retro));
+        let mut lavorano = false;
         for (id, posto) in posti {
             let (r, intera) = match posto {
                 Posto::Intera(r) => (r, true),
@@ -2345,6 +2348,10 @@ impl Render for Finestra {
                 nome
             };
             let sintesi = t.info.sintesi;
+            let in_attesa = self.richieste.della(id).is_some() || self.domande.iter().any(|q| q.1 == id);
+            let lavora = lavoro::lavora(sintesi, in_attesa);
+            lavorano |= lavora;
+            let fondo_titolo = if lavora { lavoro::barra(tema, forza) } else { tema.titolo };
             let (etichetta, colore_etichetta) = if self.da_chiudere == Some(id) {
                 ("× o Cmd+W ancora per chiudere, Esc per annullare", 0xff8f8f)
             } else {
@@ -2483,6 +2490,7 @@ impl Render for Finestra {
                 .text_color(rgb(tema.titolo_testo))
                 .whitespace_nowrap()
                 .children(lucchetto)
+                .children(lavora.then(|| lavoro::stellina(id, stella, lavoro::segno(tema), titolo_font)))
                 .child(
                     div().flex_1().min_w(px(if breve.is_some() { 0. } else { 56. })).overflow_hidden().font_weight(FontWeight::SEMIBOLD)
                         .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),
@@ -2597,8 +2605,8 @@ impl Render for Finestra {
                         .h(px(titolo_h))
                         .text_size(px(titolo_font))
                         .line_height(px(titolo_h))
-                        .bg(rgb(tema.titolo))
-                        .when(!attivo, |d| d.group_hover("tessera", |d| d.bg(rgb(temi::mescola(tema.titolo, tema.bordo_attivo, 0.18)))))
+                        .bg(rgb(fondo_titolo))
+                        .when(!attivo, |d| d.group_hover("tessera", |d| d.bg(rgb(temi::mescola(fondo_titolo, tema.bordo_attivo, 0.18)))))
                         .child(barra)
                         .child(Self::pulsante_primo_piano(id, primo_piano == Some(id), tema, cx))
                         .child(Self::pulsante_chiudi(id, self.da_chiudere == Some(id), tema, cx)),
@@ -2641,7 +2649,9 @@ impl Render for Finestra {
             self.coll.manda(d);
         }
         self.retro_passo = passo_retro;
-        if let Some(passo) = passo_retro
+        // La stellina di chi lavora usa lo stesso risveglio dell'effetto, al ritmo più svelto dei due.
+        let passo = passo_retro.into_iter().chain((lavorano && !movimento_ridotto).then_some(lavoro::PASSO_MS)).min();
+        if let Some(passo) = passo
             && !self.retro_sveglia
         {
             self.retro_sveglia = true;

@@ -453,6 +453,51 @@ fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge
     }
 }
 
+/// Si vede a colpo d'occhio chi lavora, e l'animazione gira solo finché serve.
+#[gpui::test]
+fn chi_lavora_ha_la_stellina_e_l_animazione_si_ferma_con_lui(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    let stato = |cx: &mut VisualTestContext, s: protocollo::Sintesi, ridotto: bool| {
+        vista.update(cx, |f, cx| {
+            f.imp.riduci_movimento = ridotto;
+            f.tessera_mut(2).unwrap().info.sintesi = s;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    };
+    use protocollo::Sintesi::{AspettaPrompt, InProduzione};
+    stato(cx, AspettaPrompt, false);
+    assert!(cx.debug_bounds("lavora-1").is_none() && cx.debug_bounds("lavora-2").is_none());
+    vista.update(cx, |f, _| assert!(!f.retro_sveglia, "nessuno lavora: niente risvegli"));
+    stato(cx, InProduzione, false);
+    // Il posto della stellina nella barra: la tessera intanto può essere in movimento.
+    let posto = |cx: &mut VisualTestContext| {
+        let b = cx.debug_bounds("lavora-2").expect("manca la stellina");
+        let x = vista.update(cx, |f, _| f.visto[&2].x);
+        ((f32::from(b.origin.x) - x).round(), b.size.width)
+    };
+    let fissa = posto(cx);
+    assert!(cx.debug_bounds("lavora-1").is_none());
+    vista.update(cx, |f, _| assert!(f.retro_sveglia));
+    cx.executor().advance_clock(Duration::from_millis(lavoro::PASSO_MS as u64));
+    cx.run_until_parked();
+    assert_eq!(posto(cx), fissa, "il nome accanto non deve ballare");
+    // Con il movimento ridotto resta il segno, senza risvegli.
+    stato(cx, InProduzione, true);
+    assert!(cx.debug_bounds("lavora-2").is_some());
+    vista.update(cx, |f, _| assert!(!f.retro_sveglia));
+    // Chi aspetta una risposta non sta lavorando.
+    vista.update(cx, |f, cx| {
+        chiede(f, 1, 2, permesso("ls", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("lavora-2").is_none());
+}
+
 #[gpui::test]
 fn ridimensiona_tessere_e_azzera_col_doppio_clic_o_dal_menu(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
