@@ -131,6 +131,328 @@ fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
     assert_eq!(c.riquadro, Some((280., 440.)));
 }
 
+fn premi(cx: &mut VisualTestContext, r: Rett, dy: f32, numero: usize) {
+    let p = point(px(r.x + 60.), px(r.y + dy));
+    cx.simulate_mouse_move(p, None, Default::default());
+    cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: numero, ..Default::default() });
+    cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn la_tessera_scelta_va_a_sinistra_a_tutta_altezza_e_ci_resta(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1016.), px(852.)));
+    cx.run_until_parked();
+    let area = aree::calcola(1016., 852., Some(&Default::default())).mosaico;
+    let attesa = Rett { w: 600., ..area };
+    for id in [2, 1] {
+        let r = vista.update(cx, |f, _| f.rett[&id]);
+        premi(cx, r, 40., 1);
+        vista.update(cx, |f, _| {
+            assert_eq!((f.attivo, f.rett[&id]), (Some(id), attesa));
+            assert_eq!(f.rett[&(3 - id)], Rett { x: area.x + 600., w: 400., ..area });
+        });
+    }
+    // Stati, bozze e coordinatore non la spostano e non la riducono.
+    let griglia = vista.update(cx, |f, _| f.tessera(1).unwrap().inviate);
+    cx.simulate_input("bozza");
+    vista.update(cx, |f, cx| {
+        f.tessera_mut(2).unwrap().info.sintesi = protocollo::Sintesi::AspettaTe;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!(f.rett[&1], attesa));
+    cx.simulate_click(point(px(120.), px(780.)), Default::default());
+    cx.run_until_parked();
+    vista.update(cx, |f, _| {
+        assert_eq!((f.attivo, f.rett[&1]), (Some(3), attesa));
+        assert_eq!(f.tessera(1).unwrap().inviate, griglia, "il testo non deve ridursi se si scrive al coordinatore");
+    });
+}
+
+#[gpui::test]
+fn il_bordo_dell_attiva_si_trascina_si_ricorda_e_si_azzera(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, _) = banco(cx, file.clone());
+    cx.simulate_resize(size(px(1016.), px(852.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    trascina(cx, "presa-attiva", 1., 0.);
+    assert_eq!(Impostazioni::carica(&file).larghezza_attiva, 0.6, "un clic non cambia la misura");
+    trascina(cx, "presa-attiva", 100., 0.);
+    let imp = Impostazioni::carica(&file);
+    assert!((imp.larghezza_attiva - 0.7).abs() < 0.001 && imp.proporzioni.is_empty(), "{}", imp.larghezza_attiva);
+    // Vale per la prossima tessera scelta, non solo per questa.
+    vista.update(cx, |f, cx| {
+        assert!((f.rett[&1].w - 700.).abs() < 0.1);
+        f.attiva(2);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert!((f.rett[&2].w - 700.).abs() < 0.1));
+    // Mentre si scrive il bordo è fisso, come quelli delle altre tessere ferme.
+    cx.simulate_input("bozza");
+    assert!(cx.debug_bounds("presa-attiva").is_none());
+    cx.simulate_keystrokes("enter");
+    let p = cx.debug_bounds("presa-attiva").unwrap().center();
+    cx.simulate_mouse_move(p, None, Default::default());
+    cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: 2, ..Default::default() });
+    cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(Impostazioni::carica(&file).larghezza_attiva, 0.6);
+    vista.update(cx, |f, _| assert!((f.rett[&2].w - 600.).abs() < 0.1));
+}
+
+/// Dopo il primo clic sotto il puntatore c'è un'altra tessera: il secondo non deve sceglierla.
+#[gpui::test]
+fn il_secondo_clic_non_sceglie_la_tessera_che_ha_preso_il_posto(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1016.), px(852.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let r = vista.update(cx, |f, _| f.rett[&2]);
+    for numero in 1..=3 {
+        premi(cx, r, 200., numero);
+        vista.update(cx, |f, _| assert_eq!(f.attivo, Some(2), "clic {numero}"));
+    }
+    // Un clic nuovo nello stesso punto sceglie davvero la 1.
+    premi(cx, r, 200., 1);
+    vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1)));
+}
+
+fn info_nuova(id: u64, cartella: &std::path::Path) -> Info {
+    Info {
+        id,
+        cartella: cartella.into(),
+        nome: format!("sessione {id}"),
+        uuid: format!("prova-{id}"),
+        sintesi: protocollo::Sintesi::AspettaPrompt,
+        libera: false,
+        coordinatore: false,
+        sola_lettura: false,
+        locale: None,
+        codex: false,
+        goose: false,
+    }
+}
+
+#[gpui::test]
+fn la_sessione_aperta_da_qui_diventa_attiva_e_riceve_i_tasti(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let progetto = d.path().join("progetto");
+    std::fs::create_dir(&progetto).unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    // Con un'altra in primo piano la nuova resterebbe nella striscia, senza poterci scrivere.
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        f.primo_piano.alterna(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, cx| {
+        f.chiedi_apertura(Richiesta::Apri { cartella: progetto.clone() });
+        assert_eq!(f.attivo, Some(1), "finché non è aperta si scrive dove si era");
+        // Il custode può rispondere con il percorso senza collegamenti.
+        f.evento(Evento::Aperta { info: info_nuova(9, &progetto.canonicalize().unwrap()) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!((f.attivo, f.primo_piano.contiene(1), f.attivo_visibile), (Some(9), false, true)));
+    cx.simulate_input("ciao");
+    let inviati: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::Tasti { id, .. } = r { Some(id) } else { None }).collect();
+    assert!(!inviati.is_empty() && inviati.iter().all(|id| *id == 9), "{inviati:?}");
+}
+
+#[gpui::test]
+fn la_sessione_ripresa_dallo_standby_diventa_attiva(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, _| {
+        f.attiva(1);
+        f.chiedi_apertura(Richiesta::Riprendi { id: 7 });
+        f.evento(Evento::Aperta { info: info_nuova(8, d.path()) });
+        assert_eq!(f.attivo, Some(1), "la 8 non l'ha chiesta nessuno da qui");
+        f.evento(Evento::Aperta { info: info_nuova(7, d.path()) });
+        assert_eq!(f.attivo, Some(7));
+    });
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::Riprendi { id: 7 })));
+}
+
+/// Chi sta scrivendo non deve ritrovarsi altrove per una scelta che non ha fatto.
+#[gpui::test]
+fn le_sessioni_aperte_da_altri_o_superate_da_un_clic_non_prendono_la_tastiera(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, _| {
+        f.attiva(1);
+        f.evento(Evento::Aperta { info: info_nuova(9, d.path()) });
+        assert_eq!(f.attivo, Some(1), "aperta dal coordinatore");
+        f.chiedi_apertura(Richiesta::Apri { cartella: d.path().join("altro") });
+        f.evento(Evento::Aperta { info: info_nuova(10, d.path()) });
+        assert_eq!(f.attivo, Some(1), "un'altra cartella");
+        f.chiedi_apertura(Richiesta::Apri { cartella: d.path().into() });
+    });
+    cx.run_until_parked();
+    let r = vista.update(cx, |f, _| f.rett[&2]);
+    cx.simulate_click(point(px(r.x + 60.), px(r.y + 40.)), Default::default());
+    cx.run_until_parked();
+    vista.update(cx, |f, _| {
+        assert_eq!(f.attivo, Some(2));
+        f.evento(Evento::Aperta { info: info_nuova(11, d.path()) });
+        assert_eq!(f.attivo, Some(2), "dopo la richiesta l'utente ha scelto un'altra sessione");
+    });
+}
+
+fn chiede(f: &mut Finestra, richiesta: u64, id: u64, tipo: TipoRichiesta) {
+    // Comparsa da un po': subito dopo i clic si ignorano.
+    let prima = Instant::now() - Duration::from_secs(2);
+    f.richieste.evento(&Evento::RichiestaAperta { info: protocollo::InfoRichiesta { richiesta, id, aperta_da_s: 0, tipo } }, prima);
+}
+
+fn permesso(dettaglio: &str, completo: bool) -> TipoRichiesta {
+    TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: dettaglio.into(), completo }
+}
+
+#[gpui::test]
+fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 5, 2, permesso("cargo test", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let r = vista.update(cx, |f, _| f.rett[&2]);
+    let riquadro = cx.debug_bounds("scelta-2").expect("manca il riquadro");
+    let (centro, c) = (riquadro.center(), point(px(r.x + r.w / 2.), px(r.y + r.h / 2.)));
+    assert!((centro.x - c.x).abs() < px(3.) && (centro.y - c.y).abs() < px(14.), "{centro:?} e {c:?}");
+    assert!(cx.debug_bounds("scelta-1").is_none() && cx.debug_bounds("barra-richiesta-2").is_none());
+    aspetta_riquadro(&vista, cx);
+    clic(cx, "scelta-2-0");
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, consenti: true })));
+    assert!(cx.debug_bounds("scelta-2").is_none());
+    vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1), "rispondere non sposta la tastiera"));
+
+    // Un clic sul riquadro, fuori dai pulsanti, porta alla sessione: lì torna la barra.
+    vista.update(cx, |f, cx| {
+        chiede(f, 6, 2, permesso("cargo build", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let p = cx.debug_bounds("scelta-2").unwrap().origin + point(px(6.), px(6.));
+    cx.simulate_click(p, Default::default());
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!(f.attivo, Some(2)));
+    assert!(cx.debug_bounds("scelta-2").is_none() && cx.debug_bounds("barra-richiesta-2").is_some());
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { .. })));
+}
+
+/// Come se il riquadro fosse in vista da un po'.
+fn aspetta_riquadro(vista: &Entity<Finestra>, cx: &mut VisualTestContext) {
+    vista.update(cx, |f, _| f.scelte_comparse.values_mut().for_each(|(_, da)| *da -= Duration::from_secs(1)));
+}
+
+/// Un clic partito prima che il riquadro comparisse non deve aprire progetti né discussioni.
+#[gpui::test]
+fn i_pulsanti_del_riquadro_ignorano_i_clic_appena_compare(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let discussione = protocollo::InfoDiscussione {
+        discussione: 4, da: 2, a: 0, progetto: "altro".into(), argomento: "come va?".into(), confermata: false, attesa: None,
+    };
+    for apertura in [true, false] {
+        vista.update(cx, |f, cx| {
+            f.attiva(1);
+            if apertura {
+                f.domande.push((3, 2, "altro".into(), String::new()));
+            } else {
+                f.evento(Evento::Discussione { info: discussione.clone() });
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let si = |r: Richiesta| matches!(r, Richiesta::Rispondi { domanda: 3, si: true } | Richiesta::ConfermaDiscussione { discussione: 4, si: true });
+        clic(cx, "scelta-2-0");
+        assert!(!rx.try_iter().any(si), "apertura {apertura}: il clic è arrivato troppo presto");
+        aspetta_riquadro(&vista, cx);
+        clic(cx, "scelta-2-0");
+        assert!(rx.try_iter().any(si), "apertura {apertura}");
+    }
+}
+
+/// Se cambiano misure o pulsanti, sotto il puntatore può esserci un'altra risposta.
+#[gpui::test]
+fn la_pausa_sui_clic_riparte_se_il_riquadro_cambia(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 5, 2, permesso("cargo test", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let risponde = |r: Richiesta| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, .. });
+    // La tessera comincia nello stesso punto, ma è più grande: i pulsanti al centro si spostano.
+    aspetta_riquadro(&vista, cx);
+    let prima = vista.update(cx, |f, _| f.rett[&2]);
+    // Si allarga se occupa tutta la larghezza, si allunga se sta di fianco all'attiva.
+    let nuova = if prima.x < 100. { size(px(1480.), px(900.)) } else { size(px(1400.), px(980.)) };
+    cx.simulate_resize(nuova);
+    cx.run_until_parked();
+    let dopo = vista.update(cx, |f, _| f.rett[&2]);
+    assert!((prima.x, prima.y) == (dopo.x, dopo.y) && prima != dopo, "{prima:?} {dopo:?}");
+    clic(cx, "scelta-2-0");
+    assert!(!rx.try_iter().any(risponde));
+    aspetta_riquadro(&vista, cx);
+    clic(cx, "scelta-2-0");
+    assert!(rx.try_iter().any(risponde));
+}
+
+#[gpui::test]
+fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let opzioni: Vec<String> = vec!["PostgreSQL".into(), "SQLite".into()];
+    let domanda = protocollo::DomandaClaude { testo: "Quale database?".into(), intestazione: "Database".into(), opzioni, multipla: false };
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 7, 2, TipoRichiesta::Domanda { domande: vec![domanda] });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    aspetta_riquadro(&vista, cx);
+    clic(cx, "scelta-2-1");
+    let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiDomanda { richiesta: 7, risposte } = r { Some(risposte) } else { None }).collect();
+    assert_eq!(risposte, [vec!["SQLite".to_string()]]);
+    // Il primo pulsante è «Nega» se il comando non è completo o non entra tutto.
+    for (n, tipo) in [(8, permesso("rm x", false)), (9, permesso(&"echo ciao ".repeat(900), true))] {
+        vista.update(cx, |f, cx| {
+            chiede(f, n, 2, tipo);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        aspetta_riquadro(&vista, cx);
+        clic(cx, "scelta-2-0");
+        let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiPermesso { richiesta, consenti } = r { Some((richiesta, consenti)) } else { None }).collect();
+        assert_eq!(risposte, [(n, false)]);
+    }
+}
+
 #[gpui::test]
 fn ridimensiona_tessere_e_azzera_col_doppio_clic_o_dal_menu(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
@@ -244,9 +566,13 @@ fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppConte
 fn il_cambio_di_carattere_lascia_ferma_la_bozza_se_entra_ancora(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
     let prima = vista.update(cx, |f, cx| {
         let r = f.rett[&1];
-        f.attiva(1);
         f.fermo.tasto(1, Some(r), false);
         f.imp.automatica = false;
         f.imp.fissa = 12.;

@@ -188,7 +188,7 @@ impl Finestra {
         for cartella in b.scelti {
             let aperto = self.trovati.iter().any(|p| p.cartella == cartella && p.sessione.is_some());
             if !aperto {
-                self.coll.manda(Richiesta::Apri { cartella });
+                self.chiedi_apertura(Richiesta::Apri { cartella });
             }
         }
         self.imp.configurata = true;

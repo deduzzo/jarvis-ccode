@@ -46,6 +46,7 @@ mod aggiornamenti;
 mod novita;
 mod aggiornamento_vista;
 mod retro;
+mod scelta_vista;
 mod scorciatoie;
 mod revisioni_vista;
 mod telefono_vista;
@@ -135,6 +136,15 @@ impl Tessera {
     }
 }
 
+/// Che cosa si aspetta dopo aver chiesto un'apertura: l'id si sa già solo riprendendo.
+enum Attesa {
+    Cartella(PathBuf),
+    Sessione(u64),
+}
+
+/// Un modello locale può metterci minuti a caricarsi.
+const ATTESA_APERTURA: Duration = Duration::from_secs(300);
+
 pub struct Finestra {
     tessere: Vec<Tessera>,
     coll: Collegamento,
@@ -147,6 +157,14 @@ pub struct Finestra {
     clic_premuto: bool,
     /// La tessera del primo clic su una barra: il secondo vale per lei anche se si è spostata.
     primo_clic_barra: Option<u64>,
+    /// Il primo clic ha scelto questa tessera, che si è spostata a sinistra.
+    scelta_col_clic: Option<u64>,
+    /// La tessera a sinistra, a tutta altezza: l'ultima attiva nel mosaico.
+    a_sinistra: Option<u64>,
+    /// Le sessioni chieste da questa finestra e non ancora aperte.
+    da_attivare: Vec<(Attesa, Instant)>,
+    /// Per sessione: che cosa mostra il suo riquadro, dove, e da quando.
+    scelte_comparse: HashMap<u64, (scelta_vista::Chiave, Instant)>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -342,7 +360,9 @@ fn riga_stilizzata(
     let base = (tema.testo, None, false, false);
     let mut stile: Vec<(u32, Option<u32>, bool, bool)> = vec![base; n];
     for t in &l.s {
-        let k = (tema.risolvi(t.fg), t.bg.map(|b| tema.risolvi(b)), t.grassetto, false);
+        let (fg, bg) = (tema.risolvi(t.fg), t.bg.map(|b| tema.risolvi(b)));
+        let fg = if t.tenue { temi::mescola(fg, bg.unwrap_or(tema.tessera), 0.5) } else { fg };
+        let k = (fg, bg, t.grassetto, false);
         for s in stile.iter_mut().take((t.a as usize).min(n)).skip(t.da as usize) {
             *s = k;
         }
@@ -505,8 +525,8 @@ impl Finestra {
                 self.attiva(id);
             }
             // Riprende con lo stesso id: la tessera torna con `Aperta`.
-            ricerca::Voce::Standby { id, .. } => self.coll.manda(Richiesta::Riprendi { id }),
-            ricerca::Voce::Progetto { cartella, .. } => self.coll.manda(Richiesta::Apri { cartella }),
+            ricerca::Voce::Standby { id, .. } => self.chiedi_apertura(Richiesta::Riprendi { id }),
+            ricerca::Voce::Progetto { cartella, .. } => self.chiedi_apertura(Richiesta::Apri { cartella }),
         }
         self.ricerca = None;
         cx.notify();
@@ -534,7 +554,7 @@ impl Finestra {
                     _ => None,
                 };
                 if let Some(cartella) = cartella {
-                    self.coll.manda(Richiesta::ApriSolaLettura { cartella });
+                    self.chiedi_apertura(Richiesta::ApriSolaLettura { cartella });
                     self.ricerca = None;
                 }
             }
@@ -978,7 +998,7 @@ impl Finestra {
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         if this.standby.contiene(id) {
-                            this.coll.manda(Richiesta::Riprendi { id });
+                            this.chiedi_apertura(Richiesta::Riprendi { id });
                         } else {
                             this.porta_avanti(id);
                         }
@@ -1106,6 +1126,32 @@ impl Finestra {
             return;
         }
         self.evidenza.chiedi(id, Instant::now());
+    }
+
+    /// Una sessione voluta da questa finestra: appena si apre prende la tastiera. Quelle aperte
+    /// dal coordinatore, dal telefono o da un'altra sessione non la tolgono a chi scrive.
+    fn chiedi_apertura(&mut self, r: Richiesta) {
+        let attesa = match &r {
+            Richiesta::Riprendi { id } => Some(Attesa::Sessione(*id)),
+            Richiesta::Apri { cartella }
+            | Richiesta::ApriSolaLettura { cartella }
+            | Richiesta::ApriProfilo { cartella, .. }
+            | Richiesta::ApriLocale { cartella, .. } => Some(Attesa::Cartella(cartella.clone())),
+            _ => None,
+        };
+        self.da_attivare.extend(attesa.map(|a| (a, Instant::now())));
+        self.coll.manda(r);
+    }
+
+    /// `true` una volta sola per ogni apertura chiesta da qui. Una richiesta fallita scade.
+    fn attesa_da_qui(&mut self, info: &Info) -> bool {
+        self.da_attivare.retain(|(_, quando)| quando.elapsed() < ATTESA_APERTURA);
+        let vera = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let trovata = self.da_attivare.iter().position(|(a, _)| match a {
+            Attesa::Sessione(id) => *id == info.id,
+            Attesa::Cartella(c) => *c == info.cartella || vera(c) == vera(&info.cartella),
+        });
+        trovata.map(|i| self.da_attivare.remove(i)).is_some()
     }
 
     /// In primo piano, anche se era nella pila.
@@ -1271,8 +1317,15 @@ impl Finestra {
                         self.da_chiudere = None;
                     }
                 } else {
+                    let voluta = !info.coordinatore && self.attesa_da_qui(&info);
                     self.tessere.push(Tessera::nuova(info));
                     self.tessere.sort_by_key(|t| t.info.id);
+                    if voluta {
+                        // Un filtro o un'altra in primo piano la nasconderebbero, tastiera compresa.
+                        self.filtro_tag = None;
+                        self.primo_piano = Default::default();
+                        self.attiva(id);
+                    }
                 }
                 self.coll.manda(Richiesta::Schermo { id });
             }
@@ -1431,7 +1484,9 @@ impl Finestra {
             // custode non ne apre una seconda, si porta in vista quella.
             Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } } => {
                 if let Some(t) = self.tessera(id) {
-                    let nome = t.info.nome.clone();
+                    let info = t.info.clone();
+                    let nome = &info.nome;
+                    self.attesa_da_qui(&info);
                     self.pila.evento(id, false);
                     self.attiva(id);
                     self.avviso = Some((scorciatoie::etichetta(&format!("«{nome}» ha già una sessione in scrittura: eccola. Per un'altra, in sola lettura, ⌘↩ nella ricerca (⌘K).")).into_owned(), Instant::now()));
@@ -1503,6 +1558,8 @@ impl Finestra {
         self.clic_premuto = false;
         self.ancora = None;
         self.selezione = None;
+        // Chi ha scelto un'altra sessione dopo la richiesta vuole restare lì.
+        self.da_attivare.clear();
         self.attiva(id);
         self.fuoco.focus(window, cx);
         cx.stop_propagation();
@@ -1640,7 +1697,7 @@ impl Finestra {
             if let Ok(Ok(Some(mut cartelle))) = scelta.await
                 && let Some(cartella) = cartelle.pop()
             {
-                let _ = this.update(cx, |this, _| this.coll.manda(Richiesta::Apri { cartella }));
+                let _ = this.update(cx, |this, _| this.chiedi_apertura(Richiesta::Apri { cartella }));
             }
         })
         .detach();
@@ -2076,12 +2133,16 @@ impl Render for Finestra {
         let ingombro = |f| mosaico_vista::minimi(f, rapporto, titolo_h, consiglio, curvatura);
         let minimi = ingombro(mosaico);
         let posti = self.disponi(aree, pesi, primo_piano, minimi);
-        let attiva = self.attivo.and_then(|a| {
+        let intera_di = |a: Option<u64>| {
             posti.iter().find_map(|(id, p)| match p {
-                Posto::Intera(r) if *id == a => Some(*r),
+                Posto::Intera(r) if Some(*id) == a => Some(*r),
                 _ => None,
             })
-        });
+        };
+        // Quella a sinistra tiene il testo grande anche mentre si scrive al coordinatore.
+        let grande = if primo_piano.is_some() { self.attivo } else { self.a_sinistra };
+        let attiva = intera_di(grande);
+        let attivo_nel_mosaico = intera_di(self.attivo).is_some();
         let mut dim = self.imp.dimensioni(mosaico, attiva.map(|r| r.w), rapporto);
         // Ingrandisci il testo dell'attiva solo finché rimangono sei righe e trenta colonne.
         if let Some(r) = attiva {
@@ -2090,7 +2151,7 @@ impl Render for Finestra {
             }
         }
         self.carattere_mosaico = dim.mosaico;
-        self.attivo_visibile = attiva.is_some() || (self.attivo.is_some() && self.attivo == coord_id);
+        self.attivo_visibile = attivo_nel_mosaico || (self.attivo.is_some() && self.attivo == coord_id);
         self.rett_generazione = self.generazione;
         if primo_piano.is_none() {
             self.fermo.disposta(|a| {
@@ -2113,6 +2174,7 @@ impl Render for Finestra {
         let adesso = Instant::now();
         let mut in_corsa = false;
         self.corsa.retain(|id, _| stati.iter().any(|(i, _)| i == id));
+        self.scelte_comparse.retain(|id, _| stati.iter().any(|(i, _)| i == id) && self.attivo != Some(*id));
         self.titolo_h = titolo_h;
         let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(self.tessere.len());
         let mut sopra = None;
@@ -2141,7 +2203,7 @@ impl Render for Finestra {
             };
             self.visto.insert(id, d);
             let attivo = self.attivo == Some(id);
-            let f = if attivo { dim.primo } else { dim.mosaico };
+            let f = if grande == Some(id) { dim.primo } else { dim.mosaico };
             let (cw, ch) = mosaico_vista::cella(f, rapporto);
             self.celle.insert(id, (cw, ch));
             // Effetto retrò: spento nella pila, più lento sulle tessere piccole.
@@ -2187,6 +2249,10 @@ impl Render for Finestra {
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
             let segno_revisione = self.segno_revisione(id, cx);
             let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
+            // Non si vede bene nella barra: al centro della tessera, finché non è quella attiva.
+            let riquadro = (intera && !attivo && self.da_chiudere != Some(id))
+                .then(|| self.riquadro_scelta(id, d, d.h - 4. - titolo_h, cx))
+                .flatten();
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             let mut zone = Vec::new();
@@ -2285,7 +2351,7 @@ impl Render for Finestra {
                 mosaico_vista::stato(sintesi, protocollo::stato::in_discussione(id, self.discussioni.values()))
             };
             // Una sessione ha chiesto di aprire un progetto e il coordinatore ha un dubbio.
-            let domanda = self.domande.iter().find(|q| q.1 == id).map(|(n, _, progetto, motivo)| {
+            let domanda = self.domande.iter().find(|q| q.1 == id && riquadro.is_none()).map(|(n, _, progetto, motivo)| {
                 let n = *n;
                 let bottone = |testo: &'static str, si: bool| {
                     div()
@@ -2318,9 +2384,11 @@ impl Render for Finestra {
                     .child(bottone("Sì", true))
                     .child(bottone("No", false))
             });
-            let segno_mockup = Self::segno_mockup(&self.mockup, id, cx);
-            let richiesta = self.richieste.della(id);
-            let avviso = if primo_piano.is_some_and(|p| p != id) {
+            let segno_mockup = Self::segno_mockup(&self.mockup, id, cx).filter(|_| riquadro.is_none());
+            let richiesta = self.richieste.della(id).filter(|_| riquadro.is_none());
+            let avviso = if riquadro.is_some() {
+                None
+            } else if primo_piano.is_some_and(|p| p != id) {
                 mosaico_vista::avviso_striscia(sintesi, richiesta.map(|i| &i.tipo), domanda.is_some(), segno_mockup.is_some())
             } else {
                 None
@@ -2393,6 +2461,7 @@ impl Render for Finestra {
                         div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, TITOLO_RICHIESTA))
                     })
                     .id(("richiesta", n))
+                    .debug_selector(|| format!("barra-richiesta-{id}"))
                     .tooltip(move |_, cx| cx.new(|_| Suggerimento(suggerimento.clone())).into())
                     .children(pulsanti.into_iter().map(|b| b.flex_none()))
             });
@@ -2444,7 +2513,7 @@ impl Render for Finestra {
                 .text_size(px(f))
                 .line_height(px(ch))
                 .border_1()
-                .border_color(rgb(if avviso.is_some() {
+                .border_color(rgb(if avviso.is_some() || riquadro.is_some() {
                     mosaico_vista::CALDO
                 } else if attivo {
                     tema.bordo_attivo
@@ -2455,7 +2524,7 @@ impl Render for Finestra {
                     tema.bordo
                 }))
                 .group("tessera")
-                .when(!attivo && avviso.is_none() && evidenziata != Some(id), |d| d.hover(|d| d.border_color(rgb(bordo_sotto(tema)))))
+                .when(!attivo && avviso.is_none() && riquadro.is_none() && evidenziata != Some(id), |d| d.hover(|d| d.border_color(rgb(bordo_sotto(tema)))))
                 .rounded_md()
                 .overflow_hidden()
                 .on_mouse_down(
@@ -2476,6 +2545,7 @@ impl Render for Finestra {
                             this.premi_link(id, ev.position);
                         }
                         if cambio {
+                            this.scelta_col_clic = Some(id);
                             this.clic_premuto = primo_piano.is_none();
                             // Lo stesso clic che attiva la tessera può già cominciare a selezionare.
                             if nel_corpo {
@@ -2548,6 +2618,7 @@ impl Render for Finestra {
                 .children(strato)
                 .children(avvisi_ibernazione.map(|c| div().absolute().left_0().right_0().bottom(px(riga_h)).child(c)))
                 .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)))
+                .children(riquadro.map(|c| div().absolute().left_0().right_0().top(px(titolo_h)).bottom_0().child(c)))
                 .children(scelta_aspetto);
             if attivo {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
@@ -3019,6 +3090,14 @@ impl Render for Finestra {
                 if let Some(id) = primo.filter(|id| ev.button == MouseButton::Left && ev.click_count == 2 && this.tessera(*id).is_some()) {
                     this.alterna_primo_piano(id, window, cx);
                     cx.stop_propagation();
+                } else if ev.click_count == 1 {
+                    this.scelta_col_clic = None;
+                } else if let Some(r) = this.scelta_col_clic.and_then(|id| this.visto.get(&id)) {
+                    // Il doppio clic ha già scelto la sua tessera, che non è più qui sotto.
+                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    if !(r.x..r.x + r.w).contains(&x) || !(r.y..r.y + r.h).contains(&y) {
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
@@ -3324,6 +3403,10 @@ impl Finestra {
             ingrandita_inviata: None,
             clic_premuto: false,
             primo_clic_barra: None,
+            scelta_col_clic: None,
+            a_sinistra: None,
+            da_attivare: Vec::new(),
+            scelte_comparse: HashMap::new(),
             fermo: Fermo::default(),
             ferma_inviata: None,
             trovati: Vec::new(),
@@ -3766,9 +3849,30 @@ mod tests {
         vista.update(cx, |f, _| assert!(f.sel_testo.contains("esempio.it"), "{:?}", f.sel_testo));
     }
 
+    /// Il suggerimento di Claude nel prompt non deve sembrare testo già scritto.
+    #[test]
+    fn il_testo_attenuato_si_distingue_da_quello_scritto_e_resta_leggibile() {
+        let tratto = |da, a, fg, bg, tenue| Tratto { da, a, fg, bg, grassetto: false, tenue };
+        let testo = protocollo::PREDEFINITO_TESTO;
+        let distanza = |a: u32, b: u32| [16, 8, 0].iter().map(|s| (((a >> s) & 0xff) as i32 - ((b >> s) & 0xff) as i32).abs()).sum::<i32>();
+        for t in temi::propri().iter().chain([&temi::notte()]) {
+            let l = Linea { t: "ab cd".into(), s: vec![tratto(0, 2, testo, None, true), tratto(3, 5, testo, Some(0x336699), true)], l: vec![] };
+            let (_, hl) = riga_stilizzata(&l, None, None, &[], t);
+            for (i, fondo) in [(0, t.tessera), (1, 0x336699)] {
+                let atteso = temi::mescola(t.testo, fondo, 0.5);
+                assert_eq!(hl[i].1.color, Some(rgb(atteso).into()), "{}", t.nome);
+            }
+            let a_meta = temi::mescola(t.testo, t.tessera, 0.5);
+            assert!(distanza(a_meta, t.testo) > 100 && distanza(a_meta, t.tessera) > 100, "{}", t.nome);
+            // Il cursore e la selezione restano pieni.
+            let (_, hl) = riga_stilizzata(&l, None, Some(0), &[], t);
+            assert_eq!(hl[0].1.color, Some(rgb(t.tessera).into()));
+        }
+    }
+
     #[test]
     fn stili_senza_sovrapposizioni() {
-        let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true }], l: vec![] };
+        let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true, tenue: false }], l: vec![] };
         let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0), &[], &temi::notte());
         assert_eq!(t.as_ref(), "àbc def");
         // Gli intervalli sono in byte, ordinati e non sovrapposti.

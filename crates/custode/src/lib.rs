@@ -553,6 +553,8 @@ pub struct Custode {
     st: Arc<Condiviso>,
     regista: Option<JoinHandle<()>>,
     socket: [PathBuf; 2],
+    /// I fili che accettano le connessioni: si svegliano solo con una connessione.
+    ascolti: Vec<JoinHandle<()>>,
     fili: Vec<JoinHandle<()>>,
     #[cfg(all(unix, not(target_os = "macos")))]
     _portachiavi: Option<sistema::scrittura::Portachiavi>,
@@ -787,8 +789,7 @@ impl Custode {
         let regista = Some(thread::spawn(move || server::regista(s, rx)));
         let mut fili = Vec::new();
         let mut a = ascolti.into_iter();
-        fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Comandi));
-        fili.push(ascolta(st.clone(), a.next().unwrap(), Porta::Segnali));
+        let ascolti = vec![ascolta(st.clone(), a.next().unwrap(), Porta::Comandi), ascolta(st.clone(), a.next().unwrap(), Porta::Segnali)];
         let s = st.clone();
         fili.push(thread::spawn(move || indicizza(s)));
         let progetti = Arc::new(Mutex::new(std::collections::HashSet::new()));
@@ -807,7 +808,7 @@ impl Custode {
         // Il telefono, se l'utente l'aveva acceso: con le porte già aperte, il ponte le trova.
         st.telefono.riprendi();
         Ok(Custode {
-            st, socket, regista, fili, _lock: lock,
+            st, socket, regista, ascolti, fili, _lock: lock,
             #[cfg(all(unix, not(target_os = "macos")))]
             _portachiavi,
         })
@@ -832,6 +833,12 @@ impl Custode {
         drop(self);
     }
 
+    fn sveglia_ascolti(&self) {
+        for s in &self.socket {
+            let _ = sistema::ipc::collega(s);
+        }
+    }
+
     fn arresta(&mut self) {
         if self.st.fine.swap(true, Ordering::AcqRel) {
             return;
@@ -852,14 +859,26 @@ impl Custode {
         if self.st.schede_da_salvare.swap(false, Ordering::AcqRel) {
             self.st.salva();
         }
-        for s in &self.socket {
-            let _ = sistema::ipc::collega(s);
-        }
+        self.sveglia_ascolti();
         for c in self.st.clienti.lock().unwrap().iter() {
             c.chiudi();
         }
         if let Some(regista) = self.regista.take() {
             let _ = regista.join();
+        }
+        // La connessione può non riuscire, per esempio con troppi file aperti: si riprova. Se il
+        // socket non c'è più nessuno potrà svegliarli, e l'arresto non deve restare appeso.
+        let fino = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !self.ascolti.iter().all(|h| h.is_finished()) && std::time::Instant::now() < fino {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            self.sveglia_ascolti();
+        }
+        for h in self.ascolti.drain(..) {
+            if h.is_finished() {
+                let _ = h.join();
+            } else {
+                protocollo::guaio!("arresto: un filo in ascolto non risponde, proseguo senza aspettarlo");
+            }
         }
         for h in self.fili.drain(..) {
             let _ = h.join();

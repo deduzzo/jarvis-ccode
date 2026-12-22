@@ -19,15 +19,20 @@ Servono **Claude Code** (il comando `claude`) e, per alcune funzioni, Codex, GLM
 
 Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti, copia e incolla e scorrimento funzionano come in un terminale normale.
 
-- La tessera in cui stai scrivendo resta ferma finché non invii: il mosaico non te la sposta sotto le dita.
-- Nella disposizione automatica, una sessione che chiede un **permesso** o fa una **domanda** passa in primo piano, con i pulsanti delle risposte. Puoi rispondere dalla scheda o dal terminale: vale la prima risposta.
+- La **sessione attiva** sta in alto a sinistra e prende tutta l'altezza, fino al coordinatore se è in basso. Occupa il 60% della larghezza e non si riduce quando le altre cambiano stato. Le altre si dividono lo spazio a destra. Se passi a scrivere al coordinatore, resta al suo posto.
+- Quando scegli un'altra sessione, quella passa a sinistra e la precedente va fra le altre. Finché non ne scegli una, tutte si dividono il mosaico.
+- Una sessione che aspetta una tua scelta (**permesso**, **domanda**, apertura di un progetto, mockup) mostra un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Vale la prima risposta, anche se arriva dal terminale.
+- Sulla sessione attiva il riquadro non copre il testo: la richiesta sta nella barra del titolo. Ci resta anche nelle tessere troppo piccole per il riquadro.
+- **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
 
-Per dare più spazio a una tessera, trascina il bordo tra due tessere vicine quando compare il cursore di ridimensionamento. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato. Un clic può dare più spazio alla sessione attiva e lascia intatte le proporzioni salvate per sessione. Quando lo spazio si riduce, il mosaico avvicina le dimensioni delle tessere per lasciare a ciascun terminale almeno sei righe di testo e circa trenta colonne. Anche il trascinamento si ferma a questo limite. Se i terminali non entrano tutti, delle sessioni con priorità minore resta visibile il titolo.
+Per allargare o stringere la sessione attiva, trascina il suo bordo destro: la misura vale anche per le prossime che scegli. Mentre hai un testo non inviato il bordo resta fisso. In una finestra troppo stretta per due colonne, le altre vanno sotto e il bordo da trascinare è quello in basso.
 
-Per azzerare tutte le proporzioni fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
+Per dare più spazio a un'altra tessera, trascina il bordo tra due tessere vicine quando compare il cursore di ridimensionamento. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato. Le proporzioni valgono per le tessere a destra e non cambiano quando scegli un'altra sessione. Quando lo spazio si riduce, il mosaico avvicina le dimensioni delle tessere per lasciare a ciascun terminale almeno sei righe di testo e circa trenta colonne. Anche il trascinamento si ferma a questo limite. Se i terminali non entrano tutti, delle sessioni con priorità minore resta visibile il titolo.
 
-Passando il mouse su una tessera, il bordo e la barra del titolo si illuminano leggermente. Con un **clic** la tessera riceve subito la tastiera e più spazio.
+Per azzerare tutte le proporzioni e tornare al 60% fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
+
+Passando il mouse su una tessera, il bordo e la barra del titolo si illuminano leggermente. Con un **clic** la tessera riceve subito la tastiera e passa a sinistra.
 
 Per portare una tessera **in primo piano**, fai clic sull’icona **⤢** a destra nella barra del titolo oppure fai **doppio clic sulla barra**. La tessera occupa quasi tutto il mosaico e puoi scriverci subito.
 
@@ -138,7 +143,7 @@ Su macOS e Linux, **Approva** spegne il server locale della variante scelta se l
 
 ## Sessioni
 
-- **Nuova sessione (⌘N)**: scegli una cartella e parte Claude Code lì dentro.
+- **Nuova sessione (⌘N)**: scegli una cartella e parte Claude Code lì dentro. La sessione che apri o riprendi diventa subito quella attiva, con la tastiera. Se nel frattempo ne scegli un'altra con un clic, resti lì. Quelle aperte dal coordinatore, dal telefono o da un'altra sessione non ti tolgono la tastiera.
 - **Chiudi sessione (⌘W)**: chiude la sessione attiva.
 - Una sessione può chiedere di aprire **un altro progetto** quando il lavoro lo richiede. Il comando `regia apri-progetto` è dentro l'app: se il coordinatore ha dubbi lo chiede a te in «Da fare».
 - Ogni progetto può avere un file `REGIA.md` con nome e descrizione, usati dalla ricerca. Non tocca i file del progetto che già esistono.

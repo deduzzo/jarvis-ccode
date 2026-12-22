@@ -40,7 +40,7 @@ pub struct Bordo {
 }
 
 const TOLLERANZA: f32 = 0.01;
-const PRESA: f32 = 6.;
+pub const PRESA: f32 = 6.;
 /// Come per il trascinamento GPUI, tollera il tremolio del clic, qui sul solo asse utile.
 pub const SOGLIA_TRASCINAMENTO: f32 = 2.;
 

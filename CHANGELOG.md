@@ -11,6 +11,22 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Quando una sessione che non è quella attiva aspetta una tua scelta, al suo centro compare un riquadro ben visibile con i pulsanti per rispondere. Se la porti in primo piano, la richiesta torna nella barra in alto.
+
+### Miglioramenti
+
+- La sessione attiva sta sempre in alto a sinistra e prende tutta l'altezza, fino al coordinatore se è in basso. Occupa il 60% della larghezza e non si riduce quando cambiano le altre, che si dividono lo spazio a destra. Trascina il suo bordo per scegliere un'altra misura.
+- Quando passi a scrivere al coordinatore, l'ultima sessione scelta resta grande e al suo posto.
+- Quando apri o riprendi una sessione, diventa subito quella attiva e puoi scriverci senza cliccarla. Le sessioni aperte dal coordinatore o dal telefono non ti tolgono la tastiera.
+
+### Correzioni
+
+- Il secondo clic di un doppio clic non sceglie più la sessione che nel frattempo è finita sotto il puntatore.
+- L'uscita e l'ibernazione non restano più appese quando il custode non riesce a chiudere subito le sue connessioni, per esempio con troppi file aperti.
+- I suggerimenti che Claude Code propone nella riga del prompt sono più spenti del testo normale: prima sembravano già scritti. Vale per tutto il testo attenuato nei terminali.
+
 ## [v0.5.20] - 2026-12-22 11:43
 
 ### Novità

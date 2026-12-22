@@ -1159,12 +1159,14 @@ impl Sessione {
                 }
             }
             let grassetto = cell.flags.contains(Flags::BOLD);
-            if fg == PREDEFINITO_TESTO && bg.is_none() && !grassetto {
+            // Il carattere sotto un cursore disegnato dal programma (inverso) resta pieno.
+            let tenue = cell.flags.contains(Flags::DIM) && !cell.flags.contains(Flags::INVERSE);
+            if fg == PREDEFINITO_TESTO && bg.is_none() && !grassetto && !tenue {
                 continue;
             }
             match linee[r].s.last_mut() {
-                Some(t) if t.fg == fg && t.bg == bg && t.grassetto == grassetto && t.a == i => t.a = fine,
-                _ => linee[r].s.push(Tratto { da: i, a: fine, fg, bg, grassetto }),
+                Some(t) if t.fg == fg && t.bg == bg && t.grassetto == grassetto && t.tenue == tenue && t.a == i => t.a = fine,
+                _ => linee[r].s.push(Tratto { da: i, a: fine, fg, bg, grassetto, tenue }),
             }
         }
         let modi = term.mode();
