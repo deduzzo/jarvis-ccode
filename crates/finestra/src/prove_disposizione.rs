@@ -224,13 +224,15 @@ fn la_pausa_sui_clic_riparte_se_il_riquadro_cambia(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let risponde = |r: Richiesta| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, .. });
-    // Più alta: la tessera comincia nello stesso punto, ma i pulsanti al centro si spostano.
+    // La tessera comincia nello stesso punto, ma è più grande: i pulsanti al centro si spostano.
     aspetta_riquadro(&vista, cx);
     let prima = vista.update(cx, |f, _| f.rett[&2]);
-    cx.simulate_resize(size(px(1400.), px(980.)));
+    // Si allarga se occupa tutta la larghezza, si allunga se sta di fianco all'attiva.
+    let nuova = if prima.x < 100. { size(px(1480.), px(900.)) } else { size(px(1400.), px(980.)) };
+    cx.simulate_resize(nuova);
     cx.run_until_parked();
     let dopo = vista.update(cx, |f, _| f.rett[&2]);
-    assert!((prima.x, prima.y) == (dopo.x, dopo.y) && prima.h != dopo.h, "{prima:?} {dopo:?}");
+    assert!((prima.x, prima.y) == (dopo.x, dopo.y) && prima != dopo, "{prima:?} {dopo:?}");
     clic(cx, "scelta-2-0");
     assert!(!rx.try_iter().any(risponde));
     aspetta_riquadro(&vista, cx);
