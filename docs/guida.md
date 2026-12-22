@@ -239,7 +239,7 @@ Il coordinatore può chiedere una **revisione** del lavoro di una sessione a **C
 - **sicurezza**: la fa solo GLM. Il coordinatore la chiede da solo per i progetti con commit nuovi, ogni tante ore (**Impostazioni → Revisioni di sicurezza**);
 - **strumenti**: controlla che strumenti come `rtk` siano usati bene e consiglia skill utili. Per farla manda al revisore i comandi recenti e l'elenco delle skill.
 
-La prima volta per ogni progetto e revisore **conferma tu** dalla tessera, perché il codice va a un servizio esterno. I revisori lavorano sul progetto in sola lettura. La gabbia protegge le cartelle con le tue credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
+Le revisioni del codice **partono da sole**, senza chiederti niente: il codice va al servizio esterno del revisore. Solo quella sugli **strumenti**, la prima volta per ogni progetto e revisore, la confermi tu dalla tessera, perché manda fuori anche i comandi recenti, che possono contenere segreti. I revisori lavorano sul progetto in sola lettura. La gabbia protegge le cartelle con le tue credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
 
 Su tutti i sistemi il custode filtra le variabili d’ambiente dei revisori e delle sessioni con il lucchetto chiuso. Passa solo le chiavi API del fornitore in uso. Per Goose conta il fornitore del profilo o, se manca, quello configurato in Goose. Il filtro riguarda le variabili ereditate. I file e gli script che l’agente può leggere possono contenere altre chiavi.
 
@@ -344,7 +344,7 @@ Se qualcosa non va, il diario è la prima cosa da guardare e da allegare a una s
 
 - I dati stanno in `~/Library/Application Support/jarvis-ccode`: stato delle sessioni, cartella del coordinatore e rapporti delle revisioni.
 - I socket del custode sono accessibili solo al tuo utente del Mac. Le sessioni non possono comandare il custode.
-- Jarvis CCode non manda niente in rete da sé, tranne il controllo delle versioni su GitHub e le revisioni che confermi.
+- Jarvis CCode non manda niente in rete da sé, tranne il controllo delle versioni su GitHub e le revisioni chieste dal coordinatore.
 - Le cartelle col nome di prima (Regia) passano a Jarvis CCode da sole al primo avvio.
 
 ## Scorciatoie

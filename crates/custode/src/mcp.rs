@@ -88,7 +88,7 @@ pub fn strumenti_coordinatore() -> Vec<Value> {
             "name": "chiedi_revisione",
             "description": format!("Chiede la revisione in sola lettura del progetto di una sessione a un modello di un altro fornitore. {disponibilita} \
                 Usa «avversariale» per mettere alla prova le modifiche recenti nei passaggi delicati e «strumenti» per valutare l'uso di rtk e degli altri strumenti e suggerire skill. \
-                L'utente conferma la prima revisione per progetto e revisore perché il codice esce dal computer. Una alla volta per progetto. Quando è pronta ricevi un avviso."),
+                Parte subito, senza chiedere all'utente; solo «strumenti» la prima volta aspetta la sua conferma, perché manda fuori i comandi recenti. Una alla volta per progetto. Quando è pronta ricevi un avviso."),
             "inputSchema": schema(json!({
                 "id": id,
                 "revisore": { "type": "string", "enum": revisori },

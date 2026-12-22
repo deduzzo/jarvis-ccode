@@ -17,6 +17,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
+- Le revisioni del codice con Codex e GLM partono da sole, senza chiederti conferma. Resta da confermare, la prima volta, solo quella sugli strumenti, perché manda fuori i comandi recenti.
 - La sessione attiva sta sempre in alto a sinistra e prende tutta l'altezza, fino al coordinatore se è in basso. Occupa il 60% della larghezza e non si riduce quando cambiano le altre, che si dividono lo spazio a destra. Trascina il suo bordo per scegliere un'altra misura.
 - Quando passi a scrivere al coordinatore, l'ultima sessione scelta resta grande e al suo posto.
 - Quando apri o riprendi una sessione, diventa subito quella attiva e puoi scriverci senza cliccarla. Le sessioni aperte dal coordinatore o dal telefono non ti tolgono la tastiera.

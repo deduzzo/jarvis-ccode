@@ -4229,10 +4229,10 @@ fn revisione_chiesta_confermata_e_letta() {
     c.manda(&Richiesta::Iscriviti);
     let s = apri(&mut c, d.path());
     let seg_s = segreto_di(&mut c, s);
-    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "focus": "i permessi", "motivo": "prova"});
+    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "focus": "i permessi", "motivo": "prova"});
     assert!(strumento(d.path(), s, &seg_s, "chiedi_revisione", chiedi.clone()).is_err(), "solo il coordinatore");
     let (k, seg_k) = coordinatore(&mut c);
-    // La prima volta decide l'utente: il codice uscirebbe dal Mac.
+    // Solo per questa la prima volta decide l'utente: escono anche i comandi recenti.
     let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi.clone()).unwrap();
     assert!(r["stato"].as_str().unwrap().contains("da confermare"), "{r}");
     let n = r["revisione"].as_u64().unwrap();
@@ -4259,6 +4259,24 @@ fn revisione_chiesta_confermata_e_letta() {
     cu.ferma();
 }
 
+/// Rivedere il codice è lavoro ordinario: non si disturba l'utente.
+#[test]
+fn revisione_del_codice_parte_senza_chiedere() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    assert!(r["stato"].as_str().unwrap().contains("in corso"), "{r}");
+    let n = r["revisione"].as_u64().unwrap();
+    let e = c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n)).unwrap();
+    assert!(!matches!(e, Evento::Revisione { info } if info.stato == protocollo::StatoRevisione::DaConfermare));
+    cu.ferma();
+}
+
 #[test]
 fn revisione_rifiutata_non_parte() {
     let d = tempfile::tempdir().unwrap();
@@ -4273,14 +4291,14 @@ fn revisione_rifiutata_non_parte() {
     // Codex rifiuta le revisioni di sicurezza: si dice subito, senza disturbare l'utente.
     let sic = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "sicurezza", "motivo": "x"}));
     assert!(sic.unwrap_err().contains("glm"));
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"})).unwrap();
     let n = r["revisione"].as_u64().unwrap();
     c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: false });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::Rifiutata)).is_some());
     std::thread::sleep(Duration::from_millis(500));
     assert!(!bin.path().join("argomenti.txt").exists());
     // Senza consenso ricordato: la prossima chiede di nuovo.
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"})).unwrap();
     assert!(r["stato"].as_str().unwrap().contains("da confermare"));
     cu.ferma();
 }
@@ -4295,7 +4313,7 @@ fn revisione_in_sospeso_cade_con_la_sessione() {
     c.manda(&Richiesta::Iscriviti);
     let s = apri(&mut c, d.path());
     let (k, seg_k) = coordinatore(&mut c);
-    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"});
+    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"});
     let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi).unwrap()["revisione"].as_u64().unwrap();
     c.manda(&Richiesta::Chiudi { id: s });
     assert!(
@@ -4303,7 +4321,7 @@ fn revisione_in_sospeso_cade_con_la_sessione() {
         "la conferma in sospeso cade"
     );
     let s2 = apri(&mut c, d.path());
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s2, "revisore": "codex", "tipo": "avversariale", "motivo": "x"}));
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s2, "revisore": "codex", "tipo": "strumenti", "motivo": "x"}));
     assert!(r.is_ok(), "{r:?}");
     cu.ferma();
 }
@@ -4321,10 +4339,7 @@ fn il_revisore_si_ferma_col_custode() {
     c.manda(&Richiesta::Iscriviti);
     let s = apri(&mut c, d.path());
     let (k, seg_k) = coordinatore(&mut c);
-    let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap()["revisione"]
-        .as_u64()
-        .unwrap();
-    c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: true });
+    strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
     let pid_file = bin.path().join("pid");
     let inizio = std::time::Instant::now();
     while !pid_file.exists() && inizio.elapsed() < Duration::from_secs(10) {
