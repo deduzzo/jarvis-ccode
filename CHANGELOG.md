@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.20] - 2026-12-22 11:43
+
 ### Novità
 
 - I comandi che hanno bisogno di un terminale vero (`sudo`, accessi come `gh auth login`, `ssh`, `docker exec -it`…) sono evidenziati nelle sessioni. Con un clic si aprono in un terminale di Jarvis CCode già scritti, e partono quando premi Invio.
