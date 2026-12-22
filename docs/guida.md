@@ -20,7 +20,11 @@ Servono **Claude Code** (il comando `claude`) e, per alcune funzioni, Codex, GLM
 Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti, copia e incolla e scorrimento funzionano come in un terminale normale.
 
 - La **sessione attiva** sta in alto a sinistra e prende tutta l'altezza, fino al coordinatore se è in basso. Occupa il 60% della larghezza e non si riduce quando le altre cambiano stato. Le altre si dividono lo spazio a destra. Se passi a scrivere al coordinatore, resta al suo posto.
-- Quando scegli un'altra sessione, quella passa a sinistra e la precedente va fra le altre. Finché non ne scegli una, tutte si dividono il mosaico.
+- Chi **sta lavorando** ha una stellina verde animata accanto al nome e la barra del titolo verde. Se aspetta una tua risposta il verde sparisce e torna l'ambra.
+- Accanto alla sessione attiva stanno, **più grandi**, quelle che lavorano, aspettano te o sono in una discussione. Quelle ferme su un prompt sono **piccole**, verso il bordo esterno o in basso.
+- Il mosaico cambia il meno possibile. Chi comincia a lavorare si avvicina dopo un secondo e mezzo, chi finisce si allontana solo dopo **20 secondi**. Le altre tengono il loro ordine.
+- **Con il mouse sopra una tessera non si muove niente**, salvo sessioni che si aprono o si chiudono. I cambi in sospeso arrivano quando sposti il mouse sulla sessione attiva o fuori, o dopo un minuto che non lo tocchi.
+- Quando scegli un'altra sessione, quella passa a sinistra e la precedente prende il suo posto. Finché non ne scegli una, tutte si dividono il mosaico.
 - Una sessione che aspetta una tua scelta (**permesso**, **domanda**, apertura di un progetto, mockup) mostra un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Vale la prima risposta, anche se arriva dal terminale.
 - Sulla sessione attiva il riquadro non copre il testo: la richiesta sta nella barra del titolo. Ci resta anche nelle tessere troppo piccole per il riquadro.
 - **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
@@ -163,6 +167,20 @@ Con il lucchetto aperto le sessioni possono leggere anche gli altri progetti. Pe
 - Se manca la sessione, chiedono al coordinatore di aprirla con `regia apri-progetto <nome> --motivo "…"`. Puoi ricevere la richiesta in **Da fare**. Per le modifiche il lavoro resta alla sessione del progetto interessato.
 - Se il coordinatore è spento e nessuna sessione può aiutare, chiedono a te.
 
+### Deploy e rilasci
+
+La gabbia impedisce a una sessione di firmare, pubblicare o modificare altri progetti. Quando le chiedi un deploy, la sessione può domandare di eseguire **uno script del progetto fuori dalla gabbia**, con lo strumento `esegui_deploy` o con `regia deploy --motivo "…" ./rilascia.sh 1.2.0`.
+
+- **La prima volta decidi tu.** Vedi comando, cartella e motivo, con **Esegui** e **Nega**. Con il tuo sì lo script resta approvato.
+- **Poi basta il coordinatore**, finché lo script non cambia. Se è spento, ha un dubbio o non risponde entro 5 minuti, la scelta torna a te.
+- Il deploy gira in un **terminale di servizio**: aprilo con un clic su **▶** nella barra della sessione. Alla fine la sessione riceve l'esito e le ultime righe. Il terminale resta aperto.
+- Si accettano solo script di shell (`sh`, `bash`, `zsh`) eseguibili dentro la cartella del progetto, fino a 100 KB, con argomenti semplici: niente variabili, apici o comandi concatenati. Un deploy per volta in ogni progetto.
+- Con `#!/usr/bin/env bash` parte la bash del sistema (su Mac la 3.2). Se ti serve quella di Homebrew scrivi `#!/opt/homebrew/bin/bash`. Per la cartella dello script usa `$0`: `BASH_SOURCE` è accettato solo prima di un eventuale `<<`.
+- Le sessioni in sola lettura non possono chiederlo e dal telefono non si può autorizzare. Per ora funziona su Mac e Linux.
+- Se chiudi il terminale o fermi il custode, il deploy si interrompe.
+
+**Che cosa controlla Jarvis CCode.** Parte il testo approvato, anche se nel frattempo il file cambia. L'approvazione riguarda però solo lo script indicato, non i file e i programmi che lo script usa a sua volta: una sessione può modificare quelli del progetto e quelli installati con Homebrew. Lo script gira con le tue credenziali e può toccare tutto ciò che puoi toccare tu. Approva solo script di progetti di cui ti fidi. Per togliere le approvazioni cancella `deploy.json` nella cartella dei dati.
+
 ### Registro delle decisioni
 
 Apri **Sessione → Decisioni…** (⇧⌘D) per ritrovare le ultime 500 scelte su permessi, domande, mockup e discussioni fra sessioni. Puoi scegliere una sessione, filtrare per **Oggi**, **Ieri**, **7 giorni** o **Tutto** e cercare una parola nella domanda, nell’esito, nel nome della sessione o dello strumento. Seleziona una voce per vedere i dettagli e, se disponibile, la foto del mockup. **Esc** chiude il pannello.
@@ -222,6 +240,7 @@ Apri **◆ Coordinatore ▾** (o **◆ Menu ▾** se lo spazio è poco) nella su
 - **Fascia in basso** è la disposizione iniziale. Trascina il bordo superiore per cambiarne l’altezza.
 - **Colonna a sinistra** e **Colonna a destra** occupano tutta l’altezza del mosaico. Trascina il bordo interno per cambiare la larghezza.
 - **Riquadro in basso a destra** lascia spazio alle tessere anche sopra il coordinatore. Trascina l’angolo in alto a sinistra per cambiare larghezza e altezza.
+- **Riquadro in basso a sinistra** è lo stesso, dall’altra parte: la sessione attiva sta a destra, a tutta altezza, e le altre fra lei e il bordo sinistro, anche sopra il coordinatore. Si ridimensiona dall’angolo in alto a destra.
 - **Finestra separata** libera tutto il mosaico. Puoi spostarla su un altro schermo, ridimensionarla dai bordi e scegliere **Sempre in primo piano** dal suo menu. Su Linux il risultato dipende dal gestore delle finestre. Se chiudi questa finestra, anche con **⌘W**, il coordinatore torna alla posizione precedente e continua la stessa conversazione.
 
 Con **Auto** il testo del coordinatore si adatta alla larghezza disponibile e punta a circa 60 colonne, tenendo conto del fattore di ingrandimento. Nella fascia larga i caratteri superano quelli del mosaico al massimo del 25%. In una colonna stretta si riducono per lasciare almeno 40 colonne, se la dimensione minima lo consente. Per scegliere liberamente la grandezza usa **A−** e **A+** nella sua barra oppure, quando scrivi al coordinatore, **⌘−** e **⌘+** (Ctrl su Linux e Windows). La scelta resta salvata anche dopo la chiusura. Nelle altre tessere le scorciatoie continuano a regolare i caratteri del mosaico.
@@ -239,7 +258,7 @@ Il coordinatore può chiedere una **revisione** del lavoro di una sessione a **C
 - **sicurezza**: la fa solo GLM. Il coordinatore la chiede da solo per i progetti con commit nuovi, ogni tante ore (**Impostazioni → Revisioni di sicurezza**);
 - **strumenti**: controlla che strumenti come `rtk` siano usati bene e consiglia skill utili. Per farla manda al revisore i comandi recenti e l'elenco delle skill.
 
-La prima volta per ogni progetto e revisore **conferma tu** dalla tessera, perché il codice va a un servizio esterno. I revisori lavorano sul progetto in sola lettura. La gabbia protegge le cartelle con le tue credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
+Le revisioni del codice **partono da sole**, senza chiederti niente: il codice va al servizio esterno del revisore. Solo quella sugli **strumenti**, la prima volta per ogni progetto e revisore, la confermi tu dalla tessera, perché manda fuori anche i comandi recenti, che possono contenere segreti. I revisori lavorano sul progetto in sola lettura. La gabbia protegge le cartelle con le tue credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
 
 Su tutti i sistemi il custode filtra le variabili d’ambiente dei revisori e delle sessioni con il lucchetto chiuso. Passa solo le chiavi API del fornitore in uso. Per Goose conta il fornitore del profilo o, se manca, quello configurato in Goose. Il filtro riguarda le variabili ereditate. I file e gli script che l’agente può leggere possono contenere altre chiavi.
 
@@ -344,7 +363,7 @@ Se qualcosa non va, il diario è la prima cosa da guardare e da allegare a una s
 
 - I dati stanno in `~/Library/Application Support/jarvis-ccode`: stato delle sessioni, cartella del coordinatore e rapporti delle revisioni.
 - I socket del custode sono accessibili solo al tuo utente del Mac. Le sessioni non possono comandare il custode.
-- Jarvis CCode non manda niente in rete da sé, tranne il controllo delle versioni su GitHub e le revisioni che confermi.
+- Jarvis CCode non manda niente in rete da sé, tranne il controllo delle versioni su GitHub e le revisioni chieste dal coordinatore.
 - Le cartelle col nome di prima (Regia) passano a Jarvis CCode da sole al primo avvio.
 
 ## Scorciatoie

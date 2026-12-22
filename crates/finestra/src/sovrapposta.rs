@@ -280,11 +280,17 @@ impl Finestra {
 
     /// Il terminale libero è arrivato dal custode (solo se l'ha chiesto questa finestra).
     pub(crate) fn libero_aperto(&mut self, info: protocollo::Info) {
+        let id = info.id;
+        if self.deploy.values().any(|(d, _)| d.terminale == Some(id)) {
+            // Si trova fra i terminali aperti, senza coprire il mosaico né togliere la tastiera.
+            self.altri_liberi.insert(0, Tessera::nuova(info));
+            self.coll.manda(Richiesta::Schermo { id });
+            return;
+        }
         if !self.e_quello_chiesto() {
             return;
         }
         self.libero_atteso = false;
-        let id = info.id;
         if std::mem::take(&mut self.libero_annullato) {
             self.coll.manda(Richiesta::Chiudi { id });
             self.riprendi_terminale();

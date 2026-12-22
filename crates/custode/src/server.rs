@@ -62,6 +62,11 @@ pub struct Cliente {
 }
 
 impl Cliente {
+    /// Chi era dall'altra parte non c'è più.
+    pub(crate) fn andato(&self) -> bool {
+        chiusa_dall_altra_parte(&self.flusso)
+    }
+
     fn origine_decisione(&self) -> String {
         match blocca(&self.provenienza).as_ref() {
             Some((_, nome)) => format!("telefono «{nome}»"),
@@ -352,6 +357,7 @@ pub struct Condiviso {
     pub discussioni: Mutex<crate::discussioni::Discussioni>,
     /// Chi aspetta la risposta alla domanda n.
     pub attese_domande: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<String, String>>>>,
+    pub(crate) deploy: Mutex<crate::deploy::Registro>,
     pub(crate) decisioni: Mutex<decisioni::Registro>,
     /// Solo in memoria, anche durante lo standby della sessione.
     pub(crate) revisioni_da_consegnare: Mutex<Vec<decisioni::Consegna>>,
@@ -799,6 +805,8 @@ fn istruzioni_per(regia: &Path, sola: bool) -> String {
         Per lavorare su un altro progetto chiedi all’istanza aperta su di esso o al coordinatore. \
         Se non è aperta chiedi al coordinatore di aprirla. \
         Se la gabbia nega un’operazione, fermati e chiedi. Non riprovare e non aggirare mai la gabbia. \
+        Per un deploy o un rilascio chiesto dall’utente che la gabbia impedisce usa esegui_deploy \
+        del server MCP regia (uno script del progetto): lo autorizza il coordinatore o l’utente. \
         Usa chiedi_a_sessione del server MCP regia (sessione = id o «@coordinatore», domanda = testo) \
         o il comando equivalente. Se il coordinatore è spento chiedi aiuto all’utente."
     };
@@ -1528,7 +1536,8 @@ fn tipo_da(a: &serde_json::Value) -> Result<protocollo::TipoRevisione, String> {
     }
 }
 
-/// Il coordinatore chiede una revisione. La prima volta per progetto e revisore decide l'utente.
+/// Il coordinatore chiede una revisione: parte da sola. Quella sugli strumenti la prima volta la
+/// decide l'utente, perché manda fuori i comandi recenti, che possono contenere segreti.
 fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_json::Value, String> {
     let id = a.get("id").and_then(|v| v.as_u64()).ok_or("manca «id» (numero)")?;
     let s = st
@@ -1555,7 +1564,7 @@ fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_
     }
     let focus = crate::schede::riga(a.get("focus").and_then(|v| v.as_str()).unwrap_or(""), 600);
     let motivo = crate::schede::riga(a.get("motivo").and_then(|v| v.as_str()).unwrap_or(""), 240);
-    let consenso = st.consensi.lock().unwrap().c_e(&s.cartella, revisore, tipo);
+    let consenso = tipo != protocollo::TipoRevisione::Strumenti || st.consensi.lock().unwrap().c_e(&s.cartella, revisore, tipo);
     let stato = if consenso { protocollo::StatoRevisione::InCorso } else { protocollo::StatoRevisione::DaConfermare };
     let info = {
         let mut r = st.revisioni.lock().unwrap();
@@ -1569,7 +1578,7 @@ fn chiedi_revisione(st: &Arc<Condiviso>, a: &serde_json::Value) -> Result<serde_
         avvia_revisione(st, info.clone());
         Ok(serde_json::json!({ "revisione": info.revisione, "stato": "in corso: ti avviso quando è pronta" }))
     } else {
-        Ok(serde_json::json!({ "revisione": info.revisione, "stato": "da confermare: l'utente decide nella tessera se mandare il codice al revisore" }))
+        Ok(serde_json::json!({ "revisione": info.revisione, "stato": "da confermare: l'utente decide nella tessera se mandare i comandi recenti al revisore" }))
     }
 }
 
@@ -2189,6 +2198,32 @@ fn apri_shell(st: &Condiviso, cartella: &Path, comando: &str, chi: Arc<Cliente>)
         (Some(u), true) => file_zsh(&zdot, u).ok().map(|_| zdot),
         _ => None,
     };
+    let s = shell(st, id, cartella, crate::sessione::Libero { shell: &l.shell, zdotdir: zdot.as_deref(), comando: &comando, esegui: None })?;
+    if zdot.is_none() && !comando.is_empty() {
+        // Altre shell: il comando come digitato, senza Invio.
+        let (s, c) = (s.clone(), comando.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            s.tasti(c.into_bytes());
+        });
+    }
+    blocca(&st.nascenti).push(s.clone());
+    st.ordina(Ordine::Aperta(s, Some(chi)));
+    Ok(id)
+}
+
+/// Un terminale dell'utente che esegue subito il copione di un deploy già autorizzato. Restituisce
+/// anche il file in cui il copione scrive l'esito. La pubblica chi chiama.
+pub(crate) fn apri_deploy(st: &Condiviso, cartella: &Path, copione: impl FnOnce(&Path, &Path) -> std::io::Result<String>) -> Result<(Arc<Sessione>, PathBuf), String> {
+    let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
+    let dir = st.cfg.dati.join("sessioni").join(id.to_string());
+    let file = dir.join("deploy.sh");
+    std::fs::create_dir_all(&dir).and_then(|()| copione(&dir, &st.cfg.libera.shell)).and_then(|c| std::fs::write(&file, c)).map_err(|e| format!("deploy: {e}"))?;
+    let s = shell(st, id, cartella, crate::sessione::Libero { shell: &st.cfg.libera.shell, zdotdir: None, comando: "", esegui: Some(&file) })?;
+    Ok((s, dir.join("esito")))
+}
+
+fn shell(st: &Condiviso, id: u64, cartella: &Path, libero: crate::sessione::Libero) -> Result<Arc<Sessione>, String> {
     let s = Arc::new(
         Sessione::apri(Avvio {
             id,
@@ -2205,7 +2240,7 @@ fn apri_shell(st: &Condiviso, cartella: &Path, comando: &str, chi: Arc<Cliente>)
             comando: &st.cfg.comando,
             istruzioni: "",
             mcp: "",
-            libero: Some(crate::sessione::Libero { shell: &l.shell, zdotdir: zdot.as_deref(), comando: &comando }),
+            libero: Some(libero),
             ruolo: Ruolo::Normale,
             regia: &st.cfg.regia,
             locale: None,
@@ -2219,17 +2254,7 @@ fn apri_shell(st: &Condiviso, cartella: &Path, comando: &str, chi: Arc<Cliente>)
         s.chiudi();
         return Err("il custode si sta fermando".into());
     }
-    if zdot.is_none() && !comando.is_empty() {
-        // Altre shell: il comando come digitato, senza Invio.
-        let (s, c) = (s.clone(), comando.clone());
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            s.tasti(c.into_bytes());
-        });
-    }
-    blocca(&st.nascenti).push(s.clone());
-    st.ordina(Ordine::Aperta(s, Some(chi)));
-    Ok(id)
+    Ok(s)
 }
 
 fn errore(m: impl Into<String>) -> Evento {
@@ -2317,6 +2342,25 @@ impl Accesso {
             Self::Segnali => Some("qui si accettano solo segnali"),
         }
     }
+}
+
+/// Il processo `pid` è della sessione con il processo `radice`?
+fn viene_da(pid: Option<i32>, radice: u32) -> bool {
+    let Some(mut p) = pid.filter(|p| *p > 1 && radice > 1) else { return false };
+    #[cfg(unix)]
+    if sistema::processi::capo_sessione(p) == Some(radice) {
+        return true;
+    }
+    for _ in 0..64 {
+        if p as u32 == radice {
+            return true;
+        }
+        match sistema::processi::padre(p) {
+            Some(padre) if padre > 1 => p = padre,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Veto aggiuntivo per i processi privi di gabbia. Non basta mai per
@@ -2584,6 +2628,12 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             let esito = match nome.as_str() {
                 "chiedi_a_sessione" => attendi_domanda(st, cliente, &s, &argomenti),
                 "rispondi_a_sessione" => rispondi_domanda(st, &s, &argomenti),
+                "esegui_deploy" => crate::deploy::chiedi(st, cliente, &s, &argomenti),
+                // Il segreto da solo non basta: chi chiama dev'essere un processo del coordinatore.
+                "autorizza_deploy" if s.coordinatore && !viene_da(sistema::ipc::pid_compagno(&cliente.flusso), s.pid) => {
+                    Err("solo il coordinatore può autorizzare un deploy".into())
+                }
+                "autorizza_deploy" if s.coordinatore => crate::deploy::autorizza(st, &argomenti),
                 "chiedi_revisione" if s.coordinatore => chiedi_revisione(st, &argomenti),
                 "leggi_revisione" if s.coordinatore => leggi_revisione(st, &argomenti),
                 _ => crate::strumenti::esegui(st, &s, &nome, &argomenti),
@@ -2591,6 +2641,11 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             Some(Evento::EsitoStrumento { esito })
         }
         Richiesta::ConfermaDiscussione { discussione, si } => conferma_discussione(st, discussione, si),
+        Richiesta::RispondiDeploy { .. } if blocca(&cliente.provenienza).is_some() => Some(errore("Un deploy si autorizza solo dalla finestra.")),
+        Richiesta::RispondiDeploy { deploy, si } => Some(match crate::deploy::decidi(st, deploy, si, true) {
+            Ok(()) => Evento::Fatto,
+            Err(m) => errore(m),
+        }),
         Richiesta::InstallaSox => installa_sox(st, cliente),
         Richiesta::ConfermaRevisione { revisione, si } => conferma_revisione(st, revisione, si),
         Richiesta::OreSicurezza { ore } => {
@@ -3480,6 +3535,7 @@ fn registri_iniziali(st: &Condiviso) -> Vec<Evento> {
     eventi.extend(blocca(&st.proposte).tutte().cloned().map(|info| Evento::Proposta { info }));
     eventi.extend(blocca(&st.revisioni).tutte.iter().cloned().map(|info| Evento::Revisione { info }));
     eventi.extend(blocca(&st.discussioni).tutte().into_iter().map(|info| Evento::Discussione { info }));
+    eventi.extend(blocca(&st.deploy).tutti().into_iter().map(|info| Evento::Deploy { info }));
     eventi.push(blocca(&st.coord).evento());
     eventi.extend(avviso_gabbia(&st.sessioni(), &blocca(&st.radici), None));
     eventi

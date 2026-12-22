@@ -3082,7 +3082,13 @@ fn ibernazione_continua_ricontrolla_prima_dell_invio_e_non_approva() {
     let info = richiesta_aperta(&mut c);
     assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
     rifiuto(&mut c, Richiesta::Continua { id: 9 }, "richiesta aperta");
-    let schermo = schermo_ora(&mut c, 9);
+    // Il testo ritirato sparisce quando il terminale ha eseguito la cancellazione, non subito.
+    let fino = std::time::Instant::now() + S;
+    let mut schermo = schermo_ora(&mut c, 9);
+    while schermo.contains("Sei stato interrotto") && std::time::Instant::now() < fino {
+        std::thread::sleep(Duration::from_millis(50));
+        schermo = schermo_ora(&mut c, 9);
+    }
     assert!(!schermo.contains("Ricevuto") && !schermo.contains("Sei stato interrotto"), "{schermo}");
     c.manda(&Richiesta::Lascia { richiesta: info.richiesta });
     assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { .. })).is_some());
@@ -3188,6 +3194,137 @@ fn strumento(dati: &Path, id: u64, segreto: &str, nome: &str, argomenti: serde_j
         Some(Evento::Errore { messaggio }) => Err(messaggio),
         altro => panic!("strumento {nome}: {altro:?}"),
     }
+}
+
+// ---- Deploy autorizzati ----
+
+/// Un custode con sessioni che sono una shell vera e un progetto con uno script di deploy.
+fn custode_con_deploy(d: &Path, script: &str) -> (Custode, std::path::PathBuf) {
+    let p = d.join("progetto");
+    std::fs::create_dir(&p).unwrap();
+    scrivi_script(&p, script);
+    let cu = Custode::avvia(Config {
+        dati: d.join("dati"),
+        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec /bin/sh".into()),
+        regia: "/usr/bin/true".into(),
+        conversazioni: d.join("conversazioni"),
+        docker: None,
+        rec: None,
+        brew: None,
+        sox_necessario: false,
+        revisori: Default::default(),
+        tempi: Default::default(),
+        radici: vec![],
+        libera: custode::Libera { shell: "/bin/sh".into(), zdotdir: None },
+        ponte: Default::default(),
+    })
+    .expect("avvio");
+    (cu, p)
+}
+
+fn scrivi_script(p: &Path, testo: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let f = p.join("pubblica.sh");
+    std::fs::write(&f, testo).unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn chiedi_deploy(dati: &Path, c: &mut Cliente, id: u64, segreto: &str, comando: &str) -> (Cliente, protocollo::InfoDeploy) {
+    let mut h = segnali(dati);
+    let argomenti = serde_json::json!({ "comando": comando, "motivo": "lo ha chiesto l'utente" });
+    h.manda(&Richiesta::Strumento { id, segreto: segreto.into(), nome: "esegui_deploy".into(), argomenti });
+    match c.aspetta(S, |e| matches!(e, Evento::Deploy { info } if info.terminale.is_none())) {
+        Some(Evento::Deploy { info }) => (h, info),
+        altro => panic!("deploy: {altro:?}, {:?}", h.aspetta(Duration::from_millis(200), |_| true)),
+    }
+}
+
+fn esito_deploy(h: &mut Cliente) -> Result<serde_json::Value, String> {
+    match h.aspetta(Duration::from_secs(15), |e| matches!(e, Evento::EsitoStrumento { .. })) {
+        Some(Evento::EsitoStrumento { esito }) => esito,
+        altro => panic!("esito: {altro:?}"),
+    }
+}
+
+#[test]
+fn deploy_la_prima_volta_decide_l_utente_poi_basta_il_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, p) = custode_con_deploy(d.path(), "#!/bin/sh\necho pubblico $1 in $(pwd)\necho $1 >> fatti\nexit ${2:-0}\n");
+    let dati = d.path().join("dati");
+    let mut c = Cliente::nuovo(&dati);
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &p);
+    let segreto = segreto_di(&mut c, id);
+    let (k, seg_k) = coordinatore(&mut c);
+
+    // Script mai visto: anche col coordinatore acceso lo decide l'utente.
+    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh 1.0");
+    assert!(info.primo && !info.dal_coordinatore && info.id == id && info.comando == "./pubblica.sh 1.0", "{info:?}");
+    assert!(!p.join("fatti").exists());
+    // La sessione non può dirsi di sì: né con lo strumento, né sulla porta dei comandi riservati.
+    let si = serde_json::json!({ "deploy": info.deploy, "decisione": "consenti" });
+    assert!(strumento(&dati, id, &segreto, "autorizza_deploy", si.clone()).is_err());
+    let mut porta = segnali(&dati);
+    porta.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
+    assert!(matches!(porta.aspetta(S, |_| true), Some(Evento::Errore { .. })));
+    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
+    let aperto = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.libera));
+    let Some(Evento::Aperta { info: terminale }) = aperto else { panic!("manca il terminale: {aperto:?}") };
+    let esito = esito_deploy(&mut h).unwrap();
+    // I percorsi lunghi vanno a capo sullo schermo.
+    let testo = esito["testo_per_te"].as_str().unwrap().replace('\n', "");
+    assert!(esito["riuscito"] == true && testo.contains("pubblico 1.0 in ") && testo.contains("progetto"), "{esito}");
+    // Il terminale resta aperto, per rileggere che cosa è successo.
+    aspetta_testo(&mut c, terminale.id, "deploy finito, esito 0");
+
+    // Lo stesso script: tocca al coordinatore, e l'esito dello script si riporta com'è.
+    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh 2.0 3");
+    assert!(!info.primo && info.dal_coordinatore, "{info:?}");
+    // Conoscere il segreto del coordinatore non basta.
+    let no = strumento(&dati, k, &seg_k, "autorizza_deploy", serde_json::json!({ "deploy": info.deploy, "decisione": "consenti" }));
+    assert!(no.as_ref().is_err_and(|e| e.contains("solo il coordinatore")), "{no:?}");
+    assert_eq!(std::fs::read_to_string(p.join("fatti")).unwrap(), "1.0\n");
+    use base64::Engine as _;
+    let riga = format!("'{}' autorizza-deploy {} consenti\r", env!("CARGO_BIN_EXE_regia"), info.deploy);
+    c.manda(&Richiesta::Tasti { id: k, b64: base64::engine::general_purpose::STANDARD.encode(riga), prompt: None });
+    let esito = esito_deploy(&mut h).unwrap();
+    assert!(esito["riuscito"] == false && esito["esito"] == 3, "{esito}");
+    assert_eq!(std::fs::read_to_string(p.join("fatti")).unwrap(), "1.0\n2.0\n");
+
+    // Tutte e due le scelte restano nel registro, con chi le ha fatte.
+    c.manda(&Richiesta::Decisioni { dal: None, sessione: Some(id), testo: "pubblica".into(), quante: 10 });
+    let Some(Evento::Decisioni { voci }) = c.aspetta(S, |e| matches!(e, Evento::Decisioni { .. })) else { panic!("registro") };
+    let mut chi: Vec<_> = voci.iter().map(|v| (v.provenienza.as_str(), v.esito.as_str())).collect();
+    chi.sort();
+    assert_eq!(chi, [("Mac", "consentito"), ("coordinatore", "consentito")]);
+    cu.ferma();
+}
+
+#[test]
+fn deploy_script_cambiato_o_negato_non_parte() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, p) = custode_con_deploy(d.path(), "#!/bin/sh\ntouch fatto\n");
+    let dati = d.path().join("dati");
+    let mut c = Cliente::nuovo(&dati);
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, &p);
+    let segreto = segreto_di(&mut c, id);
+    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh");
+    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: false });
+    assert!(esito_deploy(&mut h).unwrap_err().contains("negato"));
+    // Cambiato fra la richiesta e il sì: chi ha detto sì aveva davanti un altro script.
+    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh");
+    scrivi_script(&p, "#!/bin/sh\ntouch altro\n");
+    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
+    assert!(esito_deploy(&mut h).unwrap_err().contains("cambiato"));
+    // Chi chiedeva se n'è andato: la richiesta si toglie da sola.
+    let (h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh");
+    drop(h);
+    assert!(c.aspetta(S, |e| matches!(e, Evento::DeployChiuso { deploy } if *deploy == info.deploy)).is_some());
+    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
+    assert!(matches!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. } | Evento::Fatto)), Some(Evento::Errore { .. })));
+    assert!(!p.join("fatto").exists() && !p.join("altro").exists());
+    cu.ferma();
 }
 
 /// Porta la sessione in «aspetta un prompt» con un hook Stop.
@@ -4229,10 +4366,10 @@ fn revisione_chiesta_confermata_e_letta() {
     c.manda(&Richiesta::Iscriviti);
     let s = apri(&mut c, d.path());
     let seg_s = segreto_di(&mut c, s);
-    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "focus": "i permessi", "motivo": "prova"});
+    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "focus": "i permessi", "motivo": "prova"});
     assert!(strumento(d.path(), s, &seg_s, "chiedi_revisione", chiedi.clone()).is_err(), "solo il coordinatore");
     let (k, seg_k) = coordinatore(&mut c);
-    // La prima volta decide l'utente: il codice uscirebbe dal Mac.
+    // Solo per questa la prima volta decide l'utente: escono anche i comandi recenti.
     let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi.clone()).unwrap();
     assert!(r["stato"].as_str().unwrap().contains("da confermare"), "{r}");
     let n = r["revisione"].as_u64().unwrap();
@@ -4259,6 +4396,24 @@ fn revisione_chiesta_confermata_e_letta() {
     cu.ferma();
 }
 
+/// Rivedere il codice è lavoro ordinario: non si disturba l'utente.
+#[test]
+fn revisione_del_codice_parte_senza_chiedere() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let (k, seg_k) = coordinatore(&mut c);
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    assert!(r["stato"].as_str().unwrap().contains("in corso"), "{r}");
+    let n = r["revisione"].as_u64().unwrap();
+    let e = c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n)).unwrap();
+    assert!(!matches!(e, Evento::Revisione { info } if info.stato == protocollo::StatoRevisione::DaConfermare));
+    cu.ferma();
+}
+
 #[test]
 fn revisione_rifiutata_non_parte() {
     let d = tempfile::tempdir().unwrap();
@@ -4273,14 +4428,14 @@ fn revisione_rifiutata_non_parte() {
     // Codex rifiuta le revisioni di sicurezza: si dice subito, senza disturbare l'utente.
     let sic = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "sicurezza", "motivo": "x"}));
     assert!(sic.unwrap_err().contains("glm"));
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"})).unwrap();
     let n = r["revisione"].as_u64().unwrap();
     c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: false });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::Rifiutata)).is_some());
     std::thread::sleep(Duration::from_millis(500));
     assert!(!bin.path().join("argomenti.txt").exists());
     // Senza consenso ricordato: la prossima chiede di nuovo.
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"})).unwrap();
     assert!(r["stato"].as_str().unwrap().contains("da confermare"));
     cu.ferma();
 }
@@ -4295,7 +4450,7 @@ fn revisione_in_sospeso_cade_con_la_sessione() {
     c.manda(&Richiesta::Iscriviti);
     let s = apri(&mut c, d.path());
     let (k, seg_k) = coordinatore(&mut c);
-    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"});
+    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"});
     let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi).unwrap()["revisione"].as_u64().unwrap();
     c.manda(&Richiesta::Chiudi { id: s });
     assert!(
@@ -4303,7 +4458,7 @@ fn revisione_in_sospeso_cade_con_la_sessione() {
         "la conferma in sospeso cade"
     );
     let s2 = apri(&mut c, d.path());
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s2, "revisore": "codex", "tipo": "avversariale", "motivo": "x"}));
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s2, "revisore": "codex", "tipo": "strumenti", "motivo": "x"}));
     assert!(r.is_ok(), "{r:?}");
     cu.ferma();
 }
@@ -4321,10 +4476,7 @@ fn il_revisore_si_ferma_col_custode() {
     c.manda(&Richiesta::Iscriviti);
     let s = apri(&mut c, d.path());
     let (k, seg_k) = coordinatore(&mut c);
-    let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap()["revisione"]
-        .as_u64()
-        .unwrap();
-    c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: true });
+    strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "avversariale", "motivo": "x"})).unwrap();
     let pid_file = bin.path().join("pid");
     let inizio = std::time::Instant::now();
     while !pid_file.exists() && inizio.elapsed() < Duration::from_secs(10) {

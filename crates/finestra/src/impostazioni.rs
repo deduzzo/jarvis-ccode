@@ -34,6 +34,7 @@ pub enum Preset {
     Sinistra,
     Destra,
     Riquadro,
+    RiquadroSinistra,
     Separata,
 }
 

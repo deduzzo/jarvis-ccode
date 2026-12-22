@@ -11,10 +11,12 @@ mod collegamento;
 mod comandi;
 mod coordinatore_vista;
 mod decisioni_vista;
+mod deploy_vista;
 mod disposizione;
 mod fascia;
 mod foto_mockup;
 mod pulizia_vista;
+mod lavoro;
 mod locali_vista;
 mod link;
 mod lucchetto;
@@ -56,6 +58,8 @@ mod vista_web;
 #[cfg(not(target_os = "macos"))]
 #[path = "vista_web_altri.rs"]
 mod vista_web;
+mod vicinanza;
+mod zone;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -155,6 +159,11 @@ pub struct Finestra {
     ingrandita_inviata: Option<u64>,
     /// La tastiera passa subito alla tessera, la disposizione cambia quando si rilascia il tasto.
     clic_premuto: bool,
+    /// Dov'è il mouse nella finestra principale e da quando non si muove.
+    puntatore: Option<(gpui::Point<Pixels>, Instant)>,
+    /// Chi sta accanto alla sessione scelta.
+    vicinanza: vicinanza::Vicinanza,
+    zone_sveglia: Option<Instant>,
     /// La tessera del primo clic su una barra: il secondo vale per lei anche se si è spostata.
     primo_clic_barra: Option<u64>,
     /// Il primo clic ha scelto questa tessera, che si è spostata a sinistra.
@@ -215,6 +224,8 @@ pub struct Finestra {
     spegni_coord: bool,
     /// Discussioni fra sessioni, per numero.
     discussioni: std::collections::BTreeMap<u64, protocollo::InfoDiscussione>,
+    /// I deploy chiesti dalle sessioni, e da quando sono come si vedono.
+    deploy: std::collections::BTreeMap<u64, (protocollo::InfoDeploy, Instant)>,
     /// Il tag che filtra il mosaico (un clic nella fascia del coordinatore).
     filtro_tag: Option<String>,
     /// I temi disponibili e quello in uso.
@@ -615,7 +626,8 @@ impl Finestra {
             div().text_color(rgb(0x7f8ea8)).child(scorciatoie::etichetta("Cerca progetti e sessioni   ⌘K").into_owned())
         };
         let n_pila = self.pila.quante() + self.standby.quante();
-        let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti() + self.discussioni.values().filter(|d| !d.confermata).count();
+        let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti() + self.discussioni.values().filter(|d| !d.confermata).count()
+            + self.tessere.iter().filter(|t| self.deploy_da_decidere(t.info.id).is_some()).count();
         let (in_corso, in_standby) = self.lavori();
         let lavori = in_corso.len() + in_standby.len();
         let larga = (vw - 2. * MARGINE).max(0.);
@@ -970,6 +982,7 @@ impl Finestra {
             progetto: d.progetto.clone(),
             argomento: d.argomento.clone(),
         }));
+        voci.extend(self.tessere.iter().filter_map(|t| self.deploy_da_decidere(t.info.id)).map(|d| richieste::DaFare::Deploy { id: d.id, comando: d.comando.clone() }));
         let (in_corso, in_standby) = self.lavori();
         let sezione = |titolo: &str| {
             div().px_3().pt_2().pb(px(2.)).text_size(px(11.)).text_color(rgb(0x7f8ea8)).font_weight(FontWeight::SEMIBOLD).child(titolo.to_string())
@@ -1042,6 +1055,7 @@ impl Finestra {
                     }
                     richieste::DaFare::Apertura { progetto, .. } => ("↗", format!("Aprire «{progetto}»?"), String::new()),
                     richieste::DaFare::Mockup { domanda, .. } => ("◆", richieste::accorciato(&format!("Mockup: {domanda}"), 70), String::new()),
+                    richieste::DaFare::Deploy { comando, .. } => ("▶", richieste::accorciato(&format!("Deploy: {comando}"), 70), String::new()),
                     richieste::DaFare::Discussione { progetto, argomento, .. } => {
                         ("⇄", richieste::accorciato(&format!("Chiedere a «{progetto}»: {argomento}"), 70), String::new())
                     }
@@ -1238,6 +1252,7 @@ impl Finestra {
                 // Il custode le rimanda all'iscrizione.
                 self.domande.clear();
                 self.discussioni.clear();
+                self.deploy.clear();
                 self.proposte.clear();
                 self.revisioni = Default::default();
                 self.pila.scollegato();
@@ -1379,6 +1394,10 @@ impl Finestra {
             }
             Evento::Discussione { info } => {
                 self.discussioni.insert(info.discussione, info);
+            }
+            Evento::Deploy { info } => self.deploy_arrivato(info),
+            Evento::DeployChiuso { deploy } => {
+                self.deploy.remove(&deploy);
             }
             Evento::DiscussioneChiusa { discussione } => {
                 self.discussioni.remove(&discussione);
@@ -1804,6 +1823,24 @@ impl Finestra {
         Some(Punto { riga: riga as u16, car: car as u16 })
     }
 
+    fn scorri(&mut self, id: u64, ev: &ScrollEvent) {
+        let ch = self.celle.get(&id).map_or(13., |c| c.1);
+        let righe = match ev.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / ch,
+        };
+        // Il punto sotto il puntatore: ai programmi che usano il mouse arriva lì la rotella.
+        let punto = self.punto_sotto(id, ev.position).map(|p| (p.riga, p.car));
+        let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { return };
+        // Il trackpad manda pochi punti alla volta: si accumula il resto.
+        t.resto += righe;
+        let intere = t.resto.trunc();
+        if intere != 0. {
+            t.resto -= intere;
+            self.coll.manda(Richiesta::Scorri { id, righe: intere as i32, punto });
+        }
+    }
+
     fn tasto(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = &k.modifiers;
@@ -2132,7 +2169,9 @@ impl Render for Finestra {
         let (consiglio, curvatura) = self.ingombri_mosaico(&visibili);
         let ingombro = |f| mosaico_vista::minimi(f, rapporto, titolo_h, consiglio, curvatura);
         let minimi = ingombro(mosaico);
-        let posti = self.disponi(aree, pesi, primo_piano, minimi);
+        let attive: Vec<(u64, bool)> =
+            stati.iter().map(|&(id, s)| (id, vicinanza::attiva(s, protocollo::stato::in_discussione(id, &discussioni)))).collect();
+        let posti = self.disponi(aree, pesi, &attive, primo_piano, minimi, cx);
         let intera_di = |a: Option<u64>| {
             posti.iter().find_map(|(id, p)| match p {
                 Posto::Intera(r) if Some(*id) == a => Some(*r),
@@ -2181,6 +2220,8 @@ impl Render for Finestra {
         let mut dimensioni_nuove = Vec::new();
         let ms_retro = self.retro_t0.elapsed().as_millis();
         let mut passo_retro: Option<u32> = None;
+        let (stella, forza) = lavoro::fotogramma((!movimento_ridotto).then_some(ms_retro));
+        let mut lavorano = false;
         for (id, posto) in posti {
             let (r, intera) = match posto {
                 Posto::Intera(r) => (r, true),
@@ -2253,6 +2294,7 @@ impl Render for Finestra {
             let riquadro = (intera && !attivo && self.da_chiudere != Some(id))
                 .then(|| self.riquadro_scelta(id, d, d.h - 4. - titolo_h, cx))
                 .flatten();
+            let segno_deploy = if riquadro.is_none() { self.segno_deploy(id, cx) } else { None };
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             let mut zone = Vec::new();
@@ -2345,6 +2387,11 @@ impl Render for Finestra {
                 nome
             };
             let sintesi = t.info.sintesi;
+            let deploy = self.deploy.values().any(|(d, _)| d.id == id && d.terminale.is_none());
+            let in_attesa = deploy || self.richieste.della(id).is_some() || self.domande.iter().any(|q| q.1 == id);
+            let lavora = lavoro::lavora(sintesi, in_attesa);
+            lavorano |= lavora;
+            let fondo_titolo = if lavora { lavoro::barra(tema, forza) } else { tema.titolo };
             let (etichetta, colore_etichetta) = if self.da_chiudere == Some(id) {
                 ("× o Cmd+W ancora per chiudere, Esc per annullare", 0xff8f8f)
             } else {
@@ -2483,6 +2530,7 @@ impl Render for Finestra {
                 .text_color(rgb(tema.titolo_testo))
                 .whitespace_nowrap()
                 .children(lucchetto)
+                .children(lavora.then(|| lavoro::stellina(id, stella, lavoro::segno(tema), titolo_font)))
                 .child(
                     div().flex_1().min_w(px(if breve.is_some() { 0. } else { 56. })).overflow_hidden().font_weight(FontWeight::SEMIBOLD)
                         .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),
@@ -2495,6 +2543,7 @@ impl Render for Finestra {
                     barra.children(marchio)
                         .children(segno_mockup)
                         .children(segno_discussione)
+                        .children(segno_deploy)
                         .children(richiesta)
                         .children(domanda)
                         .children(segno_revisione)
@@ -2574,21 +2623,7 @@ impl Render for Finestra {
                     if this.attivo != Some(id) {
                         return;
                     }
-                    let ch = this.celle.get(&id).map_or(13., |c| c.1);
-                    let righe = match ev.delta {
-                        ScrollDelta::Lines(p) => p.y,
-                        ScrollDelta::Pixels(p) => f32::from(p.y) / ch,
-                    };
-                    // Il punto sotto il puntatore: ai programmi che usano il mouse arriva lì la rotella.
-                    let punto = this.punto_sotto(id, ev.position).map(|p| (p.riga, p.car));
-                    let Some(t) = this.tessere.iter_mut().find(|t| t.info.id == id) else { return };
-                    // Il trackpad manda pochi punti alla volta: si accumula il resto.
-                    t.resto += righe;
-                    let intere = t.resto.trunc();
-                    if intere != 0. {
-                        t.resto -= intere;
-                        this.coll.manda(Richiesta::Scorri { id, righe: intere as i32, punto });
-                    }
+                    this.scorri(id, ev);
                 }))
                 // Riserva il posto al pulsante anche nelle barre strette e nella striscia degli avvisi.
                 .child(
@@ -2597,8 +2632,8 @@ impl Render for Finestra {
                         .h(px(titolo_h))
                         .text_size(px(titolo_font))
                         .line_height(px(titolo_h))
-                        .bg(rgb(tema.titolo))
-                        .when(!attivo, |d| d.group_hover("tessera", |d| d.bg(rgb(temi::mescola(tema.titolo, tema.bordo_attivo, 0.18)))))
+                        .bg(rgb(fondo_titolo))
+                        .when(!attivo, |d| d.group_hover("tessera", |d| d.bg(rgb(temi::mescola(fondo_titolo, tema.bordo_attivo, 0.18)))))
                         .child(barra)
                         .child(Self::pulsante_primo_piano(id, primo_piano == Some(id), tema, cx))
                         .child(Self::pulsante_chiudi(id, self.da_chiudere == Some(id), tema, cx)),
@@ -2641,7 +2676,9 @@ impl Render for Finestra {
             self.coll.manda(d);
         }
         self.retro_passo = passo_retro;
-        if let Some(passo) = passo_retro
+        // La stellina di chi lavora usa lo stesso risveglio dell'effetto, al ritmo più svelto dei due.
+        let passo = passo_retro.into_iter().chain((lavorano && !movimento_ridotto).then_some(lavoro::PASSO_MS)).min();
+        if let Some(passo) = passo
             && !self.retro_sveglia
         {
             self.retro_sveglia = true;
@@ -3106,6 +3143,7 @@ impl Render for Finestra {
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                this.puntatore_a(Some(ev.position), cx);
                 if this.gesto.is_some() {
                     return this.trascina_bordo(ev, window, cx);
                 }
@@ -3131,6 +3169,10 @@ impl Render for Finestra {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
+                        let vista = entita.downgrade();
+                        window.on_mouse_event(move |_: &gpui::MouseExitEvent, _, _, cx| {
+                            let _ = vista.update(cx, |this, cx| this.puntatore_a(None, cx));
+                        });
                         if !pannello_aperto {
                             window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
                         }
@@ -3402,6 +3444,9 @@ impl Finestra {
             primo_piano: Default::default(),
             ingrandita_inviata: None,
             clic_premuto: false,
+            puntatore: None,
+            vicinanza: Default::default(),
+            zone_sveglia: None,
             primo_clic_barra: None,
             scelta_col_clic: None,
             a_sinistra: None,
@@ -3434,6 +3479,7 @@ impl Finestra {
             coord: Default::default(),
             spegni_coord: false,
             discussioni: Default::default(),
+            deploy: Default::default(),
             filtro_tag: None,
             pulizia: None,
             decisioni: None,

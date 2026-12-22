@@ -131,6 +131,61 @@ fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
     assert_eq!(c.riquadro, Some((280., 440.)));
 }
 
+#[gpui::test]
+fn sul_coordinatore_la_rotella_scorre_anche_senza_tastiera(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    let p = cx.debug_bounds("terminale-coord").unwrap().center();
+    let gira = |cx: &mut VisualTestContext, dy: f32| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(dy)));
+        cx.simulate_event(ScrollEvent { position: p, delta, ..Default::default() });
+        cx.run_until_parked();
+        rx.try_iter().filter_map(|r| if let Richiesta::Scorri { id, righe, .. } = r { Some((id, righe)) } else { None }).collect::<Vec<_>>()
+    };
+    for attiva in [1, 3] {
+        let ch = vista.update(cx, |f, cx| {
+            f.attiva(attiva);
+            cx.notify();
+            f.celle[&3].1
+        });
+        cx.run_until_parked();
+        assert_eq!(gira(cx, 3. * ch + 0.5), [(3, 3)], "attiva {attiva}");
+        assert_eq!(gira(cx, -2. * ch - 0.5), [(3, -2)]);
+        // Il trackpad manda pochi punti alla volta.
+        assert_eq!(gira(cx, 0.6 * ch), []);
+        assert_eq!(gira(cx, 0.6 * ch), [(3, 1)]);
+        gira(cx, -0.2 * ch);
+    }
+}
+
+#[gpui::test]
+fn il_coordinatore_va_anche_in_basso_a_sinistra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, _) = banco(cx, file.clone());
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "coord-menu");
+    clic(cx, "coord-riquadro-sinistra");
+    assert_eq!(Impostazioni::carica(&file).coordinatore.preset, impostazioni::Preset::RiquadroSinistra);
+    let c = cx.debug_bounds("terminale-coord").unwrap();
+    assert!(f32::from(c.origin.x) < 20. && f32::from(c.bottom()) > 880., "{c:?}");
+    let scelta = vista.update(cx, |f, _| f.rett[&1]);
+    assert!((scelta.x + scelta.w - 1392.).abs() < 0.1 && scelta.h > 800., "a tutta altezza dall'altra parte: {scelta:?}");
+    // I bordi seguono il mouse anche da questo lato.
+    trascina(cx, "presa-attiva", -50., 0.);
+    let dopo = vista.update(cx, |f, _| f.rett[&1]);
+    assert!((dopo.w - scelta.w - 50.).abs() < 1., "{scelta:?} {dopo:?}");
+    let prima = cx.debug_bounds("terminale-coord").unwrap().size;
+    trascina(cx, "presa-coord", 40., -40.);
+    let ora = cx.debug_bounds("terminale-coord").unwrap().size;
+    assert!(ora.width > prima.width + px(20.) && ora.height > prima.height + px(20.), "{prima:?} {ora:?}");
+}
+
 fn premi(cx: &mut VisualTestContext, r: Rett, dy: f32, numero: usize) {
     let p = point(px(r.x + 60.), px(r.y + dy));
     cx.simulate_mouse_move(p, None, Default::default());
@@ -422,6 +477,65 @@ fn la_pausa_sui_clic_riparte_se_il_riquadro_cambia(cx: &mut TestAppContext) {
     assert!(rx.try_iter().any(risponde));
 }
 
+fn deploy(n: u64, dal_coordinatore: bool, terminale: Option<u64>) -> Evento {
+    let (comando, motivo) = ("./rilascia.sh 0.5.22".into(), "lo hai chiesto tu".into());
+    Evento::Deploy { info: protocollo::InfoDeploy { deploy: n, id: 2, comando, cartella: "/p/jarvis".into(), motivo, dal_coordinatore, primo: true, terminale } }
+}
+
+#[gpui::test]
+fn un_deploy_si_autorizza_dal_riquadro_o_dalla_barra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let arriva = |cx: &mut VisualTestContext, attiva: u64, e: Evento| {
+        vista.update(cx, |f, cx| {
+            f.attiva(attiva);
+            f.evento(e);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let risposta = || rx.try_iter().find_map(|r| if let Richiesta::RispondiDeploy { deploy, si } = r { Some((deploy, si)) } else { None });
+    // Finché decide il coordinatore non c'è niente da premere.
+    arriva(cx, 1, deploy(1, true, None));
+    assert!(cx.debug_bounds("scelta-2").is_none() && cx.debug_bounds("barra-deploy-2").is_some() && cx.debug_bounds("deploy-true-2").is_none());
+    // Il coordinatore ha passato la scelta all'utente.
+    arriva(cx, 1, deploy(1, false, None));
+    assert!(cx.debug_bounds("barra-deploy-2").is_none(), "non si ripete nella barra");
+    clic(cx, "scelta-2-0");
+    assert_eq!(risposta(), None, "troppo presto");
+    aspetta_riquadro(&vista, cx);
+    clic(cx, "scelta-2-0");
+    assert_eq!(risposta(), Some((1, true)));
+    // Sulla sessione attiva sta nella barra, con la stessa pausa.
+    arriva(cx, 2, deploy(1, false, None));
+    assert!(cx.debug_bounds("scelta-2").is_none());
+    vista.update(cx, |f, _| f.deploy.get_mut(&1).unwrap().1 = Instant::now());
+    clic(cx, "deploy-true-2");
+    assert_eq!(risposta(), None, "troppo presto");
+    vista.update(cx, |f, _| f.deploy.get_mut(&1).unwrap().1 -= Duration::from_secs(1));
+    clic(cx, "deploy-false-2");
+    assert_eq!(risposta(), Some((1, false)));
+}
+
+#[gpui::test]
+fn il_terminale_di_un_deploy_non_copre_il_mosaico_e_si_apre_dalla_barra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        f.evento(deploy(1, false, Some(9)));
+        let info = Info { libera: true, coordinatore: false, id: 9, ..f.tessera(1).unwrap().info.clone() };
+        f.evento(Evento::Aperta { info });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert!(f.sopra.is_none() && f.attivo == Some(1) && f.quanti_terminali() == 1));
+    clic(cx, "barra-deploy-2");
+    vista.update(cx, |f, _| assert!(f.sopra.is_some() && f.libero.as_ref().is_some_and(|t| t.info.id == 9)));
+}
+
 #[gpui::test]
 fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
@@ -451,6 +565,51 @@ fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge
         let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiPermesso { richiesta, consenti } = r { Some((richiesta, consenti)) } else { None }).collect();
         assert_eq!(risposte, [(n, false)]);
     }
+}
+
+/// Si vede a colpo d'occhio chi lavora, e l'animazione gira solo finché serve.
+#[gpui::test]
+fn chi_lavora_ha_la_stellina_e_l_animazione_si_ferma_con_lui(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    let stato = |cx: &mut VisualTestContext, s: protocollo::Sintesi, ridotto: bool| {
+        vista.update(cx, |f, cx| {
+            f.imp.riduci_movimento = ridotto;
+            f.tessera_mut(2).unwrap().info.sintesi = s;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    };
+    use protocollo::Sintesi::{AspettaPrompt, InProduzione};
+    stato(cx, AspettaPrompt, false);
+    assert!(cx.debug_bounds("lavora-1").is_none() && cx.debug_bounds("lavora-2").is_none());
+    vista.update(cx, |f, _| assert!(!f.retro_sveglia, "nessuno lavora: niente risvegli"));
+    stato(cx, InProduzione, false);
+    // Il posto della stellina nella barra: la tessera intanto può essere in movimento.
+    let posto = |cx: &mut VisualTestContext| {
+        let b = cx.debug_bounds("lavora-2").expect("manca la stellina");
+        let x = vista.update(cx, |f, _| f.visto[&2].x);
+        ((f32::from(b.origin.x) - x).round(), b.size.width)
+    };
+    let fissa = posto(cx);
+    assert!(cx.debug_bounds("lavora-1").is_none());
+    vista.update(cx, |f, _| assert!(f.retro_sveglia));
+    cx.executor().advance_clock(Duration::from_millis(lavoro::PASSO_MS as u64));
+    cx.run_until_parked();
+    assert_eq!(posto(cx), fissa, "il nome accanto non deve ballare");
+    // Con il movimento ridotto resta il segno, senza risvegli.
+    stato(cx, InProduzione, true);
+    assert!(cx.debug_bounds("lavora-2").is_some());
+    vista.update(cx, |f, _| assert!(!f.retro_sveglia));
+    // Chi aspetta una risposta non sta lavorando.
+    vista.update(cx, |f, cx| {
+        chiede(f, 1, 2, permesso("ls", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("lavora-2").is_none());
 }
 
 #[gpui::test]
@@ -558,8 +717,120 @@ fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppConte
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_eq!(f.rett[&1], durante));
     cx.simulate_mouse_up(fine, MouseButton::Left, Default::default());
+    passa(&vista, cx, vicinanza::PRESTO);
+    vista.update(cx, |f, _| assert_eq!(f.rett[&1], durante, "il mouse è ancora sopra una tessera"));
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_ne!(f.rett[&1], durante));
+}
+
+/// Fa passare il tempo per le zone del mosaico e ridisegna.
+fn passa(vista: &Entity<Finestra>, cx: &mut VisualTestContext, di: Duration) {
+    vista.update(cx, |f, cx| {
+        f.vicinanza.invecchia(di);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Sei sessioni nel mosaico, scelta la 1: lavorano la 4 e la 5.
+fn banco_zone(cx: &mut TestAppContext, file: PathBuf) -> (Entity<Finestra>, &mut VisualTestContext) {
+    let (vista, cx, _) = banco(cx, file);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    vista.update(cx, |f, cx| {
+        for id in 4..=7 {
+            let mut info = Info { coordinatore: false, id, ..f.tessera(1).unwrap().info.clone() };
+            info.sintesi = if id < 6 { protocollo::Sintesi::InProduzione } else { protocollo::Sintesi::AspettaPrompt };
+            f.evento(Evento::Aperta { info });
+        }
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (vista, cx)
+}
+
+fn posti(vista: &Entity<Finestra>, cx: &mut VisualTestContext) -> std::collections::BTreeMap<u64, Rett> {
+    vista.update(cx, |f, _| [1, 2, 4, 5, 6, 7].map(|id| (id, f.rett[&id])).into())
+}
+
+fn stato(vista: &Entity<Finestra>, cx: &mut VisualTestContext, id: u64, s: protocollo::Sintesi) {
+    vista.update(cx, |f, cx| {
+        f.tessera_mut(id).unwrap().info.sintesi = s;
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn chi_lavora_sta_accanto_alla_scelta_ed_e_piu_grande(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let p = posti(&vista, cx);
+    let area = |r: Rett| r.w * r.h;
+    let bordo = p[&1].x + p[&1].w;
+    for attiva in [4, 5] {
+        assert!((p[&attiva].x - bordo).abs() < 0.1, "{attiva} non tocca la scelta: {p:?}");
+        for ferma in [2, 6, 7] {
+            assert!(area(p[&attiva]) > 1.2 * area(p[&ferma]), "{p:?}");
+        }
+    }
+    // Un botta e risposta non sposta niente.
+    use protocollo::Sintesi::{AspettaPrompt, AspettaTe, InProduzione};
+    for s in [AspettaPrompt, InProduzione, AspettaTe] {
+        stato(&vista, cx, 4, s);
+        passa(&vista, cx, Duration::from_secs(5));
+        assert_eq!(posti(&vista, cx), p);
+    }
+    // Se resta ferma si allontana e si riduce; la scelta non si muove mai.
+    stato(&vista, cx, 4, AspettaPrompt);
+    passa(&vista, cx, vicinanza::TARDI);
+    let dopo = posti(&vista, cx);
+    assert_eq!(dopo[&1], p[&1]);
+    assert!(area(dopo[&4]) < area(p[&4]) && area(dopo[&5]) > 1.2 * area(dopo[&4]), "{dopo:?}");
+}
+
+#[gpui::test]
+fn col_mouse_sopra_una_tessera_il_mosaico_sta_fermo(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let p = posti(&vista, cx);
+    let centro = |r: Rett| point(px(r.x + r.w / 2.), px(r.y + r.h / 2.));
+    let muovi = |cx: &mut VisualTestContext, dove: gpui::Point<Pixels>| {
+        cx.simulate_mouse_move(dove, None, Default::default());
+        cx.run_until_parked();
+    };
+    muovi(cx, centro(p[&6]));
+    stato(&vista, cx, 7, protocollo::Sintesi::InProduzione);
+    passa(&vista, cx, Duration::from_secs(30));
+    assert_eq!(posti(&vista, cx), p, "niente si muove sotto il mouse");
+    muovi(cx, centro(p[&2]));
+    assert_eq!(posti(&vista, cx), p, "neanche passando a un'altra tessera");
+    // Sulla scelta, che non si muove mai, il mosaico è libero di aggiornarsi.
+    muovi(cx, centro(p[&1]));
+    let dopo = posti(&vista, cx);
+    assert!(dopo[&7].w * dopo[&7].h > dopo[&6].w * dopo[&6].h && dopo[&1] == p[&1], "{dopo:?}");
+    // Un mouse dimenticato non blocca per sempre.
+    muovi(cx, centro(dopo[&6]));
+    stato(&vista, cx, 2, protocollo::Sintesi::InProduzione);
+    passa(&vista, cx, Duration::from_secs(30));
+    assert_eq!(posti(&vista, cx), dopo);
+    vista.update(cx, |f, _| f.puntatore.as_mut().unwrap().1 -= vicinanza::MOUSE_FERMO);
+    passa(&vista, cx, Duration::ZERO);
+    assert_ne!(posti(&vista, cx), dopo);
+}
+
+#[gpui::test]
+fn scegliendo_un_altra_si_scambiano_solo_due_posti(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let p = posti(&vista, cx);
+    premi(cx, p[&5], 60., 1);
+    let dopo = posti(&vista, cx);
+    assert_eq!((dopo[&5], dopo[&1]), (p[&1], p[&5]));
+    for id in [2, 4, 6, 7] {
+        assert_eq!(dopo[&id], p[&id], "la {id} non c'entra");
+    }
 }
 
 #[gpui::test]

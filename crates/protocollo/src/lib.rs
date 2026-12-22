@@ -135,6 +135,8 @@ pub enum Richiesta {
     InstallaSox,
     /// L'utente consente (sì) o no la revisione chiesta dal coordinatore.
     ConfermaRevisione { revisione: u64, si: bool },
+    /// Il sì o il no dell'utente a un deploy chiesto da una sessione. Solo dalla finestra.
+    RispondiDeploy { deploy: u64, si: bool },
     /// Ogni quante ore ricordare al coordinatore le revisioni di sicurezza (0: mai).
     OreSicurezza { ore: u32 },
     /// Dalla finestra (solo porta comandi): risposte a una domanda di Claude, una per domanda.
@@ -429,6 +431,7 @@ pub enum TipoDecisione {
     Mockup { domanda: String, varianti: Vec<Variante> },
     Domanda { domande: Vec<(String, Vec<String>)> },
     Discussione { progetto: String },
+    Deploy { comando: String },
 }
 
 /// Una riga del registro delle decisioni.
@@ -461,6 +464,7 @@ impl VoceDecisione {
             TipoDecisione::Mockup { domanda, .. } => contiene(domanda),
             TipoDecisione::Domanda { domande } => domande.iter().any(|(d, _)| contiene(d)),
             TipoDecisione::Discussione { progetto } => contiene(progetto),
+            TipoDecisione::Deploy { comando } => contiene(comando),
         }
     }
 
@@ -479,6 +483,8 @@ impl VoceDecisione {
                 "consentito" => offri("negato"),
                 _ => {}
             },
+            // Un deploy partito non si ritira.
+            TipoDecisione::Deploy { .. } => {}
             TipoDecisione::Discussione { .. } => match esito {
                 "rifiutata" => offri("accettata"),
                 "accettata" => offri("rifiutata"),
@@ -523,6 +529,24 @@ pub struct InfoMockup {
     pub id: u64,
     pub domanda: String,
     pub varianti: Vec<Variante>,
+}
+
+/// Uno script del progetto che una sessione chiede di eseguire fuori dalla gabbia.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InfoDeploy {
+    pub deploy: u64,
+    /// La sessione che lo chiede.
+    pub id: u64,
+    pub comando: String,
+    pub cartella: PathBuf,
+    pub motivo: String,
+    /// Lo decide il coordinatore. Falso: lo decide l'utente.
+    pub dal_coordinatore: bool,
+    /// Lo script è nuovo o cambiato: col sì dell'utente resta approvato.
+    pub primo: bool,
+    /// Partito: il terminale in cui gira.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminale: Option<u64>,
 }
 
 /// L'indirizzo di un mockup è locale? Controllato nel custode e di nuovo nella vista web.
@@ -859,6 +883,9 @@ pub enum Evento {
     /// Una discussione nuova o cambiata (anche a chi si iscrive).
     Discussione { info: InfoDiscussione },
     DiscussioneChiusa { discussione: u64 },
+    /// Un deploy da autorizzare o in corso; di nuovo quando cambia.
+    Deploy { info: InfoDeploy },
+    DeployChiuso { deploy: u64 },
     /// Esito di `Richiesta::Strumento`.
     EsitoStrumento { esito: Result<serde_json::Value, String> },
     /// Un prompt proposto dal coordinatore, in attesa del clic dell'utente.
