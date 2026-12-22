@@ -57,6 +57,8 @@ mod vista_web;
 #[cfg(not(target_os = "macos"))]
 #[path = "vista_web_altri.rs"]
 mod vista_web;
+mod vicinanza;
+mod zone;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -156,6 +158,11 @@ pub struct Finestra {
     ingrandita_inviata: Option<u64>,
     /// La tastiera passa subito alla tessera, la disposizione cambia quando si rilascia il tasto.
     clic_premuto: bool,
+    /// Dov'è il mouse nella finestra principale e da quando non si muove.
+    puntatore: Option<(gpui::Point<Pixels>, Instant)>,
+    /// Chi sta accanto alla sessione scelta.
+    vicinanza: vicinanza::Vicinanza,
+    zone_sveglia: Option<Instant>,
     /// La tessera del primo clic su una barra: il secondo vale per lei anche se si è spostata.
     primo_clic_barra: Option<u64>,
     /// Il primo clic ha scelto questa tessera, che si è spostata a sinistra.
@@ -2133,7 +2140,9 @@ impl Render for Finestra {
         let (consiglio, curvatura) = self.ingombri_mosaico(&visibili);
         let ingombro = |f| mosaico_vista::minimi(f, rapporto, titolo_h, consiglio, curvatura);
         let minimi = ingombro(mosaico);
-        let posti = self.disponi(aree, pesi, primo_piano, minimi);
+        let attive: Vec<(u64, bool)> =
+            stati.iter().map(|&(id, s)| (id, vicinanza::attiva(s, protocollo::stato::in_discussione(id, &discussioni)))).collect();
+        let posti = self.disponi(aree, pesi, &attive, primo_piano, minimi, cx);
         let intera_di = |a: Option<u64>| {
             posti.iter().find_map(|(id, p)| match p {
                 Posto::Intera(r) if Some(*id) == a => Some(*r),
@@ -3116,6 +3125,7 @@ impl Render for Finestra {
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                this.puntatore_a(Some(ev.position), cx);
                 if this.gesto.is_some() {
                     return this.trascina_bordo(ev, window, cx);
                 }
@@ -3141,6 +3151,10 @@ impl Render for Finestra {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
+                        let vista = entita.downgrade();
+                        window.on_mouse_event(move |_: &gpui::MouseExitEvent, _, _, cx| {
+                            let _ = vista.update(cx, |this, cx| this.puntatore_a(None, cx));
+                        });
                         if !pannello_aperto {
                             window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
                         }
@@ -3412,6 +3426,9 @@ impl Finestra {
             primo_piano: Default::default(),
             ingrandita_inviata: None,
             clic_premuto: false,
+            puntatore: None,
+            vicinanza: Default::default(),
+            zone_sveglia: None,
             primo_clic_barra: None,
             scelta_col_clic: None,
             a_sinistra: None,
