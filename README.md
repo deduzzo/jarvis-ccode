@@ -87,6 +87,8 @@ cargo test --workspace              # tutti i test
 
 Le novità si scrivono man mano in [CHANGELOG.md](CHANGELOG.md), sotto `## [Unreleased]`, nello stesso commit del codice. Lo script le trasforma nella versione nuova con data e ora, le usa come note della release, aggiorna la versione, prova tutto, impacchetta, crea commit e tag e pubblica la release su GitHub con `jarvis-ccode-0.2.0.dmg` (da scaricare) e `jarvis-ccode-0.2.0.zip` con `.sha256` (i file che l'aggiornamento automatico cerca). Con un certificato Developer ID nel portachiavi l'app e l'immagine vengono firmate per la distribuzione. Serve `gh` autenticato. Se qualcosa fallisce prima del commit, non viene pubblicato niente.
 
+Per pubblicare da un altro Mac servono il certificato Developer ID, il profilo e le credenziali di notarizzazione. `./crates/finestra/porta-firma.sh esporta`, sul Mac che pubblica già, mette certificato e profilo in `~/firma-jarvis-ccode`; `porta-firma.sh importa <cartella>` li installa sull'altro e chiede le credenziali ad Apple. La cartella contiene la chiave privata: passala con AirDrop e poi cancellala.
+
 ## Struttura
 
 | Cartella | Contenuto |
