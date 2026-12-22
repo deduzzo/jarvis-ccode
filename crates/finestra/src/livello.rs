@@ -41,6 +41,46 @@ fn imposta_x11(id: u32, sopra: bool) -> xcb::Result<()> {
     Ok(())
 }
 
+/// La finestra principale, per legarle quella di una pagina staccata.
+pub struct Genitore {
+    #[cfg(target_os = "macos")]
+    finestra: objc2::rc::Retained<objc2::runtime::AnyObject>,
+}
+
+#[cfg(target_os = "macos")]
+fn nswindow(window: &gpui::Window) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::{msg_send, runtime::AnyObject};
+    let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
+    // SAFETY: GPUI chiama sul thread principale e la NSView è viva per tutto il prestito.
+    unsafe { msg_send![h.ns_view.as_ptr().cast::<AnyObject>(), window] }
+}
+
+impl Genitore {
+    #[cfg(target_os = "macos")]
+    pub fn di(window: &gpui::Window) -> Option<Self> {
+        nswindow(window).map(|finestra| Genitore { finestra })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn di(_window: &gpui::Window) -> Option<Self> {
+        None
+    }
+
+    /// `figlia` segue la principale e le resta davanti.
+    pub fn adotta(&self, figlia: &gpui::Window) {
+        #[cfg(target_os = "macos")]
+        if let Some(f) = nswindow(figlia) {
+            const SOPRA: isize = 1;
+            // SAFETY: due NSWindow vive, sul thread principale.
+            unsafe {
+                let _: () = objc2::msg_send![&*self.finestra, addChildWindow: &*f, ordered: SOPRA];
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = figlia;
+    }
+}
+
 pub fn imposta(window: &gpui::Window, sopra: bool) {
     // Il banco di prova GPUI non ha una finestra di sistema.
     let Ok(handle) = HasWindowHandle::window_handle(window) else { return };

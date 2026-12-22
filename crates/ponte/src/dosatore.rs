@@ -100,7 +100,7 @@ mod tests {
             righe: 24,
             cursore: Some(cursore),
             completo,
-            linee: linee.iter().map(|(n, t)| (*n, Linea { t: t.to_string(), s: vec![] })).collect(),
+            linee: linee.iter().map(|(n, t)| (*n, Linea { t: t.to_string(), s: vec![], l: vec![] })).collect(),
             app_cursore: false,
             scorrimento: 0,
         }

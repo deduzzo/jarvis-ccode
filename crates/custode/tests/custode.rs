@@ -107,6 +107,26 @@ fn apri_scrivi_leggi() {
     cu.ferma();
 }
 
+/// Un link nascosto sotto un testo (OSC 8) arriva alla finestra con l'indirizzo; uno che non è
+/// http(s) no. Un a capo non lo allarga alla riga dopo.
+#[test]
+fn link_sotto_un_testo_alla_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let osc = |url: &str, testo: &str| format!("\\033]8;;{url}\\033\\\\{testo}\\033]8;;\\033\\\\");
+    let cmd = format!("printf 'à {} b\\n{} fine\\n'; exec cat", osc("https://claude.ai/artifact/X", "Protocollo"), osc("file:///etc/passwd", "altro"));
+    let cu = avvia(d.path(), &cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    aspetta_testo(&mut c, id, "altro fine");
+    c.manda(&Richiesta::Schermo { id });
+    let Some(Evento::Righe { linee, .. }) = c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })) else { panic!("schermo") };
+    let riga = |t: &str| linee.iter().find(|(_, l)| l.t.contains(t)).map(|(_, l)| l.l.clone()).unwrap();
+    assert_eq!(riga("Protocollo"), [protocollo::Collegamento { da: 2, a: 12, url: "https://claude.ai/artifact/X".into() }]);
+    assert_eq!(riga("altro"), []);
+    cu.ferma();
+}
+
 #[test]
 fn aperta_e_uscita_a_tutti() {
     let d = tempfile::tempdir().unwrap();
@@ -2792,6 +2812,33 @@ fn terminale_libero_comando_scritto_non_eseguito() {
     assert!(!ora.contains("PRIMA42") && !ora.contains("SECONDA6"), "eseguito senza Invio:\n{ora}");
     tasti(&mut c, info.id, "\r");
     aspetta_testo(&mut c, info.id, "PRIMA42");
+    cu.ferma();
+}
+
+/// I terminali di servizio non dipendono da una sessione e possono essere più di uno.
+#[test]
+fn terminali_di_servizio_senza_sessioni() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_zsh(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let mut id = Vec::new();
+    for nome in ["a", "b"] {
+        let cartella = d.path().join(nome);
+        std::fs::create_dir(&cartella).unwrap();
+        c.manda(&Richiesta::ApriServizio { cartella: Some(cartella.clone()) });
+        let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. })) else { panic!("terminale {nome}") };
+        assert!(info.libera && info.nome == nome, "{info:?}");
+        id.push(info.id);
+    }
+    for (i, nome) in id.iter().zip(["a", "b"]) {
+        aspetta_testo(&mut c, *i, "utente>");
+        tasti(&mut c, *i, "echo SONO-${PWD:t}\r");
+        aspetta_testo(&mut c, *i, &format!("SONO-{nome}"));
+    }
+    rifiuto(&mut c, Richiesta::ApriServizio { cartella: Some(d.path().join("manca")) }, "cartella");
+    // Una sessione non può aprirsi una shell fuori dalla gabbia.
+    rifiuto(&mut segnali(d.path()), Richiesta::ApriServizio { cartella: None }, "solo segnali");
     cu.ferma();
 }
 

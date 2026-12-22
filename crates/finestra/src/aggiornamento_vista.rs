@@ -176,8 +176,10 @@ impl Finestra {
         if revisioni > 0 {
             v.push(format!("{revisioni} revisioni in corso"));
         }
-        if self.libero.is_some() {
-            v.push("il terminale libero".to_string());
+        match self.quanti_terminali() {
+            0 => {}
+            1 => v.push("un terminale di servizio".to_string()),
+            n => v.push(format!("{n} terminali di servizio")),
         }
         (!v.is_empty()).then(|| v.join(" e "))
     }

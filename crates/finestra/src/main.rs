@@ -8,6 +8,7 @@ mod benvenuto;
 mod bersaglio;
 mod bordi;
 mod collegamento;
+mod comandi;
 mod coordinatore_vista;
 mod decisioni_vista;
 mod disposizione;
@@ -15,6 +16,7 @@ mod fascia;
 mod foto_mockup;
 mod pulizia_vista;
 mod locali_vista;
+mod link;
 mod lucchetto;
 mod separata;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -25,6 +27,7 @@ mod ibernazione;
 mod impostazioni;
 mod mockup;
 mod mosaico_vista;
+mod pagina;
 mod pannello;
 mod pannello_mockup;
 mod progetto_nuovo;
@@ -37,6 +40,7 @@ mod striscia;
 mod richieste;
 mod tasti;
 mod temi;
+mod terminali;
 mod trascina;
 mod aggiornamenti;
 mod novita;
@@ -168,6 +172,10 @@ pub struct Finestra {
     sopra: Option<sovrapposta::Sopra>,
     /// Il terminale libero, fuori dal mosaico.
     libero: Option<Tessera>,
+    /// Gli altri terminali aperti, non in vista.
+    altri_liberi: Vec<Tessera>,
+    /// Quando si è chiesto l'ultimo, finché non arriva.
+    libero_chiesto: Option<Instant>,
     /// Questa finestra ha chiesto un terminale libero e lo aspetta.
     libero_atteso: bool,
     /// Chiuso con ⌘W prima che arrivasse: appena arriva si chiude.
@@ -260,6 +268,10 @@ pub struct Finestra {
     titolo_h: f32,
     pub(crate) ancora: Option<(u64, Punto)>,
     selezione: Option<(u64, Punto, Punto)>,
+    /// Il link su cui è cominciato il clic.
+    link_premuto: Option<(u64, link::Link)>,
+    /// Il coordinatore e dove comincia il suo testo nella finestra che lo mostra.
+    testo_coord: Option<(u64, f32, f32)>,
     pub(crate) carattere: SharedString,
     pub(crate) caratteri: Vec<SharedString>,
     pub(crate) imp: Impostazioni,
@@ -315,25 +327,31 @@ fn riga_stilizzata(
     l: &protocollo::Linea,
     sel: Option<Range<usize>>,
     cursore: Option<usize>,
+    link: &[Range<usize>],
     tema: &temi::Tema,
 ) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
     let n = l.t.chars().count();
     // Il testo predefinito lo dà il contenitore: qui solo ciò che ne differisce.
-    let base = (tema.testo, None, false);
-    let mut stile: Vec<(u32, Option<u32>, bool)> = vec![base; n];
+    let base = (tema.testo, None, false, false);
+    let mut stile: Vec<(u32, Option<u32>, bool, bool)> = vec![base; n];
     for t in &l.s {
-        let k = (tema.risolvi(t.fg), t.bg.map(|b| tema.risolvi(b)), t.grassetto);
+        let k = (tema.risolvi(t.fg), t.bg.map(|b| tema.risolvi(b)), t.grassetto, false);
         for s in stile.iter_mut().take((t.a as usize).min(n)).skip(t.da as usize) {
             *s = k;
         }
     }
+    for r in link {
+        for s in stile.iter_mut().take(r.end.min(n)).skip(r.start) {
+            s.3 = true;
+        }
+    }
     if let Some(r) = sel {
         for s in stile.iter_mut().take(r.end.min(n)).skip(r.start) {
-            *s = (tema.tessera, Some(tema.selezione), s.2);
+            *s = (tema.tessera, Some(tema.selezione), s.2, s.3);
         }
     }
     if let Some(c) = cursore.filter(|c| *c < n) {
-        stile[c] = (tema.tessera, Some(tema.cursore), stile[c].2);
+        stile[c] = (tema.tessera, Some(tema.cursore), stile[c].2, stile[c].3);
     }
     let byte: Vec<usize> = l.t.char_indices().map(|(b, _)| b).chain(std::iter::once(l.t.len())).collect();
     let mut hl = Vec::new();
@@ -351,6 +369,7 @@ fn riga_stilizzata(
                     color: Some(rgb(k.0).into()),
                     background_color: k.1.map(|b| rgb(b).into()),
                     font_weight: k.2.then_some(FontWeight::BOLD),
+                    underline: k.3.then(|| gpui::UnderlineStyle { thickness: px(1.), ..Default::default() }),
                     ..Default::default()
                 },
             ));
@@ -638,6 +657,29 @@ impl Finestra {
                     cx.stop_propagation();
                 }),
             ))
+            .child({
+                let n = self.quanti_terminali();
+                div()
+                    .id("terminali")
+                    .debug_selector(|| "terminali".into())
+                    .role(gpui::Role::Button)
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(rgb(0x1a2f52))
+                    .text_color(rgb(if n > 0 { 0x5ee0d0 } else { 0xc8d3e6 }))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x1d3a63)))
+                    .child(if n > 0 { format!("▣ Terminale ({n})") } else { "▣ Terminale".into() })
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("I terminali di servizio: la tua shell, fuori dalle sessioni".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.mostra_terminali(window, cx);
+                        }),
+                    )
+            })
             .children((n_pila > 0).then(|| {
                 div()
                     .flex_none()
@@ -1087,7 +1129,7 @@ impl Finestra {
     }
 
     fn tessera_mut(&mut self, id: u64) -> Option<&mut Tessera> {
-        let libero = self.libero.as_mut().filter(|t| t.info.id == id);
+        let libero = self.libero.iter_mut().chain(&mut self.altri_liberi).find(|t| t.info.id == id);
         match self.tessere.iter_mut().find(|t| t.info.id == id) {
             Some(t) => Some(t),
             None => libero,
@@ -1181,16 +1223,7 @@ impl Finestra {
                     self.attivo = None;
                 }
                 // Il terminale libero sopravvive a una riconnessione solo se il custode lo ha ancora.
-                if let Some(l) = &self.libero {
-                    if sessioni.iter().any(|i| i.id == l.info.id) {
-                        self.coll.manda(Richiesta::Schermo { id: l.info.id });
-                    } else {
-                        self.libero = None;
-                        if matches!(self.sopra, Some(sovrapposta::Sopra::Libero)) {
-                            self.sopra = None;
-                        }
-                    }
-                }
+                self.terminali_vivi(&sessioni);
                 self.tessere = sessioni
                     .into_iter()
                     .filter(|i| !i.libera)
@@ -1251,8 +1284,12 @@ impl Finestra {
                         }
                     }
                     let rifare = completo || (t.griglia.cols, t.griglia.righe) != (cols, righe);
+                    let link = std::mem::take(&mut t.griglia.link);
                     t.griglia.applica(&e);
-                    if rifare {
+                    if linee.is_empty() && !rifare {
+                        t.griglia.link = link;
+                    } else if rifare || t.griglia.link != link {
+                        // Un link può continuare su una riga che non è cambiata.
                         t.cache.clear();
                     }
                     t.cache.resize(t.griglia.linee.len(), None);
@@ -1330,6 +1367,7 @@ impl Finestra {
                     p.errore(messaggio);
                 }
                 self.avviso = Some((messaggio.clone(), Instant::now()));
+                self.terminale_rifiutato();
             }
             Evento::Misure { id, agenti, cpu, memoria_mb, docker } => {
                 if let Some(t) = self.tessera_mut(id) {
@@ -1636,10 +1674,68 @@ impl Finestra {
         }
     }
 
+    /// Dove comincia il testo del terminale `id`, nella finestra che lo mostra.
+    fn origine_testo(&self, id: u64) -> Option<(f32, f32)> {
+        match self.testo_coord {
+            Some((k, x, y)) if k == id => Some((x, y)),
+            _ => self.visto.get(&id).map(|r| (r.x + 7., r.y + 3. + self.titolo_h)),
+        }
+    }
+
+    /// Il link proprio sotto il puntatore (non quello più vicino).
+    fn link_sotto(&self, id: u64, p: gpui::Point<Pixels>) -> Option<link::Link> {
+        let ((x, y), (cw, ch), t) = (self.origine_testo(id)?, self.celle.get(&id)?, self.tessera(id)?);
+        let (car, riga) = ((f32::from(p.x) - x) / cw, (f32::from(p.y) - y) / ch);
+        if car < 0. || riga < 0. {
+            return None;
+        }
+        link::sotto(&t.griglia.link, Punto { riga: riga as u16, car: car as u16 }).cloned()
+    }
+
+    /// Il clic comincia su un link? Si apre al rilascio, se non si è trascinato.
+    fn premi_link(&mut self, id: u64, p: gpui::Point<Pixels>) {
+        self.link_premuto = self.link_sotto(id, p).map(|l| (id, l));
+    }
+
+    fn rilascia_link(&mut self, p: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((id, l)) = self.link_premuto.take() else { return false };
+        let trascinato = self.selezione.is_some_and(|(_, a, b)| a != b);
+        if trascinato || self.sopra.is_some() || self.link_sotto(id, p).as_ref() != Some(&l) {
+            return false;
+        }
+        (self.ancora, self.selezione) = (None, None);
+        self.apri_link(id, l, window, cx);
+        true
+    }
+
+    /// Le zone dei link sopra il testo: la mano e l'indirizzo vero, anche quando il testo ne
+    /// mostra un altro. `dx` e `dy`: dove comincia il testo nel suo contenitore.
+    fn zone_link(id: u64, link: &[link::Link], (cw, ch): (f32, f32), dx: f32, dy: f32) -> Vec<gpui::AnyElement> {
+        let zone = link.iter().flat_map(|l| l.tratti.iter().map(move |t| (l, t)));
+        zone.enumerate()
+            .map(|(n, (l, (riga, car)))| {
+                let testo = richieste::accorciato(&l.indirizzo, 200);
+                let aiuto = if l.comando { format!("Scrivi in un terminale, parte con Invio: {testo}") } else { testo };
+                div()
+                    .id(SharedString::from(format!("link-{id}-{n}")))
+                    .absolute()
+                    .left(px(dx + car.start as f32 * cw))
+                    .top(px(dy + *riga as f32 * ch))
+                    .w(px(car.len() as f32 * cw))
+                    .h(px(ch))
+                    .cursor_pointer()
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(aiuto.clone())).into())
+                    // I comandi si distinguono dai link: oltre alla riga sotto, un velo di colore.
+                    .when(l.comando, |d| d.rounded_sm().bg(gpui::rgba(0x5ee0d024)))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     fn punto_sotto(&self, id: u64, p: gpui::Point<Pixels>) -> Option<Punto> {
-        let (r, (cw, ch), t) = (self.visto.get(&id)?, self.celle.get(&id)?, self.tessera(id)?);
-        let car = ((f32::from(p.x) - r.x - 7.) / cw).floor().clamp(0., t.griglia.cols.max(1) as f32 - 1.);
-        let riga = ((f32::from(p.y) - r.y - 3. - self.titolo_h) / ch).floor().clamp(0., t.griglia.righe.max(1) as f32 - 1.);
+        let ((x, y), (cw, ch), t) = (self.origine_testo(id)?, self.celle.get(&id)?, self.tessera(id)?);
+        let car = ((f32::from(p.x) - x) / cw).floor().clamp(0., t.griglia.cols.max(1) as f32 - 1.);
+        let riga = ((f32::from(p.y) - y) / ch).floor().clamp(0., t.griglia.righe.max(1) as f32 - 1.);
         Some(Punto { riga: riga as u16, car: car as u16 })
     }
 
@@ -1686,7 +1782,7 @@ impl Finestra {
         match &self.sopra {
             // L'editor ha i suoi tasti: qui arrivano solo quelli che non ha usato.
             Some(sovrapposta::Sopra::Editor { .. }) => return,
-            Some(sovrapposta::Sopra::Immagine { .. } | sovrapposta::Sopra::Guida | sovrapposta::Sopra::Novita) => {
+            Some(sovrapposta::Sopra::Immagine { .. } | sovrapposta::Sopra::Guida | sovrapposta::Sopra::Novita | sovrapposta::Sopra::Pagina(_)) => {
                 cx.stop_propagation();
                 return;
             }
@@ -2085,6 +2181,7 @@ impl Render for Finestra {
             let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
+            let mut zone = Vec::new();
             if intera {
                 let (cols, righe) = mosaico_vista::griglia(r, (cw, ch), titolo_h, extra_h, curvatura);
                 if t.inviate != (cols, righe) {
@@ -2132,6 +2229,7 @@ impl Render for Finestra {
                         copie.push(copia(&testi, -profilo.sfasamento * 4., 0., 0x3282ff, 0.3));
                     }
                 }
+                zone = Self::zone_link(id, &g.link, (cw, ch), 4., 0.);
                 let (sa, sb) = selezione.map(|(_, a, b)| if a <= b { (a, b) } else { (b, a) }).unzip();
                 let cache = &mut t.cache;
                 corpo = g
@@ -2150,9 +2248,9 @@ impl Render for Finestra {
                         let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i).map(|c| c.1 as usize);
                         // Righe senza cursore né selezione: dalla cache, rifatte solo quando cambiano.
                         let (testo, hl) = if sel.is_none() && cur.is_none() {
-                            cache[i as usize].get_or_insert_with(|| riga_stilizzata(l, None, None, &tema)).clone()
+                            cache[i as usize].get_or_insert_with(|| riga_stilizzata(l, None, None, &g.link_in_riga(i), &tema)).clone()
                         } else {
-                            riga_stilizzata(l, sel, cur, &tema)
+                            riga_stilizzata(l, sel, cur, &g.link_in_riga(i), &tema)
                         };
                         // Sincronismo orizzontale: le righe ondeggiano, ognuna del suo tratto.
                         let onda = sincronismo.map(|s| retro::spostamento_riga(s, i as f32 / g.linee.len().max(1) as f32, d.w));
@@ -2364,6 +2462,9 @@ impl Render for Finestra {
                         }
                         let cambio = this.attivo != Some(id);
                         this.clic_tessera(id, window, cx);
+                        if ev.click_count == 1 && nel_corpo {
+                            this.premi_link(id, ev.position);
+                        }
                         if cambio {
                             if ev.click_count == 1 && primo_piano.is_none() {
                                 this.attesa_doppio_clic = Some(cx.spawn(async move |this, cx| {
@@ -2438,7 +2539,8 @@ impl Render for Finestra {
                         .top(px(tremolio_y + rientro_y))
                         .when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8))
                         .children(copie)
-                        .children(corpo),
+                        .children(corpo)
+                        .children(zone),
                 )
                 .children(strato)
                 .children(avvisi_ibernazione.map(|c| div().absolute().left_0().right_0().bottom(px(riga_h)).child(c)))
@@ -2785,6 +2887,7 @@ impl Render for Finestra {
         }
         let telefono = self.viste_telefono(window, cx);
         let offerta_sox = self.vista_sox(vw, cx);
+        self.prepara_pagina(window, cx);
         let sopra = self.vista_sopra(f32::from(vp.width), f32::from(vp.height), dim.primo, rapporto, cx);
         let (fuoco, entita) = (self.fuoco.clone(), cx.entity());
         let pannello_aperto = self.pannello.is_some() || self.decisioni.is_some();
@@ -2907,7 +3010,10 @@ impl Render for Finestra {
             }))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                this.rilascia_link(ev.position, window, cx);
+                this.rilascia_bordo(cx);
+            }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.gesto.is_some() {
@@ -3220,6 +3326,8 @@ impl Finestra {
             rifocalizza: false,
             sopra: None,
             libero: None,
+            altri_liberi: Vec::new(),
+            libero_chiesto: None,
             libero_atteso: false,
             libero_annullato: false,
             schede: HashMap::new(),
@@ -3275,6 +3383,8 @@ impl Finestra {
             titolo_h: 16.,
             ancora: None,
             selezione: None,
+            link_premuto: None,
+            testo_coord: None,
             carattere,
             caratteri,
             imp,
@@ -3433,7 +3543,7 @@ mod tests {
                     goose: false,
                 };
                 f.evento(Evento::Aperta { info });
-                let linee = (0..6u16).map(|i| (i, Linea { t: format!("riga {i} della sessione {id} con del testo"), s: vec![] })).collect();
+                let linee = (0..6u16).map(|i| (i, Linea { t: format!("riga {i} della sessione {id} con del testo"), s: vec![], l: vec![] })).collect();
                 f.evento(Evento::Righe { id, cols: 60, righe: 6, cursore: None, completo: true, linee, app_cursore: false, scorrimento: 0 });
             }
             f
@@ -3467,10 +3577,91 @@ mod tests {
         vista.update(cx, |f, _| assert!(f.selezione.is_some_and(|s| s.0 == 2) && f.sel_testo.contains("sessione 2"), "{:?}", f.sel_testo));
     }
 
+    /// Un clic su un link apre la pagina sopra il mosaico; trascinarci sopra seleziona e basta.
+    #[gpui::test]
+    fn clic_su_un_link_apre_la_pagina(cx: &mut gpui::TestAppContext) {
+        let (coll, richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            for (id, coordinatore) in [(1, false), (2, false), (3, true)] {
+                let info = Info {
+                    id,
+                    cartella: std::env::temp_dir(),
+                    nome: format!("sessione {id}"),
+                    uuid: format!("prova-{id}"),
+                    sintesi: protocollo::Sintesi::AspettaPrompt,
+                    libera: false,
+                    coordinatore,
+                    sola_lettura: false,
+                    locale: None,
+                    codex: false,
+                    goose: false,
+                };
+                f.evento(Evento::Aperta { info });
+                let t = format!("https://esempio.it/{id} poi");
+                f.evento(Evento::Righe {
+                    id, cols: 60, righe: 1, cursore: None, completo: true,
+                    linee: vec![(0, Linea { t, ..Default::default() })], app_cursore: false, scorrimento: 0,
+                });
+            }
+            f.evento(Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false, id: Some(3) });
+            f
+        });
+        cx.run_until_parked();
+        let clic = |cx: &mut gpui::VisualTestContext, da: gpui::Point<Pixels>, a: gpui::Point<Pixels>, modifiers: gpui::Modifiers| {
+            cx.simulate_mouse_move(da, None, modifiers);
+            cx.simulate_event(MouseDownEvent { position: da, button: MouseButton::Left, click_count: 1, modifiers, ..Default::default() });
+            if a != da {
+                cx.simulate_mouse_move(a, Some(MouseButton::Left), modifiers);
+            }
+            cx.simulate_mouse_up(a, MouseButton::Left, modifiers);
+            cx.run_until_parked();
+        };
+        let punto = |cx: &mut gpui::VisualTestContext, id: u64, car: f32| {
+            vista.update(cx, |f, _| {
+                let (x, y) = f.origine_testo(id).unwrap();
+                let (cw, ch) = f.celle[&id];
+                point(px(x + cw * (car + 0.5)), px(y + ch * 0.5))
+            })
+        };
+        let pagina = |cx: &mut gpui::VisualTestContext| {
+            let p = vista.update(cx, |f, cx| {
+                cx.notify();
+                match f.sopra.take() {
+                    Some(sovrapposta::Sopra::Pagina(p)) => Some(p.indirizzo().to_string()),
+                    _ => None,
+                }
+            });
+            cx.run_until_parked();
+            p
+        };
+        // Anche sulla tessera non attiva e nel terminale del coordinatore.
+        for id in [1, 2, 3] {
+            let p = punto(cx, id, 4.);
+            clic(cx, p, p, Default::default());
+            assert_eq!(pagina(cx), Some(format!("https://esempio.it/{id}")), "sessione {id}");
+        }
+        // ⌘+clic fa lo stesso, e non scrive l'indirizzo in un terminale libero.
+        let p = punto(cx, 1, 4.);
+        let cmd = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
+        clic(cx, p, p, cmd);
+        assert_eq!(pagina(cx).as_deref(), Some("https://esempio.it/1"));
+        assert!(!richieste.try_iter().any(|r| matches!(r, Richiesta::ApriLibero { .. })));
+        // Fuori dal link e trascinando non si apre niente.
+        let fuori = punto(cx, 1, 22.);
+        clic(cx, fuori, fuori, Default::default());
+        assert_eq!(pagina(cx), None);
+        clic(cx, p, fuori, Default::default());
+        assert_eq!(pagina(cx), None);
+        vista.update(cx, |f, _| assert!(f.sel_testo.contains("esempio.it"), "{:?}", f.sel_testo));
+    }
+
     #[test]
     fn stili_senza_sovrapposizioni() {
-        let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true }] };
-        let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0), &temi::notte());
+        let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true }], l: vec![] };
+        let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0), &[], &temi::notte());
         assert_eq!(t.as_ref(), "àbc def");
         // Gli intervalli sono in byte, ordinati e non sovrapposti.
         let mut fine = 0;

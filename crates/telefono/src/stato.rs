@@ -795,7 +795,7 @@ mod tests {
             righe: 3,
             cursore: Some((1, 2)),
             completo,
-            linee: linee.iter().map(|(r, t)| (*r, Linea { t: (*t).into(), s: vec![] })).collect(),
+            linee: linee.iter().map(|(r, t)| (*r, Linea { t: (*t).into(), s: vec![], l: vec![] })).collect(),
             app_cursore: false,
             scorrimento: 0,
         }
@@ -821,7 +821,7 @@ mod tests {
     fn tratti_in_utf16() {
         let mut s = StatoApp::default();
         s.guarda(1);
-        let l = Linea { t: "😀ab".into(), s: vec![Tratto { da: 1, a: 3, fg: 0xff0000, bg: None, grassetto: true }] };
+        let l = Linea { t: "😀ab".into(), s: vec![Tratto { da: 1, a: 3, fg: 0xff0000, bg: None, grassetto: true }], l: vec![] };
         s.applica(Evento::Righe { id: 1, cols: 4, righe: 1, cursore: Some((0, 2)), completo: true, linee: vec![(0, l)], app_cursore: true, scorrimento: 0 });
         let sc = s.schermo().unwrap();
         assert_eq!((sc.linee[0].tratti[0].da, sc.linee[0].tratti[0].a), (2, 4));
@@ -863,7 +863,7 @@ mod tests {
     fn anteprime_del_mosaico() {
         let mut s = StatoApp::default();
         s.applica(Evento::Sessioni { sessioni: vec![info(3, "alfa", Sintesi::InProduzione)] });
-        let linea = Linea { t: "è ok".into(), s: vec![protocollo::Tratto { da: 1, a: 4, fg: 7, bg: None, grassetto: false }] };
+        let linea = Linea { t: "è ok".into(), s: vec![protocollo::Tratto { da: 1, a: 4, fg: 7, bg: None, grassetto: false }], l: vec![] };
         let c = s.applica(Evento::Anteprime {
             anteprime: vec![protocollo::Anteprima { id: 3, cols: 40, linee: vec![linea] }, protocollo::Anteprima { id: 8, cols: 40, linee: vec![] }],
         });

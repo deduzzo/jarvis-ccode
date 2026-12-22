@@ -29,6 +29,26 @@ impl VistaWeb {
         VistaWeb { indirizzo: RefCell::new(None), cartella: RefCell::new(PathBuf::new()) }
     }
 
+    /// Fuori dal Mac una pagina di un link non si può mostrare nella finestra.
+    pub fn pagina<V: 'static>(_window: &mut Window, _cx: &mut gpui::Context<V>) -> Option<Self> {
+        None
+    }
+
+    /// L'indirizzo da aprire nel browser.
+    pub fn indirizzo(&self) -> String {
+        self.indirizzo.borrow().clone().unwrap_or_default()
+    }
+
+    pub fn indietro(&self) {}
+
+    pub fn avanti(&self) {}
+
+    pub fn ricarica(&self) {}
+
+    pub fn modifica(&self, _tasto: &str) -> bool {
+        false
+    }
+
     /// Nessuna vista nativa che prenda la tastiera: niente da riservare.
     pub fn riserva<A: gpui::Action>(&self) {}
 
