@@ -11,10 +11,23 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- I comandi che hanno bisogno di un terminale vero (`sudo`, accessi come `gh auth login`, `ssh`, `docker exec -it`…) sono evidenziati nelle sessioni. Con un clic si aprono in un terminale di Jarvis CCode già scritti, e partono quando premi Invio.
+- Con **▣ Terminale** nella barra apri uno o più terminali di servizio dentro Jarvis CCode, anche senza sessioni aperte. Partono nella cartella della sessione attiva. Passi da uno all'altro con le schede, ✕ li nasconde e ⌘W chiude quello in vista.
+- Sul Mac i link nei terminali sono sottolineati e si aprono con un clic in una pagina dentro Jarvis CCode, anche dal coordinatore. Funzionano pure gli indirizzi spezzati su più righe e quelli nascosti sotto un testo. Al passaggio del puntatore leggi l'indirizzo vero.
+- Dalla pagina puoi tornare indietro, ricaricare e copiare l'indirizzo. **Stacca** la sposta in una finestra di sistema che resta legata a Jarvis CCode e si chiude con lui. Gli accessi ai siti restano salvati, così entri in claude.ai una volta sola.
+
 ### Miglioramenti
 
 - Il clic su una tessera è immediato: prima il mosaico aspettava mezzo secondo un eventuale doppio clic. Anche l’animazione dura circa la metà.
 - Passando il mouse su una tessera, bordo e barra del titolo si illuminano leggermente, così vedi quale stai per scegliere.
+
+### Correzioni
+
+- Puoi trascinare immagini e file su una sessione, sul coordinatore o sul terminale libero, come in un terminale normale. Il percorso arriva già scritto e Claude Code allega le immagini. La sessione che riceve il file prende la tastiera e parte solo con il tuo Invio.
+- ⌘+clic su un link non lo scrive più in un terminale come se fosse un comando.
+- Le sessioni in sola lettura e i revisori non possono leggere gli accessi salvati delle pagine aperte in Jarvis CCode.
 
 ## [v0.5.19] - 2026-12-21 17:05
 

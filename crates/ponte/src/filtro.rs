@@ -78,6 +78,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Blocca { .. }
         | R::Sblocca { .. }
         | R::ApriLibero { .. }
+        | R::ApriServizio { .. }
         | R::InstallaSox
         | R::RimuoviDocker { .. }
         | R::ProfiloPredefinito { .. }
@@ -247,6 +248,7 @@ mod tests {
             R::Blocca { id: 1 },
             R::Sblocca { id: 1 },
             R::ApriLibero { da: 1, comando: s() },
+            R::ApriServizio { cartella: None },
             R::InstallaSox,
             R::RimuoviDocker { voci: vec![] },
             R::ProfiloPredefinito { nome: s() },

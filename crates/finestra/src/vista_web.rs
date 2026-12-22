@@ -1,4 +1,5 @@
-//! Vista web dei mockup (WKWebView) con archivio temporaneo e navigazione solo locale.
+//! Vista web (WKWebView) dei mockup, con archivio temporaneo e navigazione solo locale, e delle
+//! pagine aperte da un link, che vanno in rete e ricordano gli accessi dell'utente.
 //! La finestra legge e imposta lo scorrimento senza script permanenti né canali verso l'app.
 use std::{
     cell::{Cell, RefCell},
@@ -74,6 +75,8 @@ fn indirizzo_di(oggetto: &AnyObject) -> String {
 #[derive(Default)]
 struct Navigazione {
     cartella: RefCell<PathBuf>,
+    /// Una pagina aperta da un link: può andare su ogni sito.
+    in_rete: bool,
     rifiutato: Cell<Option<String>>,
     pronta: Cell<bool>,
     in_attesa: Cell<Option<String>>,
@@ -96,17 +99,49 @@ define_class!(
             let ammessa = self.consenti(&indirizzo_di(&richiesta));
             risposta.call((if ammessa { CONSENTI } else { ANNULLA },));
         }
+
+        // SAFETY: firma di WKNavigationDelegate; l'errore è un NSError vivo.
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn non_caricata(&self, _vista: &AnyObject, _navigazione: *mut AnyObject, errore: &AnyObject) {
+            // NSURLErrorCancelled e «caricamento interrotto dalle regole»: non sono guasti.
+            let codice: isize = unsafe { msg_send![errore, code] };
+            if self.ivars().in_rete && !matches!(codice, -999 | 102) {
+                let motivo = testo(unsafe { msg_send![errore, localizedDescription] });
+                self.ivars().rifiutato.set(Some(format!("Pagina non caricata: {motivo}")));
+            }
+        }
+
+        // SAFETY: firma di WKUIDelegate; `nil` vuol dire che non si apre un'altra vista.
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn finestra_nuova(&self, vista: &AnyObject, _conf: &AnyObject, azione: &AnyObject, _misure: &AnyObject) -> *mut AnyObject {
+            // Una pagina che ne apre un'altra resta in questa vista, mai in una finestra fuori controllo.
+            unsafe {
+                let richiesta: Retained<AnyObject> = msg_send![azione, request];
+                if sistema::link::apribile(&indirizzo_di(&richiesta)) {
+                    let _: *mut AnyObject = msg_send![vista, loadRequest: &*richiesta];
+                }
+            }
+            std::ptr::null_mut()
+        }
     }
 );
 
 impl Delegato {
-    fn nuovo() -> Retained<Self> {
-        let d = Self::alloc().set_ivars(Navigazione::default());
+    fn nuovo(in_rete: bool) -> Retained<Self> {
+        let d = Self::alloc().set_ivars(Navigazione { in_rete, ..Default::default() });
         // SAFETY: inizializzazione di NSObject.
         unsafe { msg_send![super(d), init] }
     }
 
     fn consenti(&self, indirizzo: &str) -> bool {
+        if self.ivars().in_rete {
+            // Mai file del Mac né indirizzi che aprono altre app.
+            let ammessa = sistema::link::apribile(indirizzo) || ["about:", "blob:"].iter().any(|s| indirizzo.starts_with(s));
+            if !ammessa {
+                self.ivars().rifiutato.set(Some(format!("Bloccato: {indirizzo}")));
+            }
+            return ammessa;
+        }
         let ammessa = crate::mockup::navigazione_ammessa(indirizzo, &self.ivars().cartella.borrow());
         if !ammessa {
             self.ivars().rifiutato.set(Some(indirizzo.to_owned()));
@@ -161,7 +196,7 @@ impl VistaWeb {
                 initWithFrame: Riquadro { x: 0., y: 0., w: 800., h: 600. },
                 configuration: &*conf
             ];
-            let delegato = Delegato::nuovo();
+            let delegato = Delegato::nuovo(false);
             // Il delegato è debole in WebKit: lo tiene la vista.
             let _: () = msg_send![&*vista, setNavigationDelegate: &*delegato];
             let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
@@ -196,6 +231,67 @@ impl VistaWeb {
             ];
             VistaWeb { vista: nativa, oggetto: vista, delegato, app: cx.to_async() }
         }
+    }
+
+    /// Una vista per le pagine aperte da un link. Gli accessi ai siti restano salvati per l'app,
+    /// separati dai mockup. `None` se questa finestra non può ospitarla.
+    pub fn pagina<V: 'static>(window: &mut Window, cx: &mut gpui::Context<V>) -> Option<Self> {
+        // SAFETY: classi di WebKit, chiamate solo sul thread principale.
+        unsafe {
+            let principale: bool = msg_send![class!(NSThread), isMainThread];
+            // Le prove girano su altri thread e non devono toccare gli accessi salvati.
+            if !principale || cfg!(test) {
+                return None;
+            }
+            let conf: Retained<AnyObject> = msg_send![class!(WKWebViewConfiguration), new];
+            let archivio: *mut AnyObject = msg_send![class!(WKWebsiteDataStore), defaultDataStore];
+            let _: () = msg_send![&*conf, setWebsiteDataStore: archivio];
+            let vista: Allocated<AnyObject> = msg_send![class!(WKWebView), alloc];
+            let vista: Retained<AnyObject> = msg_send![
+                vista,
+                initWithFrame: Riquadro { x: 0., y: 0., w: 800., h: 600. },
+                configuration: &*conf
+            ];
+            let delegato = Delegato::nuovo(true);
+            let _: () = msg_send![&*vista, setNavigationDelegate: &*delegato];
+            let _: () = msg_send![&*vista, setUIDelegate: &*delegato];
+            let _: () = msg_send![&*vista, setAllowsBackForwardNavigationGestures: true];
+            // Niente regole da compilare: si può caricare subito.
+            delegato.ivars().pronta.set(true);
+            let nativa = NativeView::new(NonNull::from(&*vista).cast(), window, cx).ok()?;
+            Some(VistaWeb { vista: nativa, oggetto: vista, delegato, app: cx.to_async() })
+        }
+    }
+
+    pub fn indietro(&self) {
+        // SAFETY: WKWebView viva sul thread principale; senza cronologia non fa niente.
+        let _: *mut AnyObject = unsafe { msg_send![&*self.oggetto, goBack] };
+    }
+
+    pub fn avanti(&self) {
+        // SAFETY: come sopra.
+        let _: *mut AnyObject = unsafe { msg_send![&*self.oggetto, goForward] };
+    }
+
+    pub fn ricarica(&self) {
+        // SAFETY: come sopra.
+        let _: *mut AnyObject = unsafe { msg_send![&*self.oggetto, reload] };
+    }
+
+    /// ⌘C, ⌘V, ⌘X e ⌘A nella pagina. `false` se il tasto non è uno di questi.
+    pub fn modifica(&self, tasto: &str) -> bool {
+        let nessuno: *mut AnyObject = std::ptr::null_mut();
+        // SAFETY: azioni standard di AppKit, che WKWebView realizza, con mittente nil.
+        unsafe {
+            match tasto {
+                "c" => { let _: () = msg_send![&*self.oggetto, copy: nessuno]; }
+                "v" => { let _: () = msg_send![&*self.oggetto, paste: nessuno]; }
+                "x" => { let _: () = msg_send![&*self.oggetto, cut: nessuno]; }
+                "a" => { let _: () = msg_send![&*self.oggetto, selectAll: nessuno]; }
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// L'ultimo indirizzo rifiutato dalla vista web, una volta sola.
@@ -385,14 +481,27 @@ mod tests {
         let file = a.path().join("pagina.html");
         std::fs::write(&file, "prova").unwrap();
         let url = format!("file://{}", file.display());
-        let primo = Delegato::nuovo();
-        let secondo = Delegato::nuovo();
+        let primo = Delegato::nuovo(false);
+        let secondo = Delegato::nuovo(false);
         primo.ivars().cartella.replace(a.path().to_owned());
         secondo.ivars().cartella.replace(b.path().to_owned());
         assert!(primo.consenti(&url));
         assert!(!secondo.consenti(&url));
         assert_eq!(primo.ivars().rifiutato.take(), None);
         assert_eq!(secondo.ivars().rifiutato.take(), Some(url));
+    }
+
+    #[test]
+    fn una_pagina_in_rete_non_apre_file_ne_altre_app() {
+        let d = Delegato::nuovo(true);
+        for url in ["https://claude.ai/artifact/X", "http://localhost:3000/", "about:blank", "blob:https://a.it/1"] {
+            assert!(d.consenti(url), "{url}");
+        }
+        assert_eq!(d.ivars().rifiutato.take(), None);
+        for url in ["file:///etc/passwd", "mailto:a@b.it", "itms-apps://x", "javascript:alert(1)", "data:text/html,x"] {
+            assert!(!d.consenti(url), "{url}");
+            assert_eq!(d.ivars().rifiutato.take(), Some(format!("Bloccato: {url}")));
+        }
     }
 
     #[test]

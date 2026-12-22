@@ -109,8 +109,20 @@ Con **⌘+clic** su ciò che compare in un terminale:
 
 - **file di testo**: si apre nell'editor sopra il mosaico, alla riga indicata. ⌘S salva, ⌘F cerca, ⌘W o ✕ chiude. Se ci sono modifiche non salvate, Jarvis CCode chiede prima di chiudere. La sessione non sa del salvataggio: diglielo tu se serve (il coordinatore è avvisato).
 - **immagine**: si apre in grande. Esc chiude.
-- **link esterno**: Jarvis CCode chiede conferma e lo apre nel browser.
+- **link**: basta un clic, senza ⌘. Sul Mac la pagina si apre sopra il mosaico. **Stacca** la sposta in una finestra legata a Jarvis CCode, che si chiude con lui. ⌘W o ✕ chiude. Il browser di sistema non si apre da solo. Gli accessi ai siti restano salvati, separati da quelli di Safari e Chrome. Alcuni siti, come Google, possono rifiutare il login in una pagina incorporata: in quel caso usa un altro metodo, per esempio l’email. Su Linux e Windows trovi **Apri nel browser**.
 - **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
+
+### Terminali di servizio
+
+Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, utile per login, `sudo` e programmi interattivi. Parte nella cartella della sessione attiva, oppure nella tua casa se la sessione è bloccata o non ce n’è una. **+ Nuovo** ne apre un altro, fino a otto, e le schede passano dall’uno all’altro. ✕ li nasconde senza fermarli: li ritrovi dallo stesso pulsante. ⌘W chiude quello in vista. Sono fuori dalla gabbia e il coordinatore non li vede.
+
+### Comandi da eseguire a mano
+
+I comandi che chiedono una password, un accesso o i tuoi tasti non funzionano con `!` nella sessione: per esempio `sudo`, `gcloud auth login`, `ssh`, `git rebase -i`, `docker exec -it`. Jarvis CCode li **evidenzia** nel testo della sessione. Con un clic il comando compare già scritto in un terminale di servizio, nella cartella della sessione: controllalo e premi **Invio** per eseguirlo. Un comando che continua sulla riga dopo non si evidenzia, per non scriverlo a metà: allarga la tessera oppure copialo. Dalle sessioni in sola lettura il clic non apre il terminale.
+
+### Trascinare immagini e file
+
+Trascina uno o più file dal Finder su una sessione, sul coordinatore o sul terminale libero. Il bordo si accende e il percorso compare nella riga, pronto per il tuo Invio. Claude Code allega le immagini. Vale per i file sul disco: un’immagine trascinata direttamente da una pagina web va prima salvata.
 
 ### Mockup
 

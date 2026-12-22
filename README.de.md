@@ -46,7 +46,7 @@ Mit einem lokalen oder Firmenmodell **schreibt die Sitzung den Code und der Koor
 
 - **Datei** → Editor mit Zeilennummern, Suche und Speichern;
 - **Bild** → große Vorschau;
-- **Link** → Browser, nach Bestätigung;
+- **Link** → Seite in Jarvis CCode, mit einfachem Klick (unter Linux und Windows: Browser, auf Wunsch);
 - **Befehl** → freies Terminal mit dem bereits geschriebenen Befehl, der erst mit deinem Enter startet;
 - **Mockup** → eine Sitzung zeigt dir Varianten einer Seite, du gibst frei, bittest um eine Änderung oder verschiebst, und die Antwort geht an die Sitzung zurück.
 

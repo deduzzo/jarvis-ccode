@@ -2153,13 +2153,26 @@ fn file_zsh(dir: &Path, utente: &Path) -> std::io::Result<()> {
     )
 }
 
+/// Un terminale di servizio, non legato a una sessione.
+fn apri_servizio(st: &Condiviso, cartella: Option<PathBuf>, chi: Arc<Cliente>) -> Result<u64, String> {
+    let cartella = cartella.unwrap_or_else(sistema::cartelle::casa);
+    if !cartella.is_absolute() || !cartella.is_dir() {
+        return Err(format!("la cartella {} non c'è", cartella.display()));
+    }
+    apri_shell(st, &cartella, "", chi)
+}
+
 /// Apre un terminale libero nella cartella della sessione `da`.
 fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Result<u64, String> {
     let origine = st.trova(da).ok_or("sessione inesistente")?;
     if origine.sola_lettura || origine.chiusa_da_noi.load(Ordering::Acquire) {
         return Err("Il terminale libero non è disponibile da una sessione bloccata o in chiusura.".into());
     }
-    let cartella = origine.cartella.clone();
+    apri_shell(st, &origine.cartella, comando, chi)
+}
+
+/// La shell dell'utente in `cartella`, con `comando` scritto e non eseguito.
+fn apri_shell(st: &Condiviso, cartella: &Path, comando: &str, chi: Arc<Cliente>) -> Result<u64, String> {
     let comando = comando_libero(comando);
     let id = st.prossimo.fetch_add(1, Ordering::AcqRel);
     let l = &st.cfg.libera;
@@ -2175,7 +2188,7 @@ fn apri_libero(st: &Condiviso, da: u64, comando: &str, chi: Arc<Cliente>) -> Res
             pty: &st.pty,
             progetti: &[],
             radici: &[],
-            cartella: &cartella,
+            cartella,
             uuid: "",
             // Casuale e mai dato alla shell: nessuno può parlare a nome suo.
             segreto: &uuid::Uuid::new_v4().simple().to_string(),
@@ -2424,6 +2437,8 @@ pub fn anteprima(id: u64, schermo: &crate::sessione::Schermo) -> protocollo::Ant
         .map(|l| protocollo::Linea {
             t: l.t.chars().take(cols as usize).collect::<String>().trim_end().to_string(),
             s: l.s.iter().filter(|t| t.da < cols).map(|t| protocollo::Tratto { a: t.a.min(cols), ..t.clone() }).collect(),
+            // L'anteprima è un riassunto: i link si aprono dal terminale intero.
+            l: vec![],
         })
         .collect();
     protocollo::Anteprima { id, cols, linee }
@@ -2694,6 +2709,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             }
             None
         }
+        Richiesta::ApriServizio { cartella } => apri_servizio(st, cartella, cliente.clone()).err().map(errore),
         Richiesta::ApriLibero { da, comando } => apri_libero(st, da, &comando, cliente.clone()).err().map(errore),
         Richiesta::CercaDa { id, segreto, testo } => match segreto_giusto(st, id, &segreto) {
             Some(_) => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
