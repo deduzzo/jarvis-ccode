@@ -19,6 +19,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Correzioni
 
 - Il secondo clic di un doppio clic non sceglie più la sessione che nel frattempo è finita sotto il puntatore.
+- L'uscita e l'ibernazione non restano più appese quando il custode non riesce a chiudere subito le sue connessioni, per esempio con troppi file aperti.
 
 ## [v0.5.20] - 2026-12-22 11:43
 

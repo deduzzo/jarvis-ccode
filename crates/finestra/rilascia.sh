@@ -21,6 +21,8 @@ sed -i '' "s/^version = \".*\"/version = \"$V\"/" Cargo.toml
 D=$(TZ=Europe/Rome date '+%Y-%m-%d %H:%M')
 awk -v t="v$V" -v d="$D" '/^## \[Unreleased\]/ && !f { print "## [Unreleased]\n\n## [" t "] - " d; f=1; next } { print }' "$C" > "$C.nuovo" && mv "$C.nuovo" "$C"
 NOTE=$(awk -v t="## [v$V]" 'index($0, t) == 1 {d=1; next} /^## \[/{d=0} d' "$C" | sed '/./,$!d')
+# Il Terminale del Mac parte da 256 file aperti, pochi per le prove in parallelo.
+ulimit -n 4096 2>/dev/null || true
 cargo test --workspace >/dev/null
 # La CI su GitHub (macOS, Linux, Windows) deve essere verde sull'ultimo commit spinto.
 if [ -z "${SENZA_CI:-}" ]; then

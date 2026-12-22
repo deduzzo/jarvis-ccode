@@ -2129,6 +2129,46 @@ fn standby_sopravvive_al_riavvio() {
     cu.ferma();
 }
 
+/// Ferma il custode da un altro filo: un arresto appeso fa fallire la prova invece di bloccarla.
+fn ferma_entro(cu: Custode, tempo: Duration) -> bool {
+    let (fatto, finito) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        cu.ferma();
+        let _ = fatto.send(());
+    });
+    finito.recv_timeout(tempo).is_ok()
+}
+
+/// Chi aspetta connessioni si sveglia solo con una connessione. Se la prima non riesce, per
+/// esempio con troppi file aperti, l'arresto riprova: prima restava appeso per sempre.
+#[test]
+fn l_arresto_riprova_se_non_riesce_a_svegliare_chi_ascolta() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "exec cat");
+    let (qui, altrove) = (d.path().join("segnali.sock"), d.path().join("spostato.sock"));
+    std::fs::rename(&qui, &altrove).unwrap();
+    let torna = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        std::fs::rename(&altrove, &qui).unwrap();
+    });
+    let inizio = Instant::now();
+    assert!(ferma_entro(cu, Duration::from_secs(20)), "l'arresto è rimasto appeso");
+    assert!(inizio.elapsed() >= Duration::from_millis(600), "si è fermato senza aspettare il filo");
+    torna.join().unwrap();
+}
+
+#[test]
+fn l_arresto_finisce_anche_se_i_socket_non_ci_sono_piu() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "exec cat");
+    for f in ["custode.sock", "segnali.sock"] {
+        std::fs::remove_file(d.path().join(f)).unwrap();
+    }
+    assert!(ferma_entro(cu, Duration::from_secs(20)), "l'arresto è rimasto appeso");
+    // Il lucchetto è libero: un custode nuovo parte nella stessa cartella.
+    avvia(d.path(), "exec cat").ferma();
+}
+
 /// Un riavvio del custode: la domanda e il mockup aperti tornano e la risposta arriva alla
 /// sessione ripresa come prompt; il permesso, che nessuno potrebbe più eseguire, no.
 #[test]
