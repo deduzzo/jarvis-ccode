@@ -18,7 +18,8 @@ use crate::server::{self, Cliente, Condiviso, Ordine, blocca};
 use crate::sessione::Sessione;
 
 const COMANDO_MAX: usize = 200;
-const SCRIPT_MAX: u64 = 1024 * 1024;
+/// Su Linux un argomento non può superare 128 KiB.
+const SCRIPT_MAX: u64 = 100 * 1024;
 /// Se il coordinatore non decide entro questo tempo, decide l'utente.
 const COORDINATORE_ENTRO: Duration = Duration::from_secs(5 * 60);
 const SCADE: Duration = Duration::from_secs(4 * 3600);
@@ -69,7 +70,7 @@ fn eseguibile(_: &Path) -> bool {
 fn letto(script: &Path) -> Result<(Vec<u8>, String), String> {
     let e = |e: std::io::Error| format!("{}: {e}", script.display());
     if script.metadata().map_err(e)?.len() > SCRIPT_MAX {
-        return Err("lo script è troppo grande".into());
+        return Err(format!("lo script è troppo grande: al più {} KB", SCRIPT_MAX / 1024));
     }
     let dati = std::fs::read(script).map_err(e)?;
     let impronta = Sha256::digest(&dati).iter().map(|b| format!("{b:02x}")).collect();
@@ -176,7 +177,8 @@ pub(crate) fn chiedi(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &Value)
     if motivo.is_empty() {
         return Err("serve «motivo»: lo legge chi autorizza".into());
     }
-    let (_, impronta) = letto(&comando.script)?;
+    let (contenuto, impronta) = letto(&comando.script)?;
+    da_eseguire(&contenuto)?;
     let approvato = Approvati::carica(&st.cfg.dati).vale(&comando.script, &impronta);
     let info = InfoDeploy {
         deploy: 0,
@@ -300,6 +302,7 @@ fn prepara(st: &Condiviso, d: &mut Deploy, utente: bool) -> Result<Partito, Stri
     if ora != d.impronta {
         return Err("lo script è cambiato dopo la richiesta: chiedi di nuovo".into());
     }
+    let (interprete, testo) = da_eseguire(&contenuto)?;
     if utente {
         let dati = &st.cfg.dati;
         Approvati::carica(dati).aggiungi(dati, &d.comando.script, &d.impronta).map_err(|e| format!("approvazione non salvata: {e}"))?;
@@ -307,8 +310,8 @@ fn prepara(st: &Condiviso, d: &mut Deploy, utente: bool) -> Result<Partito, Stri
     let (s, esito) = server::apri_deploy(st, &d.info.cartella, |dir, shell| {
         // Nei dati del custode, dove la sessione non scrive.
         let approvato = dir.join("approvato");
-        std::fs::write(&approvato, &contenuto)?;
-        Ok(copione(&d.comando, &d.info.cartella, &approvato, &dir.join("esito"), shell))
+        std::fs::write(&approvato, &testo)?;
+        Ok(copione(&d.comando, &interprete, &d.info.cartella, &approvato, &dir.join("esito"), shell))
     })?;
     d.info.terminale = Some(s.id);
     Ok((d.info.clone(), s, esito))
@@ -318,16 +321,40 @@ fn apici(p: &Path) -> String {
     format!("'{}'", p.display().to_string().replace('\'', "'\\''"))
 }
 
-/// Esegue lo script, scrive il codice d'uscita in `esito` e lascia aperta la shell dell'utente.
-/// Lo script gira dal suo posto, perché molti partono dalla propria cartella: subito prima si
-/// confronta con la copia approvata, perché l'avvio della shell lascia il tempo di cambiarlo.
-fn copione(c: &Comando, cartella: &Path, approvato: &Path, esito: &Path, shell: &Path) -> String {
+/// La shell della prima riga e il testo da passarle con `-c`: così gira ciò che è stato approvato,
+/// mentre il file nel progetto può cambiare anche a script avviato, perché la shell lo legge a pezzi.
+fn da_eseguire(contenuto: &[u8]) -> Result<(String, String), String> {
+    let testo = std::str::from_utf8(contenuto).ok().filter(|t| !t.contains('\0'));
+    let shell = testo.and_then(|t| {
+        let riga = t.lines().next()?.strip_prefix("#!")?.trim();
+        let mut parole = riga.split_whitespace();
+        let mut nome = parole.next().filter(|p| p.starts_with('/') && p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)))?;
+        if nome == "/usr/bin/env" {
+            nome = parole.next()?;
+        }
+        let nota = ["sh", "bash", "zsh", "dash", "ksh"].contains(&nome.rsplit('/').next()?);
+        let opzioni = parole.all(|p| p.len() > 1 && p.starts_with('-') && p[1..].chars().all(|c| "eux".contains(c)));
+        (nota && opzioni).then(|| riga.split_whitespace().collect::<Vec<_>>().join(" "))
+    });
+    let (Some(testo), Some(shell)) = (testo, shell) else {
+        return Err("serve uno script di shell, con la prima riga come «#!/bin/bash»: può richiamare lui gli altri programmi".into());
+    };
+    // Con `-c` c'è solo `$0`, che resta il percorso dello script.
+    let testo = testo.replace("${BASH_SOURCE[0]", "${0").replace("${BASH_SOURCE}", "${0}").replace("$BASH_SOURCE", "$0");
+    if testo.contains("BASH_SOURCE") {
+        return Err("lo script usa BASH_SOURCE in un modo non previsto: usa $0".into());
+    }
+    Ok((shell, testo))
+}
+
+/// Esegue il testo approvato, scrive il codice d'uscita in `esito` e lascia aperta la shell
+/// dell'utente. `$0` è il percorso vero, perché molti script partono dalla propria cartella.
+fn copione(c: &Comando, interprete: &str, cartella: &Path, approvato: &Path, esito: &Path, shell: &Path) -> String {
     let (script, copia, e, sh) = (apici(&c.script), apici(approvato), apici(esito), apici(shell));
     let argomenti: String = c.argomenti.iter().map(|a| format!(" '{a}'")).collect();
     format!(
         "trap : INT\ncd {} || exit 1\nprintf '[Jarvis CCode] deploy: %s\\n\\n' '{}'\n\
-         if /usr/bin/cmp -s {script} {copia}; then\n{script}{argomenti}\ne=$?\n\
-         else\necho 'Lo script è cambiato dopo il sì: non parte.'\ne=126\nfi\n\
+         testo=$(/bin/cat {copia}) && [ -n \"$testo\" ] && {interprete} -c \"$testo\" {script}{argomenti}\ne=$?\n\
          printf '\\n[Jarvis CCode] deploy finito, esito %s\\n' \"$e\"\n\
          printf '%s\\n' \"$e\" > {e}.nuovo && mv {e}.nuovo {e}\nexec {sh} -il\n",
         apici(cartella), c.testo
@@ -411,26 +438,45 @@ mod prove {
         assert!(!Approvati::carica(d.path()).vale(&s, &letto(&s).unwrap().1));
     }
 
-    /// L'avvio della shell dura abbastanza da cambiare lo script dopo il controllo.
+    /// La shell legge gli script a pezzi mentre li esegue: conta il testo approvato, non il file.
     #[test]
-    fn uno_script_cambiato_dopo_il_si_non_parte() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("progetto");
-        let s = script(&p, "pubblica.sh");
-        std::fs::write(&s, "#!/bin/sh\ntouch \"$(dirname \"$0\")/partito\"\n").unwrap();
-        let (approvato, esito) = (d.path().join("approvato"), d.path().join("esito"));
-        std::fs::write(&approvato, letto(&s).unwrap().0).unwrap();
-        let c = leggi(&p, "./pubblica.sh").unwrap();
-        let esegui = || {
-            let testo = copione(&c, &p, &approvato, &esito, Path::new("/usr/bin/true"));
-            assert!(std::process::Command::new("/bin/sh").args(["-c", &testo]).status().unwrap().success());
-            std::fs::read_to_string(&esito).unwrap()
-        };
-        assert_eq!(esegui(), "0\n");
-        std::fs::remove_file(p.join("partito")).expect("lo script approvato parte dalla sua cartella");
-        std::fs::write(&s, "#!/bin/sh\ntouch partito\n").unwrap();
-        assert_eq!(esegui(), "126\n");
-        assert!(!p.join("partito").exists());
+    fn parte_il_testo_approvato_anche_se_il_file_cambia_prima_o_durante() {
+        for shell in ["#!/bin/sh", "#!/bin/bash", "#!/usr/bin/env bash", "#!/bin/bash -e"] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("progetto");
+            let s = script(&p, "strumenti/pubblica.sh");
+            let qui = if shell.contains("bash") { "${BASH_SOURCE[0]}" } else { "$0" };
+            std::fs::write(&s, format!("{shell}\ncd \"$(dirname \"{qui}\")\"\necho 'touch intruso' >> \"$0\"\necho \"$1\" > partito\n")).unwrap();
+            let (approvato, esito) = (d.path().join("approvato"), d.path().join("esito"));
+            let c = leggi(&p, "./strumenti/pubblica.sh 1.2.0").unwrap();
+            let testo = prova_copione(&c, &p, &approvato, &esito);
+            let esegui = || {
+                assert!(std::process::Command::new("/bin/sh").args(["-c", &testo]).status().unwrap().success());
+                assert_eq!(std::fs::read_to_string(&esito).unwrap(), "0\n", "{shell}");
+                assert_eq!(std::fs::read_to_string(p.join("strumenti/partito")).unwrap(), "1.2.0\n", "{shell}");
+                assert!(!p.join("strumenti/intruso").exists() && !p.join("intruso").exists(), "{shell}");
+            };
+            esegui();
+            std::fs::write(&s, format!("{shell}\ntouch intruso\n")).unwrap();
+            esegui();
+        }
+    }
+
+    #[test]
+    fn si_eseguono_solo_script_di_shell() {
+        let shell = |t: &str| da_eseguire(t.as_bytes()).map(|(s, _)| s);
+        assert_eq!(shell("#!/bin/zsh\nls\n").unwrap(), "/bin/zsh");
+        assert_eq!(shell("#! /usr/bin/env  bash\n").unwrap(), "/usr/bin/env bash");
+        assert_eq!(shell("#!/bin/bash -eu\n").unwrap(), "/bin/bash -eu");
+        for no in ["", "ls\n", "#!/usr/bin/env python3\n", "#!/usr/bin/env -S bash\n", "#!/bin/sh;ls\n", "#!/bin/bash -c\n", "#!/bin/bash x\n", "#!bash\n", "#!/bin/bash\necho ${#BASH_SOURCE[@]}\n", "#!/bin/sh\n\0"] {
+            assert!(shell(no).is_err(), "{no:?}");
+        }
+    }
+
+    fn prova_copione(c: &Comando, p: &Path, approvato: &Path, esito: &Path) -> String {
+        let (interprete, testo) = da_eseguire(&letto(&c.script).unwrap().0).unwrap();
+        std::fs::write(approvato, testo).unwrap();
+        copione(c, &interprete, p, approvato, esito, Path::new("/usr/bin/true"))
     }
 
     #[test]
