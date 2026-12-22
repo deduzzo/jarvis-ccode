@@ -8,6 +8,7 @@ use protocollo::{Evento, InfoDeploy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -71,10 +72,13 @@ fn eseguibile(_: &Path) -> bool {
 /// Il contenuto dello script e la sua impronta, dalla stessa lettura.
 fn letto(script: &Path) -> Result<(Vec<u8>, String), String> {
     let e = |e: std::io::Error| format!("{}: {e}", script.display());
-    if script.metadata().map_err(e)?.len() > SCRIPT_MAX {
+    // Un file ordinario, controllato sul descrittore: una FIFO messa al suo posto bloccherebbe tutti.
+    let file = sistema::file::apri_senza_collegamenti(script).map_err(e)?;
+    let mut dati = Vec::new();
+    file.take(SCRIPT_MAX + 1).read_to_end(&mut dati).map_err(e)?;
+    if dati.len() as u64 > SCRIPT_MAX {
         return Err(format!("lo script è troppo grande: al più {} KB", SCRIPT_MAX / 1024));
     }
-    let dati = std::fs::read(script).map_err(e)?;
     let impronta = Sha256::digest(&dati).iter().map(|b| format!("{b:02x}")).collect();
     Ok((dati, impronta))
 }
@@ -136,6 +140,11 @@ impl Registro {
         self.aperti.insert(self.ultimo, Deploy { info: info.clone(), comando, impronta, da: Instant::now() });
         self.attese.insert(self.ultimo, tx);
         Ok(info)
+    }
+
+    /// La richiesta, se chi decide può ancora farlo: passata all'utente, il coordinatore non più.
+    fn da_decidere(&mut self, n: u64, utente: bool) -> Option<&mut Deploy> {
+        self.aperti.get_mut(&n).filter(|d| d.info.terminale.is_none() && (utente || d.info.dal_coordinatore))
     }
 
     fn chiudi(&mut self, n: u64, esito: Result<Value, String>) -> bool {
@@ -259,6 +268,8 @@ pub(crate) fn autorizza(st: &Arc<Condiviso>, a: &Value) -> Result<Value, String>
     Ok(json!({ "deploy": n, "testo_per_te": format!("Deploy {esito}.") }))
 }
 
+const NON_IN_ATTESA: &str = "il deploy non è più in attesa, o ora lo decide l'utente";
+
 /// Il sì o il no. Con il sì dell'utente lo script resta approvato finché non cambia.
 pub(crate) fn decidi(st: &Arc<Condiviso>, n: u64, si: bool, utente: bool) -> Result<(), String> {
     if !si {
@@ -266,9 +277,7 @@ pub(crate) fn decidi(st: &Arc<Condiviso>, n: u64, si: bool, utente: bool) -> Res
         {
             // Controllo e chiusura insieme: un sì arrivato nel frattempo ha già un terminale.
             let mut reg = blocca(&st.deploy);
-            if reg.info(n).is_none_or(|i| i.terminale.is_some()) {
-                return Err("il deploy non è più in attesa".into());
-            }
+            reg.da_decidere(n, utente).ok_or(NON_IN_ATTESA)?;
             reg.chiudi(n, Err(format!("deploy negato {da}: non riprovare senza una nuova richiesta dell'utente")));
         }
         st.ordina(Ordine::Tutti(Evento::DeployChiuso { deploy: n }));
@@ -277,8 +286,13 @@ pub(crate) fn decidi(st: &Arc<Condiviso>, n: u64, si: bool, utente: bool) -> Res
     let partito = {
         // Tutto sotto lo stesso lucchetto: due sì insieme non fanno partire due deploy.
         let mut reg = blocca(&st.deploy);
-        let d = reg.aperti.get_mut(&n).filter(|d| d.info.terminale.is_none()).ok_or("il deploy non è più in attesa")?;
-        prepara(st, d, utente)
+        let d = reg.da_decidere(n, utente).ok_or(NON_IN_ATTESA)?;
+        let partito = prepara(st, d, utente);
+        // Chiusa subito: un secondo sì non deve far partire ciò che al primo risulta fallito.
+        if let Err(e) = &partito {
+            reg.chiudi(n, Err(e.clone()));
+        }
+        partito
     };
     match partito {
         Ok((info, s, esito)) => {
@@ -291,7 +305,7 @@ pub(crate) fn decidi(st: &Arc<Condiviso>, n: u64, si: bool, utente: bool) -> Res
             Ok(())
         }
         Err(e) => {
-            chiudi(st, n, Err(e.clone()));
+            st.ordina(Ordine::Tutti(Evento::DeployChiuso { deploy: n }));
             Err(e)
         }
     }
@@ -328,21 +342,27 @@ fn apici(p: &Path) -> String {
 fn da_eseguire(contenuto: &[u8]) -> Result<(String, String), String> {
     let testo = std::str::from_utf8(contenuto).ok().filter(|t| !t.contains('\0'));
     let shell = testo.and_then(|t| {
-        let riga = t.lines().next()?.strip_prefix("#!")?.trim();
-        let mut parole = riga.split_whitespace();
+        let mut parole = t.lines().next()?.strip_prefix("#!")?.split_whitespace();
         // Solo shell di sistema: il percorso finisce nel copione, e uno del progetto si può cambiare.
-        let nota = match parole.next()? {
-            "/usr/bin/env" => SHELL.contains(&parole.next()?),
-            p => p.rsplit_once('/').is_some_and(|(dir, nome)| CARTELLE_SHELL.contains(&dir) && SHELL.contains(&nome)),
+        // Per lo stesso motivo «env» non cerca nel PATH e prende prima quella del sistema: in Homebrew una sessione scrive.
+        let shell = match parole.next()? {
+            "/usr/bin/env" => {
+                let nome = parole.next().filter(|n| SHELL.contains(n))?;
+                CARTELLE_SHELL.iter().map(|dir| format!("{dir}/{nome}")).find(|p| Path::new(p).is_file())?
+            }
+            p => p.rsplit_once('/').filter(|(dir, nome)| CARTELLE_SHELL.contains(dir) && SHELL.contains(nome)).map(|_| p.to_string())?,
         };
-        let opzioni = parole.all(|p| p.len() > 1 && p.starts_with('-') && p[1..].chars().all(|c| "eux".contains(c)));
-        (nota && opzioni).then(|| riga.split_whitespace().collect::<Vec<_>>().join(" "))
+        parole.try_fold(shell, |s, p| {
+            (p.len() > 1 && p.starts_with('-') && p[1..].chars().all(|c| "eux".contains(c))).then(|| format!("{s} {p}"))
+        })
     });
     let (Some(testo), Some(shell)) = (testo, shell) else {
         return Err("serve uno script di shell, con la prima riga come «#!/bin/bash»: può richiamare lui gli altri programmi".into());
     };
     // Con `-c` c'è solo `$0`, che resta il percorso dello script.
-    let testo = testo.replace("${BASH_SOURCE[0]", "${0").replace("${BASH_SOURCE}", "${0}").replace("$BASH_SOURCE", "$0");
+    // Da un heredoc in poi può essere testo da scrivere in un altro file: lì non si tocca.
+    let (prima, dopo) = testo.split_at(testo.find("<<").unwrap_or(testo.len()));
+    let testo = prima.replace("${BASH_SOURCE[0]", "${0").replace("${BASH_SOURCE}", "${0}").replace("$BASH_SOURCE", "$0") + dopo;
     if testo.contains("BASH_SOURCE") {
         return Err("lo script usa BASH_SOURCE in un modo non previsto: usa $0".into());
     }
@@ -358,7 +378,7 @@ fn copione(c: &Comando, interprete: &str, cartella: &Path, approvato: &Path, esi
         "trap : INT\ncd {} || exit 1\nprintf '[Jarvis CCode] deploy: %s\\n\\n' '{}'\n\
          testo=$(/bin/cat {copia}) && [ -n \"$testo\" ] && {interprete} -c \"$testo\" {script}{argomenti}\ne=$?\n\
          printf '\\n[Jarvis CCode] deploy finito, esito %s\\n' \"$e\"\n\
-         printf '%s\\n' \"$e\" > {e}.nuovo && mv {e}.nuovo {e}\nexec {sh} -il\n",
+         printf '%s\\n' \"$e\" > {e}.nuovo && mv {e}.nuovo {e} || exit 1\nexec {sh} -il\n",
         apici(cartella), c.testo
     )
 }
@@ -464,11 +484,62 @@ mod prove {
         }
     }
 
+    /// Un sì del coordinatore arrivato dopo il passaggio all'utente non vale, e neanche un no.
+    #[test]
+    fn passata_all_utente_il_coordinatore_non_decide_piu() {
+        let info = InfoDeploy {
+            deploy: 0, id: 1, comando: "./x.sh".into(), cartella: "/p".into(), motivo: "m".into(),
+            dal_coordinatore: true, primo: false, terminale: None,
+        };
+        let mut r = Registro::default();
+        let c = Comando { testo: "./x.sh".into(), script: "/p/x.sh".into(), argomenti: vec![] };
+        let n = r.apri(info, c, String::new(), std::sync::mpsc::channel().0).unwrap().deploy;
+        assert!(r.da_decidere(n, false).is_some() && r.da_decidere(n, true).is_some());
+        r.passa_all_utente(n, false, Instant::now()).unwrap();
+        assert!(r.da_decidere(n, false).is_none() && r.da_decidere(n, true).is_some());
+        r.aperti.get_mut(&n).unwrap().info.terminale = Some(9);
+        assert!(r.da_decidere(n, true).is_none(), "già partito");
+    }
+
+    #[test]
+    fn si_legge_solo_un_file_ordinario() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().canonicalize().unwrap().join("pubblica.sh");
+        assert!(std::process::Command::new("/usr/bin/mkfifo").arg(&p).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(letto(&p).is_err()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok(true), "una FIFO non deve bloccare il custode");
+    }
+
+    /// Senza esito scritto la shell non resta aperta: chi aspetta se ne accorge dall'uscita.
+    #[test]
+    fn se_l_esito_non_si_scrive_il_terminale_si_chiude() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("progetto");
+        script(&p, "pubblica.sh");
+        let c = leggi(&p, "./pubblica.sh").unwrap();
+        let segno = d.path().join("shell");
+        let shell = script(d.path(), "shell.sh");
+        std::fs::write(&shell, format!("#!/bin/sh\ntouch '{}'\n", segno.display())).unwrap();
+        let approvato = d.path().join("approvato");
+        let (interprete, testo) = da_eseguire(&letto(&c.script).unwrap().0).unwrap();
+        std::fs::write(&approvato, testo).unwrap();
+        for (esito, resta) in [(d.path().join("manca/esito"), false), (d.path().join("esito"), true)] {
+            let testo = copione(&c, &interprete, &p, &approvato, &esito, &shell);
+            let ok = std::process::Command::new("/bin/sh").args(["-c", &testo]).status().unwrap().success();
+            assert_eq!((ok, segno.exists()), (resta, resta));
+        }
+    }
+
     #[test]
     fn si_eseguono_solo_script_di_shell() {
         let shell = |t: &str| da_eseguire(t.as_bytes()).map(|(s, _)| s);
         assert_eq!(shell("#!/bin/zsh\nls\n").unwrap(), "/bin/zsh");
-        assert_eq!(shell("#! /usr/bin/env  bash\n").unwrap(), "/usr/bin/env bash");
+        // Mai dal PATH: potrebbe trovare un «bash» messo nel progetto.
+        let trovata = shell("#! /usr/bin/env  bash\n").unwrap();
+        assert!(["/bin/bash", "/usr/bin/bash"].contains(&trovata.as_str()), "{trovata}");
+        assert!(shell("#!/bin/bash\ncat > x <<'E'\n${BASH_SOURCE[0]}\nE\n").is_err(), "un testo da scrivere non si riscrive");
+        assert!(shell("#!/bin/bash\ncd \"$(dirname \"${BASH_SOURCE[0]}\")\"\n").is_ok());
         assert_eq!(shell("#!/bin/bash -eu\n").unwrap(), "/bin/bash -eu");
         for no in ["", "ls\n", "#!/usr/bin/env python3\n", "#!/usr/bin/env -S bash\n", "#!/bin/sh;ls\n", "#!/bin/bash -c\n", "#!/bin/bash x\n", "#!bash\n", "#!/usr/bin/env $(touch${IFS}x)/bash\n", "#!/usr/bin/env ./bash\n", "#!/usr/bin/env\n", "#!/Users/x/progetto/bash\n", "#!/bin/../x/bash\n", "#!/bin/bash\necho ${#BASH_SOURCE[@]}\n", "#!/bin/sh\n\0"] {
             assert!(shell(no).is_err(), "{no:?}");

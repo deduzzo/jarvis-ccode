@@ -175,10 +175,11 @@ La gabbia impedisce a una sessione di firmare, pubblicare o modificare altri pro
 - **Poi basta il coordinatore**, finché lo script non cambia. Se è spento, ha un dubbio o non risponde entro 5 minuti, la scelta torna a te.
 - Il deploy gira in un **terminale di servizio**: aprilo con un clic su **▶** nella barra della sessione. Alla fine la sessione riceve l'esito e le ultime righe. Il terminale resta aperto.
 - Si accettano solo script di shell (`sh`, `bash`, `zsh`) eseguibili dentro la cartella del progetto, fino a 100 KB, con argomenti semplici: niente variabili, apici o comandi concatenati. Un deploy per volta in ogni progetto.
+- Con `#!/usr/bin/env bash` parte la bash del sistema (su Mac la 3.2). Se ti serve quella di Homebrew scrivi `#!/opt/homebrew/bin/bash`. Per la cartella dello script usa `$0`: `BASH_SOURCE` è accettato solo prima di un eventuale `<<`.
 - Le sessioni in sola lettura non possono chiederlo e dal telefono non si può autorizzare. Per ora funziona su Mac e Linux.
 - Se chiudi il terminale o fermi il custode, il deploy si interrompe.
 
-**Che cosa controlla Jarvis CCode.** Parte il testo approvato, anche se nel frattempo il file cambia. L'approvazione riguarda però solo lo script indicato, non i file che lo script usa a sua volta: una sessione può modificarli, come ogni altro file del progetto. Lo script gira con le tue credenziali e può toccare tutto ciò che puoi toccare tu. Approva solo script di progetti di cui ti fidi. Per togliere le approvazioni cancella `deploy.json` nella cartella dei dati.
+**Che cosa controlla Jarvis CCode.** Parte il testo approvato, anche se nel frattempo il file cambia. L'approvazione riguarda però solo lo script indicato, non i file e i programmi che lo script usa a sua volta: una sessione può modificare quelli del progetto e quelli installati con Homebrew. Lo script gira con le tue credenziali e può toccare tutto ciò che puoi toccare tu. Approva solo script di progetti di cui ti fidi. Per togliere le approvazioni cancella `deploy.json` nella cartella dei dati.
 
 ### Registro delle decisioni
 
