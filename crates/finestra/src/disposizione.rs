@@ -4,13 +4,17 @@ use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, prelude::*, px, rgb,
 };
 use mosaico::{Ferma, Minimi, Posto, Rett, Tessera};
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use crate::{
     Finestra,
     aree::{self, Aree},
-    aspetto, bordi,
+    aspetto, bordi, coordinatore_vista,
     impostazioni::{LARGHEZZA_ATTIVA, Preset},
     retro,
+    vicinanza::MOUSE_FERMO,
+    zone,
 };
 
 pub struct Disposizione {
@@ -52,7 +56,82 @@ impl Finestra {
         (consiglio, massima)
     }
 
-    pub fn disponi(&mut self, aree: Aree, pesi: Vec<Tessera>, primo_piano: Option<u64>, minimi: Minimi) -> Vec<(u64, Posto)> {
+    /// La tessera sotto il mouse, se non è quella a sinistra: quella non si muove mai.
+    fn sotto_il_mouse(&self) -> Option<u64> {
+        let (p, quando) = self.puntatore?;
+        let (x, y) = (f32::from(p.x), f32::from(p.y));
+        let d = self.disposizione.as_ref().filter(|_| quando.elapsed() < MOUSE_FERMO)?;
+        d.posti.iter().find_map(|&(id, Posto::Intera(r) | Posto::SoloTitolo(r))| {
+            (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h && d.a_sinistra.is_none_or(|(s, _)| s != id)).then_some(id)
+        })
+    }
+
+    /// Quando il mouse lascia la tessera che proteggeva, si applicano i cambi rimasti in sospeso.
+    pub fn puntatore_a(&mut self, p: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let prima = self.sotto_il_mouse();
+        self.puntatore = p.map(|p| (p, Instant::now()));
+        if prima.is_some() && self.vicinanza.in_attesa() && self.sotto_il_mouse() != prima {
+            cx.notify();
+        }
+    }
+
+    /// Le tessere nell'ordine delle zone, col peso della loro zona.
+    fn per_zone(&mut self, attive: &[(u64, bool)], cx: &mut Context<Self>) -> Vec<Tessera> {
+        let fermo = self.sotto_il_mouse().is_some();
+        let ora = Instant::now();
+        let mut dopo = self.vicinanza.aggiorna(attive, fermo || self.clic_premuto || self.gesto.is_some(), ora);
+        if fermo && self.vicinanza.in_attesa() {
+            dopo = self.puntatore.map(|(_, quando)| MOUSE_FERMO.saturating_sub(quando.elapsed()));
+        }
+        if let Some(dopo) = dopo {
+            self.sveglia_zone(dopo, cx);
+        }
+        let c_e = |id: &u64| attive.iter().any(|(i, _)| i == id);
+        let prima = self.a_sinistra;
+        self.a_sinistra = self.attivo.filter(c_e).or(prima.filter(c_e));
+        if let (Some(p), Some(n)) = (prima, self.a_sinistra)
+            && p != n
+        {
+            self.vicinanza.scelta(p, n);
+        }
+        let (vicine, lontane): (Vec<u64>, Vec<u64>) =
+            self.vicinanza.ordine().iter().copied().filter(|id| Some(*id) != self.a_sinistra).partition(|id| self.vicinanza.vicina(*id));
+        let discussioni: Vec<_> = self.discussioni.values().cloned().collect();
+        coordinatore_vista::ordine_discussioni(&vicine, &discussioni)
+            .into_iter()
+            .chain(self.a_sinistra)
+            .map(|id| Tessera { id, peso: zone::PESO_VICINA })
+            .chain(lontane.into_iter().map(|id| Tessera { id, peso: zone::PESO_LONTANA }))
+            .collect()
+    }
+
+    /// Un solo risveglio in sospeso, il più vicino.
+    fn sveglia_zone(&mut self, dopo: Duration, cx: &mut Context<Self>) {
+        let quando = Instant::now() + dopo;
+        if self.zone_sveglia.is_some_and(|q| q <= quando) {
+            return;
+        }
+        self.zone_sveglia = Some(quando);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(dopo + Duration::from_millis(20)).await;
+            let _ = this.update(cx, |this: &mut Finestra, cx| {
+                this.zone_sveglia = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `pesi` vale per il primo piano, `attive` dice chi sta accanto alla scelta.
+    pub fn disponi(
+        &mut self,
+        aree: Aree,
+        pesi: Vec<Tessera>,
+        attive: &[(u64, bool)],
+        primo_piano: Option<u64>,
+        minimi: Minimi,
+        cx: &mut Context<Self>,
+    ) -> Vec<(u64, Posto)> {
         let area_cambiata = self.disposizione.as_ref().is_some_and(|d| d.aree != aree);
         if area_cambiata || self.disposizione.as_ref().is_some_and(|d| d.minimi != minimi) {
             self.corsa.clear();
@@ -73,11 +152,13 @@ impl Finestra {
             return t.posti.clone();
         }
         // Con la tastiera al coordinatore resta a sinistra l'ultima scelta nel mosaico.
-        let c_e = |id: &u64| pesi.iter().any(|t| t.id == *id);
-        self.a_sinistra = self.attivo.filter(c_e).or(self.a_sinistra.filter(c_e));
+        let zone = self.per_zone(attive, cx);
+        let pesi = if primo_piano.is_none() { zone } else { pesi };
         let a_sinistra = self.a_sinistra.filter(|_| primo_piano.is_none()).map(|id| (id, self.imp.larghezza_attiva));
-        let id: Vec<u64> = pesi.iter().map(|t| t.id).collect();
-        let stesse = |d: &Disposizione| d.pesi.iter().map(|t| t.id).eq(id.iter().copied());
+        // Conta chi c'è, non in che ordine: scegliendo un'altra tessera due si scambiano il posto.
+        let insieme = |p: &[Tessera]| p.iter().map(|t| t.id).collect::<BTreeSet<u64>>();
+        let id = insieme(&pesi);
+        let stesse = |d: &Disposizione| insieme(&d.pesi) == id;
         // Mentre si trascina il bordo dell'attiva, i cambi di stato aspettano il rilascio.
         let pesi = match &self.disposizione {
             Some(d) if matches!(self.gesto, Some(Gesto::Attiva { .. })) && stesse(d) => d.pesi.clone(),
@@ -95,12 +176,17 @@ impl Finestra {
                 return d.posti.clone();
             }
         }
-        let mut effettivi = pesi.clone();
-        bordi::applica(&mut effettivi, &self.imp.proporzioni, primo_piano);
-        let posti = match a_sinistra {
-            // Il suo posto non dipende dalle altre: chi ci scrive non la vede muoversi.
-            Some((id, quota)) => aree.con_attiva(&effettivi, id, quota, minimi),
-            None => aree.disponi(&effettivi, ferma, primo_piano, minimi),
+        let posti = if primo_piano.is_some() {
+            aree.disponi(&pesi, ferma, primo_piano, minimi)
+        } else {
+            let vicine: BTreeSet<u64> = pesi.iter().filter(|t| t.peso == zone::PESO_VICINA).map(|t| t.id).collect();
+            let mut fattori: Vec<_> = pesi.iter().map(|t| Tessera { peso: 1., ..*t }).collect();
+            bordi::applica(&mut fattori, &self.imp.proporzioni, None);
+            match a_sinistra {
+                // Il suo posto non dipende dalle altre: chi ci scrive non la vede muoversi.
+                Some((id, quota)) => aree.con_attiva(&fattori, &vicine, id, quota, minimi),
+                None => aree.zone(&fattori, &vicine, minimi),
+            }
         };
         self.disposizione = Some(Disposizione { aree, minimi, pesi, ferma, primo_piano, a_sinistra, posti: posti.clone() });
         posti

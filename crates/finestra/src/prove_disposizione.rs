@@ -512,6 +512,51 @@ fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge
     }
 }
 
+/// Si vede a colpo d'occhio chi lavora, e l'animazione gira solo finché serve.
+#[gpui::test]
+fn chi_lavora_ha_la_stellina_e_l_animazione_si_ferma_con_lui(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    let stato = |cx: &mut VisualTestContext, s: protocollo::Sintesi, ridotto: bool| {
+        vista.update(cx, |f, cx| {
+            f.imp.riduci_movimento = ridotto;
+            f.tessera_mut(2).unwrap().info.sintesi = s;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    };
+    use protocollo::Sintesi::{AspettaPrompt, InProduzione};
+    stato(cx, AspettaPrompt, false);
+    assert!(cx.debug_bounds("lavora-1").is_none() && cx.debug_bounds("lavora-2").is_none());
+    vista.update(cx, |f, _| assert!(!f.retro_sveglia, "nessuno lavora: niente risvegli"));
+    stato(cx, InProduzione, false);
+    // Il posto della stellina nella barra: la tessera intanto può essere in movimento.
+    let posto = |cx: &mut VisualTestContext| {
+        let b = cx.debug_bounds("lavora-2").expect("manca la stellina");
+        let x = vista.update(cx, |f, _| f.visto[&2].x);
+        ((f32::from(b.origin.x) - x).round(), b.size.width)
+    };
+    let fissa = posto(cx);
+    assert!(cx.debug_bounds("lavora-1").is_none());
+    vista.update(cx, |f, _| assert!(f.retro_sveglia));
+    cx.executor().advance_clock(Duration::from_millis(lavoro::PASSO_MS as u64));
+    cx.run_until_parked();
+    assert_eq!(posto(cx), fissa, "il nome accanto non deve ballare");
+    // Con il movimento ridotto resta il segno, senza risvegli.
+    stato(cx, InProduzione, true);
+    assert!(cx.debug_bounds("lavora-2").is_some());
+    vista.update(cx, |f, _| assert!(!f.retro_sveglia));
+    // Chi aspetta una risposta non sta lavorando.
+    vista.update(cx, |f, cx| {
+        chiede(f, 1, 2, permesso("ls", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("lavora-2").is_none());
+}
+
 #[gpui::test]
 fn ridimensiona_tessere_e_azzera_col_doppio_clic_o_dal_menu(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
@@ -617,8 +662,120 @@ fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppConte
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_eq!(f.rett[&1], durante));
     cx.simulate_mouse_up(fine, MouseButton::Left, Default::default());
+    passa(&vista, cx, vicinanza::PRESTO);
+    vista.update(cx, |f, _| assert_eq!(f.rett[&1], durante, "il mouse è ancora sopra una tessera"));
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_ne!(f.rett[&1], durante));
+}
+
+/// Fa passare il tempo per le zone del mosaico e ridisegna.
+fn passa(vista: &Entity<Finestra>, cx: &mut VisualTestContext, di: Duration) {
+    vista.update(cx, |f, cx| {
+        f.vicinanza.invecchia(di);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Sei sessioni nel mosaico, scelta la 1: lavorano la 4 e la 5.
+fn banco_zone(cx: &mut TestAppContext, file: PathBuf) -> (Entity<Finestra>, &mut VisualTestContext) {
+    let (vista, cx, _) = banco(cx, file);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    vista.update(cx, |f, cx| {
+        for id in 4..=7 {
+            let mut info = Info { coordinatore: false, id, ..f.tessera(1).unwrap().info.clone() };
+            info.sintesi = if id < 6 { protocollo::Sintesi::InProduzione } else { protocollo::Sintesi::AspettaPrompt };
+            f.evento(Evento::Aperta { info });
+        }
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (vista, cx)
+}
+
+fn posti(vista: &Entity<Finestra>, cx: &mut VisualTestContext) -> std::collections::BTreeMap<u64, Rett> {
+    vista.update(cx, |f, _| [1, 2, 4, 5, 6, 7].map(|id| (id, f.rett[&id])).into())
+}
+
+fn stato(vista: &Entity<Finestra>, cx: &mut VisualTestContext, id: u64, s: protocollo::Sintesi) {
+    vista.update(cx, |f, cx| {
+        f.tessera_mut(id).unwrap().info.sintesi = s;
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn chi_lavora_sta_accanto_alla_scelta_ed_e_piu_grande(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let p = posti(&vista, cx);
+    let area = |r: Rett| r.w * r.h;
+    let bordo = p[&1].x + p[&1].w;
+    for attiva in [4, 5] {
+        assert!((p[&attiva].x - bordo).abs() < 0.1, "{attiva} non tocca la scelta: {p:?}");
+        for ferma in [2, 6, 7] {
+            assert!(area(p[&attiva]) > 1.2 * area(p[&ferma]), "{p:?}");
+        }
+    }
+    // Un botta e risposta non sposta niente.
+    use protocollo::Sintesi::{AspettaPrompt, AspettaTe, InProduzione};
+    for s in [AspettaPrompt, InProduzione, AspettaTe] {
+        stato(&vista, cx, 4, s);
+        passa(&vista, cx, Duration::from_secs(5));
+        assert_eq!(posti(&vista, cx), p);
+    }
+    // Se resta ferma si allontana e si riduce; la scelta non si muove mai.
+    stato(&vista, cx, 4, AspettaPrompt);
+    passa(&vista, cx, vicinanza::TARDI);
+    let dopo = posti(&vista, cx);
+    assert_eq!(dopo[&1], p[&1]);
+    assert!(area(dopo[&4]) < area(p[&4]) && area(dopo[&5]) > 1.2 * area(dopo[&4]), "{dopo:?}");
+}
+
+#[gpui::test]
+fn col_mouse_sopra_una_tessera_il_mosaico_sta_fermo(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let p = posti(&vista, cx);
+    let centro = |r: Rett| point(px(r.x + r.w / 2.), px(r.y + r.h / 2.));
+    let muovi = |cx: &mut VisualTestContext, dove: gpui::Point<Pixels>| {
+        cx.simulate_mouse_move(dove, None, Default::default());
+        cx.run_until_parked();
+    };
+    muovi(cx, centro(p[&6]));
+    stato(&vista, cx, 7, protocollo::Sintesi::InProduzione);
+    passa(&vista, cx, Duration::from_secs(30));
+    assert_eq!(posti(&vista, cx), p, "niente si muove sotto il mouse");
+    muovi(cx, centro(p[&2]));
+    assert_eq!(posti(&vista, cx), p, "neanche passando a un'altra tessera");
+    // Sulla scelta, che non si muove mai, il mosaico è libero di aggiornarsi.
+    muovi(cx, centro(p[&1]));
+    let dopo = posti(&vista, cx);
+    assert!(dopo[&7].w * dopo[&7].h > dopo[&6].w * dopo[&6].h && dopo[&1] == p[&1], "{dopo:?}");
+    // Un mouse dimenticato non blocca per sempre.
+    muovi(cx, centro(dopo[&6]));
+    stato(&vista, cx, 2, protocollo::Sintesi::InProduzione);
+    passa(&vista, cx, Duration::from_secs(30));
+    assert_eq!(posti(&vista, cx), dopo);
+    vista.update(cx, |f, _| f.puntatore.as_mut().unwrap().1 -= vicinanza::MOUSE_FERMO);
+    passa(&vista, cx, Duration::ZERO);
+    assert_ne!(posti(&vista, cx), dopo);
+}
+
+#[gpui::test]
+fn scegliendo_un_altra_si_scambiano_solo_due_posti(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let p = posti(&vista, cx);
+    premi(cx, p[&5], 60., 1);
+    let dopo = posti(&vista, cx);
+    assert_eq!((dopo[&5], dopo[&1]), (p[&1], p[&5]));
+    for id in [2, 4, 6, 7] {
+        assert_eq!(dopo[&id], p[&id], "la {id} non c'entra");
+    }
 }
 
 #[gpui::test]

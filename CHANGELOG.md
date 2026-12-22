@@ -15,9 +15,12 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 - Le sessioni possono fare deploy e rilasci: chiedono di eseguire uno script del progetto fuori dalla gabbia, in un terminale che puoi guardare. La prima volta decidi tu, poi basta il coordinatore finché lo script non cambia. Ogni scelta resta nel registro delle decisioni.
 - Quando una sessione che non è quella attiva aspetta una tua scelta, al suo centro compare un riquadro ben visibile con i pulsanti per rispondere. Se la porti in primo piano, la richiesta torna nella barra in alto.
+- Chi sta lavorando si riconosce a colpo d'occhio: una stellina verde animata accanto al nome e la barra del titolo che si colora di verde. Con «Riduci movimento» il segno resta, ma fermo.
 
 ### Miglioramenti
 
+- Le sessioni che lavorano o aspettano te stanno accanto a quella scelta e sono più grandi; quelle ferme sono piccole e più lontane.
+- Il mosaico si muove molto meno: ogni tessera tiene il suo posto, chi finisce si riduce solo dopo 20 secondi e niente si sposta mentre hai il mouse sopra una tessera. Scegliendo un'altra sessione, le due si scambiano il posto.
 - La sessione attiva sta sempre in alto a sinistra e prende tutta l'altezza, fino al coordinatore se è in basso. Occupa il 60% della larghezza e non si riduce quando cambiano le altre, che si dividono lo spazio a destra. Trascina il suo bordo per scegliere un'altra misura.
 - Quando passi a scrivere al coordinatore, l'ultima sessione scelta resta grande e al suo posto.
 - Quando apri o riprendi una sessione, diventa subito quella attiva e puoi scriverci senza cliccarla. Le sessioni aperte dal coordinatore o dal telefono non ti tolgono la tastiera.
