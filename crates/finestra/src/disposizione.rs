@@ -9,7 +9,7 @@ use crate::{
     Finestra,
     aree::{self, Aree},
     aspetto, bordi,
-    impostazioni::Preset,
+    impostazioni::{LARGHEZZA_ATTIVA, Preset},
     retro,
 };
 
@@ -20,11 +20,15 @@ pub struct Disposizione {
     pesi: Vec<Tessera>,
     ferma: Option<Ferma>,
     primo_piano: Option<u64>,
+    /// La tessera a sinistra, a tutta altezza, con la quota di larghezza che aveva.
+    a_sinistra: Option<(u64, f32)>,
     posti: Vec<(u64, Posto)>,
 }
 
 pub enum Gesto {
     Coordinatore { iniziale: Rett, presa: Point<Pixels>, mosso: bool },
+    /// `lunga` è la misura dell'attiva all'inizio, larghezza o altezza secondo il bordo.
+    Attiva { verticale: bool, lunga: f32, presa: Point<Pixels>, mosso: bool },
     Tessere(bordi::Trascinamento),
 }
 
@@ -52,7 +56,7 @@ impl Finestra {
         let area_cambiata = self.disposizione.as_ref().is_some_and(|d| d.aree != aree);
         if area_cambiata || self.disposizione.as_ref().is_some_and(|d| d.minimi != minimi) {
             self.corsa.clear();
-            if matches!(self.gesto, Some(Gesto::Tessere(_))) {
+            if matches!(self.gesto, Some(Gesto::Tessere(_) | Gesto::Attiva { .. })) {
                 self.gesto = None;
             }
         }
@@ -68,27 +72,43 @@ impl Finestra {
         if let Some(Gesto::Tessere(t)) = &self.gesto {
             return t.posti.clone();
         }
+        // Con la tastiera al coordinatore resta a sinistra l'ultima scelta nel mosaico.
+        let c_e = |id: &u64| pesi.iter().any(|t| t.id == *id);
+        self.a_sinistra = self.attivo.filter(c_e).or(self.a_sinistra.filter(c_e));
+        let a_sinistra = self.a_sinistra.filter(|_| primo_piano.is_none()).map(|id| (id, self.imp.larghezza_attiva));
+        let id: Vec<u64> = pesi.iter().map(|t| t.id).collect();
+        let stesse = |d: &Disposizione| d.pesi.iter().map(|t| t.id).eq(id.iter().copied());
+        // Mentre si trascina il bordo dell'attiva, i cambi di stato aspettano il rilascio.
+        let pesi = match &self.disposizione {
+            Some(d) if matches!(self.gesto, Some(Gesto::Attiva { .. })) && stesse(d) => d.pesi.clone(),
+            _ => pesi,
+        };
         if let Some(d) = &self.disposizione
             && d.aree == aree
             && d.minimi == minimi
             && d.primo_piano == primo_piano
         {
             // Col tasto premuto il testo resta sotto il puntatore, salvo arrivi o uscite.
-            if (self.clic_premuto && d.pesi.iter().map(|t| t.id).eq(pesi.iter().map(|t| t.id)))
-                || (d.pesi == pesi && d.ferma == ferma)
+            if (self.clic_premuto && stesse(d))
+                || (d.pesi == pesi && d.ferma == ferma && d.a_sinistra == a_sinistra)
             {
                 return d.posti.clone();
             }
         }
         let mut effettivi = pesi.clone();
         bordi::applica(&mut effettivi, &self.imp.proporzioni, primo_piano);
-        let posti = aree.disponi(&effettivi, ferma, primo_piano, minimi);
-        self.disposizione = Some(Disposizione { aree, minimi, pesi, ferma, primo_piano, posti: posti.clone() });
+        let posti = match a_sinistra {
+            // Il suo posto non dipende dalle altre: chi ci scrive non la vede muoversi.
+            Some((id, quota)) => aree.con_attiva(&effettivi, id, quota, minimi),
+            None => aree.disponi(&effettivi, ferma, primo_piano, minimi),
+        };
+        self.disposizione = Some(Disposizione { aree, minimi, pesi, ferma, primo_piano, a_sinistra, posti: posti.clone() });
         posti
     }
 
     pub fn azzera_proporzioni(&mut self) {
         bordi::azzera(&mut self.imp.proporzioni);
+        self.imp.larghezza_attiva = LARGHEZZA_ATTIVA;
         self.disposizione = None;
         self.salva_impostazioni();
     }
@@ -98,7 +118,8 @@ impl Finestra {
         if self.gesto.is_some() {
             return Vec::new();
         }
-        bordi::maniglie(&d.posti, self.fermo.ferma, d.primo_piano, d.minimi)
+        let a_sinistra = d.a_sinistra.map(|(id, _)| id);
+        bordi::maniglie(&d.posti, self.fermo.ferma, d.primo_piano.or(a_sinistra), d.minimi)
             .into_iter()
             .map(|b| {
                 let r = b.rett;
@@ -128,7 +149,45 @@ impl Finestra {
                     )
                     .into_any_element()
             })
+            .chain(self.bordo_attiva(d, cx))
             .collect()
+    }
+
+    /// Un bordo solo per tutta l'attiva: cambia la sua larghezza e le altre si adattano.
+    fn bordo_attiva(&self, d: &Disposizione, cx: &Context<Self>) -> Option<AnyElement> {
+        let (id, _) = d.a_sinistra.filter(|(id, _)| self.fermo.ferma.is_none_or(|f| f.id != *id))?;
+        let r = d.posti.iter().find_map(|&(i, p)| match p {
+            Posto::Intera(r) if i == id => Some(r),
+            _ => None,
+        })?;
+        let (presa, verticale) = d.aree.bordo_attiva(r)?;
+        let lunga = if verticale { r.w } else { r.h };
+        Some(
+            div()
+                .absolute()
+                .left(px(presa.x))
+                .top(px(presa.y))
+                .w(px(presa.w))
+                .h(px(presa.h))
+                .debug_selector(|| "presa-attiva".into())
+                .cursor(if verticale { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
+                .hover(|d| d.bg(rgb(0x8074bd)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.ancora = None;
+                        if ev.click_count == 2 {
+                            this.azzera_proporzioni();
+                        } else {
+                            this.gesto = Some(Gesto::Attiva { verticale, lunga, presa: ev.position, mosso: false });
+                            this.corsa.clear();
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn bordo_coordinatore(&self, r: Rett, cx: &Context<Self>) -> AnyElement {
@@ -193,6 +252,17 @@ impl Finestra {
                 *mosso = true;
                 aree::trascina(&mut self.imp.coordinatore, *iniziale, dx, dy, v.width.into(), v.height.into());
             }
+            Some(Gesto::Attiva { verticale, lunga, presa, mosso }) => {
+                let delta = ev.position - *presa;
+                let delta = f32::from(if *verticale { delta.x } else { delta.y });
+                if !*mosso && delta.abs() <= bordi::SOGLIA_TRASCINAMENTO {
+                    return;
+                }
+                *mosso = true;
+                if let Some(d) = &self.disposizione {
+                    self.imp.larghezza_attiva = d.aree.quota_attiva(*verticale, *lunga + delta, d.minimi);
+                }
+            }
             Some(Gesto::Tessere(t)) => t.sposta((ev.position.x.into(), ev.position.y.into())),
             None => return,
         }
@@ -206,8 +276,8 @@ impl Finestra {
         }
         let Some(gesto) = self.gesto.take() else { return };
         match gesto {
-            Gesto::Coordinatore { mosso: true, .. } => self.salva_impostazioni(),
-            Gesto::Coordinatore { mosso: false, .. } => {}
+            Gesto::Coordinatore { mosso: true, .. } | Gesto::Attiva { mosso: true, .. } => self.salva_impostazioni(),
+            Gesto::Coordinatore { mosso: false, .. } | Gesto::Attiva { mosso: false, .. } => {}
             Gesto::Tessere(t) => {
                 if t.salva(&mut self.imp.proporzioni) {
                     // Al rilascio mantieni il taglio esatto finché pesi e spazio restano uguali.

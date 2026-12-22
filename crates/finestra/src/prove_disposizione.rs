@@ -131,6 +131,105 @@ fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
     assert_eq!(c.riquadro, Some((280., 440.)));
 }
 
+fn premi(cx: &mut VisualTestContext, r: Rett, dy: f32, numero: usize) {
+    let p = point(px(r.x + 60.), px(r.y + dy));
+    cx.simulate_mouse_move(p, None, Default::default());
+    cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: numero, ..Default::default() });
+    cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn la_tessera_scelta_va_a_sinistra_a_tutta_altezza_e_ci_resta(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1016.), px(852.)));
+    cx.run_until_parked();
+    let area = aree::calcola(1016., 852., Some(&Default::default())).mosaico;
+    let attesa = Rett { w: 600., ..area };
+    for id in [2, 1] {
+        let r = vista.update(cx, |f, _| f.rett[&id]);
+        premi(cx, r, 40., 1);
+        vista.update(cx, |f, _| {
+            assert_eq!((f.attivo, f.rett[&id]), (Some(id), attesa));
+            assert_eq!(f.rett[&(3 - id)], Rett { x: area.x + 600., w: 400., ..area });
+        });
+    }
+    // Stati, bozze e coordinatore non la spostano e non la riducono.
+    let griglia = vista.update(cx, |f, _| f.tessera(1).unwrap().inviate);
+    cx.simulate_input("bozza");
+    vista.update(cx, |f, cx| {
+        f.tessera_mut(2).unwrap().info.sintesi = protocollo::Sintesi::AspettaTe;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!(f.rett[&1], attesa));
+    cx.simulate_click(point(px(120.), px(780.)), Default::default());
+    cx.run_until_parked();
+    vista.update(cx, |f, _| {
+        assert_eq!((f.attivo, f.rett[&1]), (Some(3), attesa));
+        assert_eq!(f.tessera(1).unwrap().inviate, griglia, "il testo non deve ridursi se si scrive al coordinatore");
+    });
+}
+
+#[gpui::test]
+fn il_bordo_dell_attiva_si_trascina_si_ricorda_e_si_azzera(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("impostazioni.json");
+    let (vista, cx, _) = banco(cx, file.clone());
+    cx.simulate_resize(size(px(1016.), px(852.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    trascina(cx, "presa-attiva", 1., 0.);
+    assert_eq!(Impostazioni::carica(&file).larghezza_attiva, 0.6, "un clic non cambia la misura");
+    trascina(cx, "presa-attiva", 100., 0.);
+    let imp = Impostazioni::carica(&file);
+    assert!((imp.larghezza_attiva - 0.7).abs() < 0.001 && imp.proporzioni.is_empty(), "{}", imp.larghezza_attiva);
+    // Vale per la prossima tessera scelta, non solo per questa.
+    vista.update(cx, |f, cx| {
+        assert!((f.rett[&1].w - 700.).abs() < 0.1);
+        f.attiva(2);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert!((f.rett[&2].w - 700.).abs() < 0.1));
+    // Mentre si scrive il bordo è fisso, come quelli delle altre tessere ferme.
+    cx.simulate_input("bozza");
+    assert!(cx.debug_bounds("presa-attiva").is_none());
+    cx.simulate_keystrokes("enter");
+    let p = cx.debug_bounds("presa-attiva").unwrap().center();
+    cx.simulate_mouse_move(p, None, Default::default());
+    cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: 2, ..Default::default() });
+    cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(Impostazioni::carica(&file).larghezza_attiva, 0.6);
+    vista.update(cx, |f, _| assert!((f.rett[&2].w - 600.).abs() < 0.1));
+}
+
+/// Dopo il primo clic sotto il puntatore c'è un'altra tessera: il secondo non deve sceglierla.
+#[gpui::test]
+fn il_secondo_clic_non_sceglie_la_tessera_che_ha_preso_il_posto(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1016.), px(852.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let r = vista.update(cx, |f, _| f.rett[&2]);
+    for numero in 1..=3 {
+        premi(cx, r, 200., numero);
+        vista.update(cx, |f, _| assert_eq!(f.attivo, Some(2), "clic {numero}"));
+    }
+    // Un clic nuovo nello stesso punto sceglie davvero la 1.
+    premi(cx, r, 200., 1);
+    vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1)));
+}
+
 #[gpui::test]
 fn ridimensiona_tessere_e_azzera_col_doppio_clic_o_dal_menu(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
@@ -244,9 +343,13 @@ fn durante_il_gesto_un_cambio_di_stato_non_sposta_il_bordo(cx: &mut TestAppConte
 fn il_cambio_di_carattere_lascia_ferma_la_bozza_se_entra_ancora(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
     let prima = vista.update(cx, |f, cx| {
         let r = f.rett[&1];
-        f.attiva(1);
         f.fermo.tasto(1, Some(r), false);
         f.imp.automatica = false;
         f.imp.fissa = 12.;

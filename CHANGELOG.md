@@ -11,6 +11,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- La sessione attiva sta sempre in alto a sinistra e prende tutta l'altezza, fino al coordinatore se è in basso. Occupa il 60% della larghezza e non si riduce quando cambiano le altre, che si dividono lo spazio a destra. Trascina il suo bordo per scegliere un'altra misura.
+- Quando passi a scrivere al coordinatore, l'ultima sessione scelta resta grande e al suo posto.
+
+### Correzioni
+
+- Il secondo clic di un doppio clic non sceglie più la sessione che nel frattempo è finita sotto il puntatore.
+
 ## [v0.5.20] - 2026-12-22 11:43
 
 ### Novità

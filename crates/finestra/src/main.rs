@@ -147,6 +147,10 @@ pub struct Finestra {
     clic_premuto: bool,
     /// La tessera del primo clic su una barra: il secondo vale per lei anche se si è spostata.
     primo_clic_barra: Option<u64>,
+    /// Il primo clic ha scelto questa tessera, che si è spostata a sinistra.
+    scelta_col_clic: Option<u64>,
+    /// La tessera a sinistra, a tutta altezza: l'ultima attiva nel mosaico.
+    a_sinistra: Option<u64>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -2076,12 +2080,16 @@ impl Render for Finestra {
         let ingombro = |f| mosaico_vista::minimi(f, rapporto, titolo_h, consiglio, curvatura);
         let minimi = ingombro(mosaico);
         let posti = self.disponi(aree, pesi, primo_piano, minimi);
-        let attiva = self.attivo.and_then(|a| {
+        let intera_di = |a: Option<u64>| {
             posti.iter().find_map(|(id, p)| match p {
-                Posto::Intera(r) if *id == a => Some(*r),
+                Posto::Intera(r) if Some(*id) == a => Some(*r),
                 _ => None,
             })
-        });
+        };
+        // Quella a sinistra tiene il testo grande anche mentre si scrive al coordinatore.
+        let grande = if primo_piano.is_some() { self.attivo } else { self.a_sinistra };
+        let attiva = intera_di(grande);
+        let attivo_nel_mosaico = intera_di(self.attivo).is_some();
         let mut dim = self.imp.dimensioni(mosaico, attiva.map(|r| r.w), rapporto);
         // Ingrandisci il testo dell'attiva solo finché rimangono sei righe e trenta colonne.
         if let Some(r) = attiva {
@@ -2090,7 +2098,7 @@ impl Render for Finestra {
             }
         }
         self.carattere_mosaico = dim.mosaico;
-        self.attivo_visibile = attiva.is_some() || (self.attivo.is_some() && self.attivo == coord_id);
+        self.attivo_visibile = attivo_nel_mosaico || (self.attivo.is_some() && self.attivo == coord_id);
         self.rett_generazione = self.generazione;
         if primo_piano.is_none() {
             self.fermo.disposta(|a| {
@@ -2141,7 +2149,7 @@ impl Render for Finestra {
             };
             self.visto.insert(id, d);
             let attivo = self.attivo == Some(id);
-            let f = if attivo { dim.primo } else { dim.mosaico };
+            let f = if grande == Some(id) { dim.primo } else { dim.mosaico };
             let (cw, ch) = mosaico_vista::cella(f, rapporto);
             self.celle.insert(id, (cw, ch));
             // Effetto retrò: spento nella pila, più lento sulle tessere piccole.
@@ -2476,6 +2484,7 @@ impl Render for Finestra {
                             this.premi_link(id, ev.position);
                         }
                         if cambio {
+                            this.scelta_col_clic = Some(id);
                             this.clic_premuto = primo_piano.is_none();
                             // Lo stesso clic che attiva la tessera può già cominciare a selezionare.
                             if nel_corpo {
@@ -3019,6 +3028,14 @@ impl Render for Finestra {
                 if let Some(id) = primo.filter(|id| ev.button == MouseButton::Left && ev.click_count == 2 && this.tessera(*id).is_some()) {
                     this.alterna_primo_piano(id, window, cx);
                     cx.stop_propagation();
+                } else if ev.click_count == 1 {
+                    this.scelta_col_clic = None;
+                } else if let Some(r) = this.scelta_col_clic.and_then(|id| this.visto.get(&id)) {
+                    // Il doppio clic ha già scelto la sua tessera, che non è più qui sotto.
+                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    if !(r.x..r.x + r.w).contains(&x) || !(r.y..r.y + r.h).contains(&y) {
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
@@ -3324,6 +3341,8 @@ impl Finestra {
             ingrandita_inviata: None,
             clic_premuto: false,
             primo_clic_barra: None,
+            scelta_col_clic: None,
+            a_sinistra: None,
             fermo: Fermo::default(),
             ferma_inviata: None,
             trovati: Vec::new(),

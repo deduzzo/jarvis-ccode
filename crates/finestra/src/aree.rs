@@ -155,6 +155,62 @@ impl Aree {
     }
 }
 
+impl Aree {
+    /// La larghezza su cui si misura la quota dell'attiva: tutto il mosaico, anche sopra il riquadro.
+    fn larghezza(&self) -> f32 {
+        self.mosaico.w + self.estensione.map_or(0., |r| r.w)
+    }
+
+    /// L'attiva sta in alto a sinistra e prende tutta l'altezza, con una larghezza che dipende
+    /// solo da `quota`. Le altre si dispongono nello spazio che resta a destra.
+    pub fn con_attiva(&self, tessere: &[Tessera], id: u64, quota: f32, minimi: Minimi) -> Vec<(u64, Posto)> {
+        let a = self.mosaico;
+        let mut altre: Vec<_> = tessere.iter().copied().filter(|t| t.id != id).collect();
+        let colonna = if altre.is_empty() || !minimi.leggibile(a) {
+            minimi.leggibile(a).then_some((a, Vec::new()))
+        } else if a.w >= 2. * minimi.w {
+            let w = (self.larghezza() * quota).min(a.w - minimi.w).max(minimi.w);
+            let resto = Aree { mosaico: Rett { x: a.x + w, w: a.w - w, ..a }, ..*self };
+            Some((Rett { w, ..a }, resto.disponi(&altre, None, None, minimi)))
+        } else {
+            // Due colonne non entrano accanto al riquadro, ma le altre possono stare sopra di lui.
+            self.estensione
+                .filter(|&r| minimi.capacita(r) >= altre.len())
+                .map(|r| (a, minimi.disponi(r, &altre, None)))
+        };
+        let Some((r, mut posti)) = colonna else {
+            // Finestra stretta: l'attiva resta la prima, con la stessa quota, e le altre vanno sotto.
+            let peso: f32 = altre.iter().map(|t| t.peso).sum();
+            altre.push(Tessera { id, peso: (peso * quota / (1. - quota)).max(1.) });
+            return self.disponi(&altre, None, None, minimi);
+        };
+        posti.push((id, Posto::Intera(r)));
+        posti.sort_by_key(|(id, _)| *id);
+        posti
+    }
+
+    /// Il bordo che allarga o stringe l'attiva in `r`: la presa e se è verticale.
+    /// Manca se l'attiva occupa già tutto.
+    pub fn bordo_attiva(&self, r: Rett) -> Option<(Rett, bool)> {
+        let a = self.mosaico;
+        let presa = crate::bordi::PRESA;
+        if r.x + r.w < a.x + a.w - 0.01 {
+            Some((Rett { x: r.x + r.w - presa / 2., w: presa, ..r }, true))
+        } else if self.estensione.is_none() && r.y + r.h < a.y + a.h - 0.01 {
+            Some((Rett { y: r.y + r.h - presa / 2., h: presa, ..r }, false))
+        } else {
+            None
+        }
+    }
+
+    /// La quota che porta l'attiva alla misura `lunga`, entro ciò che lascia leggibili le altre.
+    pub fn quota_attiva(&self, verticale: bool, lunga: f32, minimi: Minimi) -> f32 {
+        let a = self.mosaico;
+        let (spazio, totale, minimo) = if verticale { (a.w, self.larghezza(), minimi.w) } else { (a.h, a.h, minimi.h) };
+        lunga.min(spazio - minimo).max(minimo) / totale
+    }
+}
+
 /// Restituisce i due bracci della L e quante tessere libere mettere nel primo.
 fn scegli_taglio(tagli: [(Rett, Rett); 2], libere: &[Tessera], ferma: Option<Ferma>, minimi: Minimi) -> Option<(Rett, Rett, usize)> {
     let totale: f32 = libere.iter().map(|t| t.peso).sum();
@@ -417,6 +473,111 @@ mod tests {
                     let r = rett(pos);
                     assert!(!interseca(r, a.coordinatore.unwrap()));
                     assert!(p[..i].iter().all(|&(_, altro)| !interseca(r, rett(altro))), "{id} {p:?}");
+                }
+            }
+        }
+    }
+
+    const LEGGIBILE: Minimi = Minimi { w: 230., h: 125. };
+
+    fn posto(p: &[(u64, Posto)], id: u64) -> Posto {
+        p.iter().find(|(i, _)| *i == id).unwrap().1
+    }
+
+    /// Una tessera per id, con pesi diversi: chi aspetta, chi lavora, chi riposa.
+    fn tante(n: u64) -> Vec<Tessera> {
+        (1..=n).map(|id| Tessera { id, peso: [8., 2., 0.55][id as usize % 3] }).collect()
+    }
+
+    #[test]
+    fn l_attiva_sta_in_alto_a_sinistra_a_tutta_altezza_e_non_si_riduce() {
+        for preset in [Preset::Fascia, Preset::Sinistra, Preset::Destra, Preset::Separata] {
+            let a = calcola(1600., 1000., Some(&con(preset)));
+            let attesa = Rett { w: a.mosaico.w * 0.6, ..a.mosaico };
+            for n in 2..30 {
+                for id in [1, 2, n] {
+                    let p = a.con_attiva(&tante(n), id, 0.6, LEGGIBILE);
+                    assert_eq!(posto(&p, id), Posto::Intera(attesa), "{preset:?}, {n} tessere, attiva {id}");
+                    assert_eq!(p.iter().map(|(id, _)| *id).collect::<Vec<_>>(), (1..=n).collect::<Vec<_>>());
+                    for (i, &(_, uno)) in p.iter().enumerate() {
+                        assert!(contiene(a.mosaico, rett(uno)));
+                        assert!(p[..i].iter().all(|&(_, due)| !interseca(rett(uno), rett(due))), "{p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn da_sola_l_attiva_prende_tutto_lo_spazio() {
+        let a = calcola(1600., 1000., Some(&con(Preset::Fascia)));
+        assert_eq!(a.con_attiva(&tante(1), 1, 0.6, LEGGIBILE), [(1, Posto::Intera(a.mosaico))]);
+    }
+
+    #[test]
+    fn la_larghezza_dell_attiva_lascia_sempre_leggibili_le_altre() {
+        let a = calcola(1016., 852., Some(&con(Preset::Fascia)));
+        for (quota, w) in [(0.9, 770.), (0.1, 230.), (0.5, 500.)] {
+            let p = a.con_attiva(&tante(3), 1, quota, LEGGIBILE);
+            assert!(matches!(posto(&p, 1), Posto::Intera(r) if (r.w - w).abs() < 0.01), "{quota}: {p:?}");
+            assert!(p.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if LEGGIBILE.leggibile(*r))), "{quota}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn col_riquadro_l_attiva_arriva_in_fondo_e_le_altre_usano_anche_lo_spazio_sopra() {
+        let a = calcola(1600., 1000., Some(&con(Preset::Riquadro)));
+        let p = a.con_attiva(&tante(5), 2, 0.6, LEGGIBILE);
+        assert_eq!(posto(&p, 2), Posto::Intera(Rett { w: 1584. * 0.6, ..a.mosaico }));
+        let est = a.estensione.unwrap();
+        assert!(p.iter().any(|&(_, p)| interseca(rett(p), est)), "{p:?}");
+        for (i, &(_, uno)) in p.iter().enumerate() {
+            assert!(!interseca(rett(uno), a.coordinatore.unwrap()));
+            assert!(p[..i].iter().all(|&(_, due)| !interseca(rett(uno), rett(due))), "{p:?}");
+        }
+        // Se accanto al coordinatore non entra una seconda colonna, le altre stanno sopra di lui.
+        let a = calcola(700., 852., Some(&Coordinatore { riquadro: Some((280., 420.)), ..con(Preset::Riquadro) }));
+        let p = a.con_attiva(&tante(2), 2, 0.6, LEGGIBILE);
+        assert_eq!(p, [(1, Posto::Intera(a.estensione.unwrap())), (2, Posto::Intera(a.mosaico))]);
+    }
+
+    /// Dove due colonne non entrano, l'attiva resta in alto a sinistra e le altre vanno sotto.
+    #[test]
+    fn in_una_finestra_stretta_le_altre_vanno_sotto_e_restano_leggibili() {
+        let a = Aree { mosaico: Rett { w: 300., h: 700., ..TUTTO }, estensione: None, coordinatore: None };
+        let p = a.con_attiva(&tante(3), 2, 0.6, LEGGIBILE);
+        let r = rett(posto(&p, 2));
+        assert_eq!((r.x, r.y, r.w), (a.mosaico.x, a.mosaico.y, 300.));
+        assert!((r.h - 420.).abs() < 0.01, "{p:?}");
+        assert!(p.iter().all(|(_, p)| matches!(p, Posto::Intera(r) if LEGGIBILE.leggibile(*r))), "{p:?}");
+    }
+
+    #[test]
+    fn il_bordo_dell_attiva_salva_solo_misure_raggiungibili() {
+        for preset in [Preset::Fascia, Preset::Riquadro] {
+            let a = calcola(1600., 1000., Some(&con(preset)));
+            let r = |quota| rett(posto(&a.con_attiva(&tante(3), 1, quota, LEGGIBILE), 1));
+            let (presa, verticale) = a.bordo_attiva(r(0.6)).unwrap();
+            assert!(verticale && presa.h == a.mosaico.h && (presa.x + presa.w / 2. - r(0.6).w - a.mosaico.x).abs() < 0.01);
+            for (voluta, attesa) in [(700., 700.), (0., 230.), (9000., a.mosaico.w - 230.)] {
+                let quota = a.quota_attiva(true, voluta, LEGGIBILE);
+                assert!((r(quota).w - attesa).abs() < 0.01, "{preset:?} {voluta}: {:?}", r(quota));
+            }
+        }
+        let stretta = Aree { mosaico: Rett { w: 300., h: 700., ..TUTTO }, estensione: None, coordinatore: None };
+        let r = rett(posto(&stretta.con_attiva(&tante(2), 1, 0.6, LEGGIBILE), 1));
+        assert!(!stretta.bordo_attiva(r).unwrap().1);
+        assert_eq!(stretta.quota_attiva(false, 350., LEGGIBILE), 0.5);
+        assert_eq!(stretta.bordo_attiva(stretta.mosaico).map(|b| b.1), None);
+    }
+
+    #[test]
+    fn nessun_panico_con_l_attiva_in_finestre_minuscole() {
+        for preset in [Preset::Fascia, Preset::Sinistra, Preset::Riquadro, Preset::Separata] {
+            for (w, h) in [(12., 40.), (100., 60.), (250., 130.), (300., 180.), (480., 216.), (1300., 90.)] {
+                let a = calcola(w, h, Some(&con(preset)));
+                for n in 1..6 {
+                    assert_eq!(a.con_attiva(&tante(n), 1, 0.6, LEGGIBILE).len(), n as usize, "{preset:?} {w}×{h}");
                 }
             }
         }

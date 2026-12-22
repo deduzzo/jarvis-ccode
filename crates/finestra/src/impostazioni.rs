@@ -17,6 +17,8 @@ const COLONNE_MOSAICO: f32 = 60.0;
 /// Le tessere a riposo sono in media larghe circa il doppio di quanto sono alte.
 const FORMATO_MOSAICO: f32 = 1.8;
 
+/// La tessera attiva prende il 60% del mosaico, finché non se ne trascina il bordo.
+pub const LARGHEZZA_ATTIVA: f32 = 0.6;
 pub const FATTORE: (f32, f32) = (0.6, 2.5);
 pub const MINIMA: (f32, f32) = (6.0, 18.0);
 pub const FISSA: (f32, f32) = (6.0, 28.0);
@@ -67,6 +69,8 @@ pub struct Impostazioni {
     pub coordinatore: Coordinatore,
     /// Moltiplicatori dei pesi del mosaico, per ID persistente del custode.
     pub proporzioni: crate::bordi::Proporzioni,
+    /// Parte della larghezza del mosaico che spetta alla tessera attiva.
+    pub larghezza_attiva: f32,
     /// La dimensione dei caratteri si adatta a terminali e finestra.
     pub automatica: bool,
     /// Moltiplica la dimensione automatica (1.0 = 100%).
@@ -121,6 +125,7 @@ impl Default for Impostazioni {
             uscita: Uscita::Chiedi,
             coordinatore: Coordinatore::default(),
             proporzioni: Default::default(),
+            larghezza_attiva: LARGHEZZA_ATTIVA,
             automatica: true,
             fattore: 1.0,
             minima: 7.0,
@@ -217,6 +222,7 @@ impl Impostazioni {
         self.minuti_pila = self.minuti_pila.clamp(5, 240);
         self.ore_standby = self.ore_standby.clamp(1, 24);
         crate::bordi::sistema(&mut self.proporzioni);
+        self.larghezza_attiva = entro(self.larghezza_attiva, (0.05, 0.95), d.larghezza_attiva);
         self.aspetti.retain(|_, a| !a.vuoto());
         self.ore_sicurezza = self.ore_sicurezza.min(168);
         self.contesto_alto = self.contesto_alto.clamp(CONTESTO_ALTO.0, CONTESTO_ALTO.1);
