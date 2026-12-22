@@ -138,7 +138,7 @@ Su macOS e Linux, **Approva** spegne il server locale della variante scelta se l
 
 ## Sessioni
 
-- **Nuova sessione (⌘N)**: scegli una cartella e parte Claude Code lì dentro.
+- **Nuova sessione (⌘N)**: scegli una cartella e parte Claude Code lì dentro. La sessione che apri o riprendi diventa subito quella attiva, con la tastiera. Se nel frattempo ne scegli un'altra con un clic, resti lì. Quelle aperte dal coordinatore, dal telefono o da un'altra sessione non ti tolgono la tastiera.
 - **Chiudi sessione (⌘W)**: chiude la sessione attiva.
 - Una sessione può chiedere di aprire **un altro progetto** quando il lavoro lo richiede. Il comando `regia apri-progetto` è dentro l'app: se il coordinatore ha dubbi lo chiede a te in «Da fare».
 - Ogni progetto può avere un file `REGIA.md` con nome e descrizione, usati dalla ricerca. Non tocca i file del progetto che già esistono.

@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Quando apri o riprendi una sessione, diventa subito quella attiva e puoi scriverci senza cliccarla. Le sessioni aperte dal coordinatore o dal telefono non ti tolgono la tastiera.
+
 ## [v0.5.20] - 2026-12-22 11:43
 
 ### Novità
