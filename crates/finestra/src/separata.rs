@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyWindowHandle, Bounds, Context, ElementInputHandler, Entity, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    AnyElement, AnyWindowHandle, Bounds, Context, ElementInputHandler, Entity, MouseButton, MouseUpEvent, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
     canvas, div, prelude::*, px, rgb, size,
 };
 use mosaico::Rett;
@@ -15,6 +15,8 @@ use crate::{Chiudi, ChiudiSessione, Finestra, coordinatore_vista, impostazioni::
 pub struct Distacco {
     aperta: Option<AnyWindowHandle>,
     in_apertura: bool,
+    /// La finestra principale.
+    principale: Option<AnyWindowHandle>,
     pub marcato: Option<(u64, String)>,
     salvataggio: Option<Task<()>>,
 }
@@ -71,6 +73,14 @@ impl Finestra {
         self.distacco.aperta == Some(window.window_handle())
     }
 
+    fn mostra_principale(&self, _window: &Window, cx: &mut Context<Self>) {
+        if let Some(h) = self.distacco.principale {
+            cx.defer(move |cx| {
+                let _ = h.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+    }
+
     fn chiudi_separata(&mut self, cx: &mut Context<Self>) {
         if let Some(h) = self.distacco.aperta.take() {
             cx.defer(move |cx| {
@@ -89,6 +99,7 @@ impl Finestra {
             return;
         }
         self.distacco.in_apertura = true;
+        self.distacco.principale = Some(window.window_handle());
         self.distacco.marcato = None;
         if self.attivo == self.coord.2 {
             self.attivo = None;
@@ -205,6 +216,12 @@ impl Finestra {
                 }
             }))
             .on_key_down(cx.listener(Self::tasto))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                if this.rilascia_link(ev.position, cx) {
+                    // La pagina sta nella finestra principale: la si porta davanti.
+                    this.mostra_principale(window, cx);
+                }
+            }))
             .child(
                 canvas(
                     |_, _, _| (),

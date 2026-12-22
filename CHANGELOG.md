@@ -11,6 +11,16 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Sul Mac i link nei terminali sono sottolineati e si aprono con un clic in una pagina dentro Jarvis CCode, anche dal coordinatore. Funzionano pure gli indirizzi spezzati su più righe e quelli nascosti sotto un testo. Al passaggio del puntatore leggi l'indirizzo vero.
+- Dalla pagina puoi tornare indietro, ricaricare e copiare l'indirizzo. **Stacca** la sposta in una finestra di sistema che resta legata a Jarvis CCode e si chiude con lui. Gli accessi ai siti restano salvati, così entri in claude.ai una volta sola.
+
+### Correzioni
+
+- ⌘+clic su un link non lo scrive più in un terminale come se fosse un comando.
+- Le sessioni in sola lettura e i revisori non possono leggere gli accessi salvati delle pagine aperte in Jarvis CCode.
+
 ## [v0.5.19] - 2026-12-21 17:05
 
 ### Novità

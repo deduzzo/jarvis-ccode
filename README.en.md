@@ -46,7 +46,7 @@ With a local or company model **the session writes the code and the coordinator 
 
 - **file** → editor with line numbers, search and save;
 - **image** → large preview;
-- **link** → browser, after confirmation;
+- **link** → page inside Jarvis CCode, with a plain click (on Linux and Windows: browser, on request);
 - **command** → free terminal with the command already typed, which runs only when you press Enter;
 - **mockup** → a session shows you the variants of a page, you approve, ask for a change or postpone, and the answer goes back to the session.
 

@@ -107,7 +107,7 @@ Con **⌘+clic** su ciò che compare in un terminale:
 
 - **file di testo**: si apre nell'editor sopra il mosaico, alla riga indicata. ⌘S salva, ⌘F cerca, ⌘W o ✕ chiude. Se ci sono modifiche non salvate, Jarvis CCode chiede prima di chiudere. La sessione non sa del salvataggio: diglielo tu se serve (il coordinatore è avvisato).
 - **immagine**: si apre in grande. Esc chiude.
-- **link esterno**: Jarvis CCode chiede conferma e lo apre nel browser.
+- **link**: basta un clic, senza ⌘. Sul Mac la pagina si apre sopra il mosaico. **Stacca** la sposta in una finestra legata a Jarvis CCode, che si chiude con lui. ⌘W o ✕ chiude. Il browser di sistema non si apre da solo. Gli accessi ai siti restano salvati, separati da quelli di Safari e Chrome. Alcuni siti, come Google, possono rifiutare il login in una pagina incorporata: in quel caso usa un altro metodo, per esempio l’email. Su Linux e Windows trovi **Apri nel browser**.
 - **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
 
 ### Mockup

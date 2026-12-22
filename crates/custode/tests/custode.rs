@@ -107,6 +107,26 @@ fn apri_scrivi_leggi() {
     cu.ferma();
 }
 
+/// Un link nascosto sotto un testo (OSC 8) arriva alla finestra con l'indirizzo; uno che non è
+/// http(s) no. Un a capo non lo allarga alla riga dopo.
+#[test]
+fn link_sotto_un_testo_alla_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let osc = |url: &str, testo: &str| format!("\\033]8;;{url}\\033\\\\{testo}\\033]8;;\\033\\\\");
+    let cmd = format!("printf 'à {} b\\n{} fine\\n'; exec cat", osc("https://claude.ai/artifact/X", "Protocollo"), osc("file:///etc/passwd", "altro"));
+    let cu = avvia(d.path(), &cmd);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    aspetta_testo(&mut c, id, "altro fine");
+    c.manda(&Richiesta::Schermo { id });
+    let Some(Evento::Righe { linee, .. }) = c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })) else { panic!("schermo") };
+    let riga = |t: &str| linee.iter().find(|(_, l)| l.t.contains(t)).map(|(_, l)| l.l.clone()).unwrap();
+    assert_eq!(riga("Protocollo"), [protocollo::Collegamento { da: 2, a: 12, url: "https://claude.ai/artifact/X".into() }]);
+    assert_eq!(riga("altro"), []);
+    cu.ferma();
+}
+
 #[test]
 fn aperta_e_uscita_a_tutti() {
     let d = tempfile::tempdir().unwrap();

@@ -42,6 +42,8 @@ pub(crate) enum Sopra {
     Guida,
     /// Le novità (`CHANGELOG.md`), dalla versione nella barra.
     Novita,
+    /// Una pagina web aperta da un link.
+    Pagina(crate::pagina::Pagina),
 }
 
 /// La guida, la stessa del repository.
@@ -72,6 +74,9 @@ impl Finestra {
     /// ⌘+clic sul punto `p` della tessera `id`.
     pub(crate) fn apri_bersaglio(&mut self, id: u64, p: Punto, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.tessera(id) else { return };
+        if let Some(url) = crate::link::sotto(&t.griglia.link, p).map(str::to_string) {
+            return self.apri_pagina(url, cx);
+        }
         let fine = Punto { riga: p.riga, car: t.griglia.cols.saturating_sub(1) };
         let riga = t.griglia.testo(Punto { riga: p.riga, car: 0 }, fine);
         let cartella = t.info.cartella.clone();
@@ -425,6 +430,7 @@ impl Finestra {
                     .child(gpui_component::text::TextView::markdown("guida", crate::scorciatoie::etichetta(GUIDA).into_owned()).selectable(true).scrollable(true).size_full())
                     .into_any_element(),
             ),
+            Sopra::Pagina(p) => ("Pagina web".into(), crate::scorciatoie::etichetta("⌘W o ✕ chiude").into_owned(), Self::corpo_pagina(p, cx)),
             Sopra::Novita => (
                 format!("Novità · questa è la {}", env!("CARGO_PKG_VERSION")),
                 "Esc o ✕ chiude".into(),
@@ -467,7 +473,7 @@ impl Finestra {
                             .enumerate()
                             .map(|(i, l)| {
                                 let cur = g.cursore.filter(|c| g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
-                                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &tema);
+                                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &g.link_in_riga(i as u16), &tema);
                                 div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl))
                             })
                             .collect();
@@ -532,7 +538,7 @@ impl Finestra {
                         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
                         if x < x0 || x > x0 + w || y < y0 || y > y0 + h {
                             this.chiudi_sopra(false, window, cx);
-                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. }) | Some(Sopra::Guida) | Some(Sopra::Novita)) {
+                        } else if matches!(this.sopra, Some(Sopra::Libero) | Some(Sopra::Immagine { .. }) | Some(Sopra::Guida) | Some(Sopra::Novita) | Some(Sopra::Pagina(_))) {
                             this.fuoco.focus(window, cx);
                         }
                     }),
