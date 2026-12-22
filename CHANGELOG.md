@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- I suggerimenti che Claude Code propone nella riga del prompt sono più spenti del testo normale: prima sembravano già scritti. Vale per tutto il testo attenuato nei terminali.
+
 ## [v0.5.20] - 2026-12-22 11:43
 
 ### Novità

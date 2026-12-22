@@ -2129,6 +2129,29 @@ fn standby_sopravvive_al_riavvio() {
     cu.ferma();
 }
 
+/// Claude Code scrive attenuati i suggerimenti nel prompt: la finestra deve poterli distinguere.
+#[test]
+fn il_testo_attenuato_arriva_alla_finestra() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), r"printf 'scritto \033[2msuggerito\033[22m \033[2;7mI\033[0m fine'; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let fine = Instant::now() + S;
+    let riga = loop {
+        c.manda(&Richiesta::Schermo { id });
+        let Some(Evento::Righe { linee, .. }) = c.aspetta(S, |e| matches!(e, Evento::Righe { completo: true, .. })) else { panic!("schermo") };
+        if let Some((_, l)) = linee.into_iter().find(|(_, l)| l.t.contains("fine")) {
+            break l;
+        }
+        assert!(Instant::now() < fine, "il testo non è arrivato");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let tenui: Vec<_> = riga.s.iter().filter(|t| t.tenue).map(|t| (t.da, t.a)).collect();
+    assert_eq!(tenui, [(8, 17)], "{riga:?}");
+    cu.ferma();
+}
+
 /// Un riavvio del custode: la domanda e il mockup aperti tornano e la risposta arriva alla
 /// sessione ripresa come prompt; il permesso, che nessuno potrebbe più eseguire, no.
 #[test]
