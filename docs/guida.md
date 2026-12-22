@@ -114,6 +114,10 @@ Con **⌘+clic** su ciò che compare in un terminale:
 
 Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, utile per login, `sudo` e programmi interattivi. Parte nella cartella della sessione attiva, oppure nella tua casa se la sessione è bloccata o non ce n’è una. **+ Nuovo** ne apre un altro, fino a otto, e le schede passano dall’uno all’altro. ✕ li nasconde senza fermarli: li ritrovi dallo stesso pulsante. ⌘W chiude quello in vista. Sono fuori dalla gabbia e il coordinatore non li vede.
 
+### Comandi da eseguire a mano
+
+I comandi che chiedono una password, un accesso o i tuoi tasti non funzionano con `!` nella sessione: per esempio `sudo`, `gcloud auth login`, `ssh`, `git rebase -i`, `docker exec -it`. Jarvis CCode li **evidenzia** nel testo della sessione. Con un clic il comando compare già scritto in un terminale di servizio, nella cartella della sessione: controllalo e premi **Invio** per eseguirlo. Un comando che continua sulla riga dopo non si evidenzia, per non scriverlo a metà: allarga la tessera oppure copialo. Dalle sessioni in sola lettura il clic non apre il terminale.
+
 ### Mockup
 
 Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa.

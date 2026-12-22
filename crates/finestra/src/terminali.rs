@@ -182,6 +182,47 @@ mod tests {
         }
     }
 
+    /// Un clic su un comando evidenziato lo scrive in un terminale; da una sessione bloccata no.
+    #[gpui::test]
+    fn clic_su_un_comando_lo_scrive_in_un_terminale(cx: &mut gpui::TestAppContext) {
+        let (coll, richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            for (id, bloccata) in [(1, false), (2, true)] {
+                f.evento(Evento::Aperta { info: info(id, false, bloccata) });
+                let linea = protocollo::Linea { t: "Lancia `gh auth login` ora".into(), ..Default::default() };
+                f.evento(Evento::Righe {
+                    id, cols: 60, righe: 1, cursore: None, completo: true,
+                    linee: vec![(0, linea)], app_cursore: false, scorrimento: 0,
+                });
+            }
+            f
+        });
+        cx.run_until_parked();
+        for (id, atteso) in [(1, vec!["gh auth login".to_string()]), (2, vec![])] {
+            let p = vista.update(cx, |f, _| {
+                let ((x, y), (cw, ch)) = (f.origine_testo(id).unwrap(), f.celle[&id]);
+                gpui::point(px(x + cw * 10.5), px(y + ch * 0.5))
+            });
+            cx.simulate_click(p, Default::default());
+            cx.run_until_parked();
+            let chiesti: Vec<_> = richieste.try_iter().filter_map(|r| match r {
+                Richiesta::ApriLibero { da, comando } if da == id => Some(comando),
+                _ => None,
+            }).collect();
+            assert_eq!(chiesti, atteso, "sessione {id}");
+            vista.update(cx, |f, cx| {
+                assert_eq!(matches!(f.sopra, Some(Sopra::Libero)), id == 1);
+                assert_eq!(f.avviso.is_some(), id == 2);
+                f.sopra = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+
     #[gpui::test]
     fn piu_terminali_dalla_barra(cx: &mut gpui::TestAppContext) {
         let (coll, richieste) = Collegamento::di_prova();

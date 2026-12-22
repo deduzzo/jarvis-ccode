@@ -12,6 +12,8 @@ pub struct Link {
     pub indirizzo: String,
     /// Dove si vede: riga e caratteri (l'ultimo escluso).
     pub tratti: Vec<(u16, Range<u16>)>,
+    /// `indirizzo` è un comando da scrivere in un terminale, non una pagina.
+    pub comando: bool,
 }
 
 /// Quante colonne può lasciare vuote a destra un programma quando spezza un indirizzo.
@@ -80,7 +82,7 @@ pub fn trova(linee: &[Linea], cols: u16) -> Vec<Link> {
             let tratto = (r as u16, c.da..c.a);
             match link.last_mut().filter(|k| k.indirizzo == c.url && k.tratti.last().is_some_and(|t| t.0 + 1 == r as u16)) {
                 Some(k) => k.tratti.push(tratto),
-                None => link.push(Link { indirizzo: c.url.clone(), tratti: vec![tratto] }),
+                None => link.push(Link { indirizzo: c.url.clone(), tratti: vec![tratto], comando: false }),
             }
         }
     }
@@ -130,16 +132,16 @@ pub fn trova(linee: &[Linea], cols: u16) -> Vec<Link> {
             let tratti: Vec<_> = tratti.into_iter().map(|(r, t)| (r as u16, t.start as u16..t.end as u16)).collect();
             let coperto = link[..nascosti].iter().flat_map(|l| &l.tratti).any(|(r, n)| tratti.iter().any(|(q, t)| q == r && t.start < n.end && n.start < t.end));
             if !coperto && crate::mockup::apribile_nel_browser(&indirizzo) {
-                link.push(Link { indirizzo, tratti });
+                link.push(Link { indirizzo, tratti, comando: false });
             }
         }
     }
     link
 }
 
-/// L'indirizzo sotto un punto dello schermo.
-pub fn sotto(link: &[Link], p: Punto) -> Option<&str> {
-    link.iter().find(|l| l.tratti.iter().any(|(r, c)| *r == p.riga && c.contains(&p.car))).map(|l| l.indirizzo.as_str())
+/// Il link sotto un punto dello schermo.
+pub fn sotto(link: &[Link], p: Punto) -> Option<&Link> {
+    link.iter().find(|l| l.tratti.iter().any(|(r, c)| *r == p.riga && c.contains(&p.car)))
 }
 
 #[cfg(test)]
@@ -151,6 +153,10 @@ mod tests {
         t.iter().map(|t| Linea { t: t.to_string(), ..Default::default() }).collect()
     }
 
+    fn indirizzo_sotto(l: &[Link], p: Punto) -> Option<&str> {
+        sotto(l, p).map(|l| l.indirizzo.as_str())
+    }
+
     fn indirizzi(t: &[&str], cols: u16) -> Vec<String> {
         trova(&linee(t), cols).into_iter().map(|l| l.indirizzo).collect()
     }
@@ -158,12 +164,12 @@ mod tests {
     #[test]
     fn link_tra_parentesi_come_lo_scrive_claude() {
         let l = trova(&linee(&["regole e vincoli", "  (https://claude.ai/artifact/DNf1eF). Per ora lo vedi solo tu."]), 100);
-        assert_eq!(l, [Link { indirizzo: "https://claude.ai/artifact/DNf1eF".into(), tratti: vec![(1, 3..36)] }]);
+        assert_eq!(l, [Link { indirizzo: "https://claude.ai/artifact/DNf1eF".into(), tratti: vec![(1, 3..36)], comando: false }]);
         let p = |car| Punto { riga: 1, car };
-        assert_eq!(sotto(&l, p(3)), Some("https://claude.ai/artifact/DNf1eF"));
-        assert_eq!(sotto(&l, p(35)), Some("https://claude.ai/artifact/DNf1eF"));
-        assert_eq!(sotto(&l, p(36)), None, "la parentesi chiusa non è del link");
-        assert_eq!(sotto(&l, Punto { riga: 0, car: 3 }), None);
+        assert_eq!(indirizzo_sotto(&l, p(3)), Some("https://claude.ai/artifact/DNf1eF"));
+        assert_eq!(indirizzo_sotto(&l, p(35)), Some("https://claude.ai/artifact/DNf1eF"));
+        assert_eq!(indirizzo_sotto(&l, p(36)), None, "la parentesi chiusa non è del link");
+        assert_eq!(indirizzo_sotto(&l, Punto { riga: 0, car: 3 }), None);
     }
 
     #[test]
@@ -216,7 +222,7 @@ mod tests {
         let mut righe = linee(&["⧉ Protocollo informatico", "https://b.it"]);
         righe[0].l = vec![Collegamento { da: 2, a: 24, url: "https://claude.ai/artifact/X".into() }];
         let l = trova(&righe, 40);
-        assert_eq!(l[0], Link { indirizzo: "https://claude.ai/artifact/X".into(), tratti: vec![(0, 2..24)] });
+        assert_eq!(l[0], Link { indirizzo: "https://claude.ai/artifact/X".into(), tratti: vec![(0, 2..24)], comando: false });
         assert_eq!(l[1].indirizzo, "https://b.it");
         righe[0].l[0].url = "file:///etc/passwd".into();
         assert_eq!(trova(&righe, 40).len(), 1, "un link nascosto non apribile non è cliccabile");
