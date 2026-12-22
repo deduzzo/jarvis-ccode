@@ -13,6 +13,8 @@ pub enum Dialogo {
     /// Finché il custode non ha risposto il conteggio è sconosciuto.
     /// Solo un'uscita chiesta qui è già passata dalla conferma per l'editor.
     Attesa { restano: Option<usize>, confermata: bool },
+    /// Chiudere ogni sessione, senza riaprirla: prima si conferma. Con `esci`, poi si esce.
+    Chiusura { esci: bool, in_corso: bool },
 }
 
 impl Finestra {
@@ -44,13 +46,63 @@ impl Finestra {
         cx.notify();
     }
 
+    /// Gli agenti ripartono con la stessa conversazione: serve dopo un aggiornamento dei programmi.
+    pub(crate) fn riavvia_tutte(&mut self, cx: &mut Context<Self>) {
+        self.avviso = Some(if self.collegato {
+            self.coll.manda(Richiesta::RiavviaSessioni);
+            ("Riavvio le sessioni…".into(), Instant::now())
+        } else {
+            ("Custode non raggiungibile: le sessioni non si possono riavviare.".into(), Instant::now())
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn riavvio_avanza(&mut self, restano: usize) {
+        let testo = match restano {
+            0 => "Sessioni riavviate, con le stesse conversazioni.".into(),
+            1 => "Riavvio: aspetto una sessione occupata, riparte appena si libera.".into(),
+            n => format!("Riavvio: aspetto {n} sessioni occupate, ripartono appena si liberano."),
+        };
+        self.avviso = Some((testo, Instant::now()));
+    }
+
+    fn di_lavoro(&self) -> Vec<u64> {
+        self.tessere.iter().filter(|t| !t.info.coordinatore).map(|t| t.info.id).collect()
+    }
+
+    pub(crate) fn chiedi_chiudi_tutte(&mut self, esci: bool, cx: &mut Context<Self>) {
+        if !self.collegato || self.di_lavoro().is_empty() {
+            self.avviso = Some((if self.collegato { "Nessuna sessione da chiudere." } else { "Custode non raggiungibile." }.into(), Instant::now()));
+        } else {
+            self.dialogo = Some(Dialogo::Chiusura { esci, in_corso: false });
+        }
+        cx.notify();
+    }
+
+    fn chiudi_tutte(&mut self, esci: bool, cx: &mut Context<Self>) {
+        for id in self.di_lavoro() {
+            self.coll.manda(Richiesta::Chiudi { id });
+        }
+        self.dialogo = esci.then_some(Dialogo::Chiusura { esci, in_corso: true });
+        self.dopo_chiusura();
+        cx.notify();
+    }
+
+    /// Uscite tutte, il custode salva uno stato senza sessioni da riaprire e si spegne.
+    pub(crate) fn dopo_chiusura(&mut self) {
+        if matches!(self.dialogo, Some(Dialogo::Chiusura { in_corso: true, .. })) && self.di_lavoro().is_empty() {
+            self.dialogo = Some(Dialogo::Attesa { restano: None, confermata: true });
+            self.coll.manda(Richiesta::Iberna { subito: false });
+        }
+    }
+
     pub(crate) fn ibernazione_fallita(&mut self, messaggio: String) {
         self.dialogo = None;
         self.avviso = Some((format!("Ibernazione non riuscita. {messaggio}"), Instant::now()));
     }
 
     fn annulla_uscita(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.dialogo, Some(Dialogo::Scelta { .. })) {
+        if matches!(self.dialogo, Some(Dialogo::Scelta { .. } | Dialogo::Chiusura { in_corso: false, .. })) {
             self.dialogo = None;
             cx.notify();
         }
@@ -80,6 +132,8 @@ impl Finestra {
                 .when(!self.collegato, |d| d.child("Custode non raggiungibile. Per ibernare, attendi la riconnessione."))
                 .child(bottone("background", "Lascia lavorare in background", 0x1d3a63)
                     .on_click(cx.listener(|f, _, _, cx| f.scegli_uscita(Uscita::Background, cx))))
+                .when(self.collegato && !self.di_lavoro().is_empty(), |d| d.child(bottone("chiudi-tutto", "Chiudi tutto e riparti da zero…", 0x2a3346)
+                    .on_click(cx.listener(|f, _, _, cx| f.chiedi_chiudi_tutte(true, cx)))))
                 .child(div().flex().justify_between().items_center()
                     .child(div().id("ricorda-uscita").debug_selector(|| "ricorda-uscita".into())
                         .role(Role::CheckBox).aria_label("Ricorda la scelta")
@@ -92,6 +146,21 @@ impl Finestra {
                             f.dialogo = Some(Dialogo::Scelta { ricorda: !ricorda });
                             cx.notify();
                         })))
+                    .child(bottone("annulla-uscita", "Annulla", 0x2a3346)
+                        .on_click(cx.listener(|f, _, _, cx| f.annulla_uscita(cx))))),
+            Dialogo::Chiusura { in_corso: true, .. } => pannello
+                .child(titolo("Chiudo le sessioni"))
+                .child("Jarvis CCode esce appena sono chiuse tutte."),
+            Dialogo::Chiusura { esci, .. } => pannello
+                .child(titolo("Chiudere tutte le sessioni?"))
+                .child(match self.di_lavoro().len() {
+                    1 => "Si chiude una sessione, anche se sta lavorando.".to_string(),
+                    n => format!("Si chiudono {n} sessioni, anche quelle al lavoro."),
+                })
+                .child("Non si riaprono da sole: le aprirai tu, con una conversazione nuova. Quelle di Claude Code restano sul disco e si ritrovano con «/resume». Il coordinatore e le sessioni in standby restano.")
+                .child(div().flex().justify_between()
+                    .child(bottone("conferma-chiudi-tutto", if esci { "Chiudi tutto ed esci" } else { "Chiudi tutto" }, 0x754028)
+                        .on_click(cx.listener(move |f, _, _, cx| f.chiudi_tutte(esci, cx))))
                     .child(bottone("annulla-uscita", "Annulla", 0x2a3346)
                         .on_click(cx.listener(|f, _, _, cx| f.annulla_uscita(cx))))),
             Dialogo::Attesa { restano, .. } => pannello

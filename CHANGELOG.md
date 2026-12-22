@@ -13,6 +13,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Novità
 
+- **Sessione → Riavvia tutte le sessioni**: dopo aver aggiornato Claude Code, Codex o Goose, gli agenti ripartono con la versione nuova e la stessa conversazione, senza chiudere Jarvis CCode. Chi sta lavorando riparte appena ha finito.
+- **Chiudi tutto e riparti da zero**, fra le scelte di ⌘Q, e **Sessione → Chiudi tutte le sessioni…**: dopo una conferma chiude ogni sessione, che non si riapre da sola.
 - Accanto al coordinatore c'è la pila di chi ti aspetta: un tassello ambra che pulsa per ogni sessione che attende una tua risposta, dalla più vecchia. Un clic la porta in primo piano; quando hai risposto il tassello sparisce.
 
 ### Miglioramenti

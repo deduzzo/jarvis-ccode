@@ -52,6 +52,7 @@ Con **⌘Q** o **Esci** scegli cosa fare delle sessioni aperte. Se non ce ne son
 
 - **Iberna** è la scelta consigliata. Le sessioni che aspettano un prompt si chiudono subito. Le altre hanno fino a 60 secondi per finire il turno. La finestra indica quante ne restano. Con **Iberna subito** interrompi l’attesa. Il custode salva lo stato e si spegne.
 - **Lascia lavorare in background** chiude la finestra e lascia attivi il custode e le sessioni. Gli agenti possono continuare a consumare memoria e token.
+- **Chiudi tutto e riparti da zero…** chiude ogni sessione, anche quelle al lavoro, dopo una conferma. Alla riapertura non ne trovi nessuna e apri tu quelle che ti servono. Restano il coordinatore e le sessioni in standby. Per farlo senza uscire usa **Sessione → Chiudi tutte le sessioni…**.
 
 Con **Ricorda la scelta** salti la domanda le volte successive. Puoi cambiare idea in **Impostazioni → Generali → All’uscita**. Scegli **Chiedi** per rivedere la domanda.
 
@@ -99,6 +100,12 @@ Se il custode non riesce a verificare la conversazione, preparare la protezione 
 - **La versione** (per esempio `v0.3.2`), sempre visibile anche nel titolo della finestra: un clic apre le **Novità**, cioè che cosa è cambiato in ogni versione. Si aprono anche dal menu Aiuto → Novità.
 - **Avviso di versione nuova**: compare quando su GitHub c'è una versione nuova (vedi Aggiornamenti).
 - **Risorse**: processore e memoria del Mac e quanta ne usano le sessioni e i loro server MCP. Passa sopra con il puntatore per il dettaglio.
+
+### Aggiornare Claude Code, Codex o Goose senza chiudere
+
+Un agente aperto continua con la versione con cui è partito. Aggiorna il programma da **▣ Terminale**, per esempio con `claude update`, poi scegli **Sessione → Riavvia tutte le sessioni**. Ogni agente, coordinatore compreso, riparte nella sua tessera con la stessa conversazione.
+
+Chi sta lavorando, aspetta una risposta o ha una bozza riparte appena si libera. Un avviso dice quante sessioni restano.
 
 ### La pila e lo standby
 

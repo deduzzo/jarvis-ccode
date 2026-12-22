@@ -86,6 +86,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::MinutiPila { .. }
         | R::MinutiStandby { .. }
         | R::Sospendi { .. }
+        | R::RiavviaSessioni
         | R::Decisioni { .. }
         | R::RivediDecisione { .. }
         | R::SpegniServerMockup { .. }
@@ -123,7 +124,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
 pub fn evento_al_telefono(e: &Evento) -> bool {
     use Evento as E;
     match e {
-        E::Ibernazione { .. } | E::IbernazioneFallita { .. } | E::Interruzione { .. } | E::Bozza { .. } => false,
+        E::Ibernazione { .. } | E::IbernazioneFallita { .. } | E::Riavvio { .. } | E::Interruzione { .. } | E::Bozza { .. } => false,
         E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } | E::StatoPush { .. } => false,
         // Riguarda il mosaico del Mac: un telefono di una versione precedente non lo conosce.
         E::PrimoPiano { .. } => false,
@@ -259,6 +260,7 @@ mod tests {
             R::MinutiPila { minuti: 5 },
             R::MinutiStandby { minuti: 5 },
             R::Sospendi { id: 1 },
+            R::RiavviaSessioni,
             R::Decisioni { dal: None, sessione: None, testo: String::new(), quante: 10 },
             R::RivediDecisione { voce: 1, nuova: "negato".into() },
             R::SpegniServerMockup { attivo: true },
@@ -301,6 +303,7 @@ mod tests {
         let no = [
             E::Bozza { id: 1, testo: "privata".into() },
             E::Ibernazione { restano: 1 },
+            E::Riavvio { restano: 1 },
             E::IbernazioneFallita { messaggio: "errore".into() },
             E::Interruzione { id: 1, interrotta: true },
             E::Decisioni { voci: vec![voce.clone()] },

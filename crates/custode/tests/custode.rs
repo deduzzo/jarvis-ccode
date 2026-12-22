@@ -5624,6 +5624,45 @@ fn lucchetto_stessa_conversazione_anche_al_riavvio() {
     cu.ferma();
 }
 
+/// Come dopo `claude update`: chi è fermo riparte subito con la stessa conversazione, chi lavora
+/// quando ha finito, e il coordinatore anche lui.
+#[test]
+fn riavvia_le_sessioni_a_caldo() {
+    let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config { comando: Comando::Programma(programma_con_argomenti(progetti.path())), ..config(d.path(), "") }).unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let mut sessioni = Vec::new();
+    for nome in ["ferma", "al-lavoro"] {
+        let id = apri_sotto(&mut c, progetti.path(), nome);
+        let (segreto, uuid) = (segreto_di(&mut c, id), uuid_di(&mut c, id));
+        let progetto = d.path().join(format!("conversazioni/-{nome}"));
+        std::fs::create_dir_all(&progetto).unwrap();
+        std::fs::write(progetto.join(format!("{uuid}.jsonl")), "{}\n").unwrap();
+        ferma_su_prompt(d.path(), &mut c, id, &segreto);
+        sessioni.push((id, segreto, uuid));
+    }
+    let [(a, seg_a, uuid_a), (b, seg_b, uuid_b)] = <[_; 2]>::try_from(sessioni).unwrap();
+    segnali(d.path()).manda(&Richiesta::Segnale { id: b, segreto: seg_b.clone(), evento: serde_json::json!({"hook_event_name":"UserPromptSubmit"}) });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Stato { id, sintesi: Sintesi::InProduzione } if *id == b)).is_some());
+    rifiuto(&mut segnali(d.path()), Richiesta::RiavviaSessioni, "solo segnali");
+    let (coord, segreto) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, coord, &segreto);
+    c.manda(&Richiesta::RiavviaSessioni);
+    assert_eq!(c.aspetta(S, |e| matches!(e, Evento::Riavvio { .. })), Some(Evento::Riavvio { restano: 1 }));
+    let nuovo = c.aspetta(S, |e| matches!(e, Evento::StatoCoordinatore { id: Some(i), .. } if *i != coord));
+    assert!(matches!(nuovo, Some(Evento::StatoCoordinatore { modo: protocollo::ModoCoordinatore::Claude, .. })), "{nuovo:?}");
+    aspetta_testo(&mut c, a, &format!("ARGOMENTI=--resume {uuid_a}"));
+    assert_ne!(segreto_di(&mut c, a), seg_a);
+    assert_eq!(segreto_di(&mut c, b), seg_b, "un turno in corso non si interrompe");
+    ferma_su_prompt(d.path(), &mut c, b, &seg_b);
+    assert_eq!(c.aspetta(S, |e| matches!(e, Evento::Riavvio { .. })), Some(Evento::Riavvio { restano: 0 }));
+    assert_eq!(attesa_ruolo(&mut c, b, false).uuid, uuid_b);
+    aspetta_testo(&mut c, b, &format!("ARGOMENTI=--resume {uuid_b}"));
+    cu.ferma();
+}
+
 #[test]
 fn lucchetto_rifiuta_lavoro_permesso_domanda_e_mockup() {
     let d = tempfile::tempdir().unwrap();

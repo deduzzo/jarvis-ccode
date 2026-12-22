@@ -1223,6 +1223,53 @@ fn ibernazione_esci_chiede_e_ricorda_solo_se_richiesto(cx: &mut TestAppContext) 
     assert!(rx.try_iter().any(|r| r == Richiesta::Iberna { subito: false }));
 }
 
+/// Si chiude tutto solo dopo una conferma; uscendo, il custode si ferma quando sono uscite tutte.
+#[gpui::test]
+fn chiudi_tutto_chiede_conferma_e_poi_esce(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    let mandate = || rx.try_iter().filter(|r| matches!(r, Richiesta::Chiudi { .. } | Richiesta::Iberna { .. } | Richiesta::RiavviaSessioni)).collect::<Vec<_>>();
+    let tutte = [Richiesta::Chiudi { id: 1 }, Richiesta::Chiudi { id: 2 }];
+    // Dal menu: il coordinatore resta e Jarvis CCode non esce.
+    cx.dispatch_action(crate::ChiudiTutte);
+    cx.run_until_parked();
+    clic(cx, "annulla-uscita");
+    assert!(mandate().is_empty());
+    cx.dispatch_action(crate::ChiudiTutte);
+    cx.run_until_parked();
+    clic(cx, "conferma-chiudi-tutto");
+    assert_eq!(mandate(), tutte);
+    assert!(cx.debug_bounds("uscita").is_none());
+    // Da «Esci»: iberna solo quando non resta niente da riaprire.
+    cx.dispatch_action(Esci);
+    cx.run_until_parked();
+    clic(cx, "chiudi-tutto");
+    assert!(mandate().is_empty());
+    clic(cx, "conferma-chiudi-tutto");
+    assert_eq!(mandate(), tutte);
+    for id in [1, 2] {
+        assert!(mandate().is_empty());
+        vista.update(cx, |f, cx| { f.evento(Evento::Uscita { id }); cx.notify(); });
+        cx.run_until_parked();
+    }
+    assert_eq!(mandate(), [Richiesta::Iberna { subito: false }]);
+}
+
+#[gpui::test]
+fn riavvia_tutte_dice_quante_ne_restano(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.dispatch_action(crate::RiavviaTutte);
+    cx.run_until_parked();
+    assert!(rx.try_iter().any(|r| r == Richiesta::RiavviaSessioni));
+    for (restano, atteso) in [(2, "2 sessioni"), (1, "una sessione"), (0, "riavviate")] {
+        vista.update(cx, |f, _| {
+            f.evento(Evento::Riavvio { restano });
+            assert!(f.avviso.as_ref().unwrap().0.contains(atteso), "{:?}", f.avviso);
+        });
+    }
+}
+
 #[gpui::test]
 fn ibernazione_avviso_per_id_mai_prompt_automatico(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();

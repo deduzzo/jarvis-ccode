@@ -86,7 +86,7 @@ use impostazioni::Impostazioni;
 use mosaico_vista::Fermo;
 use pannello::{Pannello, Voce};
 
-actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, SospendiOra, Decisioni, Guida, Novita, ConfigurazioneIniziale]);
+actions!(regia, [ApriImpostazioni, Esci, Chiudi, Nuova, NuovaLocale, ChiudiSessione, Cerca, Salva, Dettatura, SospendiOra, RiavviaTutte, ChiudiTutte, Decisioni, Guida, Novita, ConfigurazioneIniziale]);
 
 /// Spazio attorno al mosaico: lascia vedere il sollevamento anche sui bordi della finestra.
 const MARGINE: f32 = 8.0;
@@ -1436,6 +1436,7 @@ impl Finestra {
                 if self.selezione.is_some_and(|s| s.0 == id) {
                     self.selezione = None;
                 }
+                self.dopo_chiusura();
             }
             Evento::Revisione { info } => self.revisioni.arrivata(info),
             Evento::MancaSox { brew } => {
@@ -1528,6 +1529,7 @@ impl Finestra {
                 let confermata = matches!(self.dialogo, Some(ibernazione::Dialogo::Attesa { confermata: true, .. }));
                 self.dialogo = Some(ibernazione::Dialogo::Attesa { restano: Some(restano), confermata });
             }
+            Evento::Riavvio { restano } => self.riavvio_avanza(restano),
             Evento::IbernazioneFallita { messaggio } => self.ibernazione_fallita(messaggio),
             Evento::Interruzione { id, interrotta } => {
                 if interrotta {
@@ -3060,6 +3062,8 @@ impl Render for Finestra {
                 this.sospendi_ora(this.attiva_in_vista());
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &RiavviaTutte, _, cx| this.riavvia_tutte(cx)))
+            .on_action(cx.listener(|this, _: &ChiudiTutte, _, cx| this.chiedi_chiudi_tutte(false, cx)))
             .on_action(cx.listener(|this, _: &Dettatura, _, cx| {
                 // Il custode controlla tutto (prompt libero, richieste, bozza, SoX) e spiega se rifiuta.
                 match this.attiva_in_vista() {
@@ -3338,6 +3342,10 @@ fn main() {
             Menu::new("Sessione").items([
                 MenuItem::action("Dettatura (/voice)", Dettatura),
                 MenuItem::action("Sospendi ora", SospendiOra),
+                MenuItem::separator(),
+                MenuItem::action("Riavvia tutte le sessioni", RiavviaTutte),
+                MenuItem::action("Chiudi tutte le sessioni…", ChiudiTutte),
+                MenuItem::separator(),
                 MenuItem::action("Decisioni…", Decisioni),
             ]),
             Menu::new("Aiuto").items([

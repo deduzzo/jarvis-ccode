@@ -683,6 +683,7 @@ impl Custode {
             spegni_server_mockup: AtomicBool::new(false),
             pila: Mutex::new(Default::default()),
             con_appesi: Default::default(),
+            da_riavviare: Default::default(),
             ultimo_primo_piano: Default::default(),
             attiva: AtomicU64::new(0),
             attesa_pila_s: AtomicU64::new(attesa_pila),

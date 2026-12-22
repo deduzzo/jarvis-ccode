@@ -319,6 +319,8 @@ pub struct Condiviso {
     pub ultimo_primo_piano: Mutex<Option<Instant>>,
     /// Sessioni con processi o sottoagenti appesi all'ultimo giro del regista.
     pub con_appesi: Mutex<std::collections::HashSet<u64>>,
+    /// Sessioni che aspettano di fermarsi per ripartire (`RiavviaSessioni`).
+    pub da_riavviare: Mutex<std::collections::BTreeSet<u64>>,
     /// La sessione con la tastiera nella finestra (0 se nessuna).
     pub attiva: AtomicU64,
     pub attesa_pila_s: AtomicU64,
@@ -1871,6 +1873,13 @@ fn cambia_ruolo(st: &Condiviso, id: u64, sola: bool, finestra: Option<&Arc<Clien
     if !sola {
         esigi_scrittura_libera(st, &s.cartella)?;
     }
+    riparti(st, &s, sola, finestra)
+}
+
+/// L'agente si chiude e riprende la stessa conversazione nella stessa tessera, con il ruolo dato.
+/// Solo da fermo e senza niente in sospeso. Chi chiama tiene il lucchetto delle aperture.
+fn riparti(st: &Condiviso, s: &Sessione, sola: bool, finestra: Option<&Arc<Cliente>>) -> Result<(), String> {
+    let id = s.id;
     if s.codex && s.uuid_ripresa().is_empty() {
         return Err("Attendi che Codex comunichi l'identificativo della conversazione.".into());
     }
@@ -1886,16 +1895,64 @@ fn cambia_ruolo(st: &Condiviso, id: u64, sola: bool, finestra: Option<&Arc<Clien
     {
         return Err("La sessione ha ancora processi, domande o compiti in sospeso. Riprova quando ha finito.".into());
     }
-    if !prenota_sospensione(st, &s) {
+    if !prenota_sospensione(st, s) {
         return Err("Sessione occupata. Attendi la fine del turno e chiudi permessi, domande e mockup prima di cambiare il lucchetto.".into());
     }
-    let mut sessione = st.da_salvare(&s);
+    let mut sessione = st.da_salvare(s);
     sessione.sola_lettura = sola;
-    salva_standby(st, &s, crate::stato_file::InStandby {
+    salva_standby(st, s, crate::stato_file::InStandby {
         sessione, riprendi: true, cambio_ruolo: true, ..Default::default()
     }).map_err(|e| format!("Lucchetto invariato. Impossibile salvare il nuovo ruolo: {e}"))?;
     s.chiudi();
     Ok(())
+}
+
+/// Riavvia tutti gli agenti aperti: subito chi è fermo, gli altri appena si liberano.
+fn riavvia_sessioni(st: &Arc<Condiviso>, chi: &Arc<Cliente>) {
+    {
+        let mut attese = blocca(&st.da_riavviare);
+        let gia_in_corso = !attese.is_empty();
+        attese.extend(st.sessioni().iter().filter(|s| !s.libera && !s.uscita()).map(|s| s.id));
+        if gia_in_corso || attese.is_empty() {
+            return;
+        }
+    }
+    let (st, chi) = (st.clone(), chi.clone());
+    thread::spawn(move || {
+        let mut detto = None;
+        while !st.fine.load(Ordering::Acquire) && !st.ibernando() {
+            let ids = blocca(&st.da_riavviare).clone();
+            let fatte: Vec<u64> = ids.into_iter().filter(|id| riavviata(&st, *id, &chi)).collect();
+            let restano = {
+                let mut attese = blocca(&st.da_riavviare);
+                attese.retain(|id| !fatte.contains(id));
+                attese.len()
+            };
+            if detto.replace(restano) != Some(restano) {
+                st.ordina(Ordine::Tutti(Evento::Riavvio { restano }));
+            }
+            if restano == 0 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        blocca(&st.da_riavviare).clear();
+    });
+}
+
+/// `false` se la sessione è ancora occupata. Una già uscita o in standby non ha niente da riavviare.
+fn riavviata(st: &Condiviso, id: u64, chi: &Arc<Cliente>) -> bool {
+    let _aperture = blocca(&st.aperture);
+    let Some(s) = st.trova(id).filter(|s| !s.uscita() && !s.chiusa_da_noi.load(Ordering::Acquire)) else { return true };
+    if s.coordinatore {
+        // Uscito il coordinatore, il regista lo riapre con la sua conversazione.
+        let libero = !s.bozza.load(Ordering::Acquire) && prenota_sospensione(st, &s);
+        if libero {
+            s.chiudi();
+        }
+        return libero;
+    }
+    riparti(st, &s, s.sola_lettura, Some(chi)).is_ok()
 }
 
 /// Ultimo controllo comune a standby e cambio di ruolo, sotto il mutex delle aperture.
@@ -2890,6 +2947,10 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             Ok(_) => Evento::Fatto,
             Err(motivo) => errore(format!("Non sospesa: {motivo}.")),
         }),
+        Richiesta::RiavviaSessioni => {
+            riavvia_sessioni(st, cliente);
+            None
+        }
         Richiesta::Riprendi { id } => {
             if let Some(r) = riprendi_standby(st, id, Some(cliente.clone())) {
                 return r.err().map(errore);
