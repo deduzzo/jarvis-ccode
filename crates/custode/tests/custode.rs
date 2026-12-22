@@ -2167,6 +2167,8 @@ fn l_arresto_finisce_anche_se_i_socket_non_ci_sono_piu() {
     assert!(ferma_entro(cu, Duration::from_secs(20)), "l'arresto è rimasto appeso");
     // Il lucchetto è libero: un custode nuovo parte nella stessa cartella.
     avvia(d.path(), "exec cat").ferma();
+}
+
 /// Claude Code scrive attenuati i suggerimenti nel prompt: la finestra deve poterli distinguere.
 #[test]
 fn il_testo_attenuato_arriva_alla_finestra() {

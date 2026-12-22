@@ -228,6 +228,8 @@ fn il_secondo_clic_non_sceglie_la_tessera_che_ha_preso_il_posto(cx: &mut TestApp
     // Un clic nuovo nello stesso punto sceglie davvero la 1.
     premi(cx, r, 200., 1);
     vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1)));
+}
+
 fn info_nuova(id: u64, cartella: &std::path::Path) -> Info {
     Info {
         id,
