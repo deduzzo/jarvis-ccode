@@ -37,6 +37,7 @@ mod striscia;
 mod richieste;
 mod tasti;
 mod temi;
+mod trascina;
 mod aggiornamenti;
 mod novita;
 mod aggiornamento_vista;
@@ -60,7 +61,7 @@ use base64::Engine as _;
 use futures::StreamExt as _;
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, BoxShadow, ClipboardItem, Context, ElementInputHandler,
-    EntityInputHandler, FocusHandle, FontWeight, HighlightStyle, KeyBinding, KeyDownEvent, Menu, MenuItem,
+    EntityInputHandler, ExternalPaths, FocusHandle, FontWeight, HighlightStyle, KeyBinding, KeyDownEvent, Menu, MenuItem,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, StyledText,
     UTF16Selection, Window, WindowBounds, WindowOptions, actions, canvas, div, font, point, prelude::*, px, rgb,
     size,
@@ -2391,6 +2392,8 @@ impl Render for Finestra {
                         }
                     }),
                 )
+                .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(rgb(0x5ee0d0)))
+                .on_drop(cx.listener(move |this, file: &ExternalPaths, window, cx| this.ricevi_file(id, file, window, cx)))
                 .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                     cx.stop_propagation();
                     // Solo la tessera attiva: in uno schermo alternativo la rotella diventa frecce,

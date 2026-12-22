@@ -285,6 +285,8 @@ impl Finestra {
                 .bg(rgb(if attivo { 0x0f1530 } else { FONDO_FASCIA }))
                 .text_color(rgb(tema.testo))
                 .overflow_hidden()
+                .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.border_color(rgb(0x5ee0d0)))
+                .on_drop(cx.listener(move |this, file: &gpui::ExternalPaths, window, cx| this.ricevi_file(id, file, window, cx)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {

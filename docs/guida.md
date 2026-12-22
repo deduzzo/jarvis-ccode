@@ -110,6 +110,10 @@ Con **⌘+clic** su ciò che compare in un terminale:
 - **link esterno**: Jarvis CCode chiede conferma e lo apre nel browser.
 - **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
 
+### Trascinare immagini e file
+
+Trascina uno o più file dal Finder su una sessione, sul coordinatore o sul terminale libero. Il bordo si accende e il percorso compare nella riga, pronto per il tuo Invio. Claude Code allega le immagini. Vale per i file sul disco: un’immagine trascinata direttamente da una pagina web va prima salvata.
+
 ### Mockup
 
 Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa.

@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- Puoi trascinare immagini e file su una sessione, sul coordinatore o sul terminale libero, come in un terminale normale. Il percorso arriva già scritto e Claude Code allega le immagini. La sessione che riceve il file prende la tastiera e parte solo con il tuo Invio.
+
 ## [v0.5.19] - 2026-12-21 17:05
 
 ### Novità
