@@ -99,6 +99,8 @@ impl Finestra {
             self.mostra_principale(window, cx);
         }
         if !del_coordinatore {
+            // Un filtro la nasconderebbe.
+            self.filtro_tag = None;
             self.porta_avanti(id);
             // Con un'altra ingrandita resterebbe nella striscia: prende il suo posto.
             if self.primo_piano.attivo() && !self.primo_piano.contiene(id) {

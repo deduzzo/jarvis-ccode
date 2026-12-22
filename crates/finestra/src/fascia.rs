@@ -87,6 +87,7 @@ impl Finestra {
             ),
         };
         div()
+            .debug_selector(|| "fascia-spenta".into())
             .absolute()
             .left(px(MARGINE))
             .top(px(vh - MARGINE - SPENTA_H + 4.))

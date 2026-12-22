@@ -18,6 +18,11 @@ pub const fn disegnato(c: char) -> bool {
     matches!(c, '\u{e0a0}'..='\u{e0a2}' | '\u{e0b0}'..='\u{e0b3}')
 }
 
+/// Il testo con uno spazio al posto di ogni segno: lo stesso numero di celle.
+pub fn senza_segni(t: &str) -> String {
+    t.chars().map(|c| if disegnato(c) { ' ' } else { c }).collect()
+}
+
 /// Linee spezzate del segno in parti della cella (x, y da 0 a 1), e se si riempiono.
 fn linee(c: char) -> (&'static [&'static [(f32, f32)]], bool) {
     match c {

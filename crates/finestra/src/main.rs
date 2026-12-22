@@ -394,7 +394,7 @@ fn riga_stilizzata(
     if let Some(c) = cursore.filter(|c| *c < n) {
         stile[c] = (tema.tessera, Some(tema.cursore), stile[c].2, stile[c].3);
     }
-    let testo: String = l.t.chars().map(|c| if powerline::disegnato(c) { ' ' } else { c }).collect();
+    let testo = powerline::senza_segni(&l.t);
     let byte: Vec<usize> = testo.char_indices().map(|(b, _)| b).chain(std::iter::once(testo.len())).collect();
     let segni = l
         .t
@@ -1364,7 +1364,7 @@ impl Finestra {
                 let persistenza = self.retro_in_uso();
                 if let Some(t) = self.tessera_mut(id) {
                     if persistenza && !linee.is_empty() {
-                        let prima = t.griglia.linee.iter().map(|l| SharedString::from(l.t.clone())).collect();
+                        let prima = t.griglia.linee.iter().map(|l| SharedString::from(powerline::senza_segni(&l.t))).collect();
                         // Una scia già in corso resta finché non svanisce: si sostituisce solo dopo.
                         if t.scia.as_ref().is_none_or(|s| s.1.elapsed() > Duration::from_millis(150)) {
                             t.scia = Some((prima, Instant::now()));
@@ -1661,6 +1661,7 @@ impl Finestra {
 
     /// Dà la tastiera alla tessera, libera la ferma e fa ripartire il sollevamento.
     fn attiva(&mut self, id: u64) {
+        self.fuoco_terminale = Default::default();
         if self.evidenza.di(Instant::now()) == Some(id) {
             self.evidenza.togli();
         }
@@ -2361,7 +2362,7 @@ impl Render for Finestra {
                             copie.push(copia(prima, 0., 0., luce_retro, 0.65 * (1. - passato / dura)));
                         }
                     }
-                    let testi: Vec<SharedString> = g.linee.iter().map(|l| SharedString::from(l.t.clone())).collect();
+                    let testi: Vec<SharedString> = g.linee.iter().map(|l| SharedString::from(powerline::senza_segni(&l.t))).collect();
                     if profilo.bagliore > 0. {
                         // L'originale somma il testo sfocato (fino a 0,5) e riscala per 1 + bagliore.
                         let b = profilo.bagliore * 2.5;
@@ -2716,7 +2717,7 @@ impl Render for Finestra {
                 let tag = coordinatore_vista::tag_di(&nel_mosaico, &self.schede);
                 self.fascia(k, r, rapporto, tag, cx)
             }
-            (None, _) => Some(self.fascia_spenta(vw, vh, cx)),
+            (None, _) => Some(self.fascia_spenta(vw, self.altezza_mosaico(vh), cx)),
             _ => None,
         };
         if in_corsa {
@@ -3169,7 +3170,7 @@ impl Render for Finestra {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.puntatore_a(Some(ev.position).filter(|p| !this.sui_terminali(*p, window)), cx);
                 if this.gesto.is_some() {
-                    return this.trascina_bordo(ev, window, cx);
+                    return;
                 }
                 // Trascinare dentro il terminale attivo seleziona il testo.
                 if ev.pressed_button != Some(MouseButton::Left) {
@@ -3197,6 +3198,20 @@ impl Render for Finestra {
                         window.on_mouse_event(move |_: &gpui::MouseExitEvent, _, _, cx| {
                             let _ = vista.update(cx, |this, cx| this.puntatore_a(None, cx));
                         });
+                        // Un trascinamento segue il mouse anche sopra ciò che copre la finestra, per
+                        // esempio il terminale che si sta spostando: gli elementi sotto non lo sanno.
+                        let vista = entita.downgrade();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, fase, window, cx| {
+                            if fase == gpui::DispatchPhase::Capture {
+                                let _ = vista.update(cx, |this, cx| if this.gesto.is_some() { this.trascina_bordo(ev, window, cx) });
+                            }
+                        });
+                        let vista = entita.downgrade();
+                        window.on_mouse_event(move |ev: &gpui::MouseUpEvent, fase, _, cx| {
+                            if fase == gpui::DispatchPhase::Capture && ev.button == MouseButton::Left {
+                                let _ = vista.update(cx, |this, cx| if this.gesto.is_some() { this.rilascia_bordo(cx) });
+                            }
+                        });
                         if !pannello_aperto {
                             window.handle_input(&fuoco, ElementInputHandler::new(bounds, entita), cx);
                         }
@@ -3208,6 +3223,8 @@ impl Render for Finestra {
             .children(elementi)
             .children(fascia)
             .children(aree.coordinatore.map(|r| self.bordo_coordinatore(r, cx)))
+            // Sotto la barra, i menu e i pannelli, che si aprono sopra a tutto.
+            .children(terminali)
             .children(scollegato.then(|| {
                 div()
                     .absolute()
@@ -3232,7 +3249,6 @@ impl Render for Finestra {
             .child(self.barra(vw, cx))
             .children(aree.coordinatore.filter(|_| self.menu_coord.is_some()).map(|r| self.menu_disposizione(r, vw, vh, cx)))
             .children(self.pannello.as_ref().map(|p| self.vista_pannello(p.riga, dim, vp.height, cx)))
-            .children(terminali)
             .children(pannello_mockup)
             .children(pulizia)
             .children(benvenuto)

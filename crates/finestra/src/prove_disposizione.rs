@@ -162,11 +162,15 @@ fn la_pila_mostra_chi_aspetta_e_porta_alla_sessione(cx: &mut TestAppContext) {
     // Dietro a un'altra ingrandita si vede lo stesso.
     vista.update(cx, |f, cx| {
         f.primo_piano.alterna(1);
+        // Un filtro che la esclude non la rende irraggiungibile.
+        f.schede.insert(1, protocollo::Scheda { tag: vec!["api".into()], ..Default::default() });
+        f.filtro_tag = Some("api".into());
         cx.notify();
     });
     cx.run_until_parked();
     clic(cx, "attesa-2");
     vista.update(cx, |f, _| {
+        assert!(f.filtro_tag.is_none() && f.rett.contains_key(&2));
         assert_eq!(f.attivo, Some(2));
         assert!(!f.primo_piano.contiene(1), "deve vedersi per intero");
     });

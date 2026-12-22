@@ -105,6 +105,11 @@ impl Finestra {
         if !matches!(self.sopra, Some(Sopra::Editor { .. })) {
             self.sopra = None;
         }
+        self.ricerca = None;
+        self.pannello = None;
+        self.mockup.riprendi_tasti();
+        // Una sessione chiesta prima non riprende la tastiera quando arriva.
+        self.da_attivare.clear();
         self.fuoco.focus(window, cx);
         cx.notify();
     }
@@ -119,7 +124,7 @@ impl Finestra {
             return self.nuovo_terminale(window, cx);
         }
         // Coperti da altro non si vedono: si scoprono, non si riducono.
-        let riduci = self.sopra.is_none() && self.liberi.iter().all(|l| !l.ridotto);
+        let riduci = !self.mosaico_coperto() && self.liberi.iter().all(|l| !l.ridotto);
         self.scopri(window, cx);
         // L'ordine del ventaglio lascia scoperti tutti i titoli.
         self.liberi.sort_by_key(|l| l.posto);
@@ -166,8 +171,9 @@ impl Finestra {
         let deploy = self.deploy.values().any(|(d, _)| d.terminale == Some(id));
         if !deploy {
             // Quello di un'altra finestra non è nostro.
-            if !self.libero_chiesto.take().is_some_and(|q| q.elapsed() < Duration::from_secs(10)) {
-                return;
+            let Some(chiesto) = self.libero_chiesto.take() else { return };
+            if chiesto.elapsed() >= Duration::from_secs(10) {
+                return self.terminale_rifiutato();
             }
             self.libero_atteso = false;
             if std::mem::take(&mut self.libero_annullato) {
@@ -669,8 +675,12 @@ mod tests {
             let p = cx.debug_bounds(nome).unwrap().origin + gpui::point(px(12.), px(10.));
             let q = p + gpui::point(px(dx), px(dy));
             cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
-            cx.simulate_mouse_move(q, MouseButton::Left, Default::default());
+            // A piccoli passi, come una mano: il puntatore resta sopra la finestra.
+            for i in 1..=20 {
+                cx.simulate_mouse_move(p + gpui::point(px(dx * i as f32 / 20.), px(dy * i as f32 / 20.)), MouseButton::Left, Default::default());
+            }
             cx.simulate_mouse_up(q, MouseButton::Left, Default::default());
+            vista.update(cx, |f, _| assert!(f.gesto.is_none(), "{nome}: il rilascio chiude il gesto"));
             cx.run_until_parked();
         };
         let r = finestra(cx);
@@ -691,6 +701,51 @@ mod tests {
             clic(cx, p);
         }
         assert_eq!(finestra(cx), f);
+    }
+
+    /// Scegliere una sessione senza mouse, e aprire ciò che copre, spostano davvero la tastiera.
+    #[gpui::test]
+    fn la_tastiera_segue_l_ultima_scelta(cx: &mut gpui::TestAppContext) {
+        let (coll, _richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            f.evento(Evento::Aperta { info: info(1, false, false) });
+            f.attiva(1);
+            f
+        });
+        cx.run_until_parked();
+        let premi = |cx: &mut gpui::VisualTestContext, nome: &'static str| {
+            let p = cx.debug_bounds(nome).unwrap_or_else(|| panic!("manca {nome}")).center();
+            cx.simulate_click(p, Default::default());
+            cx.run_until_parked();
+        };
+        // Coordinatore spento: la sua barra e la striscia non si coprono.
+        premi(cx, "terminali");
+        vista.update(cx, |f, cx| { f.evento(Evento::Aperta { info: info(11, true, false) }); cx.notify(); });
+        cx.run_until_parked();
+        let (spenta, nuovo) = (cx.debug_bounds("fascia-spenta").unwrap(), cx.debug_bounds("terminale-nuovo").unwrap());
+        assert!(spenta.bottom() <= nuovo.top(), "{spenta:?} {nuovo:?}");
+        let attivo = |f: &Finestra| f.terminale_attivo().map(|t| t.info.id);
+        vista.update(cx, |f, _| assert_eq!(attivo(f), Some(11)));
+        // Come da ⌘K: anche se la sessione era già quella attiva.
+        vista.update(cx, |f, cx| { f.attiva(1); cx.notify(); });
+        vista.update(cx, |f, _| assert_eq!(attivo(f), None));
+        // Con la ricerca o le impostazioni aperte, il pulsante scopre i terminali invece di ridurli.
+        for impostazioni in [false, true] {
+            vista.update(cx, |f, cx| if impostazioni { f.apri_impostazioni(cx) } else { f.apri_ricerca(cx) });
+            cx.run_until_parked();
+            vista.update_in(cx, |f, window, cx| f.mostra_terminali(window, cx));
+            vista.update(cx, |f, _| assert_eq!(attivo(f), Some(11), "impostazioni: {impostazioni}"));
+        }
+        // Una risposta arrivata troppo tardi non lascia la tastiera ad aspettare.
+        premi(cx, "terminale-nuovo");
+        vista.update(cx, |f, _| {
+            f.libero_chiesto = Instant::now().checked_sub(Duration::from_secs(11));
+            f.evento(Evento::Aperta { info: info(12, true, false) });
+            assert!(!f.libero_atteso && attivo(f) == Some(11));
+        });
     }
 
     #[test]
