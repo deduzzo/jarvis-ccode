@@ -73,7 +73,7 @@ impl Finestra {
         self.distacco.aperta == Some(window.window_handle())
     }
 
-    fn mostra_principale(&self, _window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn mostra_principale(&self, _window: &Window, cx: &mut Context<Self>) {
         if let Some(h) = self.distacco.principale {
             cx.defer(move |cx| {
                 let _ = h.update(cx, |_, window, _| window.activate_window());
@@ -197,6 +197,10 @@ impl Finestra {
         }
         let v = window.viewport_size();
         let r = Rett { x: 0., y: 0., w: v.width.into(), h: v.height.into() };
+        // La principale ridotta a icona non disegna: qui la pila si aggiorna e pulsa da sola.
+        if self.aggiorna_attese() && !self.movimento_ridotto(cx) {
+            self.sveglia_animazioni(crate::lavoro::PASSO_MS, cx);
+        }
         let rapporto = self.rapporto_carattere(window);
         let tag = coordinatore_vista::tag_di(&self.nel_mosaico(), &self.schede);
         let terminale = self.coord.2.and_then(|id| self.fascia(id, r, rapporto, tag, cx));

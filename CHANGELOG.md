@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Accanto al coordinatore c'è la pila di chi ti aspetta: un tassello ambra che pulsa per ogni sessione che attende una tua risposta, dalla più vecchia. Un clic la porta in primo piano; quando hai risposto il tassello sparisce.
+
 ## [v0.5.21] - 2026-12-22 14:47
 
 ### Novità

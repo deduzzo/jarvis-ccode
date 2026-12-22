@@ -96,6 +96,10 @@ impl RichiesteVista {
         self.comparse.get(&richiesta).is_some_and(|c| ora.saturating_duration_since(*c) >= RITARDO_CLIC)
     }
 
+    pub fn aperta_da(&self, richiesta: u64) -> Option<Instant> {
+        self.aperte.get(&richiesta).map(|(_, da)| *da)
+    }
+
     /// Da quanti secondi è aperta.
     pub fn eta(&self, richiesta: u64, ora: Instant) -> Option<u64> {
         self.aperte.get(&richiesta).map(|(_, da)| ora.saturating_duration_since(*da).as_secs())

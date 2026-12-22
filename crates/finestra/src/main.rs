@@ -3,6 +3,7 @@
 
 mod affianca;
 mod aree;
+mod attese;
 mod aspetto;
 mod benvenuto;
 mod bersaglio;
@@ -174,6 +175,9 @@ pub struct Finestra {
     da_attivare: Vec<(Attesa, Instant)>,
     /// Per sessione: che cosa mostra il suo riquadro, dove, e da quando.
     scelte_comparse: HashMap<u64, (scelta_vista::Chiave, Instant)>,
+    pila_attese: attese::Pila,
+    /// Chi aspetta l'utente, dalla più vecchia, com'è in questo disegno.
+    attese: Vec<(attese::Attesa, Instant)>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -1823,6 +1827,21 @@ impl Finestra {
         Some(Punto { riga: riga as u16, car: car as u16 })
     }
 
+    /// Un solo risveglio in sospeso per tutte le animazioni a passi.
+    fn sveglia_animazioni(&mut self, passo: u32, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.retro_sveglia, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(passo as u64)).await;
+            let _ = this.update(cx, |this: &mut Finestra, cx| {
+                this.retro_sveglia = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn scorri(&mut self, id: u64, ev: &ScrollEvent) {
         let ch = self.celle.get(&id).map_or(13., |c| c.1);
         let righe = match ev.delta {
@@ -2219,6 +2238,7 @@ impl Render for Finestra {
         let mut sopra = None;
         let mut dimensioni_nuove = Vec::new();
         let ms_retro = self.retro_t0.elapsed().as_millis();
+        let aspettano = self.aggiorna_attese();
         let mut passo_retro: Option<u32> = None;
         let (stella, forza) = lavoro::fotogramma((!movimento_ridotto).then_some(ms_retro));
         let mut lavorano = false;
@@ -2676,20 +2696,10 @@ impl Render for Finestra {
             self.coll.manda(d);
         }
         self.retro_passo = passo_retro;
-        // La stellina di chi lavora usa lo stesso risveglio dell'effetto, al ritmo più svelto dei due.
-        let passo = passo_retro.into_iter().chain((lavorano && !movimento_ridotto).then_some(lavoro::PASSO_MS)).min();
-        if let Some(passo) = passo
-            && !self.retro_sveglia
-        {
-            self.retro_sveglia = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(passo as u64)).await;
-                let _ = this.update(cx, |this: &mut Finestra, cx| {
-                    this.retro_sveglia = false;
-                    cx.notify();
-                });
-            })
-            .detach();
+        // La stellina di chi lavora e i tasselli di chi aspetta usano lo stesso risveglio dell'effetto, al ritmo più svelto dei due.
+        let passo = passo_retro.into_iter().chain(((lavorano || aspettano) && !movimento_ridotto).then_some(lavoro::PASSO_MS)).min();
+        if let Some(passo) = passo {
+            self.sveglia_animazioni(passo, cx);
         }
         let fascia = match (coord_id, aree.coordinatore) {
             (Some(k), Some(r)) => {
@@ -3452,6 +3462,8 @@ impl Finestra {
             a_sinistra: None,
             da_attivare: Vec::new(),
             scelte_comparse: HashMap::new(),
+            pila_attese: Default::default(),
+            attese: Vec::new(),
             fermo: Fermo::default(),
             ferma_inviata: None,
             trovati: Vec::new(),

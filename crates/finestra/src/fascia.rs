@@ -102,11 +102,12 @@ impl Finestra {
             .bg(rgb(0x17133a))
             .text_size(px(12.))
             .child(div().flex_1().text_color(rgb(VIOLA)).child(testo))
+            .children(self.attese_in_riga(cx))
             .children(pulsanti)
             .into_any_element()
     }
 
-    fn nome_di(&self, id: u64, riserva: &str) -> String {
+    pub(crate) fn nome_di(&self, id: u64, riserva: &str) -> String {
         self.tessera(id).map_or_else(|| riserva.to_string(), |t| t.info.nome.clone())
     }
 
@@ -193,7 +194,9 @@ impl Finestra {
             Preset::RiquadroSinistra => (0., 4., 4.),
             Preset::Separata => (0., 0., 0.),
         };
-        let (w, h) = ((r.w - sx - dx).max(0.), (r.h - su).max(0.));
+        let dentro = Rett { x: r.x + sx, y: r.y + su, w: (r.w - sx - dx).max(0.), h: (r.h - su).max(0.) };
+        let (r, pila) = crate::attese::dividi(dentro);
+        let (w, h) = (r.w, r.h);
         let stretta = w < 760. || self.spegni_coord;
         let testa_h = if stretta { 48. } else { 24. };
         let f = self.imp.carattere_coordinatore(w - 16., rapporto, self.carattere_mosaico);
@@ -223,7 +226,7 @@ impl Finestra {
             .collect();
         let zone = Self::zone_link(id, &g.link, (cw, ch), 8., 4.);
         // Bordo, margine e testata: da qui comincia il testo.
-        self.testo_coord = Some((id, r.x + sx + 9., r.y + su + 1. + testa_h + 4.));
+        self.testo_coord = Some((id, r.x + 9., r.y + 1. + testa_h + 4.));
         let sintesi = t.info.sintesi;
         let chi = match self.coord.0 {
             ModoCoordinatore::Codex => "ChatGPT (Codex)",
@@ -276,12 +279,12 @@ impl Finestra {
             barra = barra.child(comandi);
             None
         };
-        Some(
-            div()
+        let pila = pila.map(|p| self.pila_attese(p, cx));
+        let terminale = div()
                 .absolute()
                 .debug_selector(|| "terminale-coord".into())
-                .left(px(r.x + sx))
-                .top(px(r.y + su))
+                .left(px(r.x))
+                .top(px(r.y))
                 .w(px(w))
                 .h(px(h))
                 .rounded_md()
@@ -335,9 +338,8 @@ impl Finestra {
                         .children(linee)
                         .children(zone),
                 )
-                .children(avvisi.map(|el| div().absolute().bottom_0().left_0().right_0().child(el)))
-                .into_any_element(),
-        )
+                .children(avvisi.map(|el| div().absolute().bottom_0().left_0().right_0().child(el)));
+        Some(div().absolute().inset_0().child(terminale).children(pila).into_any_element())
     }
 
     /// Il pulsante nella barra del coordinatore che passa da Claude a ChatGPT (Codex) e viceversa.

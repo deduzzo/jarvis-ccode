@@ -131,6 +131,83 @@ fn preset_e_trascinamento_del_coordinatore(cx: &mut TestAppContext) {
     assert_eq!(c.riquadro, Some((280., 440.)));
 }
 
+/// Accanto al coordinatore c'è chi aspetta l'utente, dalla più vecchia; un clic porta lì.
+#[gpui::test]
+fn la_pila_mostra_chi_aspetta_e_porta_alla_sessione(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.run_until_parked();
+    let prima = cx.debug_bounds("terminale-coord").unwrap();
+    assert!(cx.debug_bounds("pila-attese").is_some() && cx.debug_bounds("attesa-2").is_none());
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::Aperta { info: info_nuova(4, d.path()) });
+        f.attiva(1);
+        f.tessere.iter_mut().find(|t| t.info.id == 4).unwrap().info.sintesi = protocollo::Sintesi::AspettaTe;
+        chiede(f, 5, 2, permesso("cargo test", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (a, b) = (cx.debug_bounds("attesa-2").unwrap(), cx.debug_bounds("attesa-4").unwrap());
+    assert!(a.bottom() <= b.origin.y, "la più vecchia in testa");
+    assert!(cx.debug_bounds("attesa-1").is_none());
+    let coord = cx.debug_bounds("terminale-coord").unwrap();
+    assert_eq!(coord, prima, "il terminale non cambia misura");
+    assert!(!a.intersects(&coord) && a.origin.x >= coord.right());
+    // Dietro a un'altra ingrandita si vede lo stesso.
+    vista.update(cx, |f, cx| {
+        f.primo_piano.alterna(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "attesa-2");
+    vista.update(cx, |f, _| {
+        assert_eq!(f.attivo, Some(2));
+        assert!(!f.primo_piano.contiene(1), "deve vedersi per intero");
+    });
+    assert!(cx.debug_bounds("attesa-2").is_some(), "resta finché non è risolta");
+    vista.update(cx, |f, cx| {
+        f.richieste.risposta(5, Instant::now());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attesa-2").is_none() && cx.debug_bounds("attesa-4").is_some());
+}
+
+#[gpui::test]
+fn la_pila_sta_in_ogni_posizione_del_coordinatore_e_anche_da_spento(cx: &mut TestAppContext) {
+    use impostazioni::Preset::*;
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 5, 2, permesso("cargo test", true));
+        cx.notify();
+    });
+    for p in [Fascia, Sinistra, Destra, Riquadro, RiquadroSinistra] {
+        vista.update(cx, |f, cx| {
+            f.imp.coordinatore.preset = p;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (t, c) = (cx.debug_bounds("attesa-2").unwrap_or_else(|| panic!("{p:?}")), cx.debug_bounds("terminale-coord").unwrap());
+        assert!(!t.intersects(&c) && t.size.width >= px(130.), "{p:?}");
+        vista.update(cx, |f, _| {
+            for r in f.rett.values() {
+                assert!(!Bounds::new(point(px(r.x), px(r.y)), size(px(r.w), px(r.h))).intersects(&t), "{p:?}");
+            }
+        });
+    }
+    vista.update(cx, |f, cx| {
+        f.evento(Evento::Uscita { id: 3 });
+        f.coord = (protocollo::ModoCoordinatore::Nessuno, false, None);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attesa-2").is_some(), "col coordinatore spento");
+}
+
 #[gpui::test]
 fn sul_coordinatore_la_rotella_scorre_anche_senza_tastiera(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
@@ -173,7 +250,8 @@ fn il_coordinatore_va_anche_in_basso_a_sinistra(cx: &mut TestAppContext) {
     clic(cx, "coord-riquadro-sinistra");
     assert_eq!(Impostazioni::carica(&file).coordinatore.preset, impostazioni::Preset::RiquadroSinistra);
     let c = cx.debug_bounds("terminale-coord").unwrap();
-    assert!(f32::from(c.origin.x) < 20. && f32::from(c.bottom()) > 880., "{c:?}");
+    let pila = cx.debug_bounds("pila-attese").unwrap();
+    assert!(f32::from(c.origin.x) < 20. && pila.origin.y >= c.bottom() && f32::from(pila.bottom()) > 880., "{c:?} {pila:?}");
     let scelta = vista.update(cx, |f, _| f.rett[&1]);
     assert!((scelta.x + scelta.w - 1392.).abs() < 0.1 && scelta.h > 800., "a tutta altezza dall'altra parte: {scelta:?}");
     // I bordi seguono il mouse anche da questo lato.
@@ -910,7 +988,7 @@ fn finestra_separata_condivide_il_terminale_e_rientra_alla_chiusura(cx: &mut Tes
     assert_eq!((c.preset, c.precedente), (Preset::Separata, Preset::Sinistra));
     s.simulate_resize(size(px(536.), px(403.)));
     s.run_until_parked();
-    assert_eq!(s.debug_bounds("terminale-coord").unwrap().size, size(px(536.), px(403.)));
+    assert_eq!(s.debug_bounds("terminale-coord").unwrap().size, size(px(536.), px(365.)));
     clic(&mut s, "coord-menu");
     clic(&mut s, "coord-sopra");
     let c = Impostazioni::carica(&file).coordinatore;
@@ -953,7 +1031,7 @@ fn riapre_la_separata_e_il_rientro_dal_menu_conserva_il_preset_scelto(cx: &mut T
     });
     cx.run_until_parked();
     let mut s = separata(cx);
-    assert_eq!(s.debug_bounds("terminale-coord").unwrap().size, size(px(500.), px(380.)));
+    assert_eq!(s.debug_bounds("terminale-coord").unwrap().size, size(px(500.), px(342.)));
     clic(&mut s, "coord-menu");
     clic(&mut s, "coord-destra");
     assert_eq!(cx.windows().len(), 1);

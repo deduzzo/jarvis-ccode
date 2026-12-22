@@ -39,6 +39,10 @@ pub fn griglia(r: Rett, (cw, ch): (f32, f32), titolo_h: f32, extra_h: f32, curva
 pub struct PrimoPiano(Option<u64>);
 
 impl PrimoPiano {
+    pub fn attivo(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub fn contiene(&self, id: u64) -> bool {
         self.0 == Some(id)
     }
