@@ -73,8 +73,8 @@ impl Finestra {
             && d.minimi == minimi
             && d.primo_piano == primo_piano
         {
-            // Fra i due clic la barra resta sotto il puntatore, salvo arrivi o uscite.
-            if (self.attesa_doppio_clic.is_some() && d.pesi.iter().map(|t| t.id).eq(pesi.iter().map(|t| t.id)))
+            // Col tasto premuto il testo resta sotto il puntatore, salvo arrivi o uscite.
+            if (self.clic_premuto && d.pesi.iter().map(|t| t.id).eq(pesi.iter().map(|t| t.id)))
                 || (d.pesi == pesi && d.ferma == ferma)
             {
                 return d.posti.clone();
@@ -201,6 +201,9 @@ impl Finestra {
 
     pub fn rilascia_bordo(&mut self, cx: &mut Context<Self>) {
         self.ancora = None;
+        if std::mem::take(&mut self.clic_premuto) {
+            cx.notify();
+        }
         let Some(gesto) = self.gesto.take() else { return };
         match gesto {
             Gesto::Coordinatore { mosso: true, .. } => self.salva_impostazioni(),

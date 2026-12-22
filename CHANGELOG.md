@@ -18,6 +18,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 - Sul Mac i link nei terminali sono sottolineati e si aprono con un clic in una pagina dentro Jarvis CCode, anche dal coordinatore. Funzionano pure gli indirizzi spezzati su più righe e quelli nascosti sotto un testo. Al passaggio del puntatore leggi l'indirizzo vero.
 - Dalla pagina puoi tornare indietro, ricaricare e copiare l'indirizzo. **Stacca** la sposta in una finestra di sistema che resta legata a Jarvis CCode e si chiude con lui. Gli accessi ai siti restano salvati, così entri in claude.ai una volta sola.
 
+### Miglioramenti
+
+- Il clic su una tessera è immediato: prima il mosaico aspettava mezzo secondo un eventuale doppio clic. Anche l’animazione dura circa la metà.
+- Passando il mouse su una tessera, bordo e barra del titolo si illuminano leggermente, così vedi quale stai per scegliere.
+
 ### Correzioni
 
 - Puoi trascinare immagini e file su una sessione, sul coordinatore o sul terminale libero, come in un terminale normale. Il percorso arriva già scritto e Claude Code allega le immagini. La sessione che riceve il file prende la tastiera e parte solo con il tuo Invio.
