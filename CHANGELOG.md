@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Quando una sessione che non è quella attiva aspetta una tua scelta, al suo centro compare un riquadro ben visibile con i pulsanti per rispondere. Se la porti in primo piano, la richiesta torna nella barra in alto.
+
 ## [v0.5.20] - 2026-12-22 11:43
 
 ### Novità

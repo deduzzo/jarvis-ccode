@@ -1,0 +1,286 @@
+//! Il riquadro al centro di una sessione che aspetta una scelta e non è quella attiva: si vede a
+//! colpo d'occhio e si risponde da lì. Sulla sessione attiva la richiesta torna nella barra.
+
+use std::time::Instant;
+
+use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, div, hsla, point, prelude::*, px, rgb};
+use protocollo::{Richiesta, TipoRichiesta};
+
+use crate::{Finestra, mosaico_vista::CALDO, richieste};
+
+const BORDO: f32 = 10.;
+const TITOLO: f32 = 20.;
+const RIGA: f32 = 18.;
+const PULSANTE: f32 = 24.;
+const SPAZIO: f32 = 6.;
+const CARATTERE: f32 = 13.;
+const LARGA: f32 = 440.;
+const OPZIONE: usize = 40;
+
+/// Che cosa entra nel riquadro.
+#[derive(Debug, PartialEq)]
+pub struct Piano {
+    pub testo: String,
+    /// Il testo si legge tutto. Senza, non si può consentire da qui.
+    pub intero: bool,
+    /// Le risposte entrano. Altrimenti resta un solo pulsante che porta alla sessione.
+    pub risposte: bool,
+}
+
+/// Larghezza mai inferiore a quella vera: se il conto sbaglia, sbaglia nascondendo «Consenti».
+fn largo(s: &str) -> f32 {
+    let em = |c: char| match c {
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.,
+        ' '..='~' if c.is_ascii_uppercase() => 0.8,
+        ' '..='~' => 0.65,
+        _ => 1.1,
+    };
+    s.chars().map(em).sum::<f32>() * CARATTERE
+}
+
+/// Le righe che servono, andando a capo solo fra una parola e l'altra.
+fn righe(testo: &str, w: f32) -> usize {
+    let spazio = largo(" ");
+    testo
+        .split('\n')
+        .map(|paragrafo| {
+            let (mut n, mut usata) = (1, 0.);
+            for parola in paragrafo.split_whitespace() {
+                let l = largo(parola);
+                if usata > 0. && usata + spazio + l > w {
+                    n += 1;
+                    usata = 0.;
+                }
+                usata += if usata > 0. { spazio + l } else { l };
+                while usata > w {
+                    n += 1;
+                    usata -= w;
+                }
+            }
+            n
+        })
+        .sum()
+}
+
+fn righe_pulsanti(etichette: &[&str], w: f32) -> usize {
+    let (mut n, mut usata) = (1, 0.);
+    for e in etichette {
+        let l = largo(e) + 2. * BORDO + SPAZIO;
+        if usata > 0. && usata + l > w {
+            n += 1;
+            usata = 0.;
+        }
+        usata += l;
+    }
+    n
+}
+
+/// `w` e `h` sono lo spazio nel corpo della tessera. `None` se il riquadro non ci sta.
+pub fn piano(testo: &str, etichette: &[&str], w: f32, h: f32) -> Option<Piano> {
+    let w = w.min(LARGA) - 2. * BORDO;
+    if w < 120. {
+        return None;
+    }
+    let per_testo = |file: usize| ((h - 2. * BORDO - TITOLO - file as f32 * (PULSANTE + SPAZIO)) / RIGA).floor().max(0.) as usize;
+    let file = righe_pulsanti(etichette, w);
+    let (risposte, posto) = if per_testo(file) > 0 { (true, per_testo(file)) } else { (false, per_testo(1)) };
+    if posto == 0 {
+        return None;
+    }
+    if righe(testo, w) <= posto {
+        return Some(Piano { testo: testo.into(), intero: true, risposte });
+    }
+    // Il più lungo inizio che entra di sicuro, con i puntini.
+    let n = testo.chars().count();
+    let (mut entra, mut no) = (0, n);
+    while entra + 1 < no {
+        let m = (entra + no) / 2;
+        if righe(&richieste::accorciato(testo, m), w) <= posto { entra = m } else { no = m }
+    }
+    Some(Piano { testo: richieste::accorciato(testo, entra.max(1)), intero: false, risposte })
+}
+
+#[derive(Clone)]
+enum Azione {
+    /// La risposta a un permesso o a una domanda, col suo numero.
+    Risponde(u64, Richiesta),
+    Apertura { domanda: u64, si: bool },
+    Discussione(Richiesta),
+    Mockup(u64),
+    /// Porta alla sessione, dove c'è tutto.
+    Vai,
+}
+
+struct Scelta {
+    segno: &'static str,
+    tipo: &'static str,
+    testo: String,
+    risposte: Vec<(String, u32, Azione)>,
+}
+
+const SI: u32 = 0x1f5f57;
+const NO: u32 = 0x5a2a33;
+const OPZIONI: u32 = 0x1d3a63;
+const ALTRO: u32 = 0x2a3346;
+
+impl Finestra {
+    /// La cosa più vecchia che la sessione aspetta di sapere dall'utente.
+    fn scelta_di(&self, id: u64) -> Option<Scelta> {
+        if let Some(info) = self.richieste.della(id) {
+            let n = info.richiesta;
+            let testo = richieste::titolo(&info.tipo);
+            return Some(match &info.tipo {
+                TipoRichiesta::Permesso { completo, .. } => {
+                    let r = |consenti| Azione::Risponde(n, Richiesta::RispondiPermesso { richiesta: n, consenti });
+                    let mut risposte = Vec::new();
+                    if *completo {
+                        risposte.push(("Consenti".to_string(), SI, r(true)));
+                    }
+                    risposte.push(("Nega".into(), NO, r(false)));
+                    Scelta { segno: "⚠\u{FE0E}", tipo: "Chiede un permesso", testo, risposte }
+                }
+                TipoRichiesta::Domanda { domande } => {
+                    let opzioni = domande.first().map(|d| d.opzioni.clone()).unwrap_or_default();
+                    let mut risposte: Vec<_> = opzioni
+                        .into_iter()
+                        .map(|o| (richieste::accorciato(&o, OPZIONE), OPZIONI, Azione::Risponde(n, Richiesta::RispondiDomanda { richiesta: n, risposte: vec![o] })))
+                        .collect();
+                    risposte.push(("Terminale".into(), ALTRO, Azione::Risponde(n, Richiesta::Lascia { richiesta: n })));
+                    Scelta { segno: "?", tipo: "Ti fa una domanda", testo, risposte }
+                }
+            });
+        }
+        let si_no = |f: &dyn Fn(bool) -> Azione| vec![("Sì".to_string(), SI, f(true)), ("No".to_string(), NO, f(false))];
+        if let Some((n, _, progetto, motivo)) = self.domande.iter().find(|q| q.1 == id) {
+            let testo = if motivo.trim().is_empty() { format!("Aprire «{progetto}»?") } else { format!("Aprire «{progetto}»? {motivo}") };
+            return Some(Scelta { segno: "↗", tipo: "Vuole aprire un progetto", testo, risposte: si_no(&|si| Azione::Apertura { domanda: *n, si }) });
+        }
+        if let Some(m) = self.mockup.della(id) {
+            let risposte = vec![("Guarda".to_string(), SI, Azione::Mockup(m.mockup))];
+            return Some(Scelta { segno: "◆", tipo: "Ha un mockup da mostrarti", testo: m.domanda.clone(), risposte });
+        }
+        let d = self.discussioni.values().find(|d| d.da == id && !d.confermata)?;
+        let risposte = si_no(&|si| Azione::Discussione(Richiesta::ConfermaDiscussione { discussione: d.discussione, si }));
+        Some(Scelta { segno: "⇄", tipo: "Vuole chiedere a un'altra", testo: format!("«{}»: {}", d.progetto, d.argomento), risposte })
+    }
+
+    /// Il riquadro per la sessione `id`, nel suo corpo largo `w` e alto `h`.
+    pub(crate) fn riquadro_scelta(&self, id: u64, w: f32, h: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        let mut s = self.scelta_di(id)?;
+        let etichette: Vec<&str> = s.risposte.iter().map(|r| r.0.as_str()).collect();
+        let p = piano(&s.testo, &etichette, w - 2. * BORDO, h - BORDO)?;
+        if !p.intero {
+            // Non si consente ciò che non si legge.
+            s.risposte.retain(|r| !matches!(&r.2, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: true, .. })));
+        }
+        if !p.risposte {
+            s.risposte.clear();
+        }
+        let permesso = matches!(s.risposte.first(), Some((_, _, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: false, .. }))));
+        if permesso || s.risposte.is_empty() {
+            s.risposte.push(("Apri".into(), OPZIONI, Azione::Vai));
+        }
+        let pulsanti = s.risposte.into_iter().enumerate().map(|(i, (testo, colore, azione))| {
+            div()
+                .h(px(PULSANTE))
+                .line_height(px(PULSANTE))
+                .px(px(BORDO))
+                .rounded_sm()
+                .bg(rgb(colore))
+                .hover(|d| d.opacity(0.85))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .debug_selector(|| format!("scelta-{id}-{i}"))
+                .child(testo)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        match azione.clone() {
+                            Azione::Risponde(n, r) => {
+                                // Un clic partito prima che comparisse non risponde.
+                                if !this.richieste.cliccabile(n, Instant::now()) {
+                                    return;
+                                }
+                                let nel_terminale = matches!(r, Richiesta::Lascia { .. });
+                                this.coll.manda(r);
+                                this.richieste.risposta(n, Instant::now());
+                                if nel_terminale {
+                                    this.clic_tessera(id, window, cx);
+                                }
+                            }
+                            Azione::Apertura { domanda, si } => {
+                                this.coll.manda(Richiesta::Rispondi { domanda, si });
+                                this.domande.retain(|q| q.0 != domanda);
+                            }
+                            Azione::Discussione(r) => this.coll.manda(r),
+                            Azione::Mockup(n) => this.apri_mockup(n, window, cx),
+                            Azione::Vai => this.clic_tessera(id, window, cx),
+                        }
+                        cx.notify();
+                    }),
+                )
+        });
+        let ombra = BoxShadow { color: hsla(0., 0., 0., 0.6), offset: point(px(0.), px(6.)), blur_radius: px(22.), spread_radius: px(2.), inset: false };
+        let riquadro = div()
+            .debug_selector(|| format!("scelta-{id}"))
+            .occlude()
+            .w(px((w - 2. * BORDO).min(LARGA)))
+            .p(px(BORDO - 2.))
+            .rounded_md()
+            .border_2()
+            .border_color(rgb(CALDO))
+            .bg(rgb(0x1a1e2b))
+            .shadow(vec![ombra])
+            .font_family(".SystemUIFont")
+            .text_size(px(CARATTERE))
+            .line_height(px(RIGA))
+            .text_color(rgb(0xe8f0ff))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.clic_tessera(id, window, cx)))
+            .child(
+                div().h(px(TITOLO)).whitespace_nowrap().overflow_hidden().font_weight(FontWeight::BOLD).text_color(rgb(CALDO)).child(format!("{} {}", s.segno, s.tipo)),
+            )
+            .child(div().overflow_hidden().child(p.testo))
+            .child(div().pt(px(SPAZIO)).flex().flex_wrap().gap(px(SPAZIO)).children(pulsanti));
+        Some(div().absolute().size_full().flex().items_center().justify_center().child(riquadro).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod prove {
+    use super::*;
+
+    #[test]
+    fn con_spazio_si_legge_tutto_e_si_risponde() {
+        let p = piano("Bash: cargo test --workspace", &["Consenti", "Nega"], 400., 300.).unwrap();
+        assert_eq!(p, Piano { testo: "Bash: cargo test --workspace".into(), intero: true, risposte: true });
+    }
+
+    /// Un comando lungo può nascondere in fondo la parte pericolosa: tagliato non vale come letto.
+    #[test]
+    fn un_testo_che_non_entra_si_accorcia_e_non_vale_come_letto() {
+        let lungo = format!("Bash: {}; rm -rf importante", "echo ciao ".repeat(60));
+        let p = piano(&lungo, &["Consenti", "Nega"], 260., 130.).unwrap();
+        assert!(!p.intero && p.risposte && p.testo.ends_with('…') && p.testo.chars().count() < 200, "{p:?}");
+        // Neanche se entrerebbe solo con caratteri stretti, o con un'unica parola larghissima.
+        assert!(!piano(&"W".repeat(60), &["Nega"], 260., 110.).unwrap().intero);
+        assert!(!piano(&"字".repeat(60), &["Nega"], 260., 110.).unwrap().intero);
+        assert!(!piano("a\nb\nc\nd\ne\nf\ng", &["Nega"], 260., 130.).unwrap().intero);
+    }
+
+    #[test]
+    fn con_troppe_opzioni_resta_il_pulsante_per_aprire_la_sessione() {
+        let opzioni = ["Una scelta piuttosto lunga"; 8];
+        assert!(piano("Quale?", &opzioni, 420., 400.).unwrap().risposte);
+        assert!(!piano("Quale?", &opzioni, 210., 110.).unwrap().risposte);
+    }
+
+    #[test]
+    fn nella_tessera_piu_piccola_entra_e_sotto_resta_la_barra() {
+        // La minima del mosaico: 30 colonne per 6 righe, circa 230 × 125 con la barra.
+        assert!(piano("Bash: ls", &["Consenti", "Nega"], 210., 96.).is_some_and(|p| p.intero && p.risposte));
+        assert_eq!(piano("Bash: ls", &["Consenti", "Nega"], 210., 40.), None);
+        assert_eq!(piano("Bash: ls", &["Consenti", "Nega"], 90., 300.), None);
+    }
+}

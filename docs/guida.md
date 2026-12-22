@@ -20,7 +20,9 @@ Servono **Claude Code** (il comando `claude`) e, per alcune funzioni, Codex, GLM
 Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti, copia e incolla e scorrimento funzionano come in un terminale normale.
 
 - La tessera in cui stai scrivendo resta ferma finché non invii: il mosaico non te la sposta sotto le dita.
-- Nella disposizione automatica, una sessione che chiede un **permesso** o fa una **domanda** passa in primo piano, con i pulsanti delle risposte. Puoi rispondere dalla scheda o dal terminale: vale la prima risposta.
+- Una sessione che aspetta una tua scelta (**permesso**, **domanda**, apertura di un progetto, mockup) mostra un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Vale la prima risposta, anche se arriva dal terminale.
+- Sulla sessione attiva il riquadro non copre il testo: la richiesta sta nella barra del titolo. Ci resta anche nelle tessere troppo piccole per il riquadro.
+- **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
 
 Per dare più spazio a una tessera, trascina il bordo tra due tessere vicine quando compare il cursore di ridimensionamento. Il mosaico aspetta che tu rilasci il bordo prima di reagire ai cambi di stato. Un clic può dare più spazio alla sessione attiva e lascia intatte le proporzioni salvate per sessione. Quando lo spazio si riduce, il mosaico avvicina le dimensioni delle tessere per lasciare a ciascun terminale almeno sei righe di testo e circa trenta colonne. Anche il trascinamento si ferma a questo limite. Se i terminali non entrano tutti, delle sessioni con priorità minore resta visibile il titolo.
