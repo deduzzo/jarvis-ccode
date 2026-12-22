@@ -3082,7 +3082,13 @@ fn ibernazione_continua_ricontrolla_prima_dell_invio_e_non_approva() {
     let info = richiesta_aperta(&mut c);
     assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
     rifiuto(&mut c, Richiesta::Continua { id: 9 }, "richiesta aperta");
-    let schermo = schermo_ora(&mut c, 9);
+    // Il testo ritirato sparisce quando il terminale ha eseguito la cancellazione, non subito.
+    let fino = std::time::Instant::now() + S;
+    let mut schermo = schermo_ora(&mut c, 9);
+    while schermo.contains("Sei stato interrotto") && std::time::Instant::now() < fino {
+        std::thread::sleep(Duration::from_millis(50));
+        schermo = schermo_ora(&mut c, 9);
+    }
     assert!(!schermo.contains("Ricevuto") && !schermo.contains("Sei stato interrotto"), "{schermo}");
     c.manda(&Richiesta::Lascia { richiesta: info.richiesta });
     assert!(c.aspetta(S, |e| matches!(e, Evento::RichiestaChiusa { .. })).is_some());
