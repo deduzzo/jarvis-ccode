@@ -1433,6 +1433,23 @@ fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     }
 }
 
+/// L'utente vuole ritoccare una proposta: il testo va nel prompt, senza Invio. Se non si può
+/// scrivere la proposta resta aperta.
+fn modifica_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
+    let Some(p) = blocca(&st.proposte).di(n).cloned() else { return Some(errore("proposta già chiusa")) };
+    let Some(s) = st.trova(p.id) else { return Some(errore("la sessione non c'è più")) };
+    if let Some(m) = perche_non_scrivo(st, &s) {
+        return Some(errore(format!("Proposta non inserita: {m}.")));
+    }
+    if !ricevibile(st, &s) || !s.incolla_prompt(&p.testo) {
+        return Some(errore("Proposta non inserita: la sessione non può ricevere testo adesso."));
+    }
+    if blocca(&st.proposte).togli(n).is_some() {
+        st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: false }));
+    }
+    None
+}
+
 /// Vale anche per le altre finestre e per la prossima riapertura del custode.
 fn togli_interruzione(st: &Condiviso, id: u64) {
     if blocca(&st.interrotte).remove(&id) {
@@ -2494,6 +2511,7 @@ fn descrivi_azione(st: &Condiviso, r: &Richiesta) -> Option<(String, bool)> {
             format!("ha {} l'apertura di {progetto}", if *si { "accettato" } else { "rifiutato" })
         }
         Richiesta::InviaProposta { proposta } => format!("ha inviato una proposta del coordinatore a {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
+        Richiesta::ModificaProposta { proposta } => format!("ha messo nel prompt una proposta del coordinatore per {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
         Richiesta::ScartaProposta { proposta } => format!("ha scartato una proposta del coordinatore per {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
         Richiesta::ConfermaRevisione { revisione, si } => format!("ha {} la revisione {revisione}", if *si { "consentito" } else { "rifiutato" }),
         Richiesta::ConfermaDiscussione { discussione, si } => format!("ha {} la discussione {discussione}", if *si { "accettato" } else { "rifiutato" }),
@@ -2787,6 +2805,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             Some(Evento::Fatto)
         }
         Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
+        Richiesta::ModificaProposta { proposta } => modifica_proposta(st, proposta),
         Richiesta::Conversazione { id, .. } | Richiesta::UltimeRisposte { id } => {
             // Lettura di file: in un filo suo, la connessione resta libera.
             // Al più due letture insieme: un telefono che insiste non riempie il Mac di fili.

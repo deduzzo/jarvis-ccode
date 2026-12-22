@@ -52,6 +52,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Scorri { .. } => Livello::Risponde,
         R::Tasti { .. }
         | R::Incolla { .. }
+        | R::ModificaProposta { .. }
         | R::Ferma { .. }
         | R::Apri { .. }
         | R::ApriSolaLettura { .. }

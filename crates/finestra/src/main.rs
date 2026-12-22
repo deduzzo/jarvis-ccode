@@ -222,8 +222,8 @@ pub struct Finestra {
     schede: HashMap<u64, protocollo::Scheda>,
     /// Prompt proposti dal coordinatore, per numero.
     proposte: HashMap<u64, protocollo::InfoProposta>,
-    /// La proposta aperta in una scheda.
-    suggerimento_aperto: Option<u64>,
+    /// La proposta aperta in una scheda, e da quando.
+    suggerimento_aperto: Option<(u64, std::time::Instant)>,
     /// Le sessioni in cui l'utente ha scritto senza inviare.
     scrive_in: std::collections::HashSet<u64>,
     /// Il coordinatore: modo, voce e id della sua sessione se è viva.

@@ -275,13 +275,20 @@ fn il_suggerimento_del_coordinatore_non_disturba(cx: &mut TestAppContext) {
     vista.update(cx, |f, _| assert!(!f.chiudi_suggerimento(), "Esc passa al terminale"));
     fai(cx, &|f| f.tessera_mut(1).unwrap().info.sintesi = protocollo::Sintesi::AspettaPrompt);
     clic(cx, "suggerimento-1");
+    // Un doppio clic apre soltanto: il secondo non invia e non scrive.
+    clic(cx, "suggerimento-invia-1");
+    clic(cx, "suggerimento-modifica-1");
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::InviaProposta { .. } | Richiesta::ModificaProposta { .. })));
+    fai(cx, &|f| f.suggerimento_aperto.as_mut().unwrap().1 -= crate::richieste::RITARDO_CLIC);
     clic(cx, "suggerimento-invia-1");
     assert!(rx.try_iter().any(|r| matches!(r, Richiesta::InviaProposta { proposta: 1 })));
-    // «Modifica» lo mette nel prompt senza inviarlo.
+    // «Modifica» lo chiede al custode, che chiude la proposta solo se il testo è entrato.
     clic(cx, "suggerimento-modifica-1");
     let v: Vec<_> = rx.try_iter().collect();
-    assert!(v.iter().any(|r| matches!(r, Richiesta::Incolla { id: 1, testo, prompt: None } if testo == "Aggiungi la prova")), "{v:?}");
-    assert!(v.iter().any(|r| matches!(r, Richiesta::ScartaProposta { proposta: 1 })) && !v.iter().any(|r| matches!(r, Richiesta::Tasti { .. })));
+    assert!(v.iter().any(|r| matches!(r, Richiesta::ModificaProposta { proposta: 1 })), "{v:?}");
+    assert!(!v.iter().any(|r| matches!(r, Richiesta::Incolla { .. } | Richiesta::Tasti { .. } | Richiesta::ScartaProposta { .. })), "{v:?}");
+    assert!(cx.debug_bounds("suggerimento-scheda-1").is_some(), "resta finché il custode non conferma");
+    fai(cx, &|f| f.evento(Evento::PropostaChiusa { proposta: 1, inviata: false }));
     assert!(cx.debug_bounds("suggerimento-scheda-1").is_none());
     // La × lo scarta senza aprirlo.
     fai(cx, &|f| {

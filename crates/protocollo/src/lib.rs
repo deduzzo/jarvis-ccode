@@ -63,6 +63,8 @@ pub enum Richiesta {
     /// La finestra ha salvato un file della sessione dall'editor: lo si dice al coordinatore.
     FileSalvato { id: u64, percorso: PathBuf },
     ScartaProposta { proposta: u64 },
+    /// Mette il testo della proposta nel prompt senza inviarlo, con gli stessi controlli dell'invio.
+    ModificaProposta { proposta: u64 },
     /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
     ApriLibero { da: u64, comando: String },
     /// Dalla finestra: un terminale di servizio in `cartella`, o nella casa dell'utente.

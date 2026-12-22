@@ -3994,6 +3994,39 @@ fn proposta_decade_se_l_utente_scrive_altro() {
     cu.ferma();
 }
 
+/// «Modifica» scrive il testo su una riga sola e senza Invio; con una bozza non tocca niente.
+#[test]
+fn proposta_da_modificare_non_parte() {
+    let d = tempfile::tempdir().unwrap();
+    // `cat` non chiede l'incolla protetto: un a capo sarebbe un Invio.
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    let proponi = |c: &mut Cliente, testo: &str| {
+        strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": s, "testo": testo, "motivo": "x"})).unwrap();
+        let Some(Evento::Proposta { info }) = c.aspetta(S, |e| matches!(e, Evento::Proposta { .. })) else { panic!() };
+        info.proposta
+    };
+    let n = proponi(&mut c, "RIGA-UNO\nRIGA-DUE");
+    c.manda(&Richiesta::ModificaProposta { proposta: n });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PropostaChiusa { proposta, inviata: false } if *proposta == n)).is_some());
+    aspetta_testo(&mut c, s, "RIGA-UNO RIGA-DUE");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(schermo_ora(&mut c, s).matches("RIGA-UNO").count(), 1, "inviato: cat lo avrebbe ripetuto");
+    // Ora c'è una bozza: la proposta seguente non si mescola e resta aperta.
+    let n = proponi(&mut c, "TERZA");
+    c.manda(&Richiesta::ModificaProposta { proposta: n });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    assert!(!schermo_ora(&mut c, s).contains("TERZA"));
+    c.manda(&Richiesta::ScartaProposta { proposta: n });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PropostaChiusa { proposta, .. } if *proposta == n)).is_some(), "era ancora aperta");
+    cu.ferma();
+}
+
 /// Il coordinatore ritira una proposta superata.
 #[test]
 fn proposta_ritirata_dal_coordinatore() {

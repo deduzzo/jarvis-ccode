@@ -3,10 +3,12 @@
 //! in una scheda con il testo intero, il motivo e i pulsanti. Compare solo quando la sessione ha
 //! finito e l'utente non sta scrivendo.
 
+use std::time::Instant;
+
 use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, Window, div, hsla, point, prelude::*, px, rgb};
 use protocollo::{InfoProposta, Linea, Richiesta, Sintesi};
 
-use crate::{Finestra, Suggerimento, richieste::accorciato};
+use crate::{Finestra, Suggerimento, richieste::{RITARDO_CLIC, accorciato}};
 
 const VIOLA: u32 = 0xc4b5fd;
 const BORDO: u32 = 0x6f5fb8;
@@ -60,7 +62,7 @@ impl Finestra {
 
     /// Esc richiude la scheda. `false` se non era in vista: allora Esc è per la sessione.
     pub(crate) fn chiudi_suggerimento(&mut self) -> bool {
-        let Some(n) = self.suggerimento_aperto.take() else { return false };
+        let Some((n, _)) = self.suggerimento_aperto.take() else { return false };
         self.proposte.get(&n).and_then(|p| self.suggerimento_di(p.id)).is_some()
     }
 
@@ -73,13 +75,19 @@ impl Finestra {
         }
     }
 
-    /// Mette il testo nel prompt senza inviarlo: lo finisce e lo manda l'utente.
+    /// I pulsanti che scrivono nella sessione valgono solo se la scheda è aperta da un po': il
+    /// secondo clic di un doppio clic cadrebbe su «Invia».
+    fn scheda_pronta(&self, n: u64) -> bool {
+        self.suggerimento_aperto.is_some_and(|(a, da)| a == n && da.elapsed() >= RITARDO_CLIC)
+    }
+
+    /// Mette il testo nel prompt senza inviarlo: lo finisce e lo manda l'utente. Il custode
+    /// ricontrolla la sessione e chiude la proposta solo se il testo è entrato.
     fn modifica_suggerimento(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.proposte.remove(&n) else { return };
-        self.clic_tessera(p.id, window, cx);
-        self.coll.manda(Richiesta::Incolla { id: p.id, testo: p.testo, prompt: None });
-        self.coll.manda(Richiesta::ScartaProposta { proposta: n });
-        self.scrive_in.insert(p.id);
+        cx.stop_propagation();
+        let Some(id) = self.proposte.get(&n).map(|p| p.id).filter(|_| self.scheda_pronta(n)) else { return };
+        self.clic_tessera(id, window, cx);
+        self.coll.manda(Richiesta::ModificaProposta { proposta: n });
     }
 
     fn scarta_suggerimento(&mut self, n: u64, cx: &mut Context<Self>) {
@@ -100,7 +108,7 @@ impl Finestra {
         let fondo = righe as f32 * ch;
         let w = w - 8.;
         let base = || div().occlude().font_family(".SystemUIFont").text_size(px(car)).border_1().border_color(rgb(BORDO)).bg(rgb(FONDO)).text_color(rgb(0xe9e4ff));
-        let contenuto = if self.suggerimento_aperto == Some(n) {
+        let contenuto = if self.suggerimento_aperto.is_some_and(|(a, _)| a == n) {
             let bottone = |nome: &'static str, testo: &'static str, colore: u32| {
                 div()
                     .debug_selector(move || format!("suggerimento-{nome}-{id}"))
@@ -147,8 +155,10 @@ impl Finestra {
                         .flex_wrap()
                         .gap(px(6.))
                         .child(bottone("invia", "Invia", 0x1f5f57).on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                            this.coll.manda(Richiesta::InviaProposta { proposta: n });
                             cx.stop_propagation();
+                            if this.scheda_pronta(n) {
+                                this.coll.manda(Richiesta::InviaProposta { proposta: n });
+                            }
                         })))
                         .child(bottone("modifica", "Modifica", 0x1d3a63).on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.modifica_suggerimento(n, window, cx))))
                         .child(bottone("scarta", "Scarta", 0x3a2a3a).on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.scarta_suggerimento(n, cx)))),
@@ -185,7 +195,7 @@ impl Finestra {
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.scarta_suggerimento(n, cx))),
                 )
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                    this.suggerimento_aperto = Some(n);
+                    this.suggerimento_aperto = Some((n, Instant::now()));
                     cx.stop_propagation();
                     cx.notify();
                 }))
