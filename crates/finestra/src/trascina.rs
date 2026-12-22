@@ -14,13 +14,13 @@ use crate::Finestra;
 pub fn da_incollare(percorsi: &[PathBuf]) -> Option<String> {
     // Un carattere di controllo non passa dall'incolla: il percorso ne uscirebbe diverso.
     let buoni = percorsi.iter().filter_map(|p| p.to_str()).filter(|p| !p.chars().any(char::is_control));
-    let testo: String = buoni.map(|p| protetto(p) + " ").collect();
+    let testo: String = buoni.filter_map(protetto).map(|p| p + " ").collect();
     (!testo.is_empty()).then_some(testo)
 }
 
 /// Come Terminale: una barra rovesciata davanti a ciò che la shell interpreterebbe.
 #[cfg(not(windows))]
-fn protetto(p: &str) -> String {
+fn protetto(p: &str) -> Option<String> {
     let mut fuori = String::with_capacity(p.len() + 8);
     for c in p.chars() {
         if c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '/' | '.' | '_' | '-' | '+' | ',' | ':' | '@' | '%') {
@@ -28,14 +28,24 @@ fn protetto(p: &str) -> String {
         }
         fuori.push(c);
     }
-    fuori
+    Some(fuori)
 }
 
 /// Su Windows la barra rovesciata separa le cartelle: si usano le virgolette, che un nome di file
-/// non può contenere.
+/// non può contenere. Fra virgolette PowerShell interpreta ancora `$` e gli apici inversi: un nome
+/// così si rifiuta.
+#[cfg(any(windows, test))]
+fn per_windows(p: &str) -> Option<String> {
+    if p.chars().any(|c| matches!(c, '$' | '`' | '"')) {
+        return None;
+    }
+    let semplice = p.chars().all(|c| c.is_alphanumeric() || matches!(c, '\\' | '/' | '.' | '_' | '-' | ':'));
+    Some(if semplice { p.to_string() } else { format!("\"{p}\"") })
+}
+
 #[cfg(windows)]
-fn protetto(p: &str) -> String {
-    if p.chars().all(|c| c.is_alphanumeric() || matches!(c, '\\' | '/' | '.' | '_' | '-' | ':')) { p.to_string() } else { format!("\"{p}\"") }
+fn protetto(p: &str) -> Option<String> {
+    per_windows(p)
 }
 
 impl Finestra {
@@ -84,6 +94,15 @@ mod tests {
             testo(&["/Users/a/Desktop/Screenshot 2026-12-22 alle 08.45.33.png", "/tmp/è (1) $HOME'`;.txt"]).as_deref(),
             Some(r"/Users/a/Desktop/Screenshot\ 2026-12-22\ alle\ 08.45.33.png /tmp/è\ \(1\)\ \$HOME\'\`\;.txt ")
         );
+    }
+
+    #[test]
+    fn su_windows_un_nome_non_diventa_un_comando() {
+        assert_eq!(per_windows(r"C:\foto\a.png").as_deref(), Some(r"C:\foto\a.png"));
+        assert_eq!(per_windows(r"C:\foto\a b (100%).png").as_deref(), Some("\"C:\\foto\\a b (100%).png\""));
+        // Fra virgolette PowerShell eseguirebbe comunque $(…) e gli apici inversi.
+        assert_eq!(per_windows(r"C:\foto\$(calc).png"), None);
+        assert_eq!(per_windows(r"C:\foto\a`b.png"), None);
     }
 
     #[test]
