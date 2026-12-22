@@ -27,6 +27,8 @@ Per dare più spazio a una tessera, trascina il bordo tra due tessere vicine qua
 
 Per azzerare tutte le proporzioni fai **doppio clic sul bordo** oppure scegli **Disposizione automatica** nel menu del coordinatore. I bordi che sposterebbero una tessera ferma o in primo piano restano fissi.
 
+Passando il mouse su una tessera, il bordo e la barra del titolo si illuminano leggermente. Con un **clic** la tessera riceve subito la tastiera e più spazio.
+
 Per portare una tessera **in primo piano**, fai clic sull’icona **⤢** a destra nella barra del titolo oppure fai **doppio clic sulla barra**. La tessera occupa quasi tutto il mosaico e puoi scriverci subito.
 
 Le altre tessere restano in una striscia in basso, anche quando il coordinatore ne mette una in evidenza. Se il coordinatore è nel riquadro in basso a destra, possono disporsi anche sopra di lui. Se lo spazio è poco, restano visibili i titoli. Il colore di «aspetta te» segnala un permesso, una domanda o un mockup da valutare. Per vedere i dettagli puoi aprire **Da fare** o ingrandire la tessera.

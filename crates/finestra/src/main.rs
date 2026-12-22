@@ -86,7 +86,12 @@ const PULSANTE_PRIMO_PIANO_W: f32 = 26.;
 /// Quanto la tessera in primo piano sborda oltre il suo spazio, a sollevamento completo.
 const SOLLEVO: f32 = 6.0;
 /// Durata dello spostamento delle tessere, in secondi.
-const DURATA_CORSA: f32 = 0.22;
+const DURATA_CORSA: f32 = 0.12;
+
+/// Il bordo di una tessera non attiva sotto il puntatore.
+fn bordo_sotto(t: &temi::Tema) -> u32 {
+    temi::mescola(t.bordo, t.bordo_attivo, 0.5)
+}
 
 /// `~/Library/Application Support/jarvis-ccode`, o `REGIA_DATI`.
 fn dati() -> PathBuf {
@@ -133,8 +138,10 @@ pub struct Finestra {
     primo_piano: mosaico_vista::PrimoPiano,
     /// La scelta del primo piano già comunicata al custode su questo collegamento.
     ingrandita_inviata: Option<u64>,
-    /// La tastiera passa subito alla tessera, la disposizione aspetta il secondo clic.
-    attesa_doppio_clic: Option<gpui::Task<()>>,
+    /// La tastiera passa subito alla tessera, la disposizione cambia quando si rilascia il tasto.
+    clic_premuto: bool,
+    /// La tessera del primo clic su una barra: il secondo vale per lei anche se si è spostata.
+    primo_clic_barra: Option<u64>,
     /// Tessera in cui si sta scrivendo: tiene il suo rettangolo finché non si invia.
     fermo: Fermo,
     /// La sessione tenuta ferma che il custode conosce: il coordinatore non vi scrive.
@@ -1453,7 +1460,7 @@ impl Finestra {
         self.ricerca = None;
         self.mockup.riprendi_tasti();
         self.da_fare_aperto = false;
-        self.attesa_doppio_clic = None;
+        self.clic_premuto = false;
         self.ancora = None;
         self.selezione = None;
         self.attiva(id);
@@ -1531,7 +1538,7 @@ impl Finestra {
             self.evidenza.togli();
         }
         if self.attivo != Some(id) {
-            self.attesa_doppio_clic = None;
+            self.clic_premuto = false;
             self.attivo = Some(id);
             self.fermo.libera();
             self.da_chiudere = None;
@@ -1576,7 +1583,7 @@ impl Finestra {
     /// Ferma la tessera `a` dove sta ora, oppure appena il mosaico l'ha disposta.
     fn ferma(&mut self, a: u64, libera: bool) {
         // Se si scrive subito dopo il clic, si ferma la tessera nella nuova posizione.
-        let provvisoria = self.attesa_doppio_clic.take().is_some();
+        let provvisoria = std::mem::take(&mut self.clic_premuto);
         let r = self.rett.get(&a).copied().filter(|_| !provvisoria && self.rett_generazione == self.generazione);
         self.fermo.tasto(a, r, libera);
     }
@@ -2292,9 +2299,9 @@ impl Render for Finestra {
             let barra = div()
                 .id(("titolo-tessera", id))
                 .tooltip(|_, cx| cx.new(|_| Suggerimento("Doppio clic: in primo piano / torna al mosaico".into())).into())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    if ev.click_count == 2 {
-                        this.alterna_primo_piano(id, window, cx);
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                    if ev.click_count == 1 {
+                        this.primo_clic_barra = Some(id);
                     }
                 }))
                 .flex_1()
@@ -2347,6 +2354,8 @@ impl Render for Finestra {
                 } else {
                     tema.bordo
                 }))
+                .group("tessera")
+                .when(!attivo && avviso.is_none() && evidenziata != Some(id), |d| d.hover(|d| d.border_color(rgb(bordo_sotto(tema)))))
                 .rounded_md()
                 .overflow_hidden()
                 .on_mouse_down(
@@ -2364,15 +2373,7 @@ impl Render for Finestra {
                         let cambio = this.attivo != Some(id);
                         this.clic_tessera(id, window, cx);
                         if cambio {
-                            if ev.click_count == 1 && primo_piano.is_none() {
-                                this.attesa_doppio_clic = Some(cx.spawn(async move |this, cx| {
-                                    cx.background_executor().timer(Duration::from_millis(500)).await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.attesa_doppio_clic = None;
-                                        cx.notify();
-                                    });
-                                }));
-                            }
+                            this.clic_premuto = primo_piano.is_none();
                             // Lo stesso clic che attiva la tessera può già cominciare a selezionare.
                             if nel_corpo {
                                 this.ancora = this.punto_sotto(id, ev.position).map(|p| (id, p));
@@ -2422,6 +2423,7 @@ impl Render for Finestra {
                         .text_size(px(titolo_font))
                         .line_height(px(titolo_h))
                         .bg(rgb(tema.titolo))
+                        .when(!attivo, |d| d.group_hover("tessera", |d| d.bg(rgb(temi::mescola(tema.titolo, tema.bordo_attivo, 0.18)))))
                         .child(barra)
                         .child(Self::pulsante_primo_piano(id, primo_piano == Some(id), tema, cx))
                         .child(Self::pulsante_chiudi(id, self.da_chiudere == Some(id), tema, cx)),
@@ -2449,7 +2451,7 @@ impl Render for Finestra {
                     tessera
                         .with_animation(
                             ("sopra", self.generazione),
-                            Animation::new(Duration::from_millis(220)).with_easing(|t: f32| t * t * (3. - 2. * t)),
+                            Animation::new(Duration::from_secs_f32(DURATA_CORSA)).with_easing(|t: f32| t * t * (3. - 2. * t)),
                             move |el, e| solleva(el, d, e),
                         )
                         .into_any_element()
@@ -2904,6 +2906,14 @@ impl Render for Finestra {
             }))
             .track_focus(&self.fuoco)
             .on_key_down(cx.listener(Self::tasto))
+            // Prima delle tessere: al secondo clic sotto il puntatore può esserci altro, anche una ×.
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                let primo = this.primo_clic_barra.take();
+                if let Some(id) = primo.filter(|id| ev.button == MouseButton::Left && ev.click_count == 2 && this.tessera(*id).is_some()) {
+                    this.alterna_primo_piano(id, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
@@ -2912,6 +2922,10 @@ impl Render for Finestra {
                 }
                 // Trascinare dentro il terminale attivo seleziona il testo.
                 if ev.pressed_button != Some(MouseButton::Left) {
+                    // Il rilascio può essere avvenuto fuori dalla finestra.
+                    if this.clic_premuto {
+                        this.rilascia_bordo(cx);
+                    }
                     return;
                 }
                 let Some((id, ancora)) = this.ancora else { return };
@@ -3198,7 +3212,8 @@ impl Finestra {
             attivo: None,
             primo_piano: Default::default(),
             ingrandita_inviata: None,
-            attesa_doppio_clic: None,
+            clic_premuto: false,
+            primo_clic_barra: None,
             fermo: Fermo::default(),
             ferma_inviata: None,
             trovati: Vec::new(),
@@ -3341,7 +3356,7 @@ mod tests {
             });
             clic(cx, p, numero);
             vista.update(cx, |f, _| {
-                assert!(f.attesa_doppio_clic.is_none());
+                assert!(!f.clic_premuto);
                 f.primo_piano.aggiorna(&[1, 2, 3, 4, 5])
             })
         };
@@ -3370,6 +3385,96 @@ mod tests {
         assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Tasti { id: 2, .. })));
         // Anche se il sistema lo conta come secondo clic, la barra non deve scattare a sua volta.
         assert_eq!(icona(cx, 2, 2), None);
+    }
+
+    /// Un clic dà subito spazio alla tessera, senza aspettare un eventuale doppio clic; il secondo
+    /// clic sulla barra vale per quella tessera anche se sotto il puntatore ora c'è altro.
+    #[gpui::test]
+    fn il_clic_agisce_subito_e_il_doppio_clic_resta_suo(cx: &mut gpui::TestAppContext) {
+        let (coll, _richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            for id in 1..=5 {
+                let info = Info {
+                    id,
+                    cartella: std::env::temp_dir(),
+                    nome: format!("sessione {id}"),
+                    uuid: format!("prova-{id}"),
+                    sintesi: protocollo::Sintesi::InProduzione,
+                    libera: false,
+                    coordinatore: false,
+                    sola_lettura: false,
+                    locale: None,
+                    codex: false,
+                    goose: false,
+                };
+                f.evento(Evento::Aperta { info });
+            }
+            f
+        });
+        cx.run_until_parked();
+        let premi = |cx: &mut gpui::VisualTestContext, p, numero| {
+            cx.simulate_mouse_move(p, None, Default::default());
+            cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: numero, ..Default::default() });
+            cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        let area = |r: Rett| r.w * r.h;
+        // Nel corpo e sulla barra: l'orologio di prova non avanza, quindi nessuna attesa.
+        for dy in [40., 10.] {
+            for id in 1..=5 {
+                let r = vista.update(cx, |f, _| f.visto[&id]);
+                if vista.update(cx, |f, _| f.attivo) == Some(id) {
+                    continue;
+                }
+                premi(cx, point(px(r.x + 60.), px(r.y + dy)), 1);
+                vista.update(cx, |f, _| {
+                    assert_eq!(f.attivo, Some(id));
+                    assert!(area(f.visto[&id]) > area(r), "la {id} non è cresciuta subito");
+                });
+            }
+        }
+        // Col tasto premuto il mosaico sta fermo, o si selezionerebbe altro testo. Il rilascio
+        // fuori dalla finestra si scopre al primo movimento.
+        let (id, r) = vista.update(cx, |f, _| (1..=5).find(|i| f.attivo != Some(*i)).map(|i| (i, f.visto[&i])).unwrap());
+        let p = point(px(r.x + 60.), px(r.y + 40.));
+        cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: 1, ..Default::default() });
+        cx.run_until_parked();
+        vista.update(cx, |f, _| assert_eq!((f.attivo, f.visto[&id]), (Some(id), r)));
+        cx.simulate_mouse_move(p, None, Default::default());
+        cx.run_until_parked();
+        vista.update(cx, |f, _| assert!(area(f.visto[&id]) > area(r)));
+        let mut spostate = 0;
+        for id in 1..=5 {
+            if vista.update(cx, |f, _| f.attivo) == Some(id) {
+                continue;
+            }
+            let r = vista.update(cx, |f, _| f.visto[&id]);
+            let p = point(px(r.x + 60.), px(r.y + 10.));
+            premi(cx, p, 1);
+            let ora = vista.update(cx, |f, _| f.visto[&id]);
+            let sulla_barra = (ora.x..ora.x + ora.w).contains(&(r.x + 60.)) && (ora.y..ora.y + 20.).contains(&(r.y + 10.));
+            spostate += u32::from(!sulla_barra);
+            premi(cx, p, 2);
+            vista.update(cx, |f, _| {
+                assert_eq!((f.attivo, f.primo_piano.aggiorna(&[1, 2, 3, 4, 5])), (Some(id), Some(id)));
+                f.primo_piano.alterna(id);
+            });
+            vista.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        assert!(spostate > 0, "nessuna barra si è spostata: la prova non dice nulla");
+    }
+
+    /// Sotto il puntatore il bordo cambia, ma non si confonde con quello della tessera attiva.
+    #[test]
+    fn bordo_sotto_il_puntatore_distinguibile_in_ogni_tema() {
+        for t in temi::propri().iter().chain([&temi::notte()]) {
+            let b = bordo_sotto(t);
+            assert!(b != t.bordo && b != t.bordo_attivo, "{}", t.nome);
+        }
     }
 
     /// Trascinare nel corpo di una tessera seleziona il testo: su quella attiva e anche partendo
