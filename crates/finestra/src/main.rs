@@ -43,6 +43,7 @@ mod striscia;
 mod richieste;
 mod tasti;
 mod temi;
+mod suggerimento;
 mod terminali;
 mod trascina;
 mod aggiornamenti;
@@ -97,7 +98,7 @@ const PULSANTE_PRIMO_PIANO_W: f32 = 26.;
 /// Quanto la tessera in primo piano sborda oltre il suo spazio, a sollevamento completo.
 const SOLLEVO: f32 = 6.0;
 /// Durata dello spostamento delle tessere, in secondi.
-const DURATA_CORSA: f32 = 0.12;
+const DURATA_CORSA: f32 = 0.18;
 
 /// Il bordo di una tessera non attiva sotto il puntatore.
 fn bordo_sotto(t: &temi::Tema) -> u32 {
@@ -221,6 +222,10 @@ pub struct Finestra {
     schede: HashMap<u64, protocollo::Scheda>,
     /// Prompt proposti dal coordinatore, per numero.
     proposte: HashMap<u64, protocollo::InfoProposta>,
+    /// La proposta aperta in una scheda.
+    suggerimento_aperto: Option<u64>,
+    /// Le sessioni in cui l'utente ha scritto senza inviare.
+    scrive_in: std::collections::HashSet<u64>,
     /// Il coordinatore: modo, voce e id della sua sessione se è viva.
     coord: (protocollo::ModoCoordinatore, bool, Option<u64>),
     /// «Spegni» premuto una volta nella barra del coordinatore: aspetta la conferma.
@@ -340,7 +345,8 @@ fn riquadro_sollevato(r: Rett, e: f32) -> (Rett, f32, f32) {
     (Rett { x: r.x + 2. - d, y: r.y + 2. - dv, w: r.w - 4. + 2. * d, h: r.h - 4. + 2. * dv }, d, dv)
 }
 
-fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
+/// `alone` è 1 mentre la tessera vola al suo posto: un contorno acceso la fa seguire con gli occhi.
+fn solleva(el: gpui::Div, r: Rett, e: f32, alone: f32) -> gpui::Div {
     let (q, d, dv) = riquadro_sollevato(r, e);
     let nero = |a: f32| gpui::hsla(0., 0., 0., a * e);
     el.left(px(q.x))
@@ -354,6 +360,8 @@ fn solleva(el: gpui::Div, r: Rett, e: f32) -> gpui::Div {
             BoxShadow { color: nero(0.55), offset: point(px(3. * e), px(4. * e)), blur_radius: px(8.), spread_radius: px(0.), inset: false },
             // Ombra lontana, ampia e morbida: dà l'altezza.
             BoxShadow { color: nero(0.48), offset: point(px(10. * e), px(14. * e)), blur_radius: px(28.), spread_radius: px(0.), inset: false },
+            BoxShadow { color: gpui::hsla(0.47, 0.68, 0.62, 0.55 * alone), offset: point(px(0.), px(0.)), blur_radius: px(34.), spread_radius: px(0.), inset: false },
+            BoxShadow { color: gpui::hsla(0.47, 0.68, 0.62, alone), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * alone), inset: false },
             // Appena un alone del colore del bordo.
             BoxShadow { color: gpui::hsla(0.47, 0.7, 0.6, 0.06 * e), offset: point(px(0.), px(0.)), blur_radius: px(16.), spread_radius: px(1.), inset: false },
             // Filo di luce sul bordo alto.
@@ -1265,6 +1273,7 @@ impl Finestra {
                 self.discussioni.clear();
                 self.deploy.clear();
                 self.proposte.clear();
+                self.scrive_in.clear();
                 self.revisioni = Default::default();
                 self.pila.scollegato();
                 self.standby.scollegato();
@@ -1700,6 +1709,7 @@ impl Finestra {
         // Invio ed Esc chiudono ciò che si stava scrivendo: la tessera torna libera.
         let libera = bytes.contains(&b'\r') || bytes == b"\x1b";
         self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(bytes), prompt: None });
+        self.segna_bozza(a, bytes);
         // Il coordinatore è fuori dal mosaico e non ha una tessera da fermare.
         if self.coord.2 != Some(a) {
             self.ferma(a, libera);
@@ -1760,6 +1770,7 @@ impl Finestra {
         }
         // Un incolla non è un invio: la tessera resta ferma.
         self.coll.manda(Richiesta::Incolla { id: a, testo, prompt: None });
+        self.scrive_in.insert(a);
         if self.coord.2 != Some(a) {
             self.ferma(a, false);
         }
@@ -2244,8 +2255,22 @@ impl Render for Finestra {
         let movimento_ridotto = self.movimento_ridotto(cx);
         let adesso = Instant::now();
         let mut in_corsa = false;
+        // A che punto è il volo della tessera scelta. Le altre si attenuano solo mentre lei si sposta.
+        let quota = |c: &(Rett, Rett, Instant)| (adesso - c.2).as_secs_f32() / DURATA_CORSA;
+        let mut in_volo = mosaico_vista::volo(1.);
+        if let Some(a) = self.attivo.filter(|_| !movimento_ridotto && self.gesto.is_none())
+            && let Some((_, Posto::Intera(r) | Posto::SoloTitolo(r))) = posti.iter().find(|(id, _)| *id == a)
+            && let Some(c) = self.corsa.get(&a)
+        {
+            if c.1 != *r {
+                in_volo = mosaico_vista::volo(0.);
+            } else if c.0 != c.1 {
+                in_volo = mosaico_vista::volo(quota(c));
+            }
+        }
         self.corsa.retain(|id, _| stati.iter().any(|(i, _)| i == id));
-        self.scelte_comparse.retain(|id, _| stati.iter().any(|(i, _)| i == id) && self.attivo != Some(*id));
+        let resta: Vec<u64> = self.scelte_comparse.keys().copied().filter(|&id| stati.iter().any(|&(i, _)| i == id) && (self.attivo != Some(id) || self.riquadro_anche_attiva(id))).collect();
+        self.scelte_comparse.retain(|id, _| resta.contains(id));
         self.titolo_h = titolo_h;
         let mut elementi: Vec<gpui::AnyElement> = Vec::with_capacity(self.tessere.len());
         let mut sopra = None;
@@ -2262,16 +2287,19 @@ impl Render for Finestra {
             };
             self.rett.insert(id, r);
             // Dove disegnarla ora: a metà dello spostamento verso `r`, se ce n'è uno.
-            // Un percorso fra i due bracci della L può attraversare il coordinatore.
-            let d = if movimento_ridotto || aree.estensione.is_some() || self.gesto.is_some() {
+            // Fra i due bracci della L può passare sul coordinatore: lui si disegna dopo e resta sopra.
+            let d = if movimento_ridotto || self.gesto.is_some() {
                 r
             } else {
-                let t = |inizio: Instant| (adesso - inizio).as_secs_f32() / DURATA_CORSA;
                 let c = self.corsa.entry(id).or_insert((r, r, adesso));
                 if c.1 != r {
-                    *c = (mosaico_vista::tra(c.0, c.1, t(c.2), minimi), r, adesso);
+                    // Da dov'è disegnata ora, anche a metà di un altro spostamento.
+                    *c = (self.visto.get(&id).copied().unwrap_or(c.1), r, adesso);
                 }
-                let d = mosaico_vista::tra(c.0, c.1, t(c.2), minimi);
+                // La scelta parte per prima, le altre un attimo dopo.
+                let t = quota(c);
+                let t = if self.attivo == Some(id) { t } else { (t - 0.12) / 0.88 };
+                let d = mosaico_vista::tra(c.0, c.1, t, minimi);
                 in_corsa |= d != r;
                 d
             };
@@ -2315,16 +2343,17 @@ impl Render for Finestra {
             let mut copie: Vec<gpui::AnyElement> = Vec::new();
             let selezione = self.selezione.filter(|s| s.0 == id);
             // Dal coordinatore: proposta o consiglio sotto il terminale, discussione nel titolo.
-            let riga_coord = if intera { self.riga_coordinatore(id, ch, cx) } else { None };
+            let riga_coord = if intera { self.riga_coordinatore(id, ch) } else { None };
             let (avvisi_ibernazione, avvisi_h) = if intera { self.avvisi_ibernazione(id, cx) } else { (None, 0.) };
             let riga_h = if riga_coord.is_some() { ch } else { 0. };
-            let extra_h = riga_h + avvisi_h;
+            let extra_h = riga_h + avvisi_h + if self.suggerimento_riserva(id) { ch } else { 0. };
+            let suggerimento = if intera && self.gesto.is_none() { self.suggerimento(id, d.w - 4. - 2. * rientro_x, ch, f, cx) } else { None };
             let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
             let segno_revisione = self.segno_revisione(id, cx);
             let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
             // Non si vede bene nella barra: al centro della tessera, finché non è quella attiva.
-            let riquadro = (intera && !attivo && self.da_chiudere != Some(id))
+            let riquadro = (intera && (!attivo || self.riquadro_anche_attiva(id)) && self.da_chiudere != Some(id))
                 .then(|| self.riquadro_scelta(id, d, d.h - 4. - titolo_h, cx))
                 .flatten();
             let segno_deploy = if riquadro.is_none() { self.segno_deploy(id, cx) } else { None };
@@ -2679,9 +2708,12 @@ impl Render for Finestra {
                         .left(px(tremolio_x + rientro_x))
                         .top(px(tremolio_y + rientro_y))
                         .when(!attivo && self.attivo.is_some(), |d| d.opacity(0.8))
+                        // Il testo cambia misura di colpo: riappare mentre la tessera arriva.
+                        .when(attivo && in_volo.testo < 1., |d| d.opacity(in_volo.testo))
                         .children(copie)
                         .children(corpo)
-                        .children(zone),
+                        .children(zone)
+                        .children(suggerimento),
                 )
                 .children(strato)
                 .children(avvisi_ibernazione.map(|c| div().absolute().left_0().right_0().bottom(px(riga_h)).child(c)))
@@ -2691,18 +2723,18 @@ impl Render for Finestra {
             if attivo {
                 // In primo piano: la tessera si solleva sopra le vicine. Il contenuto resta fermo.
                 sopra = Some(if movimento_ridotto {
-                    solleva(tessera, d, 1.).into_any_element()
+                    solleva(tessera, d, 1., 0.).into_any_element()
                 } else {
                     tessera
                         .with_animation(
                             ("sopra", self.generazione),
                             Animation::new(Duration::from_secs_f32(DURATA_CORSA)).with_easing(|t: f32| t * t * (3. - 2. * t)),
-                            move |el, e| solleva(el, d, e),
+                            move |el, e| solleva(el, d, e, in_volo.alone),
                         )
                         .into_any_element()
                 });
             } else {
-                elementi.push(tessera.into_any_element());
+                elementi.push(tessera.when(d != r && in_volo.altre < 1., |t| t.opacity(in_volo.altre)).into_any_element());
             }
         }
         for d in dimensioni_nuove {
@@ -3112,7 +3144,7 @@ impl Render for Finestra {
                     this.esc_telefono(window, cx);
                     return;
                 }
-                if this.menu_coord.take_if(|h| *h == window.window_handle()).is_some() || this.aspetto_aperto.take().is_some() {
+                if this.menu_coord.take_if(|h| *h == window.window_handle()).is_some() || this.aspetto_aperto.take().is_some() || this.chiudi_suggerimento() {
                     cx.notify();
                     return;
                 }
@@ -3527,6 +3559,8 @@ impl Finestra {
             libero_annullato: false,
             schede: HashMap::new(),
             proposte: HashMap::new(),
+            suggerimento_aperto: None,
+            scrive_in: Default::default(),
             coord: Default::default(),
             spegni_coord: false,
             discussioni: Default::default(),

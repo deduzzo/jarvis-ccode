@@ -44,7 +44,7 @@ impl Finestra {
     /// Una sola misura per tutti i tagli e le maniglie. Riserva lo spazio per
     /// le righe del coordinatore e per il profilo più curvo usato nel mosaico.
     pub fn ingombri_mosaico(&self, visibili: &[u64]) -> (bool, f32) {
-        let consiglio = self.proposte.values().any(|p| visibili.contains(&p.id))
+        let consiglio = visibili.iter().any(|id| self.suggerimento_riserva(*id))
             || visibili.iter().any(|id| self.schede.get(id).is_some_and(|s| !s.consiglio.is_empty()));
         let curvatura = |a| {
             let (_, modo, nome) = aspetto::effettivo(&self.imp, a);

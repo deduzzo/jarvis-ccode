@@ -1,5 +1,6 @@
 //! Il riquadro al centro di una sessione che aspetta una scelta e non è quella attiva: si vede a
-//! colpo d'occhio e si risponde da lì. Sulla sessione attiva la richiesta torna nella barra.
+//! colpo d'occhio e si risponde da lì. Sulla sessione attiva la richiesta torna nella barra, tranne
+//! un mockup: nel terminale non se ne vede niente e la barra da sola non si nota.
 
 use std::time::Instant;
 
@@ -197,6 +198,22 @@ impl Finestra {
         let d = self.discussioni.values().find(|d| d.da == id && !d.confermata)?;
         let risposte = si_no(&|si| Azione::Manda(Richiesta::ConfermaDiscussione { discussione: d.discussione, si }));
         Some(Scelta { numero: d.discussione, segno: "⇄", tipo: "Vuole chiedere a un'altra", testo: format!("«{}»: {}", d.progetto, d.argomento), risposte })
+    }
+
+    /// Il riquadro serve anche se la sessione è quella attiva?
+    pub(crate) fn riquadro_anche_attiva(&self, id: u64) -> bool {
+        self.scelta_di(id).is_some_and(|s| matches!(s.risposte.first(), Some((_, _, Azione::Mockup(_)))))
+    }
+
+    /// L'utente ha già davanti ciò che la sessione aspetta: è quella attiva, si vede, e la
+    /// richiesta sta nel terminale o nel riquadro. Con il coordinatore in una finestra sua
+    /// il mosaico può essere coperto. Le altre scelte stanno solo nella barra: lì il tassello serve.
+    pub(crate) fn attesa_davanti(&self, id: u64) -> bool {
+        self.attivo == Some(id)
+            && self.attivo_visibile
+            && self.coord.2 != Some(id)
+            && self.imp.coordinatore.preset != crate::impostazioni::Preset::Separata
+            && (self.richieste.della(id).is_some() || self.scelta_di(id).is_none() || self.riquadro_anche_attiva(id))
     }
 
     /// Ciò che la sessione aspetta dall'utente, per la pila accanto al coordinatore. Vale anche il

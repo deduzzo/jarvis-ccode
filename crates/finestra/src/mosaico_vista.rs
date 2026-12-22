@@ -193,14 +193,57 @@ pub fn avviso_striscia(s: Sintesi, richiesta: Option<&TipoRichiesta>, domanda: b
     }
 }
 
-/// Rettangolo a metà strada fra `da` e `a`, con `t` da 0 a 1 e un'uscita morbida.
-pub fn tra(da: Rett, a: Rett, t: f32, minimi: Minimi) -> Rett {
-    // Quando torna visibile il corpo, non animarlo a partire dal solo titolo.
-    if !minimi.leggibile(da) && minimi.leggibile(a) {
-        return a;
+/// Quanta strada è fatta al tempo `t`: parte piano, corre, si posa piano. Con la partenza lenta
+/// l'occhio aggancia la tessera prima che si allontani. È la curva di Bézier (.45, 0, .15, 1).
+pub fn viaggio(t: f32) -> f32 {
+    if t <= 0. || t >= 1. {
+        return t.clamp(0., 1.);
     }
-    let t = t.clamp(0., 1.);
-    let e = 1. - (1. - t).powi(3);
+    let bezier = |a: f32, b: f32, u: f32| 3. * a * u * (1. - u).powi(2) + 3. * b * u * u * (1. - u) + u.powi(3);
+    let (mut basso, mut alto) = (0., 1.);
+    for _ in 0..20 {
+        let m = (basso + alto) / 2.;
+        if bezier(0.45, 0.15, m) < t { basso = m } else { alto = m }
+    }
+    bezier(0., 1., (basso + alto) / 2.)
+}
+
+/// Come si vede il volo della tessera scelta al tempo `t`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Volo {
+    /// Contorno acceso attorno alla scelta.
+    pub alone: f32,
+    /// Opacità del suo testo.
+    pub testo: f32,
+    /// Opacità delle tessere che le passano sotto.
+    pub altre: f32,
+}
+
+pub fn volo(t: f32) -> Volo {
+    if t >= 1. {
+        return Volo { alone: 0., testo: 1., altre: 1. };
+    }
+    let t = t.max(0.);
+    let liscio = |x: f32| {
+        let x = x.clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
+    Volo { alone: 1. - liscio((t - 0.7) / 0.3), testo: 0.3 + 0.7 * liscio((t - 0.45) / 0.55), altre: 1. - 0.6 * (std::f32::consts::PI * t).sin() }
+}
+
+/// Rettangolo a metà strada fra `da` e `a`, con `t` da 0 a 1.
+pub fn tra(da: Rett, a: Rett, t: f32, minimi: Minimi) -> Rett {
+    // Quando torna visibile il corpo, si parte dal posto del titolo ma già a misura leggibile,
+    // senza uscire dallo spazio che contiene partenza e arrivo.
+    let da = if !minimi.leggibile(da) && minimi.leggibile(a) {
+        let (x, y) = (da.x.min(a.x), da.y.min(a.y));
+        let (fx, fy) = ((da.x + da.w).max(a.x + a.w), (da.y + da.h).max(a.y + a.h));
+        let (w, h) = (da.w.max(minimi.w), da.h.max(minimi.h));
+        Rett { x: da.x.min(fx - w).max(x), y: da.y.min(fy - h).max(y), w, h }
+    } else {
+        da
+    };
+    let e = viaggio(t);
     let m = |x: f32, y: f32| if t >= 1. { y } else { x + (y - x) * e };
     Rett { x: m(da.x, a.x), y: m(da.y, a.y), w: m(da.w, a.w), h: m(da.h, a.h) }
 }
@@ -542,6 +585,36 @@ mod tests {
         let titolo = Rett { h: 18., w: 160., ..AREA };
         let r = tra(titolo, AREA, 0., Minimi { w: 230., h: 125. });
         assert!(r.h >= 125. && r.w >= 230., "{r:?}");
+    }
+
+    /// Dalla striscia dei titoli la tessera parte da dov'era, senza uscire dal percorso.
+    #[test]
+    fn dalla_striscia_si_parte_dal_proprio_posto() {
+        let titolo = Rett { x: 1200., y: 976., w: 160., h: 24. };
+        let a = Rett { h: 976., ..AREA };
+        let r = tra(titolo, a, 0., Minimi { w: 230., h: 125. });
+        assert_eq!(r, Rett { x: 1200., y: 875., w: 230., h: 125. });
+        assert_eq!(tra(titolo, a, 1., Minimi { w: 230., h: 125. }), a);
+    }
+
+    /// A 60 fotogrammi al secondo l'occhio deve poter seguire la tessera: nessun salto enorme.
+    #[test]
+    fn il_volo_si_segue_con_gli_occhi() {
+        let passi = (crate::DURATA_CORSA * 60.).ceil() as usize;
+        let e: Vec<f32> = (0..=passi).map(|i| viaggio(i as f32 / passi as f32)).collect();
+        assert_eq!((e[0], e[passi]), (0., 1.));
+        let salti: Vec<f32> = e.windows(2).map(|x| x[1] - x[0]).collect();
+        assert!(salti.iter().all(|s| (0. ..0.3).contains(s)), "{salti:?}");
+        assert!(salti[0] < 0.05, "parte piano: {salti:?}");
+    }
+
+    #[test]
+    fn il_volo_comincia_e_finisce_a_riposo() {
+        assert_eq!(volo(1.), Volo { alone: 0., testo: 1., altre: 1. });
+        assert_eq!(volo(3.), volo(1.));
+        let (inizio, meta) = (volo(0.), volo(0.5));
+        assert!(inizio.alone == 1. && inizio.testo < 0.4 && inizio.altre == 1.);
+        assert!(meta.alone == 1. && meta.altre < 0.5, "{meta:?}");
     }
 
     #[test]

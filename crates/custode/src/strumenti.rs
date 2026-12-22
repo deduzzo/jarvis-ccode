@@ -144,7 +144,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
                 st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: v, inviata: false }));
             }
             st.ordina(Ordine::Tutti(Evento::Proposta { info: info.clone() }));
-            Ok(json!({ "proposta": info.proposta, "nota": "Compare nella tessera: parte solo se l'utente preme «Invia»." }))
+            Ok(json!({ "proposta": info.proposta, "nota": "Compare nella tessera a turno finito: parte solo se l'utente preme «Invia» e decade se scrive altro." }))
         }
         "blocca_sessione" => {
             let id = numero(a, "id")?;
@@ -403,7 +403,8 @@ pub fn istruzioni() -> String {
      Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni (con «attesa»: da quanti secondi una sessione aspetta); \
      porta_in_primo_piano (ingrandisce e colora per qualche secondo una sessione che l'utente deve guardare; non la rende attiva, al più una volta ogni 2 secondi); leggi_schermo (ultime righe \
      di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
-     nella tessera); proponi_prompt (un prompt per una sessione: parte solo se l'utente preme «Invia»); ritira_proposta \
+     nella tessera); proponi_prompt (un prompt per una sessione: compare a turno finito, parte solo se l'utente preme «Invia», decade se scrive altro. \
+     Solo quando c'è un passo successivo utile, con un motivo chiaro; mai comandi di servizio come /compact); ritira_proposta \
      (quando una proposta è superata); standby e \
      riprendi; blocca_sessione (solo l'utente può sbloccare); apri_sessione (in sola lettura per informarti; in scrittura chiede all'utente). \
      Puoi leggere tutti i progetti. Non puoi scrivere in nessun progetto della cartella dei progetti. \

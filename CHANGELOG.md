@@ -11,6 +11,18 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Quando scegli una sessione la vedi arrivare: vola dal suo posto a quello grande sopra le altre, con un contorno acceso, mentre le altre si attenuano. Dura meno di due decimi di secondo.
+- La pila di chi ti aspetta non segnala più la sessione in cui sei già, se la richiesta è lì davanti a te. Se te ne vai senza rispondere, il tassello torna.
+- Il messaggio che il coordinatore ti suggerisce è più chiaro e non disturba: una riga **◆ Suggerimento** sul bordo del prompt, che non copre testo. Un clic la apre in una scheda col testo intero, il perché e **Invia**, **Modifica** o **Scarta**. Compare solo quando la sessione ha finito e tu non stai scrivendo, e sparisce se vai avanti con un altro messaggio.
+
+### Correzioni
+
+- Con il coordinatore in un riquadro in basso le sessioni saltavano da un posto all'altro senza animazione: ora si muovono come nelle altre posizioni.
+- Un mockup aperto dalla sessione in cui stai scrivendo si vede subito, nel riquadro al centro con **Guarda**: prima c'era solo una scritta nella barra e la sessione sembrava bloccata.
+- Se a un mockup rispondi scrivendo nel terminale, la sessione legge il messaggio e prosegue. Prima restava ferma ad aspettare il pannello.
+
 ## [v0.5.22] - 2026-12-22 18:17
 
 ### Novità

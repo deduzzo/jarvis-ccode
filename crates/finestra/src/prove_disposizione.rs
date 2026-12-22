@@ -174,13 +174,123 @@ fn la_pila_mostra_chi_aspetta_e_porta_alla_sessione(cx: &mut TestAppContext) {
         assert_eq!(f.attivo, Some(2));
         assert!(!f.primo_piano.contiene(1), "deve vedersi per intero");
     });
-    assert!(cx.debug_bounds("attesa-2").is_some(), "resta finché non è risolta");
+    assert!(cx.debug_bounds("attesa-2").is_none(), "è davanti all'utente: niente da segnalare");
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attesa-2").is_some(), "lasciata senza risposta, torna");
     vista.update(cx, |f, cx| {
         f.richieste.risposta(5, Instant::now());
         cx.notify();
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("attesa-2").is_none() && cx.debug_bounds("attesa-4").is_some());
+}
+
+/// Nel terminale non c'è traccia del mockup: anche nella sessione attiva si deve vedere.
+#[gpui::test]
+fn il_mockup_della_sessione_attiva_si_vede_al_centro_e_si_apre(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        let varianti = vec![protocollo::Variante { nome: "A".into(), url: "http://localhost:5173/".into() }];
+        f.evento(Evento::MockupAperto { info: protocollo::InfoMockup { mockup: 7, id: 1, domanda: "Quale?".into(), varianti } });
+        // Le altre richieste della sessione attiva si leggono già nel suo terminale.
+        chiede(f, 5, 2, permesso("cargo test", true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let r = vista.update(cx, |f, _| f.rett[&1]);
+    let riquadro = cx.debug_bounds("scelta-1").expect("manca il riquadro");
+    assert!((f32::from(riquadro.center().x) - (r.x + r.w / 2.)).abs() < 6.);
+    assert!(cx.debug_bounds("attesa-1").is_none() && cx.debug_bounds("attesa-2").is_some());
+    vista.update(cx, |f, cx| {
+        f.attiva(2);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scelta-2").is_none(), "il permesso resta nella barra e nel terminale");
+    assert!(cx.debug_bounds("attesa-1").is_some() && cx.debug_bounds("attesa-2").is_none());
+}
+
+/// Una riga sul bordo del prompt, solo a turno finito; con un clic la scheda intera.
+#[gpui::test]
+fn il_suggerimento_del_coordinatore_non_disturba(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let schermo = |ultima: &str| -> Vec<(u16, protocollo::Linea)> {
+        let b = "─".repeat(50);
+        ["⏺ Fatto.", "", b.as_str(), ultima, b.as_str(), "  auto mode on"].into_iter().zip(0..).map(|(t, i)| (i, protocollo::Linea { t: t.into(), s: vec![], l: vec![] })).collect()
+    };
+    let righe = |id, linee| Evento::Righe { id, cols: 60, righe: 6, cursore: None, completo: true, linee, app_cursore: false, scorrimento: 0 };
+    let proposta = |n| Evento::Proposta { info: protocollo::InfoProposta { proposta: n, id: 1, testo: "Aggiungi la prova".into(), motivo: "manca".into() } };
+    let fai = |cx: &mut VisualTestContext, f: &dyn Fn(&mut Finestra)| {
+        vista.update(cx, |v, cx| {
+            f(v);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    fai(cx, &|f| {
+        f.attiva(1);
+        f.evento(righe(1, schermo("❯ ")));
+    });
+    let misura = vista.update(cx, |f, _| f.tessera(1).unwrap().inviate);
+    // Mentre lavora non si vede.
+    fai(cx, &|f| {
+        f.evento(proposta(1));
+        f.tessera_mut(1).unwrap().info.sintesi = protocollo::Sintesi::InProduzione;
+    });
+    assert!(cx.debug_bounds("suggerimento-1").is_none());
+    fai(cx, &|f| f.tessera_mut(1).unwrap().info.sintesi = protocollo::Sintesi::AspettaPrompt);
+    let riga = cx.debug_bounds("suggerimento-1").expect("a turno finito si vede");
+    let (y, ch) = vista.update(cx, |f, _| (f.origine_testo(1).unwrap().1, f.celle[&1].1));
+    let (su, giu) = (f32::from(riga.origin.y) - y, f32::from(riga.bottom()) - y);
+    assert!(su >= ch - 1. && giu <= 3. * ch + 7., "fra l'ultima riga di testo e il prompt: {su} {giu} con righe da {ch}");
+    vista.update(cx, |f, _| assert_eq!(f.tessera(1).unwrap().inviate, misura, "il terminale non cambia misura"));
+    // Un dialogo al posto del prompt, o una bozza, lo nascondono.
+    fai(cx, &|f| f.evento(righe(1, schermo("❯ 1. Yes"))));
+    assert!(cx.debug_bounds("suggerimento-1").is_none());
+    fai(cx, &|f| f.evento(righe(1, schermo("❯ "))));
+    cx.simulate_input("a");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("suggerimento-1").is_none(), "l'utente sta scrivendo");
+    fai(cx, &|f| f.scrive_in.clear());
+    // Il clic apre la scheda, Esc la richiude, senza rispondere.
+    rx.try_iter().for_each(drop);
+    clic(cx, "suggerimento-1");
+    assert!(cx.debug_bounds("suggerimento-scheda-1").is_some() && cx.debug_bounds("suggerimento-1").is_none());
+    cx.dispatch_action(Chiudi);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("suggerimento-1").is_some() && cx.debug_bounds("suggerimento-scheda-1").is_none());
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::InviaProposta { .. } | Richiesta::ScartaProposta { .. } | Richiesta::Tasti { .. })));
+    // Aperta ma nascosta perché la sessione è ripartita: Esc serve a interromperla.
+    clic(cx, "suggerimento-1");
+    fai(cx, &|f| f.tessera_mut(1).unwrap().info.sintesi = protocollo::Sintesi::InProduzione);
+    vista.update(cx, |f, _| assert!(!f.chiudi_suggerimento(), "Esc passa al terminale"));
+    fai(cx, &|f| f.tessera_mut(1).unwrap().info.sintesi = protocollo::Sintesi::AspettaPrompt);
+    clic(cx, "suggerimento-1");
+    clic(cx, "suggerimento-invia-1");
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::InviaProposta { proposta: 1 })));
+    // «Modifica» lo mette nel prompt senza inviarlo.
+    clic(cx, "suggerimento-modifica-1");
+    let v: Vec<_> = rx.try_iter().collect();
+    assert!(v.iter().any(|r| matches!(r, Richiesta::Incolla { id: 1, testo, prompt: None } if testo == "Aggiungi la prova")), "{v:?}");
+    assert!(v.iter().any(|r| matches!(r, Richiesta::ScartaProposta { proposta: 1 })) && !v.iter().any(|r| matches!(r, Richiesta::Tasti { .. })));
+    assert!(cx.debug_bounds("suggerimento-scheda-1").is_none());
+    // La × lo scarta senza aprirlo.
+    fai(cx, &|f| {
+        f.scrive_in.clear();
+        f.evento(proposta(2));
+    });
+    clic(cx, "suggerimento-via-1");
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::ScartaProposta { proposta: 2 })));
+    assert!(cx.debug_bounds("suggerimento-1").is_none() && cx.debug_bounds("suggerimento-scheda-1").is_none());
 }
 
 #[gpui::test]
@@ -837,6 +947,67 @@ fn banco_zone(cx: &mut TestAppContext, file: PathBuf) -> (Entity<Finestra>, &mut
     });
     cx.run_until_parked();
     (vista, cx)
+}
+
+/// Scegliendo una sessione la si vede partire dal suo posto e arrivare, dovunque stia il coordinatore.
+#[gpui::test]
+fn la_scelta_vola_al_suo_posto_con_ogni_posizione_del_coordinatore(cx: &mut TestAppContext) {
+    use impostazioni::Preset::*;
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let fai = |cx: &mut VisualTestContext, f: &dyn Fn(&mut Finestra)| {
+        vista.update(cx, |v, cx| {
+            f(v);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let passa = |cx: &mut VisualTestContext, ms: u64| fai(cx, &|f| f.corsa.values_mut().for_each(|c| c.2 -= Duration::from_millis(ms)));
+    let dov_e = |cx: &mut VisualTestContext, id: u64| vista.update(cx, |f, _| (f.visto[&id], f.rett[&id]));
+    let strada = |da: Rett, a: Rett, ora: Rett| ((ora.x - da.x) + (ora.y - da.y)) / ((a.x - da.x) + (a.y - da.y));
+    for p in [Fascia, Sinistra, Destra, Riquadro, RiquadroSinistra, Separata] {
+        fai(cx, &|f| {
+            f.imp.riduci_movimento = false;
+            f.imp.coordinatore.preset = p;
+            f.attiva(1);
+        });
+        passa(cx, 1000);
+        let (da, _) = dov_e(cx, 6);
+        fai(cx, &|f| f.attiva(6));
+        let (ora, a) = dov_e(cx, 6);
+        assert!(da != a && ora != a && strada(da, a, ora) < 0.5, "{p:?}: salta subito a destinazione");
+        passa(cx, 60);
+        let (meta, _) = dov_e(cx, 6);
+        assert!(meta != da && meta != a, "{p:?}: {da:?} {meta:?} {a:?}");
+        // Se si cambia idea a metà, riparte da dov'è: nessun salto.
+        fai(cx, &|f| f.attiva(4));
+        let (ora, _) = dov_e(cx, 6);
+        assert!((ora.x - meta.x).abs() + (ora.y - meta.y).abs() < 0.5 * ((a.x - da.x).abs() + (a.y - da.y).abs()), "{p:?}: {meta:?} {ora:?}");
+        passa(cx, 1000);
+        for id in [1, 4, 6] {
+            let (ora, a) = dov_e(cx, id);
+            assert_eq!(ora, a, "{p:?}: arriva");
+        }
+        // Anche dalla striscia, quando un'altra è ingrandita.
+        fai(cx, &|f| f.primo_piano.alterna(4));
+        passa(cx, 1000);
+        fai(cx, &|f| {
+            f.attiva(6);
+            f.primo_piano.alterna(6);
+        });
+        let (ora, a) = dov_e(cx, 6);
+        assert!(ora != a && ora.h > 60., "{p:?}: {ora:?}");
+        passa(cx, 1000);
+        fai(cx, &|f| f.primo_piano.alterna(6));
+        passa(cx, 1000);
+    }
+    // Con «Riduci il movimento» è già al suo posto.
+    fai(cx, &|f| {
+        f.imp.riduci_movimento = true;
+        f.attiva(1);
+    });
+    let (ora, a) = dov_e(cx, 1);
+    assert_eq!(ora, a);
 }
 
 fn posti(vista: &Entity<Finestra>, cx: &mut VisualTestContext) -> std::collections::BTreeMap<u64, Rett> {

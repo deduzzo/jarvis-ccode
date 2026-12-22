@@ -311,7 +311,8 @@ pub struct Condiviso {
     pub attese: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<protocollo::Esito>>>>,
     /// Mockup aperti e chi aspetta la loro risposta.
     pub mockup: Mutex<crate::mockup::Registro>,
-    pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
+    /// `None`: l'utente ha risposto scrivendo nel terminale.
+    pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<protocollo::EsitoMockup>>>>,
     /// Dopo l'approvazione, ferma il server locale della variante scelta.
     pub spegni_server_mockup: AtomicBool,
     pub pila: Mutex<crate::pila::Pila>,
@@ -2908,7 +2909,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             match st.mockup.lock().unwrap().rispondi(mockup, &esito) {
                 Ok(_) => {
                     if let Some(tx) = st.attese_mockup.lock().unwrap().remove(&mockup) {
-                        let _ = tx.send(esito);
+                        let _ = tx.send(Some(esito));
                     }
                     st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup, risposto: true }));
                     Some(Evento::Fatto)
@@ -3081,8 +3082,13 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                     // la riga. La notifica di Codex chiude il turno.
                     let codex = s.coordinatore && st.coord.lock().unwrap().modo == protocollo::ModoCoordinatore::Codex;
                     let invio = b.contains(&b'\r');
+                    // Un Invio a vuoto non è una risposta.
+                    let messaggio = b == b"\r" && s.bozza.load(Ordering::Acquire);
                     if !s.tasti_persona(b) {
                         return Some(errore("Sessione in chiusura. Tasti non inviati."));
+                    }
+                    if messaggio {
+                        mockup_risposto_nel_terminale(st, id);
                     }
                     if codex && invio {
                         s.bozza.store(false, Ordering::Release);
@@ -3247,6 +3253,12 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             }
             // Il prompt è partito. La persona può aver già iniziato la riga successiva.
             if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
+                // L'utente è andato avanti da solo: il suggerimento del coordinatore è superato.
+                if !s.prompt_in_attesa() {
+                    for n in blocca(&st.proposte).della_sessione(id) {
+                        st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: false }));
+                    }
+                }
                 s.conferma_prompt();
             }
             if let Some(scheda) = st.schede.lock().unwrap().dagli_hook(id, &evento) {
@@ -3352,6 +3364,23 @@ fn chiusa_dall_altra_parte(f: &Flusso) -> bool {
     sistema::ipc::chiuso_dall_altra_parte(f)
 }
 
+const NEL_TERMINALE: &str = "Mentre il mockup era aperto ha scritto nel terminale: il suo messaggio arriva adesso e vale come risposta.";
+
+/// L'utente ha inviato un messaggio nel terminale di una sessione ferma su un mockup. L'agente lo
+/// legge solo quando la chiamata finisce: senza chiuderla resterebbe appesa al pannello.
+fn mockup_risposto_nel_terminale(st: &Condiviso, id: u64) {
+    let n = {
+        let mut reg = blocca(&st.mockup);
+        let Some(n) = reg.in_attesa_di(id) else { return };
+        reg.chiudi(n);
+        n
+    };
+    if let Some(tx) = blocca(&st.attese_mockup).remove(&n) {
+        let _ = tx.send(None);
+    }
+    st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: true }));
+}
+
 /// Mostra il mockup e aspetta l'utente, senza scadenza: finisce con la risposta, l'uscita della
 /// sessione o la chiamata interrotta (connessione chiusa). Mai una consegna senza risposta.
 fn attendi_mockup(
@@ -3398,7 +3427,9 @@ fn attendi_mockup(
     if st.mockup.lock().unwrap().chiudi(n) {
         st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
     }
-    let esito = esito?;
+    let Some(esito) = esito? else {
+        return Ok((protocollo::EsitoMockup::Rimandato, Some(NEL_TERMINALE.into())));
+    };
     let nota = match &esito {
         protocollo::EsitoMockup::Approvato { variante } if st.spegni_server_mockup.load(Ordering::Acquire) => {
             varianti.iter().find(|v| v.nome == *variante).and_then(|v| crate::server_sviluppo::spegni(st, s, &v.url))

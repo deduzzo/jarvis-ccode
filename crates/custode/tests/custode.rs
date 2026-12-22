@@ -2360,6 +2360,26 @@ fn mockup_aperto(c: &mut Cliente) -> protocollo::InfoMockup {
     }
 }
 
+/// Chi scrive nel terminale invece che nel pannello ha risposto: la chiamata non resta appesa.
+#[test]
+fn un_messaggio_nel_terminale_risponde_al_mockup() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, segreto) = con_una_sessione(d.path());
+    let filo = mostra(d.path(), id, &segreto, vec![variante("A")]);
+    let mockup = mockup_aperto(&mut c).mockup;
+    // Un Invio a vuoto o un testo non ancora inviato non sono una risposta.
+    tasti(&mut c, id, "\r");
+    tasti(&mut c, id, "la prima");
+    assert!(c.aspetta(Duration::from_millis(700), |e| matches!(e, Evento::MockupChiuso { .. })).is_none());
+    tasti(&mut c, id, "\r");
+    assert!(c.aspetta(S, |e| matches!(e, Evento::MockupChiuso { mockup: n, risposto: true } if *n == mockup)).is_some());
+    match filo.join().unwrap() {
+        Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: Some(nota) }) => assert!(nota.contains("terminale"), "{nota}"),
+        altro => panic!("{altro:?}"),
+    }
+    cu.ferma();
+}
+
 /// La porta la sceglie il sistema. Il server la comunica solo quando è in ascolto.
 const SERVER_MOCKUP: &str = r#"
 import os, signal, socket, time
@@ -3952,6 +3972,25 @@ fn discussione_a_tre() {
     c.manda(&Richiesta::ChiudiDiscussione { discussione: dk.discussione });
     assert_eq!(verso_k.join().unwrap().unwrap_err(), "discussione chiusa dall'utente");
     assert!(c.aspetta(S, |e| matches!(e, Evento::DiscussioneChiusa { discussione } if *discussione == dk.discussione)).is_some());
+    cu.ferma();
+}
+
+/// Se l'utente va avanti da solo, il suggerimento non resta lì.
+#[test]
+fn proposta_decade_se_l_utente_scrive_altro() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    strumento(d.path(), k, &seg_k, "proponi_prompt", serde_json::json!({"id": s, "testo": "PASSO", "motivo": "x"})).unwrap();
+    let Some(Evento::Proposta { info }) = c.aspetta(S, |e| matches!(e, Evento::Proposta { .. })) else { panic!() };
+    let r = Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "altro"}) };
+    let mut h = segnali(d.path());
+    h.manda(&r);
+    assert!(c.aspetta(S, |e| matches!(e, Evento::PropostaChiusa { proposta, inviata: false } if *proposta == info.proposta)).is_some());
     cu.ferma();
 }
 

@@ -87,7 +87,9 @@ impl Finestra {
     /// Da chiamare a ogni disegno della finestra principale: la pila segue le attese vere.
     pub(crate) fn aggiorna_attese(&mut self) -> bool {
         let attese = self.tessere.iter().filter_map(|t| self.attesa_di(t.info.id)).collect();
-        self.attese = self.pila_attese.aggiorna(attese, Instant::now());
+        // L'età si conserva anche per quella che si ha davanti: se la si lascia, torna al suo posto.
+        let tutte = self.pila_attese.aggiorna(attese, Instant::now());
+        self.attese = tutte.into_iter().filter(|(a, _)| !self.attesa_davanti(a.id)).collect();
         !self.attese.is_empty()
     }
 
