@@ -2906,6 +2906,25 @@ fn terminali_di_servizio_senza_sessioni() {
     cu.ferma();
 }
 
+/// La shell trova la cronologia dell'utente, non una nuova nella cartella di passaggio, e sa
+/// scrivere gli accenti anche se il custode è partito senza lingua.
+#[cfg(target_os = "macos")]
+#[test]
+fn il_terminale_libero_ha_la_cronologia_e_la_lingua_dell_utente() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = custode_con_zsh(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::ApriServizio { cartella: Some(d.path().to_path_buf()) });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. } | Evento::Errore { .. })) else { panic!("terminale") };
+    aspetta_testo(&mut c, info.id, "utente>");
+    tasti(&mut c, info.id, "touch perché; ls; echo STORIA=${HISTFILE:h:t} CARTELLA=${ZDOTDIR:t}\r");
+    aspetta_testo(&mut c, info.id, "STORIA=zdot-utente CARTELLA=zdot-utente");
+    let ora = schermo_ora(&mut c, info.id);
+    assert!(ora.lines().filter(|r| r.contains("perché")).count() > 1 && !ora.contains("perch?"), "{ora}");
+    cu.ferma();
+}
+
 /// Non va nello stato salvato, non va nella pila, e resta se la sessione d'origine esce.
 #[test]
 fn terminale_libero_non_salvato_ne_in_pila() {

@@ -4,7 +4,6 @@ use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, rgb};
 use protocollo::{InfoDeploy, Richiesta};
 use std::time::Instant;
 
-use crate::sovrapposta::Sopra;
 use crate::{Finestra, Suggerimento, fascia::bottone, mosaico_vista::CALDO, richieste};
 
 /// Tutto quello che serve per decidere.
@@ -66,11 +65,6 @@ impl Finestra {
 
     /// Il terminale in cui gira un deploy, sopra il mosaico.
     fn mostra_deploy(&mut self, terminale: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.scegli_terminale(terminale);
-        if self.libero.as_ref().is_some_and(|t| t.info.id == terminale) {
-            self.sopra = Some(Sopra::Libero);
-            self.fuoco.focus(window, cx);
-        }
-        cx.notify();
+        self.mostra_terminale(terminale, window, cx);
     }
 }

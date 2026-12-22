@@ -2161,7 +2161,9 @@ fn file_zsh(dir: &Path, utente: &Path) -> std::io::Result<()> {
     let passo = |f: &str| format!("ZDOTDIR=${{_REGIA_U:-{u}}}; [[ -r $ZDOTDIR/{f} ]] && . $ZDOTDIR/{f}; typeset -g _REGIA_U=$ZDOTDIR; ZDOTDIR={z}\n");
     std::fs::write(dir.join(".zshenv"), passo(".zshenv"))?;
     std::fs::write(dir.join(".zprofile"), passo(".zprofile"))?;
-    std::fs::write(dir.join(".zshrc"), passo(".zshrc"))?;
+    // `/etc/zshrc` ha già messo la cronologia nella cartella di passaggio: si torna a quella vera.
+    let cronologia = format!("[[ $HISTFILE == {z}/.zsh_history ]] && HISTFILE=${{_REGIA_U:-{u}}}/.zsh_history\n");
+    std::fs::write(dir.join(".zshrc"), cronologia + &passo(".zshrc"))?;
     std::fs::write(
         dir.join(".zlogin"),
         "ZDOTDIR=$_REGIA_U; [[ -r $ZDOTDIR/.zlogin ]] && . $ZDOTDIR/.zlogin; unset _REGIA_U\n\

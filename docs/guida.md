@@ -119,11 +119,13 @@ Con **⌘+clic** su ciò che compare in un terminale:
 - **file di testo**: si apre nell'editor sopra il mosaico, alla riga indicata. ⌘S salva, ⌘F cerca, ⌘W o ✕ chiude. Se ci sono modifiche non salvate, Jarvis CCode chiede prima di chiudere. La sessione non sa del salvataggio: diglielo tu se serve (il coordinatore è avvisato).
 - **immagine**: si apre in grande. Esc chiude.
 - **link**: basta un clic, senza ⌘. Sul Mac la pagina si apre sopra il mosaico. **Stacca** la sposta in una finestra legata a Jarvis CCode, che si chiude con lui. ⌘W o ✕ chiude. Il browser di sistema non si apre da solo. Gli accessi ai siti restano salvati, separati da quelli di Safari e Chrome. Alcuni siti, come Google, possono rifiutare il login in una pagina incorporata: in quel caso usa un altro metodo, per esempio l’email. Su Linux e Windows trovi **Apri nel browser**.
-- **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. ✕ lo nasconde, ⌘W lo chiude.
+- **comando**: si apre in un **terminale libero**, già scritto ma non avviato. Parte solo con il tuo Invio. **—** lo riduce a un pulsante in basso, ⌘W lo chiude.
 
 ### Terminali di servizio
 
-Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, utile per login, `sudo` e programmi interattivi. Parte nella cartella della sessione attiva, oppure nella tua casa se la sessione è bloccata o non ce n’è una. **+ Nuovo** ne apre un altro, fino a otto, e le schede passano dall’uno all’altro. ✕ li nasconde senza fermarli: li ritrovi dallo stesso pulsante. ⌘W chiude quello in vista. Sono fuori dalla gabbia e il coordinatore non li vede.
+Con **▣ Terminale** nella barra in alto apri la tua shell sopra il mosaico, utile per login, `sudo` e programmi interattivi. Parte nella cartella della sessione attiva, oppure nella tua casa se la sessione è bloccata o non ce n’è una. **+ Nuovo**, in basso a destra, ne apre un altro, fino a otto.
+
+Ogni terminale è una finestra libera: trascinala dal titolo, ridimensionala dall’angolo in basso a destra e continua a usare le sessioni accanto. I tasti vanno dove hai fatto l’ultimo clic. **—** la riduce a un pulsante in basso, senza fermare niente; un clic sul pulsante la riapre dov’era. **▣ Terminale** le apre tutte a ventaglio e, se sono già tutte aperte, le riduce. ⌘W chiude il terminale che ha la tastiera. Sono fuori dalla gabbia e il coordinatore non li vede.
 
 ### Comandi da eseguire a mano
 

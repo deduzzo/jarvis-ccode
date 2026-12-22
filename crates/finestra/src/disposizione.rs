@@ -36,6 +36,8 @@ pub enum Gesto {
     Attiva { verticale: bool, lunga: f32, presa: Point<Pixels>, mosso: bool },
     /// Il confine fra vicine e lontane.
     Zone { bordo: zone::Bordo, presa: Point<Pixels>, mosso: bool },
+    /// La finestra di un terminale: si sposta, o con `misura` si ridimensiona.
+    Terminale { id: u64, misura: bool, iniziale: Rett, presa: Point<Pixels>, mosso: bool },
 }
 
 impl Finestra {
@@ -334,6 +336,7 @@ impl Finestra {
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.rilascia_bordo(cx);
         }
+        let alta = self.altezza_mosaico(window.viewport_size().height.into());
         match &mut self.gesto {
             Some(Gesto::Coordinatore { iniziale, presa, mosso }) => {
                 let v = window.viewport_size();
@@ -349,7 +352,7 @@ impl Finestra {
                     return;
                 }
                 *mosso = true;
-                aree::trascina(&mut self.imp.coordinatore, *iniziale, dx, dy, v.width.into(), v.height.into());
+                aree::trascina(&mut self.imp.coordinatore, *iniziale, dx, dy, v.width.into(), alta);
             }
             Some(Gesto::Attiva { verticale, lunga, presa, mosso }) => {
                 let delta = ev.position - *presa;
@@ -374,6 +377,15 @@ impl Finestra {
                 let vicine = bordo.vicine + if bordo.prima { delta } else { -delta };
                 self.imp.confine = Some((bordo.affiancate, zone::scatto(vicine / bordo.totale)));
             }
+            Some(Gesto::Terminale { id, misura, iniziale, presa, mosso }) => {
+                let delta = ev.position - *presa;
+                if !*mosso && f32::from(delta.x).abs().max(f32::from(delta.y).abs()) <= zone::SOGLIA_TRASCINAMENTO {
+                    return;
+                }
+                *mosso = true;
+                let (id, misura, iniziale) = (*id, *misura, *iniziale);
+                self.trascina_terminale(id, misura, iniziale, delta, window);
+            }
             None => return,
         }
         cx.notify();
@@ -387,7 +399,7 @@ impl Finestra {
         let Some(gesto) = self.gesto.take() else { return };
         match gesto {
             Gesto::Coordinatore { mosso: true, .. } | Gesto::Attiva { mosso: true, .. } | Gesto::Zone { mosso: true, .. } => self.salva_impostazioni(),
-            Gesto::Coordinatore { mosso: false, .. } | Gesto::Attiva { mosso: false, .. } | Gesto::Zone { mosso: false, .. } => {}
+            Gesto::Coordinatore { mosso: false, .. } | Gesto::Attiva { mosso: false, .. } | Gesto::Zone { mosso: false, .. } | Gesto::Terminale { .. } => {}
         }
         cx.notify();
     }

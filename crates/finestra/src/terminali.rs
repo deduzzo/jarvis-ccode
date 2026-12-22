@@ -1,17 +1,74 @@
-//! I terminali di servizio: shell dell'utente fuori dal mosaico, quante ne servono. Uno è in vista
-//! (`Finestra::libero`), gli altri restano vivi in `Finestra::altri_liberi`.
+//! I terminali di servizio: shell dell'utente fuori dal mosaico, quante ne servono. Ognuna ha la sua
+//! finestra libera sopra le sessioni, che si sposta dal titolo e non blocca niente, e si riduce a un
+//! pulsante nella striscia in basso.
 
-use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Window, div, prelude::*, px, rgb};
+use mosaico::Rett;
 use protocollo::{Info, Richiesta};
 use std::time::{Duration, Instant};
 
+use crate::disposizione::Gesto;
 use crate::sovrapposta::Sopra;
-use crate::{Finestra, Tessera, richieste::accorciato};
+use crate::{Finestra, Suggerimento, Tessera, richieste::accorciato};
 
 const TEAL: u32 = 0x5ee0d0;
 
-/// Oltre, la riga delle schede non si leggerebbe più.
+/// Oltre, il ventaglio e i pulsanti non si leggerebbero più.
 const MASSIMO: usize = 8;
+
+/// La striscia dei pulsanti, sotto le sessioni finché c'è un terminale: così non coprono niente e
+/// ridurre una finestra non sposta il mosaico.
+pub(crate) const STRISCIA: f32 = 30.;
+
+/// Sotto la barra dell'app.
+const CIMA: f32 = 44.;
+const TITOLO: f32 = 32.;
+/// Fra una finestra e la seguente nel ventaglio: resta scoperto il titolo.
+const PASSO: f32 = 34.;
+const MINIMA: (f32, f32) = (340., 180.);
+
+/// Un terminale di servizio e la sua finestra.
+pub(crate) struct Libero {
+    pub(crate) t: Tessera,
+    /// Il posto nel ventaglio, stabile finché vive.
+    posto: usize,
+    /// Dove l'ha messa l'utente; senza, sta nel ventaglio.
+    rett: Option<Rett>,
+    pub(crate) ridotto: bool,
+}
+
+/// Chi riceve i tasti quando niente copre le sessioni.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Fuoco {
+    #[default]
+    Mosaico,
+    /// Un terminale chiesto e non ancora arrivato: i tasti non vanno a nessun altro.
+    Atteso,
+    Su(u64),
+}
+
+/// Lo spazio in cui le finestre possono stare: tutte intere, fra la barra e la striscia.
+fn spazio(vw: f32, vh: f32) -> Rett {
+    Rett { x: 8., y: CIMA, w: (vw - 16.).max(1.), h: (vh - CIMA - STRISCIA - 4.).max(1.) }
+}
+
+/// Riporta `r` nello spazio, senza scendere sotto la misura leggibile finché ci sta.
+fn dentro(r: Rett, vw: f32, vh: f32) -> Rett {
+    let a = spazio(vw, vh);
+    let (w, h) = (r.w.max(MINIMA.0).min(a.w), r.h.max(MINIMA.1).min(a.h));
+    Rett { x: r.x.min(a.x + a.w - w).max(a.x), y: r.y.min(a.y + a.h - h).max(a.y), w, h }
+}
+
+/// Il posto numero `i` del ventaglio.
+fn ventaglio(i: usize, vw: f32, vh: f32) -> Rett {
+    let a = spazio(vw, vh);
+    let (w, h) = ((a.w * 0.55).clamp(MINIMA.0, 960.).min(a.w), (a.h * 0.55).clamp(MINIMA.1, 560.).min(a.h));
+    // Il passo si stringe se otto finestre non ci stanno: l'ultima resta comunque intera.
+    let passo = |libero: f32| PASSO.min(libero / (MASSIMO - 1) as f32);
+    let (dx, dy) = (passo(a.w - w), passo(a.h - h));
+    let (x0, y0) = ((a.w - w - dx * 7.) / 2., (a.h - h - dy * 7.) / 2.);
+    Rett { x: a.x + x0 + dx * i as f32, y: a.y + y0 + dy * i as f32, w, h }
+}
 
 impl Finestra {
     /// Un terminale nuovo, nella cartella della sessione attiva o nella casa dell'utente. Una
@@ -21,134 +78,398 @@ impl Finestra {
         self.chiedi_terminale(Richiesta::ApriServizio { cartella }, window, cx);
     }
 
-    /// Chiede un terminale al custode e gli fa posto: quello in vista resta vivo fra gli altri.
+    /// Chiede un terminale al custode: la sua finestra compare quando arriva.
     pub(crate) fn chiedi_terminale(&mut self, r: Richiesta, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if !self.collegato {
             self.avviso = Some(("Custode non raggiungibile: il terminale non si può aprire.".into(), Instant::now()));
             return;
         }
-        if self.altri_liberi.len() + usize::from(self.libero.is_some()) >= MASSIMO {
+        if self.liberi.len() >= MASSIMO {
             self.avviso = Some((format!("Hai già {MASSIMO} terminali aperti: chiudine uno."), Instant::now()));
             return;
         }
         // Uno per volta: due risposte in arrivo non si distinguerebbero.
         if !self.libero_atteso {
-            self.altri_liberi.extend(self.libero.take());
             self.libero_atteso = true;
             self.libero_chiesto = Some(Instant::now());
             self.coll.manda(r);
         }
         self.libero_annullato = false;
-        self.sopra = Some(Sopra::Libero);
-        self.fuoco.focus(window, cx);
+        self.scopri(window, cx);
+        self.fuoco_terminale = Fuoco::Atteso;
     }
 
-    /// Il pulsante «Terminale» nella barra: mostra quelli aperti, o ne apre uno.
+    /// La tastiera torna alla finestra e ciò che la copriva si chiude; l'editor no.
+    fn scopri(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.sopra, Some(Sopra::Editor { .. })) {
+            self.sopra = None;
+        }
+        self.fuoco.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Il pulsante «Terminale» nella barra: apre a ventaglio quelli ridotti; se sono già tutti
+    /// aperti li riduce; se non ce n'è ne chiede uno.
     pub(crate) fn mostra_terminali(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.sopra, Some(Sopra::Editor { .. })) {
             return;
         }
-        self.riprendi_terminale();
-        if self.libero.is_none() && !self.libero_atteso {
+        if self.liberi.is_empty() {
             return self.nuovo_terminale(window, cx);
         }
-        self.sopra = Some(Sopra::Libero);
-        self.fuoco.focus(window, cx);
-        cx.notify();
+        // Coperti da altro non si vedono: si scoprono, non si riducono.
+        let riduci = self.sopra.is_none() && self.liberi.iter().all(|l| !l.ridotto);
+        self.scopri(window, cx);
+        // L'ordine del ventaglio lascia scoperti tutti i titoli.
+        self.liberi.sort_by_key(|l| l.posto);
+        for l in &mut self.liberi {
+            l.ridotto = riduci;
+        }
+        self.fuoco_al_primo();
+    }
+
+    /// La tastiera al terminale più in vista, o alle sessioni se sono tutti ridotti.
+    fn fuoco_al_primo(&mut self) {
+        self.fuoco_terminale = self.liberi.iter().rev().find(|l| !l.ridotto).map_or(Fuoco::Mosaico, |l| Fuoco::Su(l.t.info.id));
+    }
+
+    /// Porta davanti la finestra di `id`, aprendola se era ridotta, e le dà la tastiera.
+    pub(crate) fn mostra_terminale(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.liberi.iter().position(|l| l.t.info.id == id) else { return };
+        let mut l = self.liberi.remove(i);
+        l.ridotto = false;
+        self.liberi.push(l);
+        self.scopri(window, cx);
+        self.fuoco_terminale = Fuoco::Su(id);
+    }
+
+    fn riduci_terminale(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(l) = self.liberi.iter_mut().find(|l| l.t.info.id == id) {
+            l.ridotto = true;
+        }
+        self.fuoco_al_primo();
+        self.scopri(window, cx);
     }
 
     /// Il custode ha risposto con un errore mentre si aspettava un terminale: non si aspetta più.
     /// Se l'errore era di altro, il terminale si accoglie comunque quando arriva.
     pub(crate) fn terminale_rifiutato(&mut self) {
-        if std::mem::take(&mut self.libero_atteso) {
-            self.dopo_terminale();
+        if std::mem::take(&mut self.libero_atteso) && self.fuoco_terminale == Fuoco::Atteso {
+            self.fuoco_al_primo();
         }
     }
 
-    /// Il terminale appena annunciato è quello chiesto da questa finestra?
-    pub(crate) fn e_quello_chiesto(&mut self) -> bool {
-        self.libero_chiesto.take().is_some_and(|q| q.elapsed() < Duration::from_secs(10))
+    /// Il terminale è arrivato dal custode (solo se l'ha chiesto questa finestra).
+    pub(crate) fn libero_aperto(&mut self, info: Info) {
+        let id = info.id;
+        let deploy = self.deploy.values().any(|(d, _)| d.terminale == Some(id));
+        if !deploy {
+            // Quello di un'altra finestra non è nostro.
+            if !self.libero_chiesto.take().is_some_and(|q| q.elapsed() < Duration::from_secs(10)) {
+                return;
+            }
+            self.libero_atteso = false;
+            if std::mem::take(&mut self.libero_annullato) {
+                self.coll.manda(Richiesta::Chiudi { id });
+                return;
+            }
+        }
+        let posto = (0..).find(|p| self.liberi.iter().all(|l| l.posto != *p)).unwrap_or_default();
+        // Un deploy sta fra i pulsanti in basso: non copre le sessioni né prende la tastiera.
+        self.liberi.push(Libero { t: Tessera::nuova(info), posto, rett: None, ridotto: deploy });
+        if !deploy {
+            self.fuoco_terminale = Fuoco::Su(id);
+        }
+        self.coll.manda(Richiesta::Schermo { id });
     }
 
-    /// Senza un terminale in vista, l'ultimo degli altri ne prende il posto.
-    pub(crate) fn riprendi_terminale(&mut self) {
-        if self.libero.is_none() && !self.libero_atteso {
-            self.libero = self.altri_liberi.pop();
+    /// Il terminale è uscito: la tastiera, se era sua, passa al prossimo aperto o alle sessioni.
+    pub(crate) fn libero_uscito(&mut self, id: u64) -> bool {
+        let prima = self.liberi.len();
+        self.liberi.retain(|l| l.t.info.id != id);
+        if self.fuoco_terminale == Fuoco::Su(id) {
+            self.fuoco_al_primo();
         }
-    }
-
-    /// Quello in vista non c'è più: si passa a un altro, o si torna al mosaico.
-    pub(crate) fn dopo_terminale(&mut self) {
-        self.riprendi_terminale();
-        if self.libero.is_none() && !self.libero_atteso && matches!(self.sopra, Some(Sopra::Libero)) {
-            self.sopra = None;
-        }
+        self.liberi.len() < prima
     }
 
     /// Dopo una riconnessione restano i terminali che il custode ha ancora.
     pub(crate) fn terminali_vivi(&mut self, sessioni: &[Info]) {
-        let vivo = |t: &Tessera| sessioni.iter().any(|i| i.id == t.info.id);
-        self.libero = self.libero.take().filter(vivo);
-        self.altri_liberi.retain(vivo);
+        self.liberi.retain(|l| sessioni.iter().any(|i| i.id == l.t.info.id));
         // Una richiesta partita prima della caduta non avrà più risposta.
         self.libero_atteso = false;
         self.libero_annullato = false;
-        self.dopo_terminale();
-        for t in self.libero.iter().chain(&self.altri_liberi) {
-            self.coll.manda(Richiesta::Schermo { id: t.info.id });
+        match self.fuoco_terminale {
+            Fuoco::Su(id) if self.liberi.iter().any(|l| l.t.info.id == id) => {}
+            Fuoco::Mosaico => {}
+            _ => self.fuoco_al_primo(),
+        }
+        for l in &self.liberi {
+            self.coll.manda(Richiesta::Schermo { id: l.t.info.id });
         }
     }
 
     pub(crate) fn quanti_terminali(&self) -> usize {
-        self.altri_liberi.len() + usize::from(self.libero.is_some())
+        self.liberi.len()
     }
 
-    pub(crate) fn scegli_terminale(&mut self, id: u64) {
-        if let Some(i) = self.altri_liberi.iter().position(|t| t.info.id == id) {
-            let scelto = self.altri_liberi.remove(i);
-            self.altri_liberi.extend(self.libero.replace(scelto));
+    /// I tasti vanno a un terminale (o a quello in arrivo) e non alle sessioni?
+    pub(crate) fn tastiera_ai_terminali(&self) -> bool {
+        self.fuoco_terminale != Fuoco::Mosaico && !self.mosaico_coperto()
+    }
+
+    /// Il terminale che riceve i tasti.
+    pub(crate) fn terminale_attivo(&self) -> Option<&Tessera> {
+        let Fuoco::Su(id) = self.fuoco_terminale else { return None };
+        self.liberi.iter().find(|l| l.t.info.id == id && self.tastiera_ai_terminali()).map(|l| &l.t)
+    }
+
+    pub(crate) fn al_terminale(&self, bytes: &[u8]) {
+        if let Some(t) = self.terminale_attivo() {
+            use base64::Engine as _;
+            self.coll.manda(Richiesta::Tasti { id: t.info.id, b64: base64::engine::general_purpose::STANDARD.encode(bytes), prompt: None });
         }
     }
 
-    /// Le schede dei terminali aperti e «+», sopra il terminale in vista.
-    pub(crate) fn schede_terminali(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut tutti: Vec<(u64, String, bool)> = self.altri_liberi.iter().map(|t| (t.info.id, t.info.nome.clone(), false)).collect();
-        tutti.extend(self.libero.iter().map(|t| (t.info.id, t.info.nome.clone(), true)));
-        tutti.sort_by_key(|t| t.0);
-        let scheda = |nome: String, testo: String, scelta: bool| {
+    /// ⌘W con la tastiera su un terminale: la shell muore.
+    pub(crate) fn chiudi_terminale(&mut self, cx: &mut Context<Self>) {
+        match self.fuoco_terminale {
+            Fuoco::Su(id) => {
+                self.coll.manda(Richiesta::Chiudi { id });
+                self.libero_uscito(id);
+            }
+            // Ancora in arrivo: lo si chiude appena il custode lo annuncia.
+            Fuoco::Atteso => {
+                self.libero_annullato = self.libero_atteso;
+                self.fuoco_al_primo();
+            }
+            Fuoco::Mosaico => {}
+        }
+        cx.notify();
+    }
+
+    /// L'altezza che resta alle sessioni, sopra la striscia dei terminali.
+    pub(crate) fn altezza_mosaico(&self, vh: f32) -> f32 {
+        if self.liberi.is_empty() { vh } else { vh - STRISCIA }
+    }
+
+    fn rett_terminale(&self, l: &Libero, vw: f32, vh: f32) -> Rett {
+        l.rett.map_or_else(|| ventaglio(l.posto, vw, vh), |r| dentro(r, vw, vh))
+    }
+
+    /// Il punto cade su un terminale aperto o sulla striscia, e non sulle sessioni sotto?
+    pub(crate) fn sui_terminali(&self, p: Point<Pixels>, window: &Window) -> bool {
+        let v = window.viewport_size();
+        let (vw, vh, x, y) = (f32::from(v.width), f32::from(v.height), f32::from(p.x), f32::from(p.y));
+        !self.liberi.is_empty() && y >= vh - STRISCIA
+            || self.liberi.iter().filter(|l| !l.ridotto).any(|l| {
+                let r = self.rett_terminale(l, vw, vh);
+                (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y)
+            })
+    }
+
+    /// Sposta o ridimensiona una finestra durante il trascinamento.
+    pub(crate) fn trascina_terminale(&mut self, id: u64, misura: bool, iniziale: Rett, delta: Point<Pixels>, window: &Window) {
+        let v = window.viewport_size();
+        let (vw, vh, dx, dy) = (f32::from(v.width), f32::from(v.height), f32::from(delta.x), f32::from(delta.y));
+        let r = if misura {
+            // L'angolo si ferma al bordo dello spazio: la finestra non scivola indietro.
+            let a = spazio(vw, vh);
+            Rett { w: (iniziale.w + dx).min(a.x + a.w - iniziale.x), h: (iniziale.h + dy).min(a.y + a.h - iniziale.y), ..iniziale }
+        } else {
+            Rett { x: iniziale.x + dx, y: iniziale.y + dy, ..iniziale }
+        };
+        if let Some(l) = self.liberi.iter_mut().find(|l| l.t.info.id == id) {
+            l.rett = Some(dentro(r, vw, vh));
+        }
+    }
+
+    /// Le finestre aperte, l'ultima davanti, e la striscia dei pulsanti.
+    pub(crate) fn viste_terminali(&mut self, (vw, vh): (f32, f32), f: f32, rapporto: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.liberi.is_empty() {
+            return Vec::new();
+        }
+        let ridimensiona = matches!(self.gesto, Some(Gesto::Terminale { misura: true, .. }));
+        let attivo = self.terminale_attivo().map(|t| t.info.id);
+        let f = f.clamp(11., 14.);
+        let (cw, ch) = (rapporto * f, (f * 1.3).round());
+        for l in &mut self.liberi {
+            let r = l.rett.map_or_else(|| ventaglio(l.posto, vw, vh), |r| dentro(r, vw, vh));
+            let misure = ((((r.w - 22.) / cw) as u16).max(10), (((r.h - TITOLO - 12.) / ch) as u16).max(3));
+            // Durante il trascinamento la shell riscriverebbe il prompt a ogni passo.
+            if !l.ridotto && !ridimensiona && l.t.inviate != misure {
+                l.t.inviate = misure;
+                self.coll.manda(Richiesta::Dimensione { id: l.t.info.id, cols: misure.0, righe: misure.1 });
+            }
+        }
+        let mut viste: Vec<AnyElement> =
+            self.liberi.iter().filter(|l| !l.ridotto).map(|l| self.vista_terminale(l, self.rett_terminale(l, vw, vh), attivo == Some(l.t.info.id), (f, ch), cx)).collect();
+        viste.push(self.striscia_terminali(cx));
+        viste
+    }
+
+    fn vista_terminale(&self, l: &Libero, r: Rett, attivo: bool, (f, ch): (f32, f32), cx: &Context<Self>) -> AnyElement {
+        // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
+        let tema = crate::temi::notte();
+        let (id, g) = (l.t.info.id, &l.t.griglia);
+        let linee: Vec<_> = g
+            .linee
+            .iter()
+            .enumerate()
+            .map(|(i, riga)| {
+                let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
+                crate::powerline::riga(crate::riga_stilizzata(riga, None, cur, &g.link_in_riga(i as u16), &tema), ch)
+            })
+            .collect();
+        let prendi = move |misura: bool| {
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.mostra_terminale(id, window, cx);
+                this.ancora = None;
+                this.gesto = Some(Gesto::Terminale { id, misura, iniziale: r, presa: ev.position, mosso: false });
+            })
+        };
+        let titolo = div()
+            .debug_selector(move || format!("terminale-titolo-{id}"))
+            .flex_none()
+            .h(px(TITOLO))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(rgb(if attivo { 0x1d3a63 } else { 0x13223a }))
+            .cursor(CursorStyle::OpenHand)
+            .font_family(".SystemUIFont")
+            .text_size(px(12.))
+            .text_color(rgb(if attivo { 0xe8f0ff } else { 0x9fb0c8 }))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(format!("▣ {}", l.t.info.nome)))
+            .children((r.w > 520.).then(|| div().flex_none().text_color(rgb(0x9fb0c8)).child(crate::scorciatoie::etichetta("Il comando parte solo con il tuo Invio · ⌘W chiude").into_owned())))
+            .on_mouse_down(MouseButton::Left, prendi(false))
+            .child(
+                div()
+                    .id(("terminale-riduci", id))
+                    .debug_selector(move || format!("terminale-riduci-{id}"))
+                    .role(gpui::Role::Button)
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(0x2a4a78)))
+                    .child("—")
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("Riduci a un pulsante in basso: il terminale resta vivo".into())).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.riduci_terminale(id, window, cx);
+                        }),
+                    ),
+            );
+        div()
+            .absolute()
+            .left(px(r.x))
+            .top(px(r.y))
+            .w(px(r.w))
+            .h(px(r.h))
+            .debug_selector(move || format!("finestra-terminale-{id}"))
+            .occlude()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(if attivo { TEAL } else { 0x3a5680 }))
+            .bg(rgb(0x0d1a2e))
+            .shadow_lg()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.mostra_terminale(id, window, cx);
+                }),
+            )
+            .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                this.scorri(id, ev);
+            }))
+            .on_drop(cx.listener(move |this, file: &gpui::ExternalPaths, window, cx| {
+                this.mostra_terminale(id, window, cx);
+                this.ricevi_file(id, file, window, cx);
+            }))
+            .child(titolo)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .px(px(10.))
+                    .pt(px(6.))
+                    .font_family(self.carattere.clone())
+                    .text_size(px(f))
+                    .line_height(px(ch))
+                    .text_color(rgb(tema.testo))
+                    .children(linee),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .size(px(16.))
+                    .debug_selector(move || format!("terminale-angolo-{id}"))
+                    .cursor(CursorStyle::ResizeUpLeftDownRight)
+                    .child(div().absolute().right(px(3.)).bottom(px(3.)).size(px(7.)).border_r_2().border_b_2().border_color(rgb(0x58769c)))
+                    .on_mouse_down(MouseButton::Left, prendi(true)),
+            )
+            .into_any_element()
+    }
+
+    /// I terminali ridotti, a destra in basso, e «+ Nuovo».
+    fn striscia_terminali(&self, cx: &Context<Self>) -> AnyElement {
+        let mut ridotti: Vec<&Libero> = self.liberi.iter().filter(|l| l.ridotto).collect();
+        ridotti.sort_by_key(|l| l.posto);
+        let pulsante = |nome: String, testo: String, vivo: bool| {
             div()
                 .id(gpui::SharedString::from(nome.clone()))
                 .debug_selector(move || nome)
                 .role(gpui::Role::Button)
-                .flex_none()
+                .min_w_0()
                 .px_2()
-                .py(px(3.))
+                .py(px(2.))
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(if scelta { TEAL } else { 0x294366 }))
-                .bg(rgb(if scelta { 0x1d3a63 } else { 0x13223a }))
-                .text_color(rgb(if scelta { 0xe8f0ff } else { 0x9fb0c8 }))
+                .border_color(rgb(if vivo { TEAL } else { 0x294366 }))
+                .bg(rgb(0x13223a))
+                .text_color(rgb(if vivo { 0xe8f0ff } else { 0x9fb0c8 }))
                 .cursor_pointer()
+                .hover(|d| d.bg(rgb(0x1d3a63)))
+                .truncate()
                 .child(testo)
         };
         div()
+            .absolute()
+            .left(px(8.))
+            .right(px(8.))
+            .bottom(px(3.))
+            .h(px(STRISCIA - 5.))
             .flex()
-            .flex_none()
+            .justify_end()
+            .items_center()
             .gap_2()
-            .overflow_hidden()
-            .children(tutti.into_iter().enumerate().map(|(n, (id, nome, scelta))| {
-                scheda(format!("terminale-{id}"), format!("{} · {}", n + 1, accorciato(&nome, 24)), scelta).on_mouse_down(
+            .font_family(".SystemUIFont")
+            .text_size(px(12.))
+            .children(ridotti.into_iter().map(|l| {
+                let id = l.t.info.id;
+                pulsante(format!("terminale-{id}"), format!("▣ {}", accorciato(&l.t.info.nome, 18)), true).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.scegli_terminale(id);
-                        this.fuoco.focus(window, cx);
-                        cx.notify();
+                        this.mostra_terminale(id, window, cx);
                     }),
                 )
             }))
-            .child(scheda("terminale-nuovo".into(), "+ Nuovo".into(), false).on_mouse_down(
+            .child(pulsante("terminale-nuovo".into(), "+ Nuovo".into(), false).flex_none().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
@@ -214,9 +535,9 @@ mod tests {
             }).collect();
             assert_eq!(chiesti, atteso, "sessione {id}");
             vista.update(cx, |f, cx| {
-                assert_eq!(matches!(f.sopra, Some(Sopra::Libero)), id == 1);
+                assert_eq!(f.fuoco_terminale, if id == 1 { Fuoco::Atteso } else { Fuoco::Mosaico });
                 assert_eq!(f.avviso.is_some(), id == 2);
-                f.sopra = None;
+                f.fuoco_terminale = Fuoco::Mosaico;
                 cx.notify();
             });
             cx.run_until_parked();
@@ -250,7 +571,7 @@ mod tests {
             cx.run_until_parked();
         };
         let in_vista = |cx: &mut gpui::VisualTestContext| vista.update(cx, |f, _| {
-            matches!(f.sopra, Some(Sopra::Libero)).then(|| f.libero.as_ref().map(|t| t.info.id)).flatten()
+            f.terminale_attivo().map(|t| t.info.id)
         });
         let tasti_a = || richieste.try_iter().filter_map(|r| match r { Richiesta::Tasti { id, .. } => Some(id), _ => None }).collect::<Vec<_>>();
 
@@ -265,36 +586,121 @@ mod tests {
         assert!(tasti_a().is_empty());
         arriva(cx, 12);
         assert_eq!(in_vista(cx), Some(12));
-        premi(cx, "terminale-11");
+        premi(cx, "terminale-titolo-11");
         cx.simulate_keystrokes("enter");
         assert_eq!(tasti_a(), [11]);
-        // ✕ li nasconde e il pulsante nella barra li ritrova, senza aprirne altri.
-        vista.update_in(cx, |f, window, cx| f.chiudi_sopra(false, window, cx));
-        cx.run_until_parked();
-        assert_eq!(in_vista(cx), None);
+        // «—» lo riduce a un pulsante, senza fermarlo, e la tastiera passa all'altro.
+        premi(cx, "terminale-riduci-11");
+        assert_eq!(in_vista(cx), Some(12));
+        assert!(cx.debug_bounds("finestra-terminale-11").is_none());
+        premi(cx, "terminale-11");
+        assert_eq!(in_vista(cx), Some(11));
+        // Tutti aperti: il pulsante nella barra li riduce, e un altro clic li riapre a ventaglio.
         premi(cx, "terminali");
-        assert_eq!((in_vista(cx), aperture().len()), (Some(11), 0));
-        // ⌘W chiude solo quello in vista e passa all'altro.
+        assert_eq!(in_vista(cx), None);
+        assert!(cx.debug_bounds("terminale-11").is_some() && cx.debug_bounds("terminale-12").is_some());
+        premi(cx, "terminali");
+        assert_eq!((in_vista(cx), aperture().len()), (Some(12), 0));
+        let (a, b) = (cx.debug_bounds("finestra-terminale-11").unwrap(), cx.debug_bounds("finestra-terminale-12").unwrap());
+        assert!(b.top() - a.top() >= px(TITOLO) && a.size == b.size, "il titolo di sotto resta scoperto: {a:?} {b:?}");
+        // ⌘W chiude solo quello con la tastiera e passa all'altro.
+        premi(cx, "terminale-titolo-11");
+        assert!(!richieste.try_iter().any(|r| matches!(r, Richiesta::Chiudi { .. })));
         cx.dispatch_action(ChiudiSessione);
         cx.run_until_parked();
         assert!(richieste.try_iter().any(|r| matches!(r, Richiesta::Chiudi { id: 11 })));
         assert_eq!(in_vista(cx), Some(12));
-        // Uno nascosto che esce non tocca quello in vista; uscito l'ultimo si torna al mosaico.
+        // Uscito l'ultimo si torna al mosaico.
         vista.update(cx, |f, cx| { f.evento(Evento::Uscita { id: 12 }); cx.notify(); });
         cx.run_until_parked();
-        vista.update(cx, |f, _| assert!(f.sopra.is_none() && f.libero.is_none() && f.altri_liberi.is_empty()));
+        vista.update(cx, |f, _| assert!(f.fuoco_terminale == Fuoco::Mosaico && f.liberi.is_empty()));
         // Un rifiuto del custode non lascia la finestra ad aspettare: si può riprovare subito.
         for _ in 0..2 {
             premi(cx, "terminali");
             assert_eq!(aperture().len(), 1);
             vista.update(cx, |f, cx| { f.evento(Evento::Errore { messaggio: "terminale libero: rifiutato".into() }); cx.notify(); });
             cx.run_until_parked();
-            vista.update(cx, |f, _| assert!(f.sopra.is_none()));
+            vista.update(cx, |f, _| assert_eq!(f.fuoco_terminale, Fuoco::Mosaico));
         }
         // Da una sessione bloccata non si parte dalla sua cartella.
         vista.update(cx, |f, cx| { f.attiva(2); cx.notify(); });
         cx.run_until_parked();
         premi(cx, "terminali");
         assert_eq!(aperture(), [None]);
+    }
+
+    /// Con un terminale aperto le sessioni restano usabili: un clic le riprende la tastiera, e la
+    /// finestra si sposta e si ridimensiona col mouse senza uscire dallo spazio.
+    #[gpui::test]
+    fn la_finestra_non_blocca_le_sessioni_e_si_trascina(cx: &mut gpui::TestAppContext) {
+        let (coll, richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            f.evento(Evento::Aperta { info: info(1, false, false) });
+            f.attiva(1);
+            f
+        });
+        cx.run_until_parked();
+        let clic = |cx: &mut gpui::VisualTestContext, p| { cx.simulate_click(p, Default::default()); cx.run_until_parked(); };
+        let mosaico = |cx: &mut gpui::VisualTestContext| vista.update(cx, |f, _| f.rett[&1]);
+        let prima = mosaico(cx);
+        let p = cx.debug_bounds("terminali").unwrap().center();
+        clic(cx, p);
+        vista.update(cx, |f, cx| { f.evento(Evento::Aperta { info: info(11, true, false) }); cx.notify(); });
+        cx.run_until_parked();
+        let con = mosaico(cx);
+        assert!((prima.h - con.h - STRISCIA).abs() < 0.1, "i pulsanti hanno il loro posto: {prima:?} {con:?}");
+        let tasti = || richieste.try_iter().filter_map(|r| match r { Richiesta::Tasti { id, .. } => Some(id), _ => None }).collect::<Vec<_>>();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tasti(), [11]);
+        // Un clic sulla sessione, fuori dalla finestra: scrive lì e il terminale resta aperto.
+        clic(cx, gpui::point(px(con.x + 30.), px(con.y + con.h - 20.)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tasti(), [1]);
+        let finestra = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("finestra-terminale-11").expect("resta aperta");
+        // Un clic dentro non arriva alla sessione sotto.
+        let dentro = finestra(cx).center();
+        clic(cx, dentro);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tasti(), [11]);
+        let tira = |cx: &mut gpui::VisualTestContext, nome: &'static str, dx: f32, dy: f32| {
+            let p = cx.debug_bounds(nome).unwrap().origin + gpui::point(px(12.), px(10.));
+            let q = p + gpui::point(px(dx), px(dy));
+            cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(q, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(q, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        let r = finestra(cx);
+        tira(cx, "terminale-titolo-11", -40., 25.);
+        assert_eq!(finestra(cx).origin, r.origin + gpui::point(px(-40.), px(25.)));
+        richieste.try_iter().for_each(drop);
+        tira(cx, "terminale-angolo-11", 60., 40.);
+        assert_eq!(finestra(cx).size, r.size + gpui::size(px(60.), px(40.)));
+        let misure = richieste.try_iter().filter(|r| matches!(r, Richiesta::Dimensione { id: 11, .. })).count();
+        assert_eq!(misure, 1, "la shell lo sa una volta, al rilascio");
+        tira(cx, "terminale-titolo-11", 5000., 5000.);
+        let (f, v) = (finestra(cx), vista.update_in(cx, |_, w, _| w.viewport_size()));
+        assert!(f.right() <= v.width && f.bottom() <= v.height - px(STRISCIA), "{f:?} {v:?}");
+        assert_eq!(mosaico(cx), con, "il mosaico sotto non si è mosso");
+        // Ridotta e riaperta resta dov'era.
+        for nome in ["terminale-riduci-11", "terminale-11"] {
+            let p = cx.debug_bounds(nome).unwrap().center();
+            clic(cx, p);
+        }
+        assert_eq!(finestra(cx), f);
+    }
+
+    #[test]
+    fn il_ventaglio_sta_sempre_nello_spazio() {
+        for (vw, vh) in [(1016., 700.), (1440., 900.), (2560., 1440.), (420., 320.)] {
+            let a = spazio(vw, vh);
+            for i in 0..MASSIMO {
+                let r = ventaglio(i, vw, vh);
+                assert!(r.x >= a.x - 0.1 && r.y >= a.y - 0.1 && r.x + r.w <= a.x + a.w + 0.1 && r.y + r.h <= a.y + a.h + 0.1, "{vw}×{vh} {i}: {r:?}");
+            }
+        }
     }
 }

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, StyledText, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px,
     rgb,
 };
 use mosaico::Rett;
@@ -220,8 +220,7 @@ impl Finestra {
             .enumerate()
             .map(|(i, l)| {
                 let cur = g.cursore.filter(|c| attivo && g.scorrimento == 0 && c.0 == i as u16).map(|c| c.1 as usize);
-                let (testo, hl) = crate::riga_stilizzata(l, None, cur, &g.link_in_riga(i as u16), &tema);
-                div().h(px(ch)).whitespace_nowrap().child(StyledText::new(testo).with_highlights(hl)).into_any_element()
+                crate::powerline::riga(crate::riga_stilizzata(l, None, cur, &g.link_in_riga(i as u16), &tema), ch).into_any_element()
             })
             .collect();
         let zone = Self::zone_link(id, &g.link, (cw, ch), 8., 4.);

@@ -616,7 +616,7 @@ fn il_terminale_di_un_deploy_non_copre_il_mosaico_e_si_apre_dalla_barra(cx: &mut
     cx.run_until_parked();
     vista.update(cx, |f, _| assert!(f.sopra.is_none() && f.attivo == Some(1) && f.quanti_terminali() == 1));
     clic(cx, "barra-deploy-2");
-    vista.update(cx, |f, _| assert!(f.sopra.is_some() && f.libero.as_ref().is_some_and(|t| t.info.id == 9)));
+    vista.update(cx, |f, _| assert!(f.sopra.is_none() && f.terminale_attivo().is_some_and(|t| t.info.id == 9)));
 }
 
 #[gpui::test]
