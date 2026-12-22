@@ -34,6 +34,11 @@ impl VistaWeb {
         None
     }
 
+    /// L'indirizzo da aprire nel browser.
+    pub fn indirizzo(&self) -> String {
+        self.indirizzo.borrow().clone().unwrap_or_default()
+    }
+
     pub fn indietro(&self) {}
 
     pub fn avanti(&self) {}
