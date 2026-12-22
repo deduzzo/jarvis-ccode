@@ -803,6 +803,9 @@ pub struct Tratto {
     pub fg: u32,
     pub bg: Option<u32>,
     pub grassetto: bool,
+    /// Testo attenuato (SGR 2), come i suggerimenti di Claude Code nella riga del prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tenue: bool,
 }
 
 /// Una riga: una cella per colonna (le celle di continuazione dei caratteri larghi sono vuote).
@@ -1322,7 +1325,7 @@ mod tests {
             },
             Evento::Righe {
                 id: 1, cols: 80, righe: 24, cursore: Some((3, 4)), completo: false, app_cursore: true, scorrimento: 5,
-                linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true }], l: vec![] })],
+                linee: vec![(2, Linea { t: "ciao ✓".into(), s: vec![Tratto { da: 0, a: 4, fg: 0xffffff, bg: None, grassetto: true, tenue: false }], l: vec![] })],
             },
             Evento::Uscita { id: 1 },
             Evento::Errore { messaggio: "no".into() },

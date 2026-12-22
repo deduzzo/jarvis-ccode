@@ -357,7 +357,9 @@ fn riga_stilizzata(
     let base = (tema.testo, None, false, false);
     let mut stile: Vec<(u32, Option<u32>, bool, bool)> = vec![base; n];
     for t in &l.s {
-        let k = (tema.risolvi(t.fg), t.bg.map(|b| tema.risolvi(b)), t.grassetto, false);
+        let (fg, bg) = (tema.risolvi(t.fg), t.bg.map(|b| tema.risolvi(b)));
+        let fg = if t.tenue { temi::mescola(fg, bg.unwrap_or(tema.tessera), 0.5) } else { fg };
+        let k = (fg, bg, t.grassetto, false);
         for s in stile.iter_mut().take((t.a as usize).min(n)).skip(t.da as usize) {
             *s = k;
         }
@@ -3834,9 +3836,30 @@ mod tests {
         vista.update(cx, |f, _| assert!(f.sel_testo.contains("esempio.it"), "{:?}", f.sel_testo));
     }
 
+    /// Il suggerimento di Claude nel prompt non deve sembrare testo già scritto.
+    #[test]
+    fn il_testo_attenuato_si_distingue_da_quello_scritto_e_resta_leggibile() {
+        let tratto = |da, a, fg, bg, tenue| Tratto { da, a, fg, bg, grassetto: false, tenue };
+        let testo = protocollo::PREDEFINITO_TESTO;
+        let distanza = |a: u32, b: u32| [16, 8, 0].iter().map(|s| (((a >> s) & 0xff) as i32 - ((b >> s) & 0xff) as i32).abs()).sum::<i32>();
+        for t in temi::propri().iter().chain([&temi::notte()]) {
+            let l = Linea { t: "ab cd".into(), s: vec![tratto(0, 2, testo, None, true), tratto(3, 5, testo, Some(0x336699), true)], l: vec![] };
+            let (_, hl) = riga_stilizzata(&l, None, None, &[], t);
+            for (i, fondo) in [(0, t.tessera), (1, 0x336699)] {
+                let atteso = temi::mescola(t.testo, fondo, 0.5);
+                assert_eq!(hl[i].1.color, Some(rgb(atteso).into()), "{}", t.nome);
+            }
+            let a_meta = temi::mescola(t.testo, t.tessera, 0.5);
+            assert!(distanza(a_meta, t.testo) > 100 && distanza(a_meta, t.tessera) > 100, "{}", t.nome);
+            // Il cursore e la selezione restano pieni.
+            let (_, hl) = riga_stilizzata(&l, None, Some(0), &[], t);
+            assert_eq!(hl[0].1.color, Some(rgb(t.tessera).into()));
+        }
+    }
+
     #[test]
     fn stili_senza_sovrapposizioni() {
-        let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true }], l: vec![] };
+        let l = Linea { t: "àbc def".into(), s: vec![Tratto { da: 1, a: 5, fg: 0xff0000, bg: None, grassetto: true, tenue: false }], l: vec![] };
         let (t, hl) = riga_stilizzata(&l, Some(3..6), Some(0), &[], &temi::notte());
         assert_eq!(t.as_ref(), "àbc def");
         // Gli intervalli sono in byte, ordinati e non sovrapposti.

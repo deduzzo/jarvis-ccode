@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn il_colore_delimita_il_comando() {
         let t = "Lancia gh auth login e poi dimmi.";
-        let tratto = |da, a| Tratto { da, a, fg: 0xb1b9f9, bg: None, grassetto: false };
+        let tratto = |da, a| Tratto { da, a, fg: 0xb1b9f9, bg: None, grassetto: false, tenue: false };
         let l = Linea { t: t.into(), s: vec![tratto(7, 20)], ..Default::default() };
         assert_eq!(trova(&[l], 100), [Link { indirizzo: "gh auth login".into(), tratti: vec![(0, 7..20)], comando: true }]);
         // Un colore che si ferma a metà parola non delimita niente.
