@@ -503,7 +503,7 @@ pub fn oscura(cmd: &str) -> String {
 }
 
 /// Percorsi della casa da nascondere su Unix e da escludere dalle concessioni su Windows.
-pub(crate) const RISERVATE: [&str; 17] = [
+pub(crate) const RISERVATE: [&str; 18] = [
     ".ssh",
     ".aws",
     ".gnupg",
@@ -520,6 +520,7 @@ pub(crate) const RISERVATE: [&str; 17] = [
     // Gli accessi delle pagine aperte in Jarvis CCode (e delle altre app con una vista web).
     "Library/WebKit",
     "Library/HTTPStorages",
+    "Library/Caches/it.deduzzo.jarvis-ccode",
     "Library/Application Support/Google/Chrome",
     "Library/Application Support/Firefox",
 ];
@@ -1571,7 +1572,7 @@ main "$@"
         std::fs::write(casa.path().join(".claude/projects/altrui.jsonl"), "riservato").unwrap();
         std::fs::write(casa.path().join(".claude.json"), "account").unwrap();
         // Gli accessi salvati delle pagine aperte in Jarvis CCode.
-        for p in ["Library/WebKit/app", "Library/HTTPStorages"] {
+        for p in ["Library/WebKit/app", "Library/HTTPStorages", "Library/Caches/it.deduzzo.jarvis-ccode"] {
             std::fs::create_dir_all(casa.path().join(p)).unwrap();
             std::fs::write(casa.path().join(p).join("biscotti"), "accesso").unwrap();
         }
@@ -1597,7 +1598,7 @@ main "$@"
         };
         let o = comando.output().unwrap();
         assert!(!o.status.success() && o.stdout.is_empty(), "{}", String::from_utf8_lossy(&o.stdout));
-        for p in [".claude.json", ".claude/projects/altrui.jsonl", "dati custode/comandi.chiave", "alias/comandi.chiave", "Library/WebKit/app/biscotti", "Library/HTTPStorages/biscotti"] {
+        for p in [".claude.json", ".claude/projects/altrui.jsonl", "dati custode/comandi.chiave", "alias/comandi.chiave", "Library/WebKit/app/biscotti", "Library/HTTPStorages/biscotti", "Library/Caches/it.deduzzo.jarvis-ccode/biscotti"] {
             let o = leggi(p).unwrap().output().unwrap();
             assert!(o.stdout.is_empty(), "{p}");
         }

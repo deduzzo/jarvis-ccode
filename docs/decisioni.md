@@ -222,5 +222,5 @@ L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-2
 | Data | Decisione | Scelta |
 | --- | --- | --- |
 | 2026-12-22 | Link nei terminali | Un clic semplice li apre dentro Jarvis CCode, mai nel browser di sistema senza una richiesta. Sostituisce «conferma e apri nel browser», che per i terminali non era mai stato realizzato. |
-| 2026-12-22 | Accessi ai siti | La vista delle pagine usa l'archivio persistente di WebKit dell'app, separato da quello temporaneo dei mockup. `Library/WebKit` e `Library/HTTPStorages` sono fra i percorsi riservati: revisori e sessioni in sola lettura non li leggono. Le sessioni in scrittura restano fidate come gli altri processi dell'utente. |
+| 2026-12-22 | Accessi ai siti | La vista delle pagine usa l'archivio persistente di WebKit dell'app, separato da quello temporaneo dei mockup. `Library/WebKit`, `Library/HTTPStorages` e la cache dell’app in `Library/Caches` sono fra i percorsi riservati: revisori e sessioni in sola lettura non li leggono. Le sessioni in scrittura restano fidate come gli altri processi dell'utente. |
 | 2026-12-22 | Finestre staccate | Sono finestre dello stesso processo, figlie della principale (`addChildWindow`). Una pagina che ne apre un'altra resta nella stessa vista. |

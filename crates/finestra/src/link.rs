@@ -48,12 +48,35 @@ fn comincia(c: &[char]) -> bool {
     ["https://", "http://"].iter().any(|s| s.chars().enumerate().all(|(i, x)| c.get(i) == Some(&x)))
 }
 
+/// Il testo mostra l'indirizzo di un sito diverso da quello a cui porta `url`?
+fn mostra_altro_sito(testo: &str, url: &str) -> bool {
+    let vero = crate::mockup::host_esterno(url).unwrap_or_default();
+    ["https://", "http://", "www."].iter().any(|segno| {
+        testo.match_indices(segno).any(|(i, _)| {
+            let da = if *segno == "www." { i } else { i + segno.len() };
+            let sito: String = testo[da..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '@')).collect();
+            !sito.trim_end_matches(['.', ':']).eq_ignore_ascii_case(&vero)
+        })
+    })
+}
+
 /// Tutti i link dello schermo largo `cols` colonne.
 pub fn trova(linee: &[Linea], cols: u16) -> Vec<Link> {
     // Quelli messi dal programma: lo stesso indirizzo su righe vicine è un link solo.
     let mut link: Vec<Link> = Vec::new();
+    // Un testo che finge un altro sito toglie il link nascosto ovunque compaia, anche dove va a
+    // capo: resta cliccabile l'indirizzo che si legge.
+    let falsi: Vec<&str> = linee
+        .iter()
+        .flat_map(|l| l.l.iter().map(move |c| (c, l)))
+        .filter(|(c, l)| {
+            let testo: String = l.t.chars().skip(c.da as usize).take(c.a.saturating_sub(c.da) as usize).collect();
+            mostra_altro_sito(&testo, &c.url)
+        })
+        .map(|(c, _)| c.url.as_str())
+        .collect();
     for (r, l) in linee.iter().enumerate() {
-        for c in l.l.iter().filter(|c| crate::mockup::apribile_nel_browser(&c.url)) {
+        for c in l.l.iter().filter(|c| crate::mockup::apribile_nel_browser(&c.url) && !falsi.contains(&c.url.as_str())) {
             let tratto = (r as u16, c.da..c.a);
             match link.last_mut().filter(|k| k.indirizzo == c.url && k.tratti.last().is_some_and(|t| t.0 + 1 == r as u16)) {
                 Some(k) => k.tratti.push(tratto),
@@ -200,12 +223,18 @@ mod tests {
     }
 
     #[test]
-    fn il_link_nascosto_vince_su_quello_scritto() {
-        // Il testo mostra un indirizzo, il programma ne apre un altro: vale quello vero, una volta sola.
-        let mut righe = linee(&["https://a.it"]);
-        righe[0].l = vec![Collegamento { da: 0, a: 12, url: "https://b.it/vero".into() }];
-        let l = trova(&righe, 40);
-        assert_eq!(l.len(), 1);
-        assert_eq!(l[0].indirizzo, "https://b.it/vero");
+    fn un_testo_che_mostra_un_sito_non_porta_a_un_altro() {
+        let con = |testo: &str, url: &str| {
+            let mut righe = linee(&[testo]);
+            righe[0].l = vec![Collegamento { da: 0, a: testo.chars().count() as u16, url: url.into() }];
+            trova(&righe, 60).into_iter().map(|l| l.indirizzo).collect::<Vec<_>>()
+        };
+        // Si apre il sito che si legge, mai quello nascosto.
+        assert_eq!(con("https://claude.ai/login", "https://malevolo.it/login"), ["https://claude.ai/login"]);
+        assert!(con("www.claude.ai", "https://malevolo.it").is_empty());
+        // Stesso sito: vale l'indirizzo completo del programma, una volta sola.
+        assert_eq!(con("https://claude.ai/artifact/D…", "https://claude.ai/artifact/DNf1"), ["https://claude.ai/artifact/DNf1"]);
+        assert_eq!(con("www.claude.ai", "https://www.claude.ai/x"), ["https://www.claude.ai/x"]);
+        assert_eq!(con("PR #8", "https://github.com/x/pull/8"), ["https://github.com/x/pull/8"]);
     }
 }
