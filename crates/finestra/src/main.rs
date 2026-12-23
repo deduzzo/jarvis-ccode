@@ -3373,7 +3373,6 @@ fn main() {
                     let (coll, mut arrivi) = Collegamento::avvia(dati.clone());
                     if !prova_affianca {
                         Finestra::controlla_aggiornamenti(cx);
-                        Finestra::controlla_versione_claude(cx);
                     }
                     cx.spawn(async move |this, cx| {
                         while let Some(primo) = arrivi.next().await {

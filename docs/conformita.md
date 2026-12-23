@@ -27,7 +27,7 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
   lettura vera, una sola sessione in scrittura per cartella, `leggi_schermo` senza la bozza, standby
   del coordinatore con i controlli di quello automatico, `porta_in_primo_piano` e «attesa», domande e
   mockup che sopravvivono al riavvio, avvisi di contesto alto e di sessione bloccata, pesi 7/4,
-  comando `regia` con le operazioni dell'MCP, avviso di versione di Claude Code.
+  comando `regia` con le operazioni dell'MCP.
 - Il telefono è fatto e provato su simulatore iOS ed emulatore Android, mai su un telefono vero:
   notifiche push vere, Face ID, fotocamera, riquadro e Live Activity aspettano l'utente. Dalla 0.5.7
   ci sono anche le notifiche di errore e di coordinatore fermo, chi ha risposto e le ultime azioni
@@ -93,7 +93,7 @@ I test si cercano per nome: `cargo test <nome>` nel crate indicato, `flutter tes
 | Senza coordinatore: ultimo prompt e ultimo strumento nella scheda | Fatto e provato | `custode/src/schede.rs:38-55` | `scheda_dagli_hook` |
 | Stati dagli hook, «sconosciuto», quattro stati separati | Fatto e provato | `protocollo/src/stato.rs`, `custode/src/hook.rs` | 13 test in `stato.rs` |
 | Hook per sessione senza toccare le impostazioni globali | Fatto e provato | `custode/src/hook.rs:31-57` | `impostazioni_per_sessione`. Eccezione registrata in `decisioni.md`: `/voice` di Claude Code ricorda la scelta nelle impostazioni globali |
-| Versione di Claude Code dichiarata, avviso se diversa | Fatto e provato (la logica) | `sistema/src/programmi.rs` (`CLAUDE_CODE_PROVATA`), `finestra/src/aggiornamento_vista.rs`, `custode/src/lib.rs` | `versione_di_claude_letta_e_confrontata`. L'avviso nella fascia si vede solo con una versione diversa: a mano |
+| Versione di Claude Code dichiarata, avviso se diversa | Tolto dall'utente il 2026-12-23 | `decisioni.md` | — |
 | Nessuna scrittura con richiesta aperta o stato sconosciuto | Fatto e provato | `custode/src/coordinatore.rs`, `pila.rs:27` | `non_scrive_se_aspetta_te`, `non_scrive_se_ferma` |
 | Nessun «Sì» preselezionato, la richiesta non sposta la tastiera | Fatto, non provato | `finestra/src/main.rs:1157` | `clic_troppo_presto_ignorato`; lo spostamento del fuoco va guardato a mano |
 | Server MCP condivisi tra le sessioni | Scartato dall'utente | — | «Niente condivisione», registrato in `decisioni.md`; lo standby basta per le 30 sessioni (`tappa-2-misura.md`) |
@@ -362,7 +362,6 @@ Sul Mac, a mano:
 - Alt e tasti morti su tastiera fisica; effetto retrò in primo piano.
 - Secondo clic dell'aggiornamento con revisioni o terminali liberi aperti.
 - Ponte firmato nell'app installata: voci invisibili a `security`, comportamento a Mac bloccato.
-- L'avviso di versione di Claude Code nella fascia, con una versione installata diversa dalla 2.1.353.
 - Sessione locale intera con Unsloth Studio acceso, anche con un indirizzo diverso da 127.0.0.1:8888 e con variabili in più; il marchio viola nella tessera.
 - Le due soglie degli avvisi in Impostazioni → Coordinatore, cambiate e viste scattare.
 

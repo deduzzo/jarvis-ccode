@@ -116,33 +116,6 @@ impl Finestra {
         .detach();
     }
 
-    /// Una volta all'avvio: se Claude Code installato non è la versione con cui Jarvis CCode è
-    /// provato (`sistema::programmi::CLAUDE_CODE_PROVATA`), un avviso nella fascia e nel diario.
-    /// Il custode lo dice anche al coordinatore.
-    pub(crate) fn controlla_versione_claude(cx: &mut Context<Self>) {
-        // Le foto delle prove devono restare uguali da un Mac all'altro.
-        if std::env::var_os("REGIA_FOTO").is_some() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
-            let Some(installata) = cx.background_executor().spawn(async { sistema::programmi::versione_claude() }).await else {
-                return;
-            };
-            let Some(m) = sistema::programmi::avviso_versione_claude(&installata, sistema::programmi::CLAUDE_CODE_PROVATA) else {
-                return;
-            };
-            protocollo::guaio!("{m}");
-            let _ = this.update(cx, |this, cx| {
-                // L'avviso della fascia resta 6 s da `quando`: questo, che compare una volta sola,
-                // resta 20 s.
-                this.avviso = Some((m, std::time::Instant::now() + Duration::from_secs(14)));
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn scarica_aggiornamento(&mut self, r: aggiornamenti::Release, cx: &mut Context<Self>) {
         if !matches!(self.aggiornamento, Some(Stato::Disponibile(_))) {
             return;

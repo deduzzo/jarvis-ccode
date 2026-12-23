@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Tolto l'avviso all'avvio sulla versione di Claude Code diversa da quella provata: Claude Code si aggiorna di continuo e l'avviso compariva quasi sempre, senza niente da fare. Non arriva più nemmeno al coordinatore.
+
 ## [v0.5.22] - 2026-12-22 18:17
 
 ### Novità
