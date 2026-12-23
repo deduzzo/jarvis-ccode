@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.23] - 2026-12-23 01:03
+
 ### Miglioramenti
 
 - Quando scegli una sessione la vedi arrivare: vola dal suo posto a quello grande sopra le altre, con un contorno acceso, mentre le altre si attenuano. Dura meno di due decimi di secondo.
