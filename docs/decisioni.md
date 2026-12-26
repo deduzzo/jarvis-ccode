@@ -147,6 +147,8 @@ Il coordinatore può chiedere `blocca_sessione` (anche da `regia blocca-sessione
 
 ## Sessioni in scrittura e coordinatore (21 dicembre 2026)
 
+> **Superata il 26 dicembre 2026**: vedi [Confine morbido fra le istanze](#confine-morbido-fra-le-istanze-26-dicembre-2026). Qui sotto resta la storia della gabbia in scrittura, che non c'è più. Il lucchetto chiuso e i revisori non sono cambiati.
+
 **Decisione dell’utente.** Con il lucchetto aperto Claude Code (anche con un modello locale o aziendale), Codex, Goose e il coordinatore usano la stessa gabbia. Hanno accesso alla rete e possono leggere ciò che il loro account può leggere, tranne la chiave dei comandi del custode. Le scritture dirette sono consentite ovunque salvo le cartelle dei progetti scelte nella finestra e i dati del custode. Nelle basi la sessione modifica solo il proprio progetto, il coordinatore nessuno. Il lucchetto chiuso, i revisori e i terminali liberi conservano i comportamenti precedenti.
 
 **Scelta dei percorsi.** `Richiesta::Cartelle` aggiorna l’indice e fino a 16 radici assolute. Il custode le conserva in `stato.json` per ripristinare le sessioni prima del collegamento della finestra. Per uno stato precedente legge `cartelle` da `impostazioni.json` nei dati del custode, espandendo `~` come la finestra. In assenza della scelta vale la configurazione iniziale del custode, di norma `~/dev` se presente. Una scelta vuota lascia soltanto le protezioni di Jarvis CCode.
@@ -240,3 +242,16 @@ L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-2
 | 2026-12-22 | Terminali in finestre libere dentro l'app | Una finestra di sistema per terminale finirebbe dietro o su un altro schermo. Dentro l'app restano sopra le sessioni senza coprire dialoghi e pannelli. La striscia dei pulsanti occupa 30 punti finché c'è un terminale: ridurre e riaprire non ridimensiona le sessioni. ✕ manca di proposito: un clic non deve uccidere un rilascio in corso. |
 | 2026-12-22 | Segni Powerline disegnati dall'app | Menlo non li ha e macOS mette un riquadro largo quasi due celle. Un carattere di riserva dipenderebbe da ciò che è installato e avrebbe un'altra larghezza. Le altre icone Nerd Font richiedono ancora un carattere che le contenga. |
 | 2026-12-22 | Riavvio degli agenti a caldo | Stessa strada del lucchetto: chiusura, stato salvato, ripresa con lo stesso id. Un turno in corso non si interrompe mai: la sessione aspetta in un elenco finché si ferma. |
+
+## Confine morbido fra le istanze (26 dicembre 2026)
+
+**Decisione dell'utente.** La gabbia delle sessioni in scrittura era troppo stretta: impediva di compilare ed eseguire comandi. Ogni istanza deve lavorare in piena libertà; va solo indirizzata a usare la sua cartella e a sincronizzarsi con le altre, senza lavorare nelle loro cartelle. Il confine si fa con le istruzioni e con la verifica del coordinatore.
+
+**Perché toglierla e non allargarla.** Su macOS una sandbox non si può creare dentro un'altra: SwiftPM, Xcode e i browser di prova ne usano una propria e fallivano. Nessun profilo più largo lo risolve. Sono spariti anche i pezzi che esistevano solo per la gabbia: il sostituto di `open`, il filtro D-Bus del portachiavi su Linux, il ripiego e gli avvisi sulle cartelle non protette.
+
+- **Istruzioni.** Ogni sessione sa di essere l'istanza della sua cartella, di non creare né modificare file nelle altre (nemmeno da shell, con copie o worktree accanto), di passare quel lavoro all'istanza giusta e di avvisarla dei cambiamenti che la riguardano.
+- **Verifica.** Da `PostToolUse` il custode riconosce i file scritti con gli strumenti di modifica di Claude Code e con `apply_patch` di Codex dentro le cartelle dei progetti ma fuori da quella della sessione (`hook::fuori_cartella`). Avvisa il coordinatore una volta per turno e per progetto. Non blocca e non annulla.
+- **Limiti.** I comandi della shell non dicono quali file scrivono e Goose non passa da questa verifica: li può notare solo il coordinatore. Con il coordinatore spento non c'è verifica.
+- **Rimane.** Una sola sessione in scrittura per cartella; la cartella che contiene i progetti non si apre come progetto; la gabbia di sistema per il lucchetto chiuso e per i revisori; i deploy con `esegui_deploy`.
+
+**Che cosa si perde.** Le sessioni in scrittura possono modificare i dati del custode e leggere `comandi.chiave`. Il veto sui processi discendenti dalle PTY resta, ma un processo staccato apposta può superarlo e, per esempio, approvare un permesso. Codex gira senza sandbox e senza conferme (`--dangerously-bypass-approvals-and-sandbox`) e senza una gabbia attorno, ora anche su Windows e su Linux senza bubblewrap. Le sessioni in scrittura sono fidate come gli altri programmi dell'utente.

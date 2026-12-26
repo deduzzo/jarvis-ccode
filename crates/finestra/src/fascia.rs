@@ -1,5 +1,5 @@
 //! Il terminale del coordinatore, e ciò che il coordinatore aggiunge alle tessere:
-//! consiglio, prompt proposto, discussioni.
+//! consiglio, discussioni. Il prompt proposto sta in `suggerimento`.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use gpui::{
 use mosaico::Rett;
 use protocollo::{ModoCoordinatore, Richiesta};
 
-use crate::{Finestra, MARGINE, Suggerimento, impostazioni::Preset, mosaico_vista, richieste};
+use crate::{Finestra, MARGINE, Suggerimento, impostazioni::Preset, mosaico_vista};
 
 const VIOLA: u32 = 0xb59cff;
 const FONDO_FASCIA: u32 = 0x0b1222;
@@ -434,45 +434,8 @@ impl Finestra {
             .into_any_element()
     }
 
-    /// Sotto il terminale di una tessera: il prompt proposto (con Invia e Scarta) o il consiglio.
-    pub(crate) fn riga_coordinatore(&self, id: u64, h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(p) = self.proposte.values().find(|p| p.id == id) {
-            let n = p.proposta;
-            let sugg = format!("Prompt proposto dal coordinatore:\n{}\n\nPerché: {}", p.testo, p.motivo);
-            return Some(
-                div()
-                    .h(px(h))
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .bg(rgb(0x1b1640))
-                    .text_color(rgb(0xd9ccff))
-                    .child(div().flex_none().text_color(rgb(VIOLA)).child("✎ proposta:"))
-                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(richieste::accorciato(&p.testo.replace('\n', " ⏎ "), 140)))
-                    .id(("proposta", n))
-                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(sugg.clone())).into())
-                    .child(bottone("Invia", 0x1f5f57).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.coll.manda(Richiesta::InviaProposta { proposta: n });
-                            cx.stop_propagation();
-                        }),
-                    ))
-                    .child(bottone("Scarta", 0x3a2a3a).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.coll.manda(Richiesta::ScartaProposta { proposta: n });
-                            this.proposte.remove(&n);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    ))
-                    .into_any_element(),
-            );
-        }
+    /// Sotto il terminale di una tessera: il consiglio.
+    pub(crate) fn riga_coordinatore(&self, id: u64, h: f32) -> Option<AnyElement> {
         let consiglio = self.schede.get(&id).map(|s| s.consiglio.clone()).filter(|c| !c.is_empty())?;
         Some(
             div()

@@ -25,7 +25,7 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 - Il mosaico cambia il meno possibile. Chi comincia a lavorare si avvicina dopo un secondo e mezzo, chi finisce si allontana solo dopo **20 secondi**. Le altre tengono il loro ordine.
 - **Con il mouse sopra una tessera non si muove niente**, salvo sessioni che si aprono o si chiudono. I cambi in sospeso arrivano quando sposti il mouse sulla sessione attiva o fuori, o dopo un minuto che non lo tocchi.
 - Quando scegli un'altra sessione, quella passa a sinistra e la precedente prende il suo posto. Finché non ne scegli una, tutte si dividono il mosaico.
-- Una sessione che aspetta una tua scelta (**permesso**, **domanda**, apertura di un progetto, mockup) mostra un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Vale la prima risposta, anche se arriva dal terminale.
+- Una sessione che aspetta una tua scelta (**permesso**, **domanda**, apertura di un progetto, mockup) mostra un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Nella sessione attiva la richiesta sta nella barra in alto; solo il mockup mostra il riquadro anche lì. Vale la prima risposta, anche se arriva dal terminale.
 - Sulla sessione attiva il riquadro non copre il testo: la richiesta sta nella barra del titolo. Ci resta anche nelle tessere troppo piccole per il riquadro.
 - **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
@@ -144,7 +144,7 @@ Trascina uno o più file dal Finder su una sessione, sul coordinatore o sul term
 
 ### Mockup
 
-Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa.
+Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa. Puoi anche rispondere scrivendo nel terminale della sessione: con Invio il mockup si chiude e l’agente legge il tuo messaggio.
 
 Con almeno due varianti, **Affianca** apre il confronto a tutta finestra. Se le varianti sono più di tre, fai clic in alto sul nome di una variante visibile, poi su quella che vuoi mettere al suo posto. **Scegli questa** approva la variante della colonna e ha lo stesso effetto di **Approva**. Con **Esc** torni al pannello senza rispondere e ritrovi il commento che stavi scrivendo.
 
@@ -164,13 +164,13 @@ Su macOS e Linux, **Approva** spegne il server locale della variante scelta se l
 
 ### Permessi
 
-Per approvare un permesso serve una tua azione. Anche quando autorizzi un comando della shell in una sessione in gabbia, il custode rifiuta i tentativi della sessione, del coordinatore e dei loro processi figli di rispondere al posto tuo, inviare tasti o sbloccare una sessione. Puoi controllare i rifiuti nel diario del custode.
+Per approvare un permesso serve una tua azione. Il custode rifiuta i tentativi della sessione, del coordinatore e dei loro processi figli di rispondere al posto tuo, inviare tasti o sbloccare una sessione. Puoi controllare i rifiuti nel diario del custode.
 
-La gabbia separa i comandi della finestra dai segnali delle sessioni. Anche un programma che si stacca dal terminale di Claude Code, Codex o Goose resta nella stessa gabbia. La finestra, il ponte del telefono e `regia` lanciato dal Terminale si identificano con una chiave che cambia a ogni avvio del custode. La gabbia nasconde questa chiave anche ai processi che si staccano dal terminale. Se sostituisci a mano i programmi, aggiornali e riavviali insieme al custode.
+La finestra, il ponte del telefono e `regia` lanciato dal Terminale si identificano con una chiave che cambia a ogni avvio del custode. Con il lucchetto chiuso la gabbia la nasconde. Con il lucchetto aperto la sessione gira con i tuoi permessi: il custode riconosce i suoi processi e li rifiuta, ma un programma scritto apposta per staccarsi e leggere la chiave potrebbe aggirare il controllo. Se sostituisci a mano i programmi, aggiornali e riavviali insieme al custode.
 
 ### Quando serve un altro progetto
 
-Con il lucchetto aperto le sessioni possono leggere anche gli altri progetti. Per lavorare su un altro progetto chiedono alla sessione aperta su di esso o al coordinatore. Se la gabbia nega un’operazione, devono fermarsi e chiedere aiuto. Non devono riprovare né cercare di aggirare il blocco.
+Ogni cartella ha la sua istanza. Una sessione può leggere anche gli altri progetti, ma per modificarli si rivolge alla sessione aperta su di essi o al coordinatore, e avvisa le altre istanze quando cambia qualcosa che le riguarda.
 
 - Con `regia progetti <nome>` cercano la sessione che segue quel progetto. Possono fare una domanda a quella sessione o a `@coordinatore` con `chiedi_a_sessione` o `regia chiedi`. Fra sessioni aperte la domanda parte subito: la vedi nel mosaico e il coordinatore riceve sia la domanda sia la risposta. Se il progetto non ha una sessione aperta, confermi tu l’apertura. Per confermare anche la prima domanda fra due sessioni accendi **Conferma le domande fra sessioni** nelle impostazioni.
 - Se manca la sessione, chiedono al coordinatore di aprirla con `regia apri-progetto <nome> --motivo "…"`. Puoi ricevere la richiesta in **Da fare**. Per le modifiche il lavoro resta alla sessione del progetto interessato.
@@ -178,7 +178,7 @@ Con il lucchetto aperto le sessioni possono leggere anche gli altri progetti. Pe
 
 ### Deploy e rilasci
 
-La gabbia impedisce a una sessione di firmare, pubblicare o modificare altri progetti. Quando le chiedi un deploy, la sessione può domandare di eseguire **uno script del progetto fuori dalla gabbia**, con lo strumento `esegui_deploy` o con `regia deploy --motivo "…" ./rilascia.sh 1.2.0`.
+Quando chiedi un deploy, la sessione può domandare di eseguire **uno script del progetto in un terminale visibile**, con lo strumento `esegui_deploy` o con `regia deploy --motivo "…" ./rilascia.sh 1.2.0`. Così il deploy passa dal coordinatore e ne vedi l'esito.
 
 - **La prima volta decidi tu.** Vedi comando, cartella e motivo, con **Esegui** e **Nega**. Con il tuo sì lo script resta approvato.
 - **Poi basta il coordinatore**, finché lo script non cambia. Se è spento, ha un dubbio o non risponde entro 5 minuti, la scelta torna a te.
@@ -222,23 +222,19 @@ Dal terminale: `regia profili`, `regia apri-con <profilo> <cartella>`, `regia lo
 
 ### Dove possono scrivere Claude Code, Codex e Goose
 
-Se scegli `~/dev` come cartella dei progetti e apri `~/dev/api`, la sessione può leggere `~/dev/web` ma può modificare solo `api` dentro `~/dev`. Può scrivere nella tua cartella personale e altrove, con i permessi del tuo account. Su Mac e Linux la gabbia applica questi limiti anche alla shell, agli hook e ai processi figli. Protegge inoltre i dati del custode dalle modifiche e lascia disponibile solo la presa dei segnali di Jarvis CCode.
+Con il lucchetto aperto le sessioni lavorano in piena libertà, con i permessi del tuo account: compilano, eseguono comandi, usano git, la rete e gli strumenti del sistema. Jarvis CCode non le chiude in una gabbia, che impediva per esempio di compilare con Xcode e SwiftPM o di usare `open` e `launchctl`.
 
-Il **coordinatore** usa una cartella temporanea, svuotata alla chiusura. Può leggere tutti i progetti. Per modificarli si rivolge alle rispettive sessioni. Le conferme di Jarvis CCode restano a te.
+Resta una regola: **ogni cartella ha la sua istanza**. Se scegli `~/dev` come cartella dei progetti e apri `~/dev/api`, la sessione lavora in `api`; per una modifica in `~/dev/web` si rivolge alla sessione di `web`. La regola è scritta nelle istruzioni di ogni agente e la verifica il coordinatore:
 
-**Login e strumenti.** Con il lucchetto aperto gli agenti e il coordinatore usano il profilo reale, il portachiavi e gli agenti SSH e GPG. Puoi usare `git push`, `gh`, `ssh` e `docker` con le tue credenziali abituali. Claude Code e Goose mantengono le loro richieste di permesso. Codex in gabbia può eseguire comandi senza conferma (nel terminale vedi **YOLO mode**). Se `.git` rimanda a un’altra cartella protetta, come in alcuni worktree, la scrittura lì resta vietata.
+- Se una sessione modifica con i suoi strumenti un file di un altro progetto, il coordinatore riceve un avviso, controlla e te lo dice. La modifica non viene bloccata né annullata.
+- I file scritti da un comando della shell non fanno partire l'avviso: li può notare solo il coordinatore guardando il progetto. Con il coordinatore spento non c'è verifica.
+- In ogni cartella c'è una sola sessione in scrittura. La cartella che contiene tutti i progetti non si apre come progetto.
 
-**Su Mac**, per aprire un login o un’anteprima nel browser, usa per esempio `open https://example.com` oppure `open http://localhost:3000`. Il comando `open` della sessione accetta un solo indirizzo, senza opzioni. Puoi anche aprire in Safari un file esistente del tuo progetto con un URL come `file:///Users/anna/dev/api/anteprima.html`. Il custode verifica la richiesta e apre l’indirizzo. I percorsi semplici, `open -a`, i comandi diretti a `/usr/bin/open`, `launchctl` e `osascript` sono bloccati.
+Il **coordinatore** usa una cartella temporanea, svuotata alla chiusura. Può leggere tutti i progetti e affida le modifiche alle rispettive sessioni. Le conferme di Jarvis CCode restano a te.
 
-**Su Linux** installa `bubblewrap` e, per il portachiavi usato da Git e `gh`, `xdg-dbus-proxy` (su Ubuntu, `sudo apt install bubblewrap xdg-dbus-proxy`). Riavvia il custode dopo l’installazione. Il filtro D-Bus lascia passare il servizio delle credenziali e impedisce di avviare unità tramite `systemd --user`. Senza il filtro la sessione perde l’accesso al portachiavi D-Bus.
+**Login e strumenti.** Con il lucchetto aperto gli agenti e il coordinatore usano il profilo reale, il portachiavi e gli agenti SSH e GPG. Puoi usare `git push`, `gh`, `ssh` e `docker` con le tue credenziali abituali. Claude Code e Goose mantengono le loro richieste di permesso. **Codex esegue i comandi senza conferma e senza limiti** (nel terminale vedi **YOLO mode**).
 
-**Cartelle mancanti o cambiate.** La finestra ti avvisa se una cartella dei progetti non è disponibile all’avvio. Le altre restano protette. Se cambi la scelta o ricolleghi un disco, **riavvia le sessioni in scrittura già aperte e il coordinatore** per applicare i nuovi limiti. Se non scegli nessuna cartella, restano solo le protezioni del custode. Scegli la cartella che contiene i progetti. Se scegli tutta la casa, anche i profili dei programmi al suo interno possono diventare di sola lettura.
-
-**Su Windows e su Linux senza bubblewrap** le sessioni in scrittura partono con un avviso nella finestra. Jarvis CCode non può impedire agli agenti e al coordinatore di modificare gli altri progetti o i dati del custode. Claude Code e Goose continuano a chiederti i permessi. Codex usa `workspace-write` con rete e senza richieste di conferma. Git può ricevere un errore su `.git/index.lock`.
-
-Su Mac la sessione non parte mai senza gabbia. Su tutti i sistemi, se la gabbia è presente ma non funziona, il custode ferma l’avvio. Il lucchetto chiuso richiede sempre la gabbia.
-
-**Limiti da tenere presenti.** Usa sessioni in scrittura solo per lavori di cui ti fidi. I comandi e i plugin possono leggere le tue credenziali e le altre conversazioni. Docker può modificare i file delle cartelle montate nei container. Le sessioni possono anche cambiare i file di avvio del tuo account, come `~/.zshrc` e le voci in `~/Library/LaunchAgents`. Quando in seguito apri un altro terminale o accedi al Mac, il sistema può eseguirli fuori dalla gabbia. Per limitare l’accesso ai segreti usa il lucchetto chiuso.
+**Limiti da tenere presenti.** Usa sessioni in scrittura solo per lavori di cui ti fidi. I comandi e i plugin possono leggere le tue credenziali e le altre conversazioni, e modificare qualunque tuo file, compresi gli altri progetti, i dati di Jarvis CCode e i file di avvio come `~/.zshrc`. Per una sessione che non deve toccare niente usa il **lucchetto chiuso**: lì la gabbia di sistema resta, su Mac, Linux e Windows.
 
 ## Il coordinatore
 
@@ -252,7 +248,9 @@ Apri **◆ Coordinatore ▾** (o **◆ Menu ▾** se lo spazio è poco) nella su
 - **Riquadro in basso a sinistra** è lo stesso, dall’altra parte: la sessione attiva sta a destra, a tutta altezza, e le altre fra lei e il bordo sinistro, anche sopra il coordinatore. Si ridimensiona dall’angolo in alto a destra.
 - **Finestra separata** libera tutto il mosaico. Puoi spostarla su un altro schermo, ridimensionarla dai bordi e scegliere **Sempre in primo piano** dal suo menu. Su Linux il risultato dipende dal gestore delle finestre. Se chiudi questa finestra, anche con **⌘W**, il coordinatore torna alla posizione precedente e continua la stessa conversazione.
 
-**Chi ti aspetta.** Accanto al coordinatore c’è una pila di tasselli ambra che pulsano: uno per ogni sessione che attende una tua risposta (permesso, domanda, progetto da aprire, mockup, deploy o un dialogo nel terminale), dalla più vecchia. Ogni tassello dice quale sessione è, che cosa chiede e da quanto. Un clic la porta in primo piano; quando hai risposto il tassello sparisce. Se non entrano tutte, **+N** apre «Da fare». Con il coordinatore a tutta larghezza la pila è alla sua destra, nelle altre posizioni sotto di lui; a coordinatore spento i primi tasselli stanno nella sua barra. Chi aspetta solo un nuovo prompt non compare.
+**Chi ti aspetta.** Accanto al coordinatore c’è una pila di tasselli ambra che pulsano: uno per ogni sessione che attende una tua risposta (permesso, domanda, progetto da aprire, mockup, deploy o un dialogo nel terminale), dalla più vecchia. Ogni tassello dice quale sessione è, che cosa chiede e da quanto. Un clic la porta in primo piano; quando hai risposto il tassello sparisce. La sessione in cui sei già non compare, se la richiesta è lì davanti a te: il tassello torna se la lasci senza rispondere. Se non entrano tutte, **+N** apre «Da fare». Con il coordinatore a tutta larghezza la pila è alla sua destra, nelle altre posizioni sotto di lui; a coordinatore spento i primi tasselli stanno nella sua barra. Chi aspetta solo un nuovo prompt non compare.
+
+**Suggerimenti.** Quando una sessione ha finito il turno, il coordinatore può suggerirti il messaggio successivo: compare una riga **◆ Suggerimento** sul bordo del suo prompt (sotto il terminale con Codex e Goose). Fai clic per aprire la scheda con il testo intero e il motivo. **Invia** lo manda, **Modifica** lo mette nel prompt senza inviarlo, **Scarta** o la **×** lo tolgono, **Esc** richiude la scheda. Non parte mai da solo, non compare mentre la sessione lavora o mentre scrivi, e decade quando invii un altro messaggio.
 
 Con **Auto** il testo del coordinatore si adatta alla larghezza disponibile e punta a circa 60 colonne, tenendo conto del fattore di ingrandimento. Nella fascia larga i caratteri superano quelli del mosaico al massimo del 25%. In una colonna stretta si riducono per lasciare almeno 40 colonne, se la dimensione minima lo consente. Per scegliere liberamente la grandezza usa **A−** e **A+** nella sua barra oppure, quando scrivi al coordinatore, **⌘−** e **⌘+** (Ctrl su Linux e Windows). La scelta resta salvata anche dopo la chiusura. Nelle altre tessere le scorciatoie continuano a regolare i caratteri del mosaico.
 

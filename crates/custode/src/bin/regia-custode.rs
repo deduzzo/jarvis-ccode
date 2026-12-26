@@ -6,7 +6,7 @@ use custode::{Comando, Config, Custode, dati_predefiniti};
 use std::path::PathBuf;
 
 fn main() {
-    // Dopo la shell di login su Unix o nel ripiego di ConPTY su Windows,
+    // Dopo la shell di login su Unix o in scrittura con ConPTY su Windows,
     // ricrea l'ambiente senza mettere chiavi negli argomenti.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--programma-sessione")) {
         let mut args = std::env::args_os().skip(2);

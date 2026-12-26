@@ -4,8 +4,6 @@
 pub mod hook;
 mod ambiente;
 mod isolamento;
-#[cfg(target_os = "macos")]
-pub mod open;
 mod temporanee;
 pub mod locale;
 pub mod profili;
@@ -545,8 +543,6 @@ pub struct Custode {
     /// I fili che accettano le connessioni: si svegliano solo con una connessione.
     ascolti: Vec<JoinHandle<()>>,
     fili: Vec<JoinHandle<()>>,
-    #[cfg(all(unix, not(target_os = "macos")))]
-    _portachiavi: Option<sistema::scrittura::Portachiavi>,
     _lock: File,
 }
 
@@ -608,11 +604,6 @@ impl Custode {
             }
         };
         let chiave_comandi = protocollo::comandi::rinnova(&cfg.dati)?;
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let _portachiavi = sistema::scrittura::Portachiavi::avvia(&cfg.dati).unwrap_or_else(|e| {
-            protocollo::diario::scrivi("WARN", &format!("Portachiavi D-Bus non disponibile nelle sessioni. Verifica xdg-dbus-proxy. {e}"));
-            None
-        });
         let socket = [cfg.dati.join("custode.sock"), cfg.dati.join("segnali.sock")];
         let mut ascolti = Vec::new();
         for s in &socket {
@@ -794,8 +785,6 @@ impl Custode {
         st.telefono.riprendi();
         Ok(Custode {
             st, socket, regista, ascolti, fili, _lock: lock,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            _portachiavi,
         })
     }
 

@@ -119,6 +119,11 @@ impl Registro {
         Ok(self.aperti.remove(&n).expect("appena letto").id)
     }
 
+    /// Il mockup che una chiamata della sessione sta aspettando (non quelli tornati dal riavvio).
+    pub fn in_attesa_di(&self, id: u64) -> Option<u64> {
+        self.aperti.values().find(|m| m.id == id && !self.ripristinati.contains(&m.mockup)).map(|m| m.mockup)
+    }
+
     pub fn chiudi(&mut self, n: u64) -> bool {
         self.ripristinati.remove(&n);
         self.aperti.remove(&n).is_some()

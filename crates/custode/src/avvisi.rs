@@ -38,6 +38,8 @@ pub struct Avvisi {
     ordinari_da: Option<Instant>,
     /// Errori degli strumenti nel turno in corso, per sessione.
     errori: std::collections::HashMap<u64, u32>,
+    /// Progetti altrui in cui la sessione ha scritto nel turno in corso, già segnalati.
+    fuori: std::collections::HashSet<(u64, std::path::PathBuf)>,
     persi: usize,
     ultimo: Option<Instant>,
     /// Un messaggio già pronto ma non consegnato: si riprova per primo, senza aspettare.
@@ -77,6 +79,12 @@ impl Avvisi {
     /// Comincia un turno della sessione `id`: il conto degli errori riparte.
     pub fn nuovo_turno(&mut self, id: u64) {
         self.errori.remove(&id);
+        self.fuori.retain(|(x, _)| *x != id);
+    }
+
+    /// La sessione `id` ha scritto nel progetto di un'altra: `true` la prima volta nel turno.
+    pub fn fuori_cartella(&mut self, id: u64, progetto: &std::path::Path) -> bool {
+        self.fuori.insert((id, progetto.to_owned()))
     }
 
     /// Uno strumento della sessione `id` è fallito.
@@ -166,6 +174,16 @@ mod tests {
         assert_eq!(a.fine_turno(1), 0, "il conto riparte");
         a.nuovo_turno(2);
         assert_eq!(a.fine_turno(2), 0, "un turno nuovo azzera");
+    }
+
+    #[test]
+    fn fuori_cartella_una_volta_per_turno_e_progetto() {
+        let mut a = Avvisi::default();
+        let (web, api) = (std::path::Path::new("/dev/web"), std::path::Path::new("/dev/api"));
+        assert!(a.fuori_cartella(1, web) && !a.fuori_cartella(1, web));
+        assert!(a.fuori_cartella(1, api) && a.fuori_cartella(2, web));
+        a.nuovo_turno(1);
+        assert!(a.fuori_cartella(1, web) && !a.fuori_cartella(2, web));
     }
 
     #[test]

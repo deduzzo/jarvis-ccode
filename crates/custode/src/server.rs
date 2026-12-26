@@ -113,8 +113,6 @@ pub enum Ordine {
     Guarda(Arc<Cliente>, u64),
     /// Sessione appena aperta; il cliente che l'ha chiesta riceve `Aperta` anche se non è iscritto.
     Aperta(Arc<Sessione>, Option<Arc<Cliente>>),
-    /// La finestra comunica la scelta delle cartelle prima di iscriversi.
-    AvvisoCartelle(Arc<Cliente>, Evento),
     /// Un evento per tutti gli iscritti.
     Tutti(Evento),
     Pila(u64, bool),
@@ -311,7 +309,8 @@ pub struct Condiviso {
     pub attese: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<protocollo::Esito>>>>,
     /// Mockup aperti e chi aspetta la loro risposta.
     pub mockup: Mutex<crate::mockup::Registro>,
-    pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<protocollo::EsitoMockup>>>,
+    /// `None`: l'utente ha risposto scrivendo nel terminale.
+    pub attese_mockup: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<protocollo::EsitoMockup>>>>,
     /// Dopo l'approvazione, ferma il server locale della variante scelta.
     pub spegni_server_mockup: AtomicBool,
     pub pila: Mutex<crate::pila::Pila>,
@@ -658,8 +657,8 @@ impl Condiviso {
         let dir = self.cfg.dati.join("sessioni").join(id.to_string());
         let coordinatore = matches!(ruolo, Ruolo::Coordinatore(_));
         let consentiti: &[&str] = if coordinatore { &["mcp__regia"] } else { &["mcp__regia__mostra_mockup"] };
-        // Solo il lucchetto richiede anche il vecchio confine degli strumenti.
-        // In scrittura vieterebbe perfino i percorsi esterni alle basi.
+        // Solo il lucchetto nega le modifiche. In scrittura il confine è nelle istruzioni e lo
+        // verifica il coordinatore (vedi `hook::fuori_cartella`).
         // Le memorie si calcolano alla creazione; alla ripresa valgono quelle salvate.
         let memorie = if coordinatore { Vec::new() } else { blocca(&self.memorie).entry(id).or_insert_with(|| hook::memorie_di_claude(cartella)).clone() };
         let confini = hook::Confini {
@@ -803,12 +802,15 @@ fn istruzioni_per(regia: &Path, sola: bool) -> String {
         (sessione = id o «@coordinatore», domanda = testo) o il comando equivalente. \
         Se il coordinatore è spento o il push richiede credenziali, chiedi aiuto all'utente."
     } else {
-        "In Jarvis CCode non puoi scrivere negli altri progetti della cartella dei progetti. \
-        Per lavorare su un altro progetto chiedi all’istanza aperta su di esso o al coordinatore. \
-        Se non è aperta chiedi al coordinatore di aprirla. \
-        Se la gabbia nega un’operazione, fermati e chiedi. Non riprovare e non aggirare mai la gabbia. \
-        Per un deploy o un rilascio chiesto dall’utente che la gabbia impedisce usa esegui_deploy \
-        del server MCP regia (uno script del progetto): lo autorizza il coordinatore o l’utente. \
+        "In Jarvis CCode ogni cartella di progetto ha la sua istanza e tu sei quella di questa cartella. \
+        Qui lavori in piena libertà: compila, prova, esegui i comandi che servono, usa git, la rete e gli strumenti del sistema. \
+        Una sola regola: non creare né modificare file nelle altre cartelle dei progetti, nemmeno da shell \
+        o con copie e worktree accanto alla tua. Leggerli va bene. Se serve una modifica in un altro progetto \
+        falla fare alla sua istanza. Se non è aperta chiedi al coordinatore di aprirla. \
+        Quando cambi qualcosa che riguarda un’altra istanza (API, formati, file condivisi) avvisala. \
+        Il coordinatore verifica che ognuno resti nella sua cartella. \
+        Per un deploy o un rilascio chiesto dall’utente usa esegui_deploy del server MCP regia \
+        (uno script del progetto): gira in un terminale visibile e lo autorizza il coordinatore o l’utente. \
         Usa chiedi_a_sessione del server MCP regia (sessione = id o «@coordinatore», domanda = testo) \
         o il comando equivalente. Se il coordinatore è spento chiedi aiuto all’utente."
     };
@@ -1430,6 +1432,23 @@ fn invia_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
     } else {
         Some(errore("Proposta non inviata: nel frattempo la sessione è cambiata (richiesta, bozza o uscita)."))
     }
+}
+
+/// L'utente vuole ritoccare una proposta: il testo va nel prompt, senza Invio. Se non si può
+/// scrivere la proposta resta aperta.
+fn modifica_proposta(st: &Condiviso, n: u64) -> Option<Evento> {
+    let Some(p) = blocca(&st.proposte).di(n).cloned() else { return Some(errore("proposta già chiusa")) };
+    let Some(s) = st.trova(p.id) else { return Some(errore("la sessione non c'è più")) };
+    if let Some(m) = perche_non_scrivo(st, &s) {
+        return Some(errore(format!("Proposta non inserita: {m}.")));
+    }
+    if !ricevibile(st, &s) || !s.incolla_prompt(&p.testo) {
+        return Some(errore("Proposta non inserita: la sessione non può ricevere testo adesso."));
+    }
+    if blocca(&st.proposte).togli(n).is_some() {
+        st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: false }));
+    }
+    None
 }
 
 /// Vale anche per le altre finestre e per la prossima riapertura del custode.
@@ -2320,21 +2339,6 @@ fn errore(m: impl Into<String>) -> Evento {
     Evento::Errore { messaggio: m.into() }
 }
 
-/// La finestra mostra un solo avviso alla volta. Alla riconnessione conserva
-/// anche il promemoria per le PTY che usano ancora la vecchia configurazione.
-fn avviso_gabbia(sessioni: &[Arc<Sessione>], radici: &[PathBuf], assenti: Option<&str>) -> Option<Evento> {
-    let mut avvisi = Vec::new();
-    if sessioni.iter().any(|s| s.radici_scrittura.as_deref().is_some_and(|r| r != radici)) {
-        avvisi.push("Cartelle dei progetti cambiate. Per applicare i nuovi limiti, riavvia le sessioni in scrittura già aperte e il coordinatore.");
-    }
-    for m in assenti.into_iter().chain(sessioni.iter().filter_map(|s| s.avviso_gabbia.as_deref())) {
-        if !avvisi.contains(&m) {
-            avvisi.push(m);
-        }
-    }
-    (!avvisi.is_empty()).then(|| errore(avvisi.join("\n")))
-}
-
 /// Differenza tra l'ultimo schermo mandato e quello nuovo, in pezzi; vuota se uguali.
 fn differenza(id: u64, prima: Option<&Schermo>, ora: &Schermo) -> Vec<Evento> {
     let completo = prima.is_none_or(|p| p.cols != ora.cols || p.righe != ora.righe);
@@ -2389,7 +2393,6 @@ impl Accesso {
     fn rifiuto(self, r: &Richiesta) -> Option<&'static str> {
         // Elenco chiuso. I gestori verificano sempre id e segreto.
         if matches!(r, Richiesta::Segnale { .. } | Richiesta::CercaDa { .. }
-            | Richiesta::ApriUrl { .. }
             | Richiesta::ChiediApertura { .. } | Richiesta::Attendi { .. }
             | Richiesta::Mockup { .. } | Richiesta::Strumento { .. })
         {
@@ -2422,7 +2425,7 @@ fn viene_da(pid: Option<i32>, radice: u32) -> bool {
     false
 }
 
-/// Veto aggiuntivo per i processi privi di gabbia. Non basta mai per
+/// Veto aggiuntivo per i processi delle sessioni. Non basta mai per
 /// autorizzare un comando: un figlio staccato può aver perso gli antenati.
 fn mittente_esterno(pid: Option<i32>, pty: &HashSet<u32>) -> bool {
     let Some(pid) = pid.filter(|p| *p > 0) else { return false };
@@ -2493,6 +2496,7 @@ fn descrivi_azione(st: &Condiviso, r: &Richiesta) -> Option<(String, bool)> {
             format!("ha {} l'apertura di {progetto}", if *si { "accettato" } else { "rifiutato" })
         }
         Richiesta::InviaProposta { proposta } => format!("ha inviato una proposta del coordinatore a {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
+        Richiesta::ModificaProposta { proposta } => format!("ha messo nel prompt una proposta del coordinatore per {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
         Richiesta::ScartaProposta { proposta } => format!("ha scartato una proposta del coordinatore per {}", nome(blocca(&st.proposte).di(*proposta)?.id)),
         Richiesta::ConfermaRevisione { revisione, si } => format!("ha {} la revisione {revisione}", if *si { "consentito" } else { "rifiutato" }),
         Richiesta::ConfermaDiscussione { discussione, si } => format!("ha {} la discussione {discussione}", if *si { "accettato" } else { "rifiutato" }),
@@ -2786,6 +2790,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             Some(Evento::Fatto)
         }
         Richiesta::InviaProposta { proposta } => invia_proposta(st, proposta),
+        Richiesta::ModificaProposta { proposta } => modifica_proposta(st, proposta),
         Richiesta::Conversazione { id, .. } | Richiesta::UltimeRisposte { id } => {
             // Lettura di file: in un filo suo, la connessione resta libera.
             // Al più due letture insieme: un telefono che insiste non riempie il Mac di fili.
@@ -2836,19 +2841,6 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             Some(_) => Some(Evento::Trovati { progetti: st.cerca(&testo) }),
             None => Some(errore("richiesta rifiutata")),
         },
-        Richiesta::ApriUrl { id, segreto, url } => {
-            let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
-            #[cfg(target_os = "macos")]
-            if let Some(open) = &s.open {
-                return Some(match open.apri(id, &url) {
-                    Ok(()) => Evento::Fatto,
-                    Err(motivo) => errore(motivo),
-                });
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (s, url);
-            Some(errore("open è disponibile solo nelle sessioni in scrittura su macOS"))
-        }
         Richiesta::ChiediApertura { id, segreto, progetto, motivo } => {
             let Some(s) = segreto_giusto(st, id, &segreto) else { return Some(errore("richiesta rifiutata")) };
             Some(Evento::Apertura { esito: chiedi_apertura(st, &s, &progetto, &motivo) })
@@ -2908,7 +2900,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             match st.mockup.lock().unwrap().rispondi(mockup, &esito) {
                 Ok(_) => {
                     if let Some(tx) = st.attese_mockup.lock().unwrap().remove(&mockup) {
-                        let _ = tx.send(esito);
+                        let _ = tx.send(Some(esito));
                     }
                     st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup, risposto: true }));
                     Some(Evento::Fatto)
@@ -3081,8 +3073,13 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                     // la riga. La notifica di Codex chiude il turno.
                     let codex = s.coordinatore && st.coord.lock().unwrap().modo == protocollo::ModoCoordinatore::Codex;
                     let invio = b.contains(&b'\r');
+                    // Un Invio a vuoto non è una risposta.
+                    let messaggio = b == b"\r" && s.bozza.load(Ordering::Acquire);
                     if !s.tasti_persona(b) {
                         return Some(errore("Sessione in chiusura. Tasti non inviati."));
+                    }
+                    if messaggio {
+                        mockup_risposto_nel_terminale(st, id);
                     }
                     if codex && invio {
                         s.bozza.store(false, Ordering::Release);
@@ -3140,17 +3137,9 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
         Richiesta::Cartelle { radici } => {
             let radici: Vec<std::path::PathBuf> = radici.into_iter().filter(|r| r.is_absolute()).take(16).collect();
             st.indice.lock().unwrap().aggiorna(&radici);
-            // Controlla già all'avvio della finestra, anche senza sessioni aperte.
-            let assenti: Vec<_> = radici.iter().filter(|r| !r.is_dir()).cloned().collect();
-            let avviso = crate::sessione::avviso_assenti(&assenti);
             let precedenti = std::mem::replace(&mut *blocca(&st.radici), radici.clone());
             if precedenti != radici {
                 st.salva();
-                if let Some(e) = avviso_gabbia(&st.tutte(), &radici, avviso.as_deref()) {
-                    st.ordina(Ordine::AvvisoCartelle(cliente.clone(), e));
-                }
-            } else {
-                return avviso.map(errore);
             }
             None
         }
@@ -3247,6 +3236,12 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             }
             // Il prompt è partito. La persona può aver già iniziato la riga successiva.
             if evento.get("hook_event_name").and_then(|v| v.as_str()) == Some("UserPromptSubmit") {
+                // L'utente è andato avanti da solo: il suggerimento del coordinatore è superato.
+                if !s.prompt_in_attesa() {
+                    for n in blocca(&st.proposte).della_sessione(id) {
+                        st.ordina(Ordine::Tutti(Evento::PropostaChiusa { proposta: n, inviata: false }));
+                    }
+                }
                 s.conferma_prompt();
             }
             if let Some(scheda) = st.schede.lock().unwrap().dagli_hook(id, &evento) {
@@ -3257,6 +3252,15 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
             s.segna_sintesi(prima, dopo);
             match evento.get("hook_event_name").and_then(|v| v.as_str()) {
                 Some("UserPromptSubmit") => st.avvisi.lock().unwrap().nuovo_turno(id),
+                Some("PostToolUse") => {
+                    let radici = blocca(&st.radici).clone();
+                    for (progetto, file) in hook::fuori_cartella(&evento, &s.cartella, &radici) {
+                        // Un avviso per turno e per progetto: il coordinatore guarda il resto.
+                        if blocca(&st.avvisi).fuori_cartella(id, &progetto) {
+                            fatto(st, id, &format!("ha scritto fuori dalla sua cartella, in «{}» ({}): verifica", progetto.display(), file.display()));
+                        }
+                    }
+                }
                 Some("PostToolUseFailure") => st.avvisi.lock().unwrap().errore_strumento(id),
                 Some("Stop") => {
                     let errori = st.avvisi.lock().unwrap().fine_turno(id);
@@ -3352,6 +3356,23 @@ fn chiusa_dall_altra_parte(f: &Flusso) -> bool {
     sistema::ipc::chiuso_dall_altra_parte(f)
 }
 
+const NEL_TERMINALE: &str = "Mentre il mockup era aperto ha scritto nel terminale: il suo messaggio arriva adesso e vale come risposta.";
+
+/// L'utente ha inviato un messaggio nel terminale di una sessione ferma su un mockup. L'agente lo
+/// legge solo quando la chiamata finisce: senza chiuderla resterebbe appesa al pannello.
+fn mockup_risposto_nel_terminale(st: &Condiviso, id: u64) {
+    let n = {
+        let mut reg = blocca(&st.mockup);
+        let Some(n) = reg.in_attesa_di(id) else { return };
+        reg.chiudi(n);
+        n
+    };
+    if let Some(tx) = blocca(&st.attese_mockup).remove(&n) {
+        let _ = tx.send(None);
+    }
+    st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: true }));
+}
+
 /// Mostra il mockup e aspetta l'utente, senza scadenza: finisce con la risposta, l'uscita della
 /// sessione o la chiamata interrotta (connessione chiusa). Mai una consegna senza risposta.
 fn attendi_mockup(
@@ -3398,7 +3419,9 @@ fn attendi_mockup(
     if st.mockup.lock().unwrap().chiudi(n) {
         st.ordina(Ordine::Tutti(Evento::MockupChiuso { mockup: n, risposto: false }));
     }
-    let esito = esito?;
+    let Some(esito) = esito? else {
+        return Ok((protocollo::EsitoMockup::Rimandato, Some(NEL_TERMINALE.into())));
+    };
     let nota = match &esito {
         protocollo::EsitoMockup::Approvato { variante } if st.spegni_server_mockup.load(Ordering::Acquire) => {
             varianti.iter().find(|v| v.nome == *variante).and_then(|v| crate::server_sviluppo::spegni(st, s, &v.url))
@@ -3600,7 +3623,6 @@ fn registri_iniziali(st: &Condiviso) -> Vec<Evento> {
     eventi.extend(blocca(&st.discussioni).tutte().into_iter().map(|info| Evento::Discussione { info }));
     eventi.extend(blocca(&st.deploy).tutti().into_iter().map(|info| Evento::Deploy { info }));
     eventi.push(blocca(&st.coord).evento());
-    eventi.extend(avviso_gabbia(&st.sessioni(), &blocca(&st.radici), None));
     eventi
 }
 
@@ -3691,23 +3713,12 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                 st.salva();
                 let e = Evento::Aperta { info: s.info() };
                 a_tutti(&iscritti, &e);
-                // La scelta può essere cambiata durante l'avvio del processo.
-                let avviso = avviso_gabbia(std::slice::from_ref(&s), &blocca(&st.radici), None);
-                if let Some(e) = avviso {
-                    a_tutti(&iscritti, &e);
-                }
                 for evento in ripristinate {
                     a_tutti(&iscritti, &evento);
                 }
                 if let Some(chi) = chi
                     && !chi.iscritto.load(Ordering::Acquire)
                 {
-                    chi.manda(&e);
-                }
-            }
-            Ok(Ordine::AvvisoCartelle(chi, e)) => {
-                a_tutti(&iscritti, &e);
-                if !chi.iscritto.load(Ordering::Acquire) {
                     chi.manda(&e);
                 }
             }
@@ -4262,7 +4273,8 @@ mod tests {
         use std::path::Path;
         let percorso = "/Applications/Jarvis CCode.app/Contents/MacOS/regia";
         let testo = super::istruzioni(Path::new(percorso));
-        assert!(testo.contains("non puoi scrivere negli altri progetti") && testo.contains("chiedi al coordinatore di aprirla"));
+        assert!(testo.contains("piena libertà") && testo.contains("non creare né modificare file nelle altre cartelle dei progetti"));
+        assert!(testo.contains("chiedi al coordinatore di aprirla") && !testo.contains("gabbia"));
         assert!(!testo.contains("anche solo leggere") && !testo.contains("push richiede credenziali"));
         for comando in ["progetti", "chiedi", "apri-progetto"] {
             assert!(testo.contains(&format!("'{percorso}' {comando}")), "{testo}");

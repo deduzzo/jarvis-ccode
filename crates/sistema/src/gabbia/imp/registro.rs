@@ -38,7 +38,7 @@ fn uuid_valido(id: &str) -> bool {
     Uuid::try_parse(id).is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id)
 }
 
-// Solo un motore mancante autorizza il ripiego di Codex. Anche se è il disco
+// Una sessione bloccata non parte mai senza gabbia. Anche se è il disco
 // a non supportare blocco o sincronizzazione, la sessione deve fermarsi.
 pub(super) fn errore_di_scrittura(e: io::Error) -> io::Error {
     io::Error::other(format!("scrittura del registro delle gabbie: {e}"))
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn registro_inaccessibile_non_autorizza_il_ripiego_di_codex() {
+    fn registro_inaccessibile_ferma_la_sessione() {
         use crate::gabbia::{Scritture, sessione};
         use std::io::ErrorKind::Unsupported;
         use windows_sys::Win32::Foundation::E_ACCESSDENIED;

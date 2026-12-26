@@ -63,6 +63,8 @@ pub enum Richiesta {
     /// La finestra ha salvato un file della sessione dall'editor: lo si dice al coordinatore.
     FileSalvato { id: u64, percorso: PathBuf },
     ScartaProposta { proposta: u64 },
+    /// Mette il testo della proposta nel prompt senza inviarlo, con gli stessi controlli dell'invio.
+    ModificaProposta { proposta: u64 },
     /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
     ApriLibero { da: u64, comando: String },
     /// Dalla finestra: un terminale di servizio in `cartella`, o nella casa dell'utente.
@@ -106,8 +108,6 @@ pub enum Richiesta {
     Cerca { testo: String },
     /// Da una sessione (porta dei segnali): cerca fra i progetti.
     CercaDa { id: u64, segreto: String, testo: String },
-    /// Da una sessione in scrittura su macOS: apre un URL nel browser.
-    ApriUrl { id: u64, segreto: String, url: String },
     /// Da una sessione: chiede di aprire un progetto, per nome. Risponde `Apertura`.
     ChiediApertura { id: u64, segreto: String, progetto: String, motivo: String },
     /// Da un hook (porta dei segnali): apre una richiesta e aspetta la risposta dell'utente.
@@ -534,7 +534,7 @@ pub struct InfoMockup {
     pub varianti: Vec<Variante>,
 }
 
-/// Uno script del progetto che una sessione chiede di eseguire fuori dalla gabbia.
+/// Uno script del progetto che una sessione chiede di eseguire in un terminale visibile.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InfoDeploy {
     pub deploy: u64,

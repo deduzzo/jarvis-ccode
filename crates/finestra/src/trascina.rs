@@ -68,6 +68,7 @@ impl Finestra {
         }
         self.fuoco.focus(window, cx);
         self.coll.manda(Richiesta::Incolla { id, testo, prompt: None });
+        self.scrive_in.insert(id);
         // Un incolla non è un invio: la tessera resta ferma.
         if !libero && self.coord.2 != Some(id) {
             self.ferma(id, false);
