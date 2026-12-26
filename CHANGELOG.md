@@ -11,6 +11,11 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Le sessioni in scrittura e il coordinatore lavorano in piena libertà: niente più gabbia di sistema. Si compila anche con Xcode e SwiftPM, e `open`, `launchctl` e gli altri comandi funzionano come nel Terminale. Codex, che non chiede conferme, ora non ha più limiti di sistema attorno. Per una sessione che non deve toccare niente resta il lucchetto chiuso.
+- Ogni istanza sa di dover lavorare solo nella sua cartella, di passare il resto alla sessione di quel progetto e di avvisarla dei cambiamenti che la riguardano. Se con i suoi strumenti modifica un file di un altro progetto, il coordinatore riceve un avviso e controlla.
+
 ## [v0.5.23] - 2026-12-23 01:03
 
 ### Miglioramenti
