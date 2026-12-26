@@ -13,6 +13,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ### Miglioramenti
 
+- Tolto l'avviso all'avvio sulla versione di Claude Code diversa da quella provata: Claude Code si aggiorna di continuo e l'avviso compariva quasi sempre, senza niente da fare. Non arriva più nemmeno al coordinatore.
 - Le sessioni in scrittura e il coordinatore lavorano in piena libertà: niente più gabbia di sistema. Si compila anche con Xcode e SwiftPM, e `open`, `launchctl` e gli altri comandi funzionano come nel Terminale. Codex, che non chiede conferme, ora non ha più limiti di sistema attorno. Per una sessione che non deve toccare niente resta il lucchetto chiuso.
 - Ogni istanza sa di dover lavorare solo nella sua cartella, di passare il resto alla sessione di quel progetto e di avvisarla dei cambiamenti che la riguardano. Se con i suoi strumenti modifica un file di un altro progetto, il coordinatore riceve un avviso e controlla.
 

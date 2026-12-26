@@ -239,18 +239,6 @@ fn avvisa_il_coordinatore(st: &Arc<server::Condiviso>, ora: std::time::Instant, 
     });
 }
 
-fn avvisa_versione_claude(st: &Condiviso) {
-    use sistema::programmi::{CLAUDE_CODE_PROVATA, avviso_versione_claude, versione_claude};
-    let Some(installata) = versione_claude() else { return };
-    match avviso_versione_claude(&installata, CLAUDE_CODE_PROVATA) {
-        Some(m) => {
-            protocollo::guaio!("{m}");
-            st.avvisi.lock().unwrap().aggiungi(m);
-        }
-        None => protocollo::traccia!("Claude Code {installata}: la versione provata"),
-    }
-}
-
 /// Il primo `docker` eseguibile nel PATH o nei posti soliti di Docker Desktop e Homebrew.
 /// `rec` di SoX: nel PATH o nelle cartelle di Homebrew (le app avviate dal Finder hanno un PATH corto).
 pub fn rec_predefinito() -> Option<PathBuf> {
@@ -792,12 +780,6 @@ impl Custode {
         if let Some(comando) = st.cfg.docker.clone() {
             let s = st.clone();
             fili.push(thread::spawn(move || guarda_docker(s, comando, progetti)));
-        }
-        // Con Claude Code vero: se la versione installata non è quella provata, una volta sola nel
-        // diario e al coordinatore (la finestra lo mostra nella fascia per conto suo).
-        if matches!(st.cfg.comando, Comando::Claude) {
-            let s = st.clone();
-            thread::spawn(move || avvisa_versione_claude(&s));
         }
         // Il telefono, se l'utente l'aveva acceso: con le porte già aperte, il ponte le trova.
         st.telefono.riprendi();
