@@ -1,4 +1,4 @@
-//! I deploy chiesti dalle sessioni. Uno script del progetto parte fuori dalla gabbia, in un
+//! I deploy chiesti dalle sessioni. Uno script del progetto parte in un
 //! terminale che l'utente può guardare, solo se qualcuno lo autorizza: la prima volta l'utente, poi
 //! basta il coordinatore finché lo script resta identico.
 //!
@@ -83,8 +83,8 @@ fn letto(script: &Path) -> Result<(Vec<u8>, String), String> {
     Ok((dati, impronta))
 }
 
-/// Gli script a cui l'utente ha già detto sì, con la loro impronta. Sta nei dati del custode, che
-/// la gabbia non lascia scrivere alle sessioni.
+/// Gli script a cui l'utente ha già detto sì, con la loro impronta. Sta nei dati del custode: le
+/// sessioni in scrittura sono fidate e niente impedisce loro di modificarli.
 #[derive(Default)]
 struct Approvati(HashMap<PathBuf, String>);
 

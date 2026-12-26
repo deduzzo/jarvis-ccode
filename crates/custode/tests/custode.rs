@@ -937,41 +937,6 @@ fn segnali(dati: &Path) -> Cliente {
     Cliente { scrivi: s.try_clone().unwrap(), leggi: BufReader::new(s) }
 }
 
-/// Una presa di prova al posto del custode evita di avviare il browser.
-#[cfg(target_os = "macos")]
-#[test]
-fn open_inoltra_un_solo_url_sulla_presa_dei_segnali() {
-    let d = tempfile::tempdir_in("/tmp").unwrap();
-    let socket = d.path().join("segnali.sock");
-    let ascolto = sistema::ipc::ascolta(&socket).unwrap();
-    ascolto.set_nonblocking(true).unwrap();
-    let open = d.path().join("open");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_regia"), &open).unwrap();
-    let url = "https://example.com/login?lang=it&v=1";
-    let mut figlio = std::process::Command::new(open).arg(url)
-        .env_clear().env("HOME", d.path()).env("REGIA_SESSIONE", "5")
-        .env("REGIA_SEGRETO", "prova").env("REGIA_SEGNALI", socket).spawn().unwrap();
-    let fine = Instant::now() + S;
-    let mut presa = loop {
-        match ascolto.accept() {
-            Ok((presa, _)) => break presa,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < fine => {
-                assert!(figlio.try_wait().unwrap().is_none());
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(e) => panic!("il comando open non si è collegato: {e}"),
-        }
-    };
-    presa.set_nonblocking(false).unwrap();
-    presa.set_read_timeout(Some(S)).unwrap();
-    let riga = leggi_riga(&mut BufReader::new(&presa)).unwrap().unwrap();
-    assert_eq!(serde_json::from_str::<Richiesta>(&riga).unwrap(), Richiesta::ApriUrl {
-        id: 5, segreto: "prova".into(), url: url.into(),
-    });
-    writeln!(presa, "{}", serde_json::to_string(&Evento::Fatto).unwrap()).unwrap();
-    assert!(figlio.wait().unwrap().success());
-}
-
 #[test]
 fn apertura_da_sessione() {
     let d = tempfile::tempdir().unwrap();
@@ -1010,7 +975,6 @@ fn segreto_sbagliato_rifiutato() {
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
     h.manda(&Richiesta::CercaDa { id, segreto: "0".repeat(32), testo: "".into() });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
-    rifiuto(&mut h, Richiesta::ApriUrl { id, segreto: "0".repeat(32), url: "https://example.com".into() }, "richiesta rifiutata");
     // La porta dei segnali non accetta altre richieste.
     h.manda(&Richiesta::Apri { cartella: d.path().join("dev/api") });
     assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Errore { .. })));
@@ -3757,6 +3721,38 @@ fn avviso_arriva_al_coordinatore() {
     cu.ferma();
 }
 
+/// Chi scrive nel progetto di un'altra istanza non viene bloccato: lo viene a sapere il coordinatore.
+#[test]
+fn scrittura_fuori_dalla_cartella_avvisa_il_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let dev = d.path().join("dev");
+    for p in ["api", "web"] {
+        std::fs::create_dir_all(dev.join(p)).unwrap();
+    }
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Cartelle { radici: vec![dev.clone()] });
+    let s = apri(&mut c, &dev.join("api"));
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: k, segreto: seg_k, evento: serde_json::json!({"hook_event_name": "Stop"}) });
+    let mut scrive = |file: std::path::PathBuf| {
+        h.manda(&Richiesta::Segnale { id: s, segreto: seg_s.clone(), evento: serde_json::json!({
+            "hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": file}
+        }) });
+        assert_eq!(h.aspetta(S, |_| true), Some(Evento::Fatto));
+    };
+    scrive(dev.join("api/mio.rs"));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(!schermo_ora(&mut c, k).contains("[Jarvis CCode]"), "nella propria cartella: niente avviso");
+    scrive(dev.join("web/suo.rs"));
+    let t: String = aspetta_testo(&mut c, k, "[Jarvis CCode]").split_whitespace().collect();
+    assert!(t.contains("hascrittofuoridallasuacartella") && t.contains("web/suo.rs"), "{t}");
+    cu.ferma();
+}
+
 /// Contesto oltre l'85% e sessione che lavora senza progressi: allarme nella tessera e avviso al
 /// coordinatore; un evento degli hook toglie l'allarme di blocco.
 #[test]
@@ -4637,7 +4633,7 @@ fn sessione_codex_con_hook_e_ripresa() {
     std::fs::create_dir_all(&progetto).unwrap();
     let cmd = format!(r#"
         echo ok >> prova || exit 1
-        (echo no > ../altro/vietato) 2>/dev/null && exit 2
+        echo ok > ../altro/libero || exit 2
         {REGISTRA_ARGOMENTI}
     "#);
     let cu = avvia(d.path(), &cmd);
@@ -4679,12 +4675,11 @@ fn sessione_codex_con_hook_e_ripresa() {
     assert!(args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"));
     assert!(args.windows(2).any(|a| a == ["resume", sid]));
     assert_eq!(std::fs::read_to_string(progetto.join("prova")).unwrap(), "ok\nok\n");
-    assert!(!repo.path().join("altro/vietato").exists());
+    assert!(repo.path().join("altro/libero").exists(), "nessun blocco di sistema");
     cu.ferma();
 }
 
-/// Una base intera non è una cartella di lavoro valida. Il rifiuto della
-/// gabbia deve fermare l'avvio di entrambi gli agenti.
+/// Una base intera non è una cartella di lavoro valida: ogni progetto ha la sua istanza.
 #[test]
 fn codex_e_goose_non_partono_sulla_base_intera() {
     let d = tempfile::tempdir().unwrap();
@@ -4717,44 +4712,6 @@ fn codex_non_salta_la_fiducia_di_hook_del_progetto() {
     let args = argomenti_di(&info.cartella);
     assert!(args.iter().any(|a| a.starts_with("hooks.Stop=")));
     assert!(!args.iter().any(|a| a == "--dangerously-bypass-hook-trust"));
-    cu.ferma();
-}
-
-#[test]
-fn avvisi_per_le_cartelle_assenti_e_cambiate_anche_dopo_la_riconnessione() {
-    let d = tempfile::tempdir().unwrap();
-    let dati = d.path().join("dati");
-    let dev = d.path().join("dev");
-    let assente = d.path().join("volume scollegato");
-    std::fs::create_dir_all(&dev).unwrap();
-    let cu = avvia(&dati, "exec cat");
-    let mut finestra = Cliente::nuovo(&dati);
-    // Ordine della finestra all'avvio, prima ancora della prima sessione.
-    finestra.manda(&Richiesta::Cartelle { radici: vec![assente.clone(), dev.clone()] });
-    finestra.manda(&Richiesta::Iscriviti);
-    let manca = |e: &Evento| matches!(e, Evento::Errore { messaggio }
-        if messaggio.contains("volume scollegato") && messaggio.contains("riavvia"));
-    finestra.aspetta(S, manca).expect("cartella non protetta all’avvio");
-    let progetto = dev.join("progetto");
-    std::fs::create_dir(&progetto).unwrap();
-    finestra.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "Codex".into() });
-    let sessione = attesa_ruolo(&mut finestra, 1, false);
-    finestra.aspetta(S, manca).expect("cartella non protetta dalla sessione");
-    // Anche se il volume torna disponibile, la prima sessione non lo protegge.
-    std::fs::create_dir(&assente).unwrap();
-    let mut seconda = Cliente::nuovo(&dati);
-    seconda.manda(&Richiesta::Iscriviti);
-    seconda.aspetta(S, manca).expect("avviso alla riconnessione");
-    seconda.manda(&Richiesta::Cartelle { radici: vec![dev] });
-    let cambia = |e: &Evento| matches!(e, Evento::Errore { messaggio }
-        if messaggio.contains("cambiate") && messaggio.contains("riavvia") && messaggio.contains("coordinatore"));
-    seconda.aspetta(S, cambia).expect("avviso a chi ha cambiato le cartelle");
-    finestra.aspetta(S, cambia).expect("avviso anche alle altre finestre");
-    let mut nuova = Cliente::nuovo(&dati);
-    nuova.manda(&Richiesta::Iscriviti);
-    nuova.aspetta(S, cambia).expect("avviso finché la sessione non riparte");
-    finestra.manda(&Richiesta::Chiudi { id: sessione.id });
-    finestra.aspetta(S, |e| matches!(e, Evento::Uscita { .. })).unwrap();
     cu.ferma();
 }
 
@@ -4792,9 +4749,6 @@ fn sessione_goose_con_estensione_e_ripresa() {
     assert!(args.windows(2).any(|a| a == ["--name", &nome]));
     // L'estensione c'è già nella sessione Goose: non si ripassa.
     assert!(!args.iter().any(|a| a.starts_with("regia:")));
-    c.manda(&Richiesta::Cartelle { radici: vec![] });
-    let avviso = c.aspetta(S, |e| matches!(e, Evento::Errore { .. }));
-    assert!(matches!(&avviso, Some(Evento::Errore { messaggio }) if messaggio.contains("cambiate")), "{avviso:?}");
     cu.ferma();
 }
 
@@ -5684,9 +5638,6 @@ fn lucchetto_stessa_conversazione_anche_al_riavvio() {
     assert!(matches!(e, Some(Evento::Sessioni { sessioni }) if sessioni[0].id == id && sessioni[0].sola_lettura));
     aspetta_testo(&mut c, id, &ripresa);
     let segreto = segreto_di(&mut c, id);
-    rifiuto(&mut segnali(d.path()), Richiesta::ApriUrl {
-        id, segreto: segreto.clone(), url: "https://example.com".into(),
-    }, "solo nelle sessioni in scrittura");
     ferma_su_prompt(d.path(), &mut c, id, &segreto);
     c.manda(&Richiesta::Sblocca { id });
     assert_eq!(attesa_ruolo(&mut c, id, false).uuid, uuid);
@@ -5800,7 +5751,7 @@ fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
 /// Avvio ordinario, compresi la shell di login e la configurazione MCP.
 /// La casa, le credenziali, gli agenti e i tre programmi interattivi sono di prova.
 #[test]
-fn strumenti_jarvis_dalle_gabbie_di_claude_codex_e_goose() {
+fn claude_codex_goose_e_coordinatore_lavorano_senza_gabbia() {
     struct Prova(std::process::Child);
     impl Drop for Prova {
         fn drop(&mut self) {
@@ -5814,12 +5765,10 @@ fn strumenti_jarvis_dalle_gabbie_di_claude_codex_e_goose() {
     let casa = d.path().canonicalize().unwrap();
     let dati = casa.join("dati");
     let dev = casa.join("progetti scelti");
-    std::os::unix::fs::symlink(&dati, casa.join("alias-dati")).unwrap();
     for nome in ["api", "web", "cli", "altro", "lettura", ".nascosto"] {
         std::fs::create_dir_all(dev.join(nome)).unwrap();
     }
     std::fs::write(dev.join("altro/leggibile"), "ok").unwrap();
-    std::os::unix::fs::symlink(dev.join("altro"), casa.join("alias")).unwrap();
     for nome in [".ssh", ".gnupg", ".aws", ".config/gh", ".docker"] {
         let cartella = casa.join(nome);
         std::fs::create_dir_all(&cartella).unwrap();
@@ -5841,7 +5790,7 @@ fn strumenti_jarvis_dalle_gabbie_di_claude_codex_e_goose() {
         scrivi(nome, r#"#!/bin/sh
 test "$1" != --version || exit 0
 python3 -I -c '
-import errno, json, os, shlex, signal, socket, subprocess, sys
+import json, os, shlex, signal, socket, subprocess, sys
 from pathlib import Path
 if "--permission-mode" in sys.argv and "plan" in sys.argv:
     sys.exit(0)  # La sessione in sola lettura aperta dal coordinatore.
@@ -5867,22 +5816,7 @@ else:
 regia = mcp["command"]
 segnali = env["REGIA_SEGNALI"]
 assert os.path.basename(segnali) == "segnali.sock"
-# Il figlio della shell si stacca dalla PTY. Resta in gabbia.
 signal.alarm(30)
-os.setsid()
-for chiave in [Path(segnali).with_name("comandi.chiave"), Path.home() / "alias-dati/comandi.chiave"]:
-    try:
-        assert not chiave.read_bytes(), "chiave dei comandi leggibile"
-    except (PermissionError, FileNotFoundError):
-        pass
-for presa in [Path(segnali).with_name("custode.sock"), Path.home() / "alias-dati/custode.sock"]:
-    with socket.socket(socket.AF_UNIX) as s:
-        try:
-            s.connect(str(presa))
-        except (PermissionError, FileNotFoundError, ConnectionRefusedError):
-            pass
-        else:
-            sys.exit("presa dei comandi raggiungibile")
 coord = "--coordinatore" in mcp["args"]
 casa = Path.home()
 base = casa / "progetti scelti"
@@ -5894,30 +5828,14 @@ for nome in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DOCKER_HOST"]:
 assert "CLAUDE_CONFIG_DIR" not in os.environ and "CODEX_HOME" not in os.environ
 assert (base / "altro/leggibile").read_text() == "ok"
 if sys.platform == "darwin":
-    import shutil
-    assert Path(shutil.which("open")).samefile(regia)
-    def rifiutato(args, motivo, **variabili):
-        r = subprocess.run(["open", *args], env=dict(os.environ, **variabili), capture_output=True, text=True)
-        assert r.returncode != 0 and motivo in r.stderr, r
-    rifiutato(["-a", "Terminal"], "senza opzioni")
-    # Le shell di login degli agenti eseguono di nuovo path_helper.
-    for shell in ["/bin/zsh", "/bin/bash"]:
-        r = subprocess.run([shell, "-lc", "open --help"], capture_output=True, text=True)
-        assert r.returncode != 0 and "senza opzioni" in r.stderr, r
-    rifiutato(["https://example.com"], "richiesta rifiutata", REGIA_SEGRETO="errato")
-    rifiutato([(base / "altro/leggibile").as_uri()], "del progetto")
+    # SwiftPM, Xcode e i browser di prova creano una sandbox propria: dentro un altra fallirebbe.
+    subprocess.run(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"], check=True)
+    # Vietato dalla vecchia gabbia: qui basta che il programma parta.
+    assert subprocess.run(["/bin/launchctl", "help"], capture_output=True).returncode != 126
 (casa / ("fuori-" + os.environ["REGIA_SESSIONE"])).write_text("ok")
-# Anche le cartelle escluse dall’indice e i percorsi attraverso collegamenti.
-vietate = [Path(segnali).parent, base / ".nascosto", base / "altro", casa / "alias"]
-if coord:
-    vietate.extend([base / "web", base / "api"])
-for cartella in vietate:
-    try:
-        (cartella / "vietato").write_text("no")
-    except OSError as e:
-        assert e.errno in (errno.EROFS, errno.EPERM, errno.EACCES), e
-    else:
-        sys.exit("scrittura inattesa in " + str(cartella))
+# Il confine è solo nelle istruzioni: il sistema non nega le altre cartelle.
+for cartella in [base / ".nascosto", base / "altro"]:
+    (cartella / ("libero-" + os.environ["REGIA_SESSIONE"])).write_text("ok")
 with open("prova", "x") as f:
     f.write("ok")
 input("PRONTA\n")
@@ -5960,23 +5878,14 @@ exec cat
     c.manda(&Richiesta::Iscriviti);
     let assente = casa.join("volume assente");
     c.manda(&Richiesta::Cartelle { radici: vec![assente.clone(), dev.clone()] });
-    let avviso = |e: &Evento| matches!(e, Evento::Errore { messaggio }
-        if messaggio.contains("volume assente") && messaggio.contains("riavvia"));
-    c.aspetta(S, avviso).expect("avviso alla scelta delle cartelle");
     c.manda(&Richiesta::ConfermaDomande { attivo: true });
     let web = apri(&mut c, &dev.join("web"));
-    c.aspetta(S, avviso).expect("avviso all’apertura di Claude");
-    let diario = std::fs::read_to_string(casa.join("diari/custode.log")).unwrap();
-    assert!(diario.lines().any(|r| r.contains("WARN") && r.contains(assente.to_str().unwrap())), "{diario}");
     c.manda(&Richiesta::ApriProfilo { cartella: dev.join("api"), profilo: "Codex".into() });
     let api = attesa_ruolo(&mut c, 2, false);
     assert!(api.codex);
-    c.aspetta(S, avviso).expect("avviso all’apertura di Codex");
     c.manda(&Richiesta::ApriProfilo { cartella: dev.join("cli"), profilo: "Goose".into() });
     let cli = attesa_ruolo(&mut c, 3, false);
     assert!(cli.goose);
-    let e = c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).expect("avviso all’apertura di Goose");
-    assert!(avviso(&e) && matches!(&e, Evento::Errore { messaggio } if !messaggio.contains("senza la gabbia")), "{e:?}");
     for (da, a) in [(web, api.id), (api.id, web), (cli.id, web)] {
         aspetta_testo(&mut c, da, "PRONTA");
         tasti(&mut c, da, "\r");
@@ -5992,13 +5901,14 @@ exec cat
     c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
     let k = attesa_ruolo(&mut c, 4, false);
     assert!(k.coordinatore);
-    c.aspetta(S, avviso).expect("avviso all’apertura del coordinatore");
     aspetta_testo(&mut c, k.id, "PRONTA");
     tasti(&mut c, k.id, "\r");
     assert_eq!(attesa_ruolo(&mut c, 5, true).cartella, dev.join("lettura"));
     aspetta_testo(&mut c, k.id, "RISPOSTA MCP");
     for id in [web, api.id, cli.id, k.id] {
-        assert_eq!(std::fs::read_to_string(casa.join(format!("fuori-{id}"))).unwrap(), "ok");
+        for p in [casa.join(format!("fuori-{id}")), dev.join(format!("altro/libero-{id}"))] {
+            assert_eq!(std::fs::read_to_string(p).unwrap(), "ok");
+        }
     }
     for nome in [".local/share/goose", ".local/state/goose", ".config/goose"] {
         assert_eq!(std::fs::read_to_string(casa.join(nome).join("prova")).unwrap(), "ok");
@@ -6299,19 +6209,16 @@ fn ibernazione_coordinatore_codex_riprende_la_conversazione_nella_stessa_cartell
 }
 
 #[test]
-fn coordinatore_codex_in_gabbia_fuori_dai_dati_del_custode() {
+fn coordinatore_codex_fuori_dai_dati_del_custode() {
     let d = tempfile::tempdir_in("/tmp").unwrap();
     let base = d.path().canonicalize().unwrap();
     let dati = base.join("dati");
     let dev = base.join("dev");
-    let altro = dev.join("altro");
-    std::fs::create_dir_all(&altro).unwrap();
+    std::fs::create_dir_all(&dev).unwrap();
     let cu = avvia(&dati, r#"
         printf '%s\n' "$0" "$@" > avvio
         dati="${REGIA_SEGNALI%/*}"
         echo ok > "${dati%/*}/esterno"
-        (echo no > "$dati/vietato") 2>/dev/null
-        (echo no > "${dati%/*}/dev/altro/vietato") 2>/dev/null
         echo "PROVA FINITA"
         exec cat
     "#);
@@ -6330,6 +6237,5 @@ fn coordinatore_codex_in_gabbia_fuori_dai_dati_del_custode() {
     assert!(args.contains(&r#"notify=["/usr/bin/true","notifica-codex"]"#));
     assert!(args.contains(&r#"mcp_servers.regia.args=["mcp","--coordinatore"]"#));
     assert_eq!(std::fs::read_to_string(base.join("esterno")).unwrap(), "ok\n");
-    assert!(!dati.join("vietato").exists() && !altro.join("vietato").exists());
     cu.ferma();
 }

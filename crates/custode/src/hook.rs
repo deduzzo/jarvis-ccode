@@ -274,6 +274,35 @@ pub fn esito_confine_con(
     ))
 }
 
+/// I file che lo strumento appena usato ha scritto nel progetto di un'altra istanza, con la
+/// cartella di quel progetto. Conta solo ciò che sta nelle cartelle dei progetti (`radici`) e
+/// fuori da `cartella`. Non blocca niente: serve al coordinatore per verificare. I comandi della
+/// shell non dicono quali file scrivono e qui non compaiono.
+pub fn fuori_cartella(evento: &serde_json::Value, cartella: &Path, radici: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    let input = &evento["tool_input"];
+    let scritti: Vec<&str> = match evento["tool_name"].as_str() {
+        Some(s) if STRUMENTI_DI_MODIFICA.contains(&s) => input["file_path"].as_str().or(input["notebook_path"].as_str()).into_iter().collect(),
+        // La patch di Codex nomina i file nelle sue intestazioni.
+        Some("apply_patch") => input["command"].as_str().or(input["input"].as_str()).unwrap_or_default().lines()
+            .filter_map(|r| ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "].iter().find_map(|p| r.strip_prefix(p)))
+            .map(str::trim).collect(),
+        _ => return Vec::new(),
+    };
+    let base = evento["cwd"].as_str().filter(|c| !c.is_empty()).map_or(cartella, Path::new);
+    let mia = risolvi(cartella).unwrap_or_else(|| cartella.to_path_buf());
+    let radici: Vec<PathBuf> = radici.iter().filter_map(|r| r.canonicalize().ok()).collect();
+    scritti.into_iter().filter(|p| !p.is_empty())
+        .filter_map(|p| risolvi(&base.join(p)))
+        .filter(|p| !p.starts_with(&mia))
+        .filter_map(|p| {
+            // Con basi annidate vale la più interna.
+            let radice = radici.iter().filter(|r| p.starts_with(r)).max_by_key(|r| r.components().count())?;
+            let progetto = radice.join(p.strip_prefix(radice).ok()?.components().next()?);
+            Some((progetto, p))
+        })
+        .collect()
+}
+
 /// Gli eventi che anche Codex manda, con lo stesso JSON di Claude Code.
 pub const EVENTI_CODEX: [&str; 9] =
     ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd", "SubagentStart", "SubagentStop"];
@@ -455,6 +484,38 @@ mod tests {
 
     fn negato(e: &Option<serde_json::Value>) -> bool {
         e.as_ref().is_some_and(|v| v["hookSpecificOutput"]["permissionDecision"] == "deny")
+    }
+
+    #[test]
+    fn scritture_nei_progetti_altrui_riconosciute_senza_bloccare() {
+        let d = tempfile::tempdir().unwrap();
+        let dev = d.path().canonicalize().unwrap().join("dev");
+        let (api, web) = (dev.join("api"), dev.join("web"));
+        for p in [&api, &web] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let radici = [dev.clone()];
+        let e = |strumento: &str, input: serde_json::Value| {
+            fuori_cartella(&serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": strumento, "tool_input": input, "cwd": api}), &api, &radici)
+        };
+        let nel_web = vec![(web.clone(), web.join("src/a.rs"))];
+        assert_eq!(e("Write", serde_json::json!({"file_path": web.join("src/a.rs")})), nel_web);
+        assert_eq!(e("Edit", serde_json::json!({"file_path": "../web/src/a.rs"})), nel_web);
+        assert_eq!(e("NotebookEdit", serde_json::json!({"notebook_path": web.join("src/a.rs")})), nel_web);
+        let patch = "*** Begin Patch\n*** Update File: mio.rs\n+x\n*** Add File: ../web/src/a.rs\n+y\n*** End Patch";
+        assert_eq!(e("apply_patch", serde_json::json!({"command": patch})), nel_web);
+        // Un file sciolto nella cartella dei progetti è comunque fuori posto.
+        assert_eq!(e("Write", serde_json::json!({"file_path": dev.join("note.md")})), vec![(dev.join("note.md"), dev.join("note.md"))]);
+        // La propria cartella, il resto della casa e gli altri strumenti non contano.
+        for (s, i) in [
+            ("Write", serde_json::json!({"file_path": api.join("nuovo/a.rs")})),
+            ("Write", serde_json::json!({"file_path": d.path().join("altrove.txt")})),
+            ("Read", serde_json::json!({"file_path": web.join("src/a.rs")})),
+            ("Bash", serde_json::json!({"command": "ls ../web"})),
+            ("Edit", serde_json::json!({})),
+        ] {
+            assert!(e(s, i.clone()).is_empty(), "{s} {i}");
+        }
     }
 
     #[test]

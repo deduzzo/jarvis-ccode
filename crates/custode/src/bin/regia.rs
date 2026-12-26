@@ -384,32 +384,7 @@ fn strumento(op: custode::comandi::Operazione) {
     }
 }
 
-/// Chiamato dal collegamento `open` della sessione. Non interpreta altri
-/// comandi di regia e non contatta mai la presa dei comandi riservati.
-#[cfg(target_os = "macos")]
-fn open() -> Result<(), String> {
-    let mut args = std::env::args_os().skip(1);
-    let (Some(url), None) = (args.next().and_then(|s| s.into_string().ok()), args.next()) else {
-        return Err(custode::open::USO.into());
-    };
-    custode::open::indirizzo(&url)?;
-    let (id, segreto, socket) = sessione().ok_or("manca la sessione di Jarvis CCode")?;
-    match chiedi_a(&socket, &Richiesta::ApriUrl { id, segreto, url }, Duration::from_secs(10)) {
-        Ok(Evento::Fatto) => Ok(()),
-        Ok(Evento::Errore { messaggio }) => Err(messaggio),
-        _ => Err("il custode non ha confermato l’apertura".into()),
-    }
-}
-
 fn main() {
-    #[cfg(target_os = "macos")]
-    if std::env::args_os().next().is_some_and(|p| Path::new(&p).ends_with("open")) {
-        if let Err(messaggio) = open() {
-            eprintln!("open: {messaggio}");
-            std::process::exit(1);
-        }
-        return;
-    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parole: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Some(op) = custode::comandi::da_argomenti(&parole) {

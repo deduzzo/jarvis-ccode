@@ -108,8 +108,6 @@ pub enum Richiesta {
     Cerca { testo: String },
     /// Da una sessione (porta dei segnali): cerca fra i progetti.
     CercaDa { id: u64, segreto: String, testo: String },
-    /// Da una sessione in scrittura su macOS: apre un URL nel browser.
-    ApriUrl { id: u64, segreto: String, url: String },
     /// Da una sessione: chiede di aprire un progetto, per nome. Risponde `Apertura`.
     ChiediApertura { id: u64, segreto: String, progetto: String, motivo: String },
     /// Da un hook (porta dei segnali): apre una richiesta e aspetta la risposta dell'utente.
@@ -536,7 +534,7 @@ pub struct InfoMockup {
     pub varianti: Vec<Variante>,
 }
 
-/// Uno script del progetto che una sessione chiede di eseguire fuori dalla gabbia.
+/// Uno script del progetto che una sessione chiede di eseguire in un terminale visibile.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InfoDeploy {
     pub deploy: u64,

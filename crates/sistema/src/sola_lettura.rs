@@ -115,7 +115,7 @@ pub fn protezione_login() -> String {
 /// Entrambi i profili devono tenere i comandi figli nella PTY protetta.
 /// Servizi ammessi per rete, portachiavi e risoluzione dei nomi.
 #[cfg(target_os = "macos")]
-pub(crate) const PROFILO_BASE: &str = r#"(version 1)
+const PROFILO_BASE: &str = r#"(version 1)
 (allow default)
 (deny job-creation appleevent-send)
 (deny process-exec
@@ -685,15 +685,11 @@ mod tests {
         let _ascolto = crate::ipc::ascolta(&segnali).unwrap();
         let _comandi = crate::ipc::ascolta(&d.path().join("custode.sock")).unwrap();
         let nome = std::thread::current().name().unwrap().to_string();
-        for scrivi in [Some(false), Some(true), None] {
+        for progetto_scrivibile in [false, true] {
             let exe = std::env::current_exe().unwrap();
             let args = vec!["--exact".into(), nome.clone()];
-            let (p, args) = if let Some(progetto_scrivibile) = scrivi {
-                let scritture = Scritture { progetto: progetto_scrivibile, ..Default::default() };
-                comando(progetto.path(), tmp.path(), &scritture, &segnali, &exe, args)
-            } else {
-                crate::scrittura::comando(&[], None, &segnali, &exe, args, |_| {})
-            }.unwrap();
+            let scritture = Scritture { progetto: progetto_scrivibile, ..Default::default() };
+            let (p, args) = comando(progetto.path(), tmp.path(), &scritture, &segnali, &exe, args).unwrap();
             let o = Command::new(p).args(args).env(FIGLIO, "1").env("TMPDIR", tmp.path()).current_dir(progetto.path()).output().unwrap();
             assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}");
         }
