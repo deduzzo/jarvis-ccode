@@ -255,3 +255,11 @@ L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-2
 - **Rimane.** Una sola sessione in scrittura per cartella; la cartella che contiene i progetti non si apre come progetto; la gabbia di sistema per il lucchetto chiuso e per i revisori; i deploy con `esegui_deploy`.
 
 **Che cosa si perde.** Le sessioni in scrittura possono modificare i dati del custode e leggere `comandi.chiave`. Il veto sui processi discendenti dalle PTY resta, ma un processo staccato apposta può superarlo e, per esempio, approvare un permesso. Codex gira senza sandbox e senza conferme (`--dangerously-bypass-approvals-and-sandbox`) e senza una gabbia attorno, ora anche su Windows e su Linux senza bubblewrap. Le sessioni in scrittura sono fidate come gli altri programmi dell'utente.
+
+## Nessun limite al numero di sessioni (30 dicembre 2026)
+
+**Decisione dell'utente.** Il massimo di 12 sessioni impediva di aprire l'istanza di un altro progetto. Tolti il massimo, le tre aperture all'ora per sessione, le sei in tutto e il divieto di aprire per le sessioni aperte da altre.
+
+**Rimane.** Una sola sessione per cartella: le aperture a catena si fermano quando ogni progetto ha la sua.
+
+**Che cosa si perde.** Niente ferma una sessione che apre molti progetti insieme: memoria, processore e consumo dell'abbonamento crescono con le sessioni aperte.

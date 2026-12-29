@@ -146,11 +146,10 @@ pub fn descrivi_profilo(p: &crate::profili::Profilo) -> String {
 fn chiedi_apertura(st: &Condiviso, origine: &Sessione, nome: &str) -> protocollo::EsitoApertura {
     use crate::aperture::Decisione;
     use protocollo::EsitoApertura as E;
-    // Decisione, apertura e conteggio sotto lo stesso lucchetto, con l'elenco letto dopo averlo
-    // preso: due richieste insieme non passano un limite che ne lascia passare una sola, né
-    // aprono due volte la stessa cartella. Contano anche le sessioni non ancora pubblicate.
-    let mut aperture = blocca(&st.aperture);
-    let chi = origine.id;
+    // Decisione e apertura sotto lo stesso lucchetto, con l'elenco letto dopo averlo preso: due
+    // richieste insieme non aprono due volte la stessa cartella. Contano anche le sessioni non
+    // ancora pubblicate.
+    let _aperture = blocca(&st.aperture);
     if origine.chiusa_da_noi.load(Ordering::Acquire) || origine.uscita() {
         return E::Rifiutata { motivo: "sessione in chiusura".into() };
     }
@@ -166,17 +165,12 @@ fn chiedi_apertura(st: &Condiviso, origine: &Sessione, nome: &str) -> protocollo
             (p.cartella.clone(), aperta)
         })
         .collect();
-    let aperte = sessioni.len();
-    let ora = Instant::now();
     // Una sessione bloccata non può far nascere una scrittrice su un altro progetto
     // con un'apertura automatica. Anche il coordinatore ha già apri_sessione per questo.
     let apri = if origine.sola_lettura || origine.coordinatore { apri_sola_lettura } else { apri_in };
-    match aperture.decidi(ora, chi, &candidati, aperte) {
+    match crate::aperture::decidi(&candidati) {
         Decisione::Apri(c) => match apri(st, &c, None) {
-            Ok(id) => {
-                aperture.conferma(ora, chi, id);
-                E::Aperta { id }
-            }
+            Ok(id) => E::Aperta { id },
             Err(e) => E::Rifiutata { motivo: e },
         },
         Decisione::GiaAperta(id) => E::GiaAperta { id },
@@ -228,7 +222,8 @@ pub struct Condiviso {
     /// Impostazione «chiedi di chiudere gli appesi» (vera finché la finestra non dice altro).
     pub coordinatore: AtomicBool,
     pub indice: Mutex<crate::progetti::Indice>,
-    pub aperture: Mutex<crate::aperture::Aperture>,
+    /// Chi apre o chiude una sessione lo tiene: una cartella non si apre due volte.
+    pub aperture: Mutex<()>,
     /// Sessioni aperte che il regista non ha ancora messo tra quelle vive.
     pub nascenti: Mutex<Vec<Arc<Sessione>>>,
     /// Permessi e domande di Claude aperti, e chi aspetta la loro risposta.
@@ -1075,12 +1070,11 @@ fn strumento_senza_fermare(
     })
 }
 
-/// Apre in sola lettura il progetto interpellato, se nessuna sessione ci lavora. Conta negli stessi
-/// limiti delle aperture chieste con `apri-progetto`.
-fn apri_interpellata(st: &Condiviso, chi: u64, progetto: &str) -> Result<u64, String> {
+/// Apre in sola lettura il progetto interpellato, se nessuna sessione ci lavora.
+fn apri_interpellata(st: &Condiviso, progetto: &str) -> Result<u64, String> {
     use crate::aperture::Decisione;
     let cartelle: Vec<PathBuf> = st.indice.lock().unwrap().per_nome(progetto).into_iter().map(|p| p.cartella.clone()).collect();
-    let mut aperture = blocca(&st.aperture);
+    let _aperture = blocca(&st.aperture);
     let tutte = st.tutte();
     let candidati: Vec<crate::aperture::Candidato> = cartelle
         .into_iter()
@@ -1089,15 +1083,10 @@ fn apri_interpellata(st: &Condiviso, chi: u64, progetto: &str) -> Result<u64, St
             (c, aperta)
         })
         .collect();
-    let ora = Instant::now();
-    match aperture.decidi(ora, chi, &candidati, tutte.len()) {
+    match crate::aperture::decidi(&candidati) {
         Decisione::GiaAperta(id) => Ok(id),
         Decisione::Rifiuta(m) => Err(m),
-        Decisione::Apri(c) => {
-            let id = apri_sola_lettura(st, &c, None)?;
-            aperture.conferma(ora, chi, id);
-            Ok(id)
-        }
+        Decisione::Apri(c) => apri_sola_lettura(st, &c, None),
     }
 }
 
@@ -1115,7 +1104,7 @@ fn attendi_domanda(st: &Condiviso, andato: &dyn Fn() -> bool, s: &Sessione, a: &
     // Un progetto senza sessione si apre adesso, in sola lettura: nessuna conferma da aspettare.
     let a = match &bersaglio {
         Some(b) => b.id,
-        None => apri_interpellata(st, s.id, &progetto)?,
+        None => apri_interpellata(st, &progetto)?,
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let q = {

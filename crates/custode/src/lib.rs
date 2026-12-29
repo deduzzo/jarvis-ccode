@@ -401,14 +401,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
         cercatori.retain(|id, _| vivi.contains(id));
         st.pila.lock().unwrap().dimentica(&vivi);
         st.allarmi.lock().unwrap().dimentica(&vivi);
-        {
-            // Sotto il lucchetto delle aperture: una sessione appena aperta è già tra le tutte.
-            let mut aperture = blocca(&st.aperture);
-            let tutte = st.tutte().iter().map(|s| s.id).collect();
-            aperture.dimentica(&tutte);
-            drop(aperture);
-            server::pulisci_richieste(&st);
-        }
+        server::pulisci_richieste(&st);
         coord.dimentica(&vivi);
         dormi(&st, tempi.giro.min(std::time::Duration::from_secs(1)));
     }

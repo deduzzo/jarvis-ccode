@@ -1145,27 +1145,41 @@ fn una_sola_sessione_in_scrittura_per_cartella() {
     cu.ferma();
 }
 
-/// Oltre i limiti si rifiuta subito e con il motivo: la sessione non resta ad aspettare nessuno.
+/// Nessun limite al numero di sessioni né alle aperture: ne può aprire anche una sessione aperta
+/// da un'altra.
 #[test]
-fn aperture_oltre_il_limite_rifiutate_subito() {
+fn aperture_senza_limiti() {
     let d = tempfile::tempdir().unwrap();
-    let cu = avvia_con_progetti(d.path(), &["p0", "p1", "p2", "p3", "web"]);
+    let nomi: Vec<String> = (10..26).map(|i| format!("p{i}")).collect();
+    let mut progetti: Vec<&str> = nomi.iter().map(String::as_str).collect();
+    progetti.push("web");
+    let cu = avvia_con_progetti(d.path(), &progetti);
     std::thread::sleep(Duration::from_millis(300));
     let mut c = Cliente::nuovo(d.path());
-    let id = apri(&mut c, &d.path().join("dev/web"));
-    let segreto = segreto_di(&mut c, id);
+    let web = apri(&mut c, &d.path().join("dev/web"));
     let mut h = segnali(d.path());
-    let mut esiti = vec![];
-    for p in ["p0", "p1", "p2", "p3"] {
-        h.manda(&Richiesta::ChiediApertura { id, segreto: segreto.clone(), progetto: p.into(), motivo: String::new() });
-        let Some(Evento::Apertura { esito }) = h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) else { panic!("{p}") };
-        esiti.push(esito);
+    let mut chiede = |chi: u64, segreto: &str, p: &str| {
+        h.manda(&Richiesta::ChiediApertura { id: chi, segreto: segreto.into(), progetto: p.into(), motivo: String::new() });
+        match h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) {
+            Some(Evento::Apertura { esito: protocollo::EsitoApertura::Aperta { id } }) => id,
+            e => panic!("{p}: {e:?}"),
+        }
+    };
+    let segreto = segreto_di(&mut c, web);
+    let mut nate = vec![];
+    for p in &nomi[..14] {
+        nate.push(chiede(web, &segreto, p));
     }
-    assert!(esiti[..3].iter().all(|e| matches!(e, protocollo::EsitoApertura::Aperta { .. })), "{esiti:?}");
-    assert!(matches!(&esiti[3], protocollo::EsitoApertura::Rifiutata { motivo } if motivo.contains("nell'ultima ora")), "{esiti:?}");
-    // Una domanda a un progetto chiuso lo aprirebbe: vale lo stesso limite.
-    let e = strumento(d.path(), id, &segreto, "chiedi_a_sessione", serde_json::json!({"progetto": "p3", "domanda": "come va?"})).unwrap_err();
-    assert!(e.contains("nell'ultima ora"), "{e}");
+    // Una sessione nata da un'altra ne apre a sua volta.
+    let segreto_nata = segreto_di(&mut c, nate[0]);
+    nate.push(chiede(nate[0], &segreto_nata, &nomi[14]));
+    // Una cartella ha comunque una sola sessione.
+    h.manda(&Richiesta::ChiediApertura { id: web, segreto: segreto.clone(), progetto: nomi[0].clone(), motivo: String::new() });
+    let ripetuta = h.aspetta(S, |e| matches!(e, Evento::Apertura { .. }));
+    assert!(matches!(ripetuta, Some(Evento::Apertura { esito: protocollo::EsitoApertura::GiaAperta { id } }) if id == nate[0]), "{ripetuta:?}");
+    nate.sort();
+    nate.dedup();
+    assert_eq!(nate.len(), 15);
     cu.ferma();
 }
 

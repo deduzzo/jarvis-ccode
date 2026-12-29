@@ -11,6 +11,10 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Nessun limite al numero di sessioni aperte: tolti il massimo di 12, le tre aperture all'ora per sessione e le sei in tutto. Anche una sessione aperta da un'altra può aprire progetti. Ogni cartella ha sempre una sola sessione.
+
 ## [v0.5.25] - 2026-12-29 12:29
 
 ### Miglioramenti
