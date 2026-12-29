@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.25] - 2026-12-29 12:29
+
 ### Miglioramenti
 
 - Jarvis CCode non chiede più autorizzazioni sue: aperture di progetti, domande fra sessioni, revisioni e deploy partono subito. L'unico permesso è quello che l'agente ti chiede nel suo terminale. Attenzione ai deploy: se l'agente lavora senza chiedere permessi, partono senza un tuo sì.
