@@ -221,7 +221,7 @@ La sessione chiama lo strumento `mostra_mockup`, offerto da Regia come server MC
 | `variante` | Risposta | La variante scelta |
 | `commento` | Risposta | Il testo della modifica richiesta |
 
-- Per far attendere davvero la sessione, `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` va a `0` e il server manda un segnale di avanzamento periodico.
+- Per non bloccare la sessione, `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` va a `3000` (era `0`): la chiamata passa in sottofondo, la risposta arriva da sola e il server manda un segnale di avanzamento periodico.
 - I mockup aprono solo indirizzi locali; gli altri richiedono conferma. Vale anche per i rimandi e le navigazioni dentro la pagina. Ogni vista web ha un archivio dati temporaneo e separato, e nessun canale verso Regia oltre a quelli strettamente necessari.
 - Ogni richiesta di mockup è salvata con identificativo e stato. Una sessione con un mockup in attesa non va in standby. Se la chiamata si interrompe, Regia lo mostra e non consegna risposte a una richiesta che non esiste più.
 - Al massimo 3 viste web vive insieme; le altre diventano immagini fisse.

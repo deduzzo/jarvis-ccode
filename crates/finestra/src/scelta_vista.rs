@@ -161,15 +161,8 @@ impl Finestra {
             let n = info.richiesta;
             let testo = richieste::titolo(&info.tipo);
             return Some(match &info.tipo {
-                TipoRichiesta::Permesso { completo, .. } => {
-                    let r = |consenti| Azione::Risponde(n, Richiesta::RispondiPermesso { richiesta: n, consenti });
-                    let mut risposte = Vec::new();
-                    if *completo {
-                        risposte.push(("Consenti".to_string(), SI, r(true)));
-                    }
-                    risposte.push(("Nega".into(), NO, r(false)));
-                    Scelta { numero: n, segno: "⚠\u{FE0E}", tipo: "Chiede un permesso", testo, risposte }
-                }
+                // I permessi li chiede l'agente nel suo terminale: niente riquadro sopra.
+                TipoRichiesta::Permesso { .. } => return None,
                 TipoRichiesta::Domanda { domande } => {
                     let opzioni = domande.first().map(|d| d.opzioni.clone()).unwrap_or_default();
                     let mut risposte: Vec<_> = opzioni
@@ -219,6 +212,10 @@ impl Finestra {
     /// Ciò che la sessione aspetta dall'utente, per la pila accanto al coordinatore. Vale anche il
     /// solo stato: un dialogo del terminale può non arrivare come richiesta.
     pub(crate) fn attesa_di(&self, id: u64) -> Option<Attesa> {
+        if let Some(r) = self.richieste.della(id).filter(|r| matches!(r.tipo, TipoRichiesta::Permesso { .. })) {
+            let (da, testo) = (self.richieste.aperta_da(r.richiesta), richieste::titolo(&r.tipo));
+            return Some(Attesa { id, tipo: "Chiede un permesso nel terminale", numero: r.richiesta, segno: "⚠\u{FE0E}", da, testo });
+        }
         if let Some(s) = self.scelta_di(id) {
             return Some(Attesa { id, tipo: s.tipo, numero: s.numero, segno: s.segno, da: self.richieste.della(id).and_then(|r| self.richieste.aperta_da(r.richiesta)), testo: s.testo });
         }
@@ -251,7 +248,7 @@ impl Finestra {
         if !p.intero {
             // Non si consente ciò che non si legge.
             s.risposte.retain(|r| {
-                !matches!(&r.2, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: true, .. }) | Azione::Manda(Richiesta::RispondiDeploy { si: true, .. }))
+                !matches!(&r.2, Azione::Manda(Richiesta::RispondiDeploy { si: true, .. }))
             });
         }
         if !p.risposte {
@@ -259,7 +256,7 @@ impl Finestra {
         }
         let solo_no = matches!(
             s.risposte.first(),
-            Some((_, _, Azione::Risponde(_, Richiesta::RispondiPermesso { consenti: false, .. }) | Azione::Manda(Richiesta::RispondiDeploy { si: false, .. })))
+            Some((_, _, Azione::Manda(Richiesta::RispondiDeploy { si: false, .. })))
         );
         if solo_no || s.risposte.is_empty() {
             s.risposte.push(("Apri".into(), OPZIONI, Azione::Vai));

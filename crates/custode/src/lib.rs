@@ -407,7 +407,6 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             let tutte = st.tutte().iter().map(|s| s.id).collect();
             aperture.dimentica(&tutte);
             drop(aperture);
-            server::pulisci_domande(&st, &tutte);
             server::pulisci_richieste(&st);
         }
         coord.dimentica(&vivi);
@@ -651,8 +650,6 @@ impl Custode {
                 i
             }),
             aperture: Mutex::new(Default::default()),
-            domande: Mutex::new(Default::default()),
-            prossima_domanda: AtomicU64::new(0),
             nascenti: Default::default(),
             richieste: Default::default(),
             attese: Default::default(),
@@ -680,7 +677,6 @@ impl Custode {
             allarmi: Default::default(),
             revisioni: Mutex::new(revisioni::Revisioni::da(&cfg_dati.join("revisioni"))),
             revisori_vivi: Default::default(),
-            consensi: Mutex::new(revisioni::Consensi::carica(&cfg_dati.join("revisioni/consensi.json"))),
             ore_sicurezza: std::sync::atomic::AtomicU32::new(24),
             consegna_coord: Arc::new(AtomicBool::new(false)),
             discussioni: Mutex::new(discussioni),

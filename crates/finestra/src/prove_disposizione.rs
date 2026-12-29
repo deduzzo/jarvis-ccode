@@ -582,6 +582,32 @@ fn permesso(dettaglio: &str, completo: bool) -> TipoRichiesta {
     TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: dettaglio.into(), completo }
 }
 
+fn quesito(testo: &str) -> TipoRichiesta {
+    let opzioni = vec!["Sì".into(), "No".into()];
+    TipoRichiesta::Domanda { domande: vec![protocollo::DomandaClaude { testo: testo.into(), intestazione: String::new(), opzioni, multipla: false }] }
+}
+
+/// I permessi li chiede l'agente nel suo terminale: Jarvis CCode lo segnala, ma non ci mette sopra
+/// un riquadro né pulsanti, in primo o in secondo piano.
+#[gpui::test]
+fn un_permesso_si_segnala_ma_si_da_solo_nel_terminale(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    for attiva in [1, 2] {
+        vista.update(cx, |f, cx| {
+            f.attiva(attiva);
+            chiede(f, 5, 2, permesso("cargo test", true));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("scelta-2").is_none(), "attiva {attiva}");
+        assert_eq!(cx.debug_bounds("attesa-2").is_some(), attiva == 1, "si segnala se non è davanti");
+        clic(cx, "barra-richiesta-2");
+        assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { .. })), "attiva {attiva}");
+    }
+}
+
 #[gpui::test]
 fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
@@ -589,7 +615,7 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     cx.simulate_resize(size(px(1400.), px(900.)));
     vista.update(cx, |f, cx| {
         f.attiva(1);
-        chiede(f, 5, 2, permesso("cargo test", true));
+        chiede(f, 5, 2, quesito("Uno?"));
         cx.notify();
     });
     cx.run_until_parked();
@@ -600,13 +626,13 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     assert!(cx.debug_bounds("scelta-1").is_none() && cx.debug_bounds("barra-richiesta-2").is_none());
     aspetta_riquadro(&vista, cx);
     clic(cx, "scelta-2-0");
-    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, consenti: true })));
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::RispondiDomanda { richiesta: 5, .. })));
     assert!(cx.debug_bounds("scelta-2").is_none());
     vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1), "rispondere non sposta la tastiera"));
 
     // Un clic sul riquadro, fuori dai pulsanti, porta alla sessione: lì torna la barra.
     vista.update(cx, |f, cx| {
-        chiede(f, 6, 2, permesso("cargo build", true));
+        chiede(f, 6, 2, quesito("Due?"));
         cx.notify();
     });
     cx.run_until_parked();
@@ -615,7 +641,7 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_eq!(f.attivo, Some(2)));
     assert!(cx.debug_bounds("scelta-2").is_none() && cx.debug_bounds("barra-richiesta-2").is_some());
-    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiPermesso { .. })));
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiDomanda { .. })));
 }
 
 /// Come se il riquadro fosse in vista da un po'.
@@ -660,11 +686,11 @@ fn la_pausa_sui_clic_riparte_se_il_riquadro_cambia(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1400.), px(900.)));
     vista.update(cx, |f, cx| {
         f.attiva(1);
-        chiede(f, 5, 2, permesso("cargo test", true));
+        chiede(f, 5, 2, quesito("Uno?"));
         cx.notify();
     });
     cx.run_until_parked();
-    let risponde = |r: Richiesta| matches!(r, Richiesta::RispondiPermesso { richiesta: 5, .. });
+    let risponde = |r: Richiesta| matches!(r, Richiesta::RispondiDomanda { richiesta: 5, .. });
     // La tessera comincia nello stesso punto, ma è più grande: i pulsanti al centro si spostano.
     aspetta_riquadro(&vista, cx);
     let prima = vista.update(cx, |f, _| f.rett[&2]);
@@ -757,18 +783,6 @@ fn dal_riquadro_si_sceglie_fra_le_opzioni_e_non_si_consente_cio_che_non_si_legge
     clic(cx, "scelta-2-1");
     let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiDomanda { richiesta: 7, risposte } = r { Some(risposte) } else { None }).collect();
     assert_eq!(risposte, [vec!["SQLite".to_string()]]);
-    // Il primo pulsante è «Nega» se il comando non è completo o non entra tutto.
-    for (n, tipo) in [(8, permesso("rm x", false)), (9, permesso(&"echo ciao ".repeat(900), true))] {
-        vista.update(cx, |f, cx| {
-            chiede(f, n, 2, tipo);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        aspetta_riquadro(&vista, cx);
-        clic(cx, "scelta-2-0");
-        let risposte: Vec<_> = rx.try_iter().filter_map(|r| if let Richiesta::RispondiPermesso { richiesta, consenti } = r { Some((richiesta, consenti)) } else { None }).collect();
-        assert_eq!(risposte, [(n, false)]);
-    }
 }
 
 /// Si vede a colpo d'occhio chi lavora, e l'animazione gira solo finché serve.

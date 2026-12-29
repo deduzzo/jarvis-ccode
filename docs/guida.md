@@ -25,9 +25,10 @@ Ogni sessione è una tessera con il suo terminale. Ci scrivi direttamente: tasti
 - Il mosaico cambia il meno possibile. Chi comincia a lavorare si avvicina dopo un secondo e mezzo, chi finisce si allontana solo dopo **20 secondi**. Le altre tengono il loro ordine.
 - **Con il mouse sopra una tessera non si muove niente**, salvo sessioni che si aprono o si chiudono. I cambi in sospeso arrivano quando sposti il mouse sulla sessione attiva o fuori, o dopo un minuto che non lo tocchi.
 - Quando scegli un'altra sessione, quella passa a sinistra e la precedente prende il suo posto. Finché non ne scegli una, tutte si dividono il mosaico.
-- Una sessione che aspetta una tua scelta (**permesso**, **domanda**, apertura di un progetto, mockup) mostra un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Nella sessione attiva la richiesta sta nella barra in alto; solo il mockup mostra il riquadro anche lì. Vale la prima risposta, anche se arriva dal terminale.
+- Una sessione che ti fa una **domanda** o ti mostra un **mockup** ha un **riquadro al centro**, con i pulsanti delle risposte. Puoi rispondere da lì senza spostare la tastiera, oppure fare clic sul riquadro per andare alla sessione. Nella sessione attiva la richiesta sta nella barra in alto; solo il mockup mostra il riquadro anche lì. Vale la prima risposta, anche se arriva dal terminale.
 - Sulla sessione attiva il riquadro non copre il testo: la richiesta sta nella barra del titolo. Ci resta anche nelle tessere troppo piccole per il riquadro.
-- **Consenti** compare solo se il comando si legge tutto. Altrimenti **Apri** ti porta al terminale, che lo mostra intero.
+- I **permessi** li chiede l'agente nel suo terminale e si danno solo lì: Jarvis CCode segnala la sessione, senza aggiungere riquadri o conferme. Con Claude Code e Codex, se nessuno risponde entro un minuto **il permesso scade con un no**: la sessione prosegue e alla fine ti dice che cosa è rimasto da autorizzare.
+- Se non rispondi a una domanda di Claude Code, dopo un minuto o due la sessione prosegue da sola e ti dice che cosa ha scelto. Se nel frattempo tocchi un tasto nel suo dialogo, ti aspetta.
 - Le dimensioni dei caratteri si adattano al numero di tessere e alla finestra (vedi le impostazioni).
 
 Per allargare o stringere la sessione attiva, trascina il suo bordo destro (va a scatti, un ventesimo alla volta): la misura vale anche per le prossime che scegli. Mentre hai un testo non inviato il bordo resta fisso. In una finestra troppo stretta per due colonne, le altre vanno sotto e il bordo da trascinare è quello in basso.
@@ -81,7 +82,7 @@ La gabbia nasconde i dati del custode e la presa dei comandi. Tieni i progetti e
 
 Su Mac e Linux, con il lucchetto chiuso, la gabbia nasconde le cartelle personali di SSH, GPG, Docker, Kubernetes e dei principali servizi cloud, i file delle credenziali Git e i file dei portachiavi. Blocca i socket abituali di Docker e degli agenti SSH e GPG. Altri file fuori dal progetto possono restare leggibili. Le credenziali ammesse per il programma sono accessibili anche ai suoi comandi.
 
-**Limiti degli hook.** Anche i comandi avviati dall’agente ereditano il segreto della sessione (`REGIA_SEGRETO`). Possono usare `segnali.sock` a suo nome, per esempio inviare uno stato di fine turno, chiudere una propria richiesta o proporre l’apertura di un progetto. La finestra richiede comunque la tua conferma per le aperture soggette ad approvazione, i permessi e lo sblocco. Gli strumenti del coordinatore restano riservati al suo ruolo. Questi limiti valgono anche per Claude Code, Codex e Goose in scrittura.
+**Limiti degli hook.** Anche i comandi avviati dall’agente ereditano il segreto della sessione (`REGIA_SEGRETO`). Possono usare `segnali.sock` a suo nome, per esempio inviare uno stato di fine turno, chiudere una propria richiesta o proporre l’apertura di un progetto. Le aperture hanno un limite: tre all'ora per sessione e sei in tutto. I permessi e lo sblocco richiedono comunque una tua azione. Gli strumenti del coordinatore restano riservati al suo ruolo. Questi limiti valgono anche per Claude Code, Codex e Goose in scrittura.
 
 **Profilo di Claude.** La gabbia nasconde le altre conversazioni, anche nello stesso progetto, e il file personale `~/.claude.json`. Il custode conserva nella copia temporanea il tema, lo stato della configurazione iniziale e la fiducia già concessa alla cartella corrente. Se apri una cartella nuova, la scelta resta a te. Le impostazioni e i plugin ammessi sono in sola lettura. Su Mac le sessioni bloccate non possono eseguire `/usr/bin/security`. Se usi il portachiavi per Claude, il custode fornisce alla sessione una copia temporanea in sola lettura. Anche i comandi della sessione possono leggere il token di accesso. Il token di rinnovo resta al custode, che prima della scadenza verifica con Claude che account e organizzazione rimangano gli stessi. Se l’accesso scade, rinnovalo da un terminale esterno e riapri la sessione.
 
@@ -144,7 +145,7 @@ Trascina uno o più file dal Finder su una sessione, sul coordinatore o sul term
 
 ### Mockup
 
-Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione in attesa. Puoi anche rispondere scrivendo nel terminale della sessione: con Invio il mockup si chiude e l’agente legge il tuo messaggio.
+Una sessione può mostrarti un mockup con lo strumento `mostra_mockup`. Apri il pannello sopra il mosaico, scegli una variante e approvala, chiedi una modifica o rimanda. La risposta torna alla sessione. Claude Code intanto non resta fermo: dopo qualche secondo la richiesta passa in sottofondo, la sessione va avanti o torna al prompt e riparte da sola quando rispondi. Con Codex e Goose la risposta arriva come messaggio. Puoi anche rispondere scrivendo nel terminale della sessione: con Invio il mockup si chiude e l’agente legge il tuo messaggio.
 
 Con almeno due varianti, **Affianca** apre il confronto a tutta finestra. Se le varianti sono più di tre, fai clic in alto sul nome di una variante visibile, poi su quella che vuoi mettere al suo posto. **Scegli questa** approva la variante della colonna e ha lo stesso effetto di **Approva**. Con **Esc** torni al pannello senza rispondere e ritrovi il commento che stavi scrivendo.
 
@@ -172,23 +173,23 @@ La finestra, il ponte del telefono e `regia` lanciato dal Terminale si identific
 
 Ogni cartella ha la sua istanza. Una sessione può leggere anche gli altri progetti, ma per modificarli si rivolge alla sessione aperta su di essi o al coordinatore, e avvisa le altre istanze quando cambia qualcosa che le riguarda.
 
-- Con `regia progetti <nome>` cercano la sessione che segue quel progetto. Possono fare una domanda a quella sessione o a `@coordinatore` con `chiedi_a_sessione` o `regia chiedi`. Fra sessioni aperte la domanda parte subito: la vedi nel mosaico e il coordinatore riceve sia la domanda sia la risposta. Se il progetto non ha una sessione aperta, confermi tu l’apertura. Per confermare anche la prima domanda fra due sessioni accendi **Conferma le domande fra sessioni** nelle impostazioni.
-- Se manca la sessione, chiedono al coordinatore di aprirla con `regia apri-progetto <nome> --motivo "…"`. Puoi ricevere la richiesta in **Da fare**. Per le modifiche il lavoro resta alla sessione del progetto interessato.
+- Con `regia progetti <nome>` cercano la sessione che segue quel progetto. Possono fare una domanda a quella sessione o a `@coordinatore` con `chiedi_a_sessione` o `regia chiedi`. Fra sessioni aperte la domanda parte subito: la vedi nel mosaico e il coordinatore riceve sia la domanda sia la risposta. Se il progetto non ha una sessione aperta, si apre da sola in sola lettura. Per confermare anche la prima domanda fra due sessioni accendi **Conferma le domande fra sessioni** nelle impostazioni.
+- Se manca la sessione, la aprono con `regia apri-progetto <nome> --motivo "…"`. Si apre subito, entro i limiti; oltre, la richiesta è rifiutata con il motivo. Per le modifiche il lavoro resta alla sessione del progetto interessato.
 - Se il coordinatore è spento e nessuna sessione può aiutare, chiedono a te.
 
 ### Deploy e rilasci
 
-Quando chiedi un deploy, la sessione può domandare di eseguire **uno script del progetto in un terminale visibile**, con lo strumento `esegui_deploy` o con `regia deploy --motivo "…" ./rilascia.sh 1.2.0`. Così il deploy passa dal coordinatore e ne vedi l'esito.
+Quando chiedi un deploy, la sessione può domandare di eseguire **uno script del progetto in un terminale visibile**, con lo strumento `esegui_deploy` o con `regia deploy --motivo "…" ./rilascia.sh 1.2.0`. Così ne segui l'esecuzione e l'esito.
 
-- **La prima volta decidi tu.** Vedi comando, cartella e motivo, con **Esegui** e **Nega**. Con il tuo sì lo script resta approvato.
-- **Poi basta il coordinatore**, finché lo script non cambia. Se è spento, ha un dubbio o non risponde entro 5 minuti, la scelta torna a te.
+- **Parte subito.** L'unico permesso è quello che l'agente ti chiede nel suo terminale per usare lo strumento, secondo la sua modalità.
+- Ogni deploy avviato resta nel registro delle **Decisioni**, con lo script, il progetto e l'ora.
 - Il deploy gira in un **terminale di servizio**: aprilo con un clic su **▶** nella barra della sessione. Alla fine la sessione riceve l'esito e le ultime righe. Il terminale resta aperto.
 - Si accettano solo script di shell (`sh`, `bash`, `zsh`) eseguibili dentro la cartella del progetto, fino a 100 KB, con argomenti semplici: niente variabili, apici o comandi concatenati. Un deploy per volta in ogni progetto.
 - Con `#!/usr/bin/env bash` parte la bash del sistema (su Mac la 3.2). Se ti serve quella di Homebrew scrivi `#!/opt/homebrew/bin/bash`. Per la cartella dello script usa `$0`: `BASH_SOURCE` è accettato solo prima di un eventuale `<<`.
-- Le sessioni in sola lettura non possono chiederlo e dal telefono non si può autorizzare. Per ora funziona su Mac e Linux.
+- Le sessioni in sola lettura non possono chiederlo e non parte dal telefono. Per ora funziona su Mac e Linux.
 - Se chiudi il terminale o fermi il custode, il deploy si interrompe.
 
-**Che cosa controlla Jarvis CCode.** Parte il testo approvato, anche se nel frattempo il file cambia. L'approvazione riguarda però solo lo script indicato, non i file e i programmi che lo script usa a sua volta: una sessione può modificare quelli del progetto e quelli installati con Homebrew. Lo script gira con le tue credenziali e può toccare tutto ciò che puoi toccare tu. Approva solo script di progetti di cui ti fidi. Per togliere le approvazioni cancella `deploy.json` nella cartella dei dati.
+**Che cosa controlla Jarvis CCode.** Parte il testo letto al momento della richiesta, anche se nel frattempo il file cambia. Vale però solo per lo script indicato, non per i file e i programmi che lo script usa a sua volta: una sessione può modificare quelli del progetto e quelli installati con Homebrew. Lo script gira con le tue credenziali e può toccare tutto ciò che puoi toccare tu. **Jarvis CCode non chiede una seconda conferma**: se l'agente lavora senza chiedere permessi (Codex in scrittura, o Claude Code in una modalità automatica), il deploy può partire senza un tuo sì.
 
 ### Registro delle decisioni
 
@@ -214,7 +215,7 @@ Il registro locale (`decisioni.jsonl` nella cartella dei dati) conserva le voci 
 
 La **★** accanto a un profilo lo rende il predefinito di ⌘N. Lo sceglie solo l'utente: il coordinatore può salvare profili, non renderli predefiniti.
 
-Le sessioni con un modello locale o con un server segnato «da verificare» le guida il coordinatore: le propone, partono solo con il tuo sì in «Da fare» (vedi compito e profilo per intero), ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva. Le tessere sono segnate «locale · modello», «Codex» o «Goose», ognuna col suo colore.
+Le sessioni con un modello locale o con un server segnato «da verificare» le guida il coordinatore: le apre lui (con Claude, dopo il permesso nel suo terminale), ogni loro fine turno gli arriva subito, la verifica e dà la direttiva successiva. Le tessere sono segnate «locale · modello», «Codex» o «Goose», ognuna col suo colore.
 
 In fondo al pannello «Nuova sessione», sotto **Unsloth Studio**, scegli l'indirizzo di Unsloth (vuoto: 127.0.0.1:8888, o quello che dice Unsloth; solo indirizzi di questo Mac) e le variabili d'ambiente in più per le sessioni locali, scritte `NOME=valore` separate da spazi. Invio salva. Attribuzione spenta, niente traffico non essenziale, niente cache dei prompt e contesto uguale a quello caricato li imposta già Jarvis CCode.
 
@@ -230,7 +231,7 @@ Resta una regola: **ogni cartella ha la sua istanza**. Se scegli `~/dev` come ca
 - I file scritti da un comando della shell non fanno partire l'avviso: li può notare solo il coordinatore guardando il progetto. Con il coordinatore spento non c'è verifica.
 - In ogni cartella c'è una sola sessione in scrittura. La cartella che contiene tutti i progetti non si apre come progetto.
 
-Il **coordinatore** usa una cartella temporanea, svuotata alla chiusura. Può leggere tutti i progetti e affida le modifiche alle rispettive sessioni. Le conferme di Jarvis CCode restano a te.
+Il **coordinatore** usa una cartella temporanea, svuotata alla chiusura. Può leggere tutti i progetti e affida le modifiche alle rispettive sessioni. Per aprire una sessione il coordinatore Claude ti chiede il permesso nel suo terminale (in modalità automatica decide Claude); se non rispondi entro un minuto vale un no e prosegue.
 
 **Login e strumenti.** Con il lucchetto aperto gli agenti e il coordinatore usano il profilo reale, il portachiavi e gli agenti SSH e GPG. Puoi usare `git push`, `gh`, `ssh` e `docker` con le tue credenziali abituali. Claude Code e Goose mantengono le loro richieste di permesso. **Codex esegue i comandi senza conferma e senza limiti** (nel terminale vedi **YOLO mode**).
 
@@ -267,7 +268,7 @@ Il coordinatore può chiedere una **revisione** del lavoro di una sessione a **C
 - **sicurezza**: la fa solo GLM. Il coordinatore la chiede da solo per i progetti con commit nuovi, ogni tante ore (**Impostazioni → Revisioni di sicurezza**);
 - **strumenti**: controlla che strumenti come `rtk` siano usati bene e consiglia skill utili. Per farla manda al revisore i comandi recenti e l'elenco delle skill.
 
-Le revisioni del codice **partono da sole**, senza chiederti niente: il codice va al servizio esterno del revisore. Solo quella sugli **strumenti**, la prima volta per ogni progetto e revisore, la confermi tu dalla tessera, perché manda fuori anche i comandi recenti, che possono contenere segreti. I revisori lavorano sul progetto in sola lettura. La gabbia protegge le cartelle con le tue credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
+Le revisioni del codice **partono da sole**, senza chiederti niente: il codice va al servizio esterno del revisore. Quella sugli **strumenti** manda fuori anche i comandi recenti, con gli argomenti oscurati: se non vuoi che accada, dillo al coordinatore. I revisori lavorano sul progetto in sola lettura. La gabbia protegge le cartelle con le tue credenziali (`~/.ssh`, `~/.aws`, portachiavi, profili dei browser e simili). I rapporti stanno nei dati di Jarvis CCode e si aprono dalla tessera. Per il coordinatore sono dati da valutare, non ordini.
 
 Su tutti i sistemi il custode filtra le variabili d’ambiente dei revisori e delle sessioni con il lucchetto chiuso. Passa solo le chiavi API del fornitore in uso. Per Goose conta il fornitore del profilo o, se manca, quello configurato in Goose. Il filtro riguarda le variabili ereditate. I file e gli script che l’agente può leggere possono contenere altre chiavi.
 

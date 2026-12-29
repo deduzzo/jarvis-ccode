@@ -25,7 +25,7 @@ Scritta interamente in **Rust** (GPUI per la finestra, alacritty_terminal per i 
 Ogni sessione parte con il programma e il modello che scegli in **Jarvis CCode → Nuova sessione con…** (⇧⌘N). La ★ sceglie quello di ⌘N.
 
 - **Claude Code** con il tuo account Anthropic.
-- **Codex** con il tuo account ChatGPT: stessi hook di Claude Code, quindi stessi avvisi, permessi decisi da te nella tessera, domande tra sessioni e ripresa della conversazione dopo lo standby.
+- **Codex** con il tuo account ChatGPT: stessi hook di Claude Code, quindi stessi avvisi, permessi decisi da te, domande tra sessioni e ripresa della conversazione dopo lo standby.
 - **Goose** (Block, open source, in Rust): con il fornitore della sua configurazione o con il tuo abbonamento Claude. È la scelta per i modelli che Claude Code e Codex non usano: Ollama, server compatibili con OpenAI o Anthropic. Le azioni rischiose te le fa confermare nel suo terminale.
 - **IA locale sul Mac** con [Unsloth Studio](https://unsloth.ai): il pannello elenca i modelli scaricati, i caricati per primi. Jarvis CCode carica il modello ottimizzato (cache KV a 8 bit, uno slot per sessione, visione spenta, prompt di sistema ridotto: nelle prove il primo prompt passa da 36.620 a 18.592 token e i turni successivi rileggono solo il nuovo) e configura Claude Code per quella sola sessione, senza toccare la configurazione globale.
 - **IA aziendale su un server**: dai al coordinatore indirizzo, modello ed eventuale chiave, e lui salva il profilo (per Claude Code o per Goose) insieme a un file di impostazioni usabile anche fuori. Le chiavi restano in file leggibili solo da te.
@@ -35,7 +35,7 @@ Con un modello locale o aziendale **il codice lo scrive la sessione e il coordin
 ### Il mosaico
 
 - **Terminali veri**, fino a 30 sessioni insieme: ci scrivi direttamente, e la tessera in cui scrivi resta ferma.
-- **Chi ha bisogno di te viene avanti**: permessi e domande si sollevano con i pulsanti delle risposte; ogni tessera mostra lo stato (lavora, aspetta un prompt, chiede un permesso), i sottoagenti attivi e quelli appesi.
+- **Chi ha bisogno di te viene avanti**: le domande si sollevano con i pulsanti delle risposte e i permessi si segnalano, ma si danno solo nel terminale dell'agente; ogni tessera mostra lo stato (lavora, aspetta un prompt, chiede un permesso), i sottoagenti attivi e quelli appesi.
 - **Sessioni sempre vive**: le tiene un processo separato, il custode, anche se chiudi la finestra. Quelle ferme escono dal mosaico, vanno nella pila e dopo un po' in standby per liberare memoria.
 - **Progetti a portata di mano**: ⌘K cerca tra progetti e sessioni; ogni progetto può descriversi in un file `REGIA.md`, e una sessione può chiedere di aprire un altro progetto quando il lavoro lo richiede.
 - **Ogni cartella ha la sua istanza**. Con il lucchetto aperto Claude Code, Codex e Goose lavorano in piena libertà, con i permessi del tuo account e le tue credenziali: compilano, eseguono comandi, usano Git, SSH e Docker. Le istruzioni dicono a ognuno di modificare solo il proprio progetto e il coordinatore lo verifica, senza blocchi di sistema. Con il lucchetto chiuso la sessione è in sola lettura, in una gabbia. [Dettagli e limiti](docs/guida.md#dove-possono-scrivere-claude-code-codex-e-goose).

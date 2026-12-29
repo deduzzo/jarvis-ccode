@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use protocollo::{InfoRevisione, Revisore, StatoRevisione, TipoRevisione};
-use serde::{Deserialize, Serialize};
 
 mod codex_home;
 
@@ -911,46 +910,6 @@ pub fn conversazione(radice: &Path, uuid: &str) -> Option<PathBuf> {
     })
 }
 
-/// Consensi dati dall'utente: per cartella e revisore, salvati nei dati. Il codice e i comandi
-/// con le skill (tipo «strumenti») si consentono a parte.
-#[derive(Default, Serialize, Deserialize)]
-pub struct Consensi {
-    voci: Vec<Consenso>,
-}
-
-#[derive(Serialize, Deserialize, PartialEq)]
-struct Consenso {
-    cartella: PathBuf,
-    revisore: Revisore,
-    strumenti: bool,
-}
-
-impl Consensi {
-    pub fn carica(p: &Path) -> Self {
-        std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-    }
-
-    fn voce(cartella: &Path, revisore: Revisore, t: TipoRevisione) -> Consenso {
-        Consenso { cartella: cartella.to_path_buf(), revisore, strumenti: t == TipoRevisione::Strumenti }
-    }
-
-    pub fn c_e(&self, cartella: &Path, r: Revisore, t: TipoRevisione) -> bool {
-        self.voci.contains(&Self::voce(cartella, r, t))
-    }
-
-    pub fn aggiungi(&mut self, cartella: &Path, r: Revisore, t: TipoRevisione, p: &Path) {
-        if !self.c_e(cartella, r, t) {
-            self.voci.push(Self::voce(cartella, r, t));
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            if let Ok(t) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(p, t);
-            }
-        }
-    }
-}
-
 /// Lo stato delle revisioni nel custode.
 #[derive(Default)]
 pub struct Revisioni {
@@ -1753,19 +1712,5 @@ main "$@"
         let mut r = Revisioni::da(d.path());
         let i = r.nuova(1, "/p".into(), Revisore::Glm, TipoRevisione::Sicurezza, String::new(), String::new(), StatoRevisione::InCorso);
         assert_eq!(i.revisione, 8);
-    }
-
-    #[test]
-    fn consensi_per_cartella_e_revisore() {
-        let d = tempfile::tempdir().unwrap();
-        let f = d.path().join("consensi.json");
-        let mut c = Consensi::carica(&f);
-        let p = Path::new("/p");
-        assert!(!c.c_e(p, Revisore::Codex, TipoRevisione::Avversariale));
-        c.aggiungi(p, Revisore::Codex, TipoRevisione::Avversariale, &f);
-        let c = Consensi::carica(&f);
-        assert!(c.c_e(p, Revisore::Codex, TipoRevisione::Sicurezza) && !c.c_e(p, Revisore::Glm, TipoRevisione::Avversariale));
-        // Comandi e skill sono un'altra cosa rispetto al codice: consenso a parte.
-        assert!(!c.c_e(p, Revisore::Codex, TipoRevisione::Strumenti));
     }
 }

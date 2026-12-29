@@ -981,8 +981,9 @@ fn segreto_sbagliato_rifiutato() {
     cu.ferma();
 }
 
+/// Nessuna domanda all'utente: anche senza motivo il progetto si apre subito.
 #[test]
-fn domanda_e_risposta() {
+fn apertura_senza_chiedere_all_utente() {
     let d = tempfile::tempdir().unwrap();
     let cu = avvia_con_progetti(d.path(), &["api", "web"]);
     std::thread::sleep(Duration::from_millis(300));
@@ -991,22 +992,11 @@ fn domanda_e_risposta() {
     let id = apri(&mut c, &d.path().join("dev/web"));
     let segreto = segreto_di(&mut c, id);
     let mut h = segnali(d.path());
-    // Senza motivo: dubbio, decide l'utente.
     h.manda(&Richiesta::ChiediApertura { id, segreto, progetto: "api".into(), motivo: " ".into() });
-    let n = match h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) {
-        Some(Evento::Apertura { esito: protocollo::EsitoApertura::Chiesta { domanda } }) => domanda,
-        altro => panic!("{altro:?}"),
-    };
-    assert!(c.aspetta(S, |e| matches!(e, Evento::Domanda { domanda, id: x, progetto, .. } if *domanda == n && *x == id && progetto == "api")).is_some());
-    // Una finestra che arriva dopo vede la domanda.
-    let mut tardi = Cliente::nuovo(d.path());
-    tardi.manda(&Richiesta::Iscriviti);
-    assert!(tardi.aspetta(S, |e| matches!(e, Evento::Domanda { domanda, .. } if *domanda == n)).is_some());
-    c.manda(&Richiesta::Rispondi { domanda: n, si: true });
-    assert!(c.aspetta(S, |e| matches!(e, Evento::DomandaChiusa { domanda } if *domanda == n)).is_some());
-    assert!(c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.nome == "api")).is_some());
-    c.manda(&Richiesta::Rispondi { domanda: n, si: true });
-    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. })).is_some());
+    let esito = h.aspetta(S, |e| matches!(e, Evento::Apertura { .. }));
+    assert!(matches!(esito, Some(Evento::Apertura { esito: protocollo::EsitoApertura::Aperta { .. } })), "{esito:?}");
+    let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. } | Evento::Aperta { .. }));
+    assert!(matches!(&e, Some(Evento::Aperta { info }) if info.nome == "api"), "{e:?}");
     cu.ferma();
 }
 
@@ -1155,79 +1145,27 @@ fn una_sola_sessione_in_scrittura_per_cartella() {
     cu.ferma();
 }
 
-/// Le domande di una sessione che esce si chiudono; una sessione non accumula domande senza limite.
+/// Oltre i limiti si rifiuta subito e con il motivo: la sessione non resta ad aspettare nessuno.
 #[test]
-fn domande_pulite_all_uscita() {
+fn aperture_oltre_il_limite_rifiutate_subito() {
     let d = tempfile::tempdir().unwrap();
-    let nomi: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
-    let rif: Vec<&str> = nomi.iter().map(String::as_str).chain(["web"]).collect();
-    let cu = avvia_con_progetti(d.path(), &rif);
+    let cu = avvia_con_progetti(d.path(), &["p0", "p1", "p2", "p3", "web"]);
     std::thread::sleep(Duration::from_millis(300));
     let mut c = Cliente::nuovo(d.path());
-    c.manda(&Richiesta::Iscriviti);
     let id = apri(&mut c, &d.path().join("dev/web"));
     let segreto = segreto_di(&mut c, id);
     let mut h = segnali(d.path());
-    let mut chieste = Vec::new();
-    let mut rifiutate = 0;
-    for p in &nomi {
-        h.manda(&Richiesta::ChiediApertura { id, segreto: segreto.clone(), progetto: p.clone(), motivo: String::new() });
-        match h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) {
-            Some(Evento::Apertura { esito: protocollo::EsitoApertura::Chiesta { domanda } }) => chieste.push(domanda),
-            Some(Evento::Apertura { esito: protocollo::EsitoApertura::Rifiutata { .. } }) => rifiutate += 1,
-            altro => panic!("{altro:?}"),
-        }
+    let mut esiti = vec![];
+    for p in ["p0", "p1", "p2", "p3"] {
+        h.manda(&Richiesta::ChiediApertura { id, segreto: segreto.clone(), progetto: p.into(), motivo: String::new() });
+        let Some(Evento::Apertura { esito }) = h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })) else { panic!("{p}") };
+        esiti.push(esito);
     }
-    assert_eq!(chieste.len(), 4, "al più 4 domande in attesa per sessione");
-    assert_eq!(rifiutate, 4);
-    c.manda(&Richiesta::Chiudi { id });
-    let mut restano: std::collections::HashSet<u64> = chieste.into_iter().collect();
-    while !restano.is_empty() {
-        match c.aspetta(S, |e| matches!(e, Evento::DomandaChiusa { .. })) {
-            Some(Evento::DomandaChiusa { domanda }) => assert!(restano.remove(&domanda), "{domanda}"),
-            altro => panic!("restano {restano:?}: {altro:?}"),
-        }
-    }
-    cu.ferma();
-}
-
-/// Una sessione con una domanda in attesa non va nella pila: i bottoni resterebbero nascosti.
-#[test]
-fn con_una_domanda_non_va_nella_pila() {
-    let d = tempfile::tempdir().unwrap();
-    for p in ["api", "web"] {
-        std::fs::create_dir_all(d.path().join("dev").join(p)).unwrap();
-    }
-    let cu = Custode::avvia(Config {
-        dati: d.path().to_path_buf(),
-        comando: Comando::Shell("echo SEGRETO=$REGIA_SEGRETO; exec cat".into()),
-        regia: "/usr/bin/true".into(),
-        conversazioni: d.path().join("conversazioni"),
-        docker: None,
-        rec: None,
-        brew: None,
-        sox_necessario: false,
-        revisori: Default::default(),
-        tempi: custode::Tempi { giro: Duration::from_millis(200), pila: Duration::from_secs(1), ..Default::default() },
-        radici: vec![d.path().join("dev")],
-        libera: Default::default(),
-        ponte: Default::default(),
-    })
-    .expect("avvio");
-    std::thread::sleep(Duration::from_millis(300));
-    let mut c = Cliente::nuovo(d.path());
-    c.manda(&Richiesta::Iscriviti);
-    let id = apri(&mut c, &d.path().join("dev/web"));
-    let segreto = segreto_di(&mut c, id);
-    let mut h = segnali(d.path());
-    h.manda(&Richiesta::ChiediApertura { id, segreto: segreto.clone(), progetto: "api".into(), motivo: String::new() });
-    assert!(h.aspetta(S, |e| matches!(e, Evento::Apertura { .. })).is_some());
-    for ev in ["UserPromptSubmit", "Stop"] {
-        h.manda(&Richiesta::Segnale { id, segreto: segreto.clone(), evento: serde_json::json!({"hook_event_name": ev}) });
-        assert!(matches!(h.aspetta(S, |_| true), Some(Evento::Fatto)));
-    }
-    sospensione_rifiutata(&mut c, id, "domanda d'apertura");
-    assert!(c.aspetta(Duration::from_secs(3), |e| matches!(e, Evento::Pila { in_pila: true, .. })).is_none());
+    assert!(esiti[..3].iter().all(|e| matches!(e, protocollo::EsitoApertura::Aperta { .. })), "{esiti:?}");
+    assert!(matches!(&esiti[3], protocollo::EsitoApertura::Rifiutata { motivo } if motivo.contains("nell'ultima ora")), "{esiti:?}");
+    // Una domanda a un progetto chiuso lo aprirebbe: vale lo stesso limite.
+    let e = strumento(d.path(), id, &segreto, "chiedi_a_sessione", serde_json::json!({"progetto": "p3", "domanda": "come va?"})).unwrap_err();
+    assert!(e.contains("nell'ultima ora"), "{e}");
     cu.ferma();
 }
 
@@ -2642,6 +2580,100 @@ fn con_un_mockup_non_va_nella_pila() {
     cu.ferma();
 }
 
+/// Chi aspetta un mockup, un'altra sessione o un deploy non resta fermo: Claude Code porta la
+/// chiamata in sottofondo. Con 0 il turno si bloccava fino alla risposta dell'utente.
+#[test]
+fn le_chiamate_che_aspettano_vanno_in_sottofondo() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SOTTOFONDO=$CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS.; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    aspetta_testo(&mut c, id, "SOTTOFONDO=3000.");
+    cu.ferma();
+}
+
+/// Col mockup in sottofondo il turno finisce: la domanda di un'altra sessione si consegna senza
+/// aspettare che l'utente risponda al mockup, che resta aperto.
+#[test]
+fn un_mockup_in_attesa_non_ferma_le_domande_delle_altre() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "a");
+    let sa = segreto_di(&mut c, a);
+    let b = apri_sotto(&mut c, d.path(), "b");
+    let sb = segreto_di(&mut c, b);
+    let filo = mostra(d.path(), b, &sb, vec![variante("A")]);
+    let info = mockup_aperto(&mut c);
+    ferma(d.path(), b, &sb);
+    let mut h = segnali(d.path());
+    let argomenti = serde_json::json!({"sessione": b, "domanda": "Che formato hanno le date?"});
+    h.manda(&Richiesta::Strumento { id: a, segreto: sa, nome: "chiedi_a_sessione".into(), argomenti });
+    aspetta_di_seguito(&mut c, b, "Che formato hanno le date?");
+    assert!(!filo.is_finished(), "il mockup aspetta ancora");
+    c.manda(&Richiesta::RispondiMockup { mockup: info.mockup, esito: protocollo::EsitoMockup::Rimandato, foto: None });
+    assert_eq!(filo.join().unwrap(), Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: None }));
+    cu.ferma();
+}
+
+/// Codex non porta le chiamate in sottofondo: lo fa il custode. La chiamata torna dopo pochi secondi
+/// e la risposta, quando c'è, arriva come messaggio.
+#[test]
+fn codex_non_resta_fermo_su_mockup_e_domande() {
+    let d = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    c.manda(&Richiesta::Cartelle { radici: vec![repo.path().to_owned()] });
+    let progetto = repo.path().join("progetto");
+    std::fs::create_dir(&progetto).unwrap();
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "codex".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    assert!(info.codex);
+    let (s, seg) = (info.id, segreto_di(&mut c, info.id));
+    let b = apri_sotto(&mut c, repo.path(), "b");
+    let sb = segreto_di(&mut c, b);
+
+    let filo = mostra(d.path(), s, &seg, vec![variante("A")]);
+    let aperto = mockup_aperto(&mut c);
+    let Some(Evento::RispostaMockup { esito: Ok(protocollo::EsitoMockup::Rimandato), nota: Some(nota) }) = filo.join().unwrap() else { panic!("non torna") };
+    assert_eq!(nota, custode::mcp::IN_SOSPESO);
+    ferma(d.path(), s, &seg);
+    c.manda(&Richiesta::RispondiMockup { mockup: aperto.mockup, esito: protocollo::EsitoMockup::Approvato { variante: "A".into() }, foto: None });
+    aspetta_di_seguito(&mut c, s, "L'utente ha approvato la variante «A»");
+
+    let r = strumento(d.path(), s, &seg, "chiedi_a_sessione", serde_json::json!({"sessione": b, "domanda": "Che formato?"})).unwrap();
+    assert_eq!(r["in_sospeso"], true, "{r}");
+    ferma(d.path(), b, &sb);
+    let schermo = aspetta_di_seguito(&mut c, b, "Che formato?");
+    let senza: String = schermo.split_whitespace().collect();
+    let n: u64 = senza.split("Domanda").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap();
+    // La consegna segna la domanda come arrivata un attimo dopo averla scritta.
+    std::thread::sleep(Duration::from_millis(700));
+    strumento(d.path(), b, &sb, "rispondi_a_sessione", serde_json::json!({"domanda": n, "risposta": "ISO 8601"})).unwrap();
+    ferma(d.path(), s, &seg);
+    aspetta_di_seguito(&mut c, s, "ISO 8601");
+    cu.ferma();
+}
+
+/// Aprire sessioni è l'unica cosa per cui il coordinatore chiede: lo fa Claude nel suo terminale.
+#[test]
+fn il_coordinatore_non_ha_il_permesso_di_aprire_sessioni() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (k, _) = coordinatore(&mut c);
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(format!("sessioni/{k}/impostazioni.json"))).unwrap()).unwrap();
+    let consentiti = v["permissions"]["allow"].to_string();
+    assert!(consentiti.contains("mcp__regia__leggi_schermo"), "{consentiti}");
+    assert!(!consentiti.contains("apri_sessione") && !consentiti.contains("\"mcp__regia\""), "{consentiti}");
+    cu.ferma();
+}
+
 #[test]
 fn url_non_ammesso_spiegato() {
     let d = tempfile::tempdir().unwrap();
@@ -3232,14 +3264,11 @@ fn scrivi_script(p: &Path, testo: &str) {
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn chiedi_deploy(dati: &Path, c: &mut Cliente, id: u64, segreto: &str, comando: &str) -> (Cliente, protocollo::InfoDeploy) {
+fn chiedi_deploy(dati: &Path, id: u64, segreto: &str, comando: &str) -> Cliente {
     let mut h = segnali(dati);
     let argomenti = serde_json::json!({ "comando": comando, "motivo": "lo ha chiesto l'utente" });
     h.manda(&Richiesta::Strumento { id, segreto: segreto.into(), nome: "esegui_deploy".into(), argomenti });
-    match c.aspetta(S, |e| matches!(e, Evento::Deploy { info } if info.terminale.is_none())) {
-        Some(Evento::Deploy { info }) => (h, info),
-        altro => panic!("deploy: {altro:?}, {:?}", h.aspetta(Duration::from_millis(200), |_| true)),
-    }
+    h
 }
 
 fn esito_deploy(h: &mut Cliente) -> Result<serde_json::Value, String> {
@@ -3249,8 +3278,9 @@ fn esito_deploy(h: &mut Cliente) -> Result<serde_json::Value, String> {
     }
 }
 
+/// Il permesso lo chiede l'agente: Jarvis CCode non aggiunge conferme e il deploy parte subito.
 #[test]
-fn deploy_la_prima_volta_decide_l_utente_poi_basta_il_coordinatore() {
+fn deploy_parte_senza_autorizzazioni_di_jarvis() {
     let d = tempfile::tempdir().unwrap();
     let (cu, p) = custode_con_deploy(d.path(), "#!/bin/sh\necho pubblico $1 in $(pwd)\necho $1 >> fatti\nexit ${2:-0}\n");
     let dati = d.path().join("dati");
@@ -3258,75 +3288,53 @@ fn deploy_la_prima_volta_decide_l_utente_poi_basta_il_coordinatore() {
     c.manda(&Richiesta::Iscriviti);
     let id = apri(&mut c, &p);
     let segreto = segreto_di(&mut c, id);
-    let (k, seg_k) = coordinatore(&mut c);
 
-    // Script mai visto: anche col coordinatore acceso lo decide l'utente.
-    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh 1.0");
-    assert!(info.primo && !info.dal_coordinatore && info.id == id && info.comando == "./pubblica.sh 1.0", "{info:?}");
-    assert!(!p.join("fatti").exists());
-    // La sessione non può dirsi di sì: né con lo strumento, né sulla porta dei comandi riservati.
-    let si = serde_json::json!({ "deploy": info.deploy, "decisione": "consenti" });
-    assert!(strumento(&dati, id, &segreto, "autorizza_deploy", si.clone()).is_err());
-    let mut porta = segnali(&dati);
-    porta.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
-    assert!(matches!(porta.aspetta(S, |_| true), Some(Evento::Errore { .. })));
-    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
-    let aperto = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.libera));
-    let Some(Evento::Aperta { info: terminale }) = aperto else { panic!("manca il terminale: {aperto:?}") };
+    let mut h = chiedi_deploy(&dati, id, &segreto, "./pubblica.sh 1.0");
+    // Il primo annuncio ha già il terminale: non c'è un momento in cui qualcuno deve decidere.
+    let e = c.aspetta(S, |e| matches!(e, Evento::Deploy { .. }));
+    let Some(Evento::Deploy { info }) = e else { panic!("{e:?}") };
+    let terminale = info.terminale.expect("già partito");
+    assert!(info.id == id && info.comando == "./pubblica.sh 1.0", "{info:?}");
     let esito = esito_deploy(&mut h).unwrap();
     // I percorsi lunghi vanno a capo sullo schermo.
     let testo = esito["testo_per_te"].as_str().unwrap().replace('\n', "");
     assert!(esito["riuscito"] == true && testo.contains("pubblico 1.0 in ") && testo.contains("progetto"), "{esito}");
     // Il terminale resta aperto, per rileggere che cosa è successo.
-    aspetta_testo(&mut c, terminale.id, "deploy finito, esito 0");
+    aspetta_testo(&mut c, terminale, "deploy finito, esito 0");
 
-    // Lo stesso script: tocca al coordinatore, e l'esito dello script si riporta com'è.
-    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh 2.0 3");
-    assert!(!info.primo && info.dal_coordinatore, "{info:?}");
-    // Conoscere il segreto del coordinatore non basta.
-    let no = strumento(&dati, k, &seg_k, "autorizza_deploy", serde_json::json!({ "deploy": info.deploy, "decisione": "consenti" }));
-    assert!(no.as_ref().is_err_and(|e| e.contains("solo il coordinatore")), "{no:?}");
-    assert_eq!(std::fs::read_to_string(p.join("fatti")).unwrap(), "1.0\n");
-    use base64::Engine as _;
-    let riga = format!("'{}' autorizza-deploy {} consenti\r", env!("CARGO_BIN_EXE_regia"), info.deploy);
-    c.manda(&Richiesta::Tasti { id: k, b64: base64::engine::general_purpose::STANDARD.encode(riga), prompt: None });
-    let esito = esito_deploy(&mut h).unwrap();
+    // L'esito dello script si riporta com'è.
+    let esito = esito_deploy(&mut chiedi_deploy(&dati, id, &segreto, "./pubblica.sh 2.0 3")).unwrap();
     assert!(esito["riuscito"] == false && esito["esito"] == 3, "{esito}");
     assert_eq!(std::fs::read_to_string(p.join("fatti")).unwrap(), "1.0\n2.0\n");
 
-    // Tutte e due le scelte restano nel registro, con chi le ha fatte.
+    // Resta traccia nel registro.
     c.manda(&Richiesta::Decisioni { dal: None, sessione: Some(id), testo: "pubblica".into(), quante: 10 });
     let Some(Evento::Decisioni { voci }) = c.aspetta(S, |e| matches!(e, Evento::Decisioni { .. })) else { panic!("registro") };
-    let mut chi: Vec<_> = voci.iter().map(|v| (v.provenienza.as_str(), v.esito.as_str())).collect();
-    chi.sort();
-    assert_eq!(chi, [("Mac", "consentito"), ("coordinatore", "consentito")]);
+    let chi: Vec<_> = voci.iter().map(|v| (v.provenienza.as_str(), v.esito.as_str())).collect();
+    assert_eq!(chi, [("sessione", "avviato"); 2]);
     cu.ferma();
 }
 
+/// Uno alla volta per progetto, e uno script non valido si rifiuta subito.
 #[test]
-fn deploy_script_cambiato_o_negato_non_parte() {
+fn deploy_uno_alla_volta_e_solo_script_validi() {
     let d = tempfile::tempdir().unwrap();
-    let (cu, p) = custode_con_deploy(d.path(), "#!/bin/sh\ntouch fatto\n");
+    let (cu, p) = custode_con_deploy(d.path(), "#!/bin/sh\nwhile [ ! -f basta ]; do sleep 0.1; done\n");
     let dati = d.path().join("dati");
     let mut c = Cliente::nuovo(&dati);
     c.manda(&Richiesta::Iscriviti);
     let id = apri(&mut c, &p);
     let segreto = segreto_di(&mut c, id);
-    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh");
-    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: false });
-    assert!(esito_deploy(&mut h).unwrap_err().contains("negato"));
-    // Cambiato fra la richiesta e il sì: chi ha detto sì aveva davanti un altro script.
-    let (mut h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh");
-    scrivi_script(&p, "#!/bin/sh\ntouch altro\n");
-    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
-    assert!(esito_deploy(&mut h).unwrap_err().contains("cambiato"));
-    // Chi chiedeva se n'è andato: la richiesta si toglie da sola.
-    let (h, info) = chiedi_deploy(&dati, &mut c, id, &segreto, "./pubblica.sh");
-    drop(h);
-    assert!(c.aspetta(S, |e| matches!(e, Evento::DeployChiuso { deploy } if *deploy == info.deploy)).is_some());
-    c.manda(&Richiesta::RispondiDeploy { deploy: info.deploy, si: true });
-    assert!(matches!(c.aspetta(S, |e| matches!(e, Evento::Errore { .. } | Evento::Fatto)), Some(Evento::Errore { .. })));
-    assert!(!p.join("fatto").exists() && !p.join("altro").exists());
+    let mut primo = chiedi_deploy(&dati, id, &segreto, "./pubblica.sh");
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Deploy { .. })).is_some());
+    assert!(esito_deploy(&mut chiedi_deploy(&dati, id, &segreto, "./pubblica.sh")).unwrap_err().contains("in corso"));
+    std::fs::write(p.join("basta"), "").unwrap();
+    assert_eq!(esito_deploy(&mut primo).unwrap()["riuscito"], true);
+    scrivi_script(&p, "#!/usr/bin/env python3\n");
+    assert!(esito_deploy(&mut chiedi_deploy(&dati, id, &segreto, "./pubblica.sh")).unwrap_err().contains("script di shell"));
+    // Il rifiuto non lascia il progetto occupato.
+    scrivi_script(&p, "#!/bin/sh\ntrue\n");
+    assert_eq!(esito_deploy(&mut chiedi_deploy(&dati, id, &segreto, "./pubblica.sh")).unwrap()["riuscito"], true);
     cu.ferma();
 }
 
@@ -3517,7 +3525,7 @@ fn proposta_non_scrive_con_richiesta_aperta() {
 }
 
 #[test]
-fn apri_in_sola_lettura_o_chiedendo() {
+fn apri_in_sola_lettura_o_in_scrittura_senza_chiedere() {
     let d = tempfile::tempdir().unwrap();
     let progetti = tempfile::tempdir().unwrap();
     let cu = avvia_con_progetti_in(d.path(), progetti.path(), &["api", "web"]);
@@ -3538,7 +3546,8 @@ fn apri_in_sola_lettura_o_chiedendo() {
         assert!(v["permissions"]["deny"].as_array().unwrap().iter().any(|x| x == r), "manca {r}: {v}");
     }
     strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "web", "sola_lettura": false})).unwrap();
-    assert!(c.aspetta(S, |e| matches!(e, Evento::Domanda { progetto, .. } if progetto == "web")).is_some(), "in scrittura chiede");
+    let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. } | Evento::Aperta { .. }));
+    assert!(matches!(&e, Some(Evento::Aperta { info }) if !info.sola_lettura && info.nome == "web"), "{e:?}");
     assert!(strumento(d.path(), k, &seg_k, "apri_sessione", serde_json::json!({"progetto": "non-esiste", "sola_lettura": true})).is_err());
     cu.ferma();
 }
@@ -4445,7 +4454,7 @@ fn avvia_con_revisori(dati: &Path, codex: Option<std::path::PathBuf>) -> Custode
 }
 
 #[test]
-fn revisione_chiesta_confermata_e_letta() {
+fn revisione_degli_strumenti_parte_subito_e_si_legge() {
     let d = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
     let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
@@ -4456,15 +4465,9 @@ fn revisione_chiesta_confermata_e_letta() {
     let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "focus": "i permessi", "motivo": "prova"});
     assert!(strumento(d.path(), s, &seg_s, "chiedi_revisione", chiedi.clone()).is_err(), "solo il coordinatore");
     let (k, seg_k) = coordinatore(&mut c);
-    // Solo per questa la prima volta decide l'utente: escono anche i comandi recenti.
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi.clone()).unwrap();
-    assert!(r["stato"].as_str().unwrap().contains("da confermare"), "{r}");
+    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi).unwrap();
+    assert!(r["stato"].as_str().unwrap().contains("in corso"), "{r}");
     let n = r["revisione"].as_u64().unwrap();
-    assert!(c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::DaConfermare)).is_some());
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!bin.path().join("argomenti.txt").exists(), "niente parte prima del consenso");
-    assert!(strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi.clone()).is_err(), "una alla volta per progetto");
-    c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: true });
     let Some(Evento::Revisione { info }) =
         c.aspetta(Duration::from_secs(20), |e| matches!(e, Evento::Revisione { info } if info.revisione == n && matches!(info.stato, protocollo::StatoRevisione::Pronta { .. })))
     else {
@@ -4476,10 +4479,6 @@ fn revisione_chiesta_confermata_e_letta() {
     assert!(argomenti.contains("exec --sandbox read-only") && argomenti.contains("i permessi"), "{argomenti}");
     let letta = strumento(d.path(), k, &seg_k, "leggi_revisione", serde_json::json!({"revisione": n})).unwrap();
     assert!(letta["rapporto"].as_str().unwrap().contains("Nessun problema serio"));
-    assert!(d.path().join("revisioni/consensi.json").is_file(), "il consenso resta dopo un riavvio");
-    // Consenso ricordato: la seconda parte subito.
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi).unwrap();
-    assert!(r["stato"].as_str().unwrap().contains("in corso"), "{r}");
     cu.ferma();
 }
 
@@ -4502,7 +4501,7 @@ fn revisione_del_codice_parte_senza_chiedere() {
 }
 
 #[test]
-fn revisione_rifiutata_non_parte() {
+fn revisione_impossibile_si_dice_subito() {
     let d = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
     let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
@@ -4512,43 +4511,13 @@ fn revisione_rifiutata_non_parte() {
     let (k, seg_k) = coordinatore(&mut c);
     let glm = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "glm", "tipo": "avversariale", "motivo": "x"}));
     assert!(glm.unwrap_err().contains("non è installato"));
-    // Codex rifiuta le revisioni di sicurezza: si dice subito, senza disturbare l'utente.
+    // Codex rifiuta le revisioni di sicurezza.
     let sic = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "sicurezza", "motivo": "x"}));
     assert!(sic.unwrap_err().contains("glm"));
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"})).unwrap();
-    let n = r["revisione"].as_u64().unwrap();
-    c.manda(&Richiesta::ConfermaRevisione { revisione: n, si: false });
-    assert!(c.aspetta(S, |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::Rifiutata)).is_some());
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(!bin.path().join("argomenti.txt").exists());
-    // Senza consenso ricordato: la prossima chiede di nuovo.
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"})).unwrap();
-    assert!(r["stato"].as_str().unwrap().contains("da confermare"));
     cu.ferma();
 }
 
-/// Una conferma rimasta in sospeso cade con la sessione: il progetto non resta occupato.
-#[test]
-fn revisione_in_sospeso_cade_con_la_sessione() {
-    let d = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let cu = avvia_con_revisori(d.path(), Some(codex_finto(bin.path())));
-    let mut c = Cliente::nuovo(d.path());
-    c.manda(&Richiesta::Iscriviti);
-    let s = apri(&mut c, d.path());
-    let (k, seg_k) = coordinatore(&mut c);
-    let chiedi = serde_json::json!({"id": s, "revisore": "codex", "tipo": "strumenti", "motivo": "x"});
-    let n = strumento(d.path(), k, &seg_k, "chiedi_revisione", chiedi).unwrap()["revisione"].as_u64().unwrap();
-    c.manda(&Richiesta::Chiudi { id: s });
-    assert!(
-        c.aspetta(Duration::from_secs(10), |e| matches!(e, Evento::Revisione { info } if info.revisione == n && info.stato == protocollo::StatoRevisione::Rifiutata)).is_some(),
-        "la conferma in sospeso cade"
-    );
-    let s2 = apri(&mut c, d.path());
-    let r = strumento(d.path(), k, &seg_k, "chiedi_revisione", serde_json::json!({"id": s2, "revisore": "codex", "tipo": "strumenti", "motivo": "x"}));
-    assert!(r.is_ok(), "{r:?}");
-    cu.ferma();
-}
+
 
 /// Chiudendo il custode il revisore in corso si ferma con lui.
 #[test]
@@ -4580,23 +4549,19 @@ fn il_revisore_si_ferma_col_custode() {
     assert!(!vivo, "il revisore è rimasto vivo");
 }
 
-/// Il coordinatore non apre da solo una sessione locale né scrive nelle sessioni normali: la
-/// sessione locale passa dal sì dell'utente, e `dai_direttiva` vale solo per le locali.
+/// Il coordinatore apre una sessione locale senza domande all'utente (qui il modello non c'è e lo
+/// dice subito), e `dai_direttiva` vale solo per le locali.
 #[test]
-fn sessione_locale_solo_con_il_si_dell_utente() {
+fn sessione_locale_senza_chiedere_e_direttive_solo_alle_locali() {
     let d = tempfile::tempdir().unwrap();
     let cu = avvia_con_progetti(d.path(), &["api"]);
     let mut c = Cliente::nuovo(d.path());
     c.manda(&Richiesta::Iscriviti);
     let (k, seg_k) = coordinatore(&mut c);
     std::thread::sleep(Duration::from_millis(500));
-    let r = strumento(d.path(), k, &seg_k, "apri_sessione_locale", serde_json::json!({"progetto": "api", "modello": "unsloth/Prova-GGUF", "compito": "scrivi i test"})).unwrap();
-    assert!(r["domanda"].is_u64(), "{r}");
-    let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. } | Evento::Aperta { .. }));
-    assert!(matches!(&e, Some(Evento::Domanda { progetto, motivo, .. }) if progetto == "api" && motivo.contains("locale") && motivo.contains("«scrivi i test»") && motivo.contains("unsloth/Prova-GGUF")), "{e:?}");
-    // Un compito più lungo di quello che si può mostrare intero è rifiutato.
-    let lungo = "x".repeat(700);
-    assert!(strumento(d.path(), k, &seg_k, "apri_sessione_locale", serde_json::json!({"progetto": "api", "modello": "m", "compito": lungo})).is_err());
+    let r = strumento(d.path(), k, &seg_k, "apri_sessione_locale", serde_json::json!({"progetto": "api", "profilo": "non-esiste", "compito": "scrivi i test"}));
+    assert!(r.as_ref().is_err_and(|e| e.contains("nessun profilo")), "{r:?}");
+    assert!(c.aspetta(Duration::from_millis(500), |e| matches!(e, Evento::Domanda { .. })).is_none());
     // Una sessione normale non riceve direttive.
     let s = apri(&mut c, d.path());
     let seg_s = segreto_di(&mut c, s);
@@ -5160,8 +5125,8 @@ fn terminale_libero_escluso_da_leggi_schermo() {
     cu.ferma();
 }
 
-/// Una sessione chiede a un progetto senza sessione: col sì dell'utente il progetto si apre in sola
-/// lettura e diventa l'interpellato della discussione.
+/// Una sessione chiede a un progetto senza sessione: il progetto si apre da solo in
+/// sola lettura e diventa l'interpellato della discussione.
 #[test]
 fn discussione_apre_il_progetto_in_sola_lettura() {
     let d = tempfile::tempdir().unwrap();
@@ -5181,17 +5146,21 @@ fn discussione_apre_il_progetto_in_sola_lettura() {
             altro => panic!("{altro:?}"),
         }
     });
-    let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else { panic!("nessuna discussione") };
-    assert_eq!((info.a, info.da, info.confermata, info.progetto.as_str()), (0, a, false, "web"), "{info:?}");
-    c.manda(&Richiesta::ConfermaDiscussione { discussione: info.discussione, si: true });
-    let Some(Evento::Aperta { info: aperta }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    let (aperta, info) = (std::cell::RefCell::new(None), std::cell::RefCell::new(None));
+    c.aspetta(S, |e| {
+        match e {
+            Evento::Aperta { info: i } => drop(aperta.replace(Some(i.clone()))),
+            Evento::Discussione { info: i } => drop(info.replace(Some(i.clone()))),
+            _ => {}
+        }
+        aperta.borrow().is_some() && info.borrow().is_some()
+    })
+    .expect("progetto aperto e discussione");
+    let (aperta, info) = (aperta.into_inner().unwrap(), info.into_inner().unwrap());
     assert!(aperta.sola_lettura && aperta.cartella.ends_with("dev/web"), "{aperta:?}");
+    assert_eq!((info.a, info.da, info.confermata, info.progetto.as_str()), (aperta.id, a, true, "web"), "{info:?}");
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(d.path().join(format!("sessioni/{}/impostazioni.json", aperta.id))).unwrap()).unwrap();
     assert!(v["permissions"]["deny"].as_array().unwrap().iter().any(|x| x == "Edit"), "sola lettura vera: {v}");
-    assert!(
-        c.aspetta(S, |e| matches!(e, Evento::Discussione { info: i } if i.discussione == info.discussione && i.a == aperta.id && i.confermata)).is_some(),
-        "l'interpellato è la sessione aperta"
-    );
     c.manda(&Richiesta::ChiudiDiscussione { discussione: info.discussione });
     assert!(filo.join().unwrap().is_err());
     cu.ferma();
@@ -5889,8 +5858,10 @@ exec cat
     for (da, a) in [(web, api.id), (api.id, web), (cli.id, web)] {
         aspetta_testo(&mut c, da, "PRONTA");
         tasti(&mut c, da, "\r");
-        let e = c.aspetta(S, |e| matches!(e, Evento::Domanda { .. }));
-        assert!(matches!(e, Some(Evento::Domanda { id, progetto, .. }) if id == da && progetto == "altro"), "{}", schermo_ora(&mut c, da));
+        // La prima lo apre senza chiedere a nessuno; le altre lo trovano già aperto.
+        if da == web {
+            assert_eq!(attesa_ruolo(&mut c, 4, false).cartella, dev.join("altro"));
+        }
         let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else {
             panic!("{}", schermo_ora(&mut c, da));
         };
@@ -5899,11 +5870,11 @@ exec cat
         aspetta_testo(&mut c, da, "RISPOSTA MCP");
     }
     c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
-    let k = attesa_ruolo(&mut c, 4, false);
+    let k = attesa_ruolo(&mut c, 5, false);
     assert!(k.coordinatore);
     aspetta_testo(&mut c, k.id, "PRONTA");
     tasti(&mut c, k.id, "\r");
-    assert_eq!(attesa_ruolo(&mut c, 5, true).cartella, dev.join("lettura"));
+    assert_eq!(attesa_ruolo(&mut c, 6, true).cartella, dev.join("lettura"));
     aspetta_testo(&mut c, k.id, "RISPOSTA MCP");
     for id in [web, api.id, cli.id, k.id] {
         for p in [casa.join(format!("fuori-{id}")), dev.join(format!("altro/libero-{id}"))] {

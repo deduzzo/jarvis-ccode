@@ -83,7 +83,7 @@ L’ordine sul palco segue regole fisse, senza IA: a parità di precedenza passa
 | `variante` | Risposta | La variante scelta, se ce n’è più di una |
 | `commento` | Risposta | Il testo della modifica richiesta |
 
-Claude Code sposta in background le chiamate MCP oltre i due minuti e consegna il risultato alla fine. Per far attendere davvero l’istanza, `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` va impostata a `0`. Serve anche un segnale di avanzamento periodico: senza, una chiamata scade dopo 30 minuti su stdio e dopo 5 su HTTP ([documentazione MCP](https://code.claude.com/docs/en/mcp.md)).
+Claude Code sposta in background le chiamate MCP oltre i due minuti e consegna il risultato alla fine. L’istanza non deve restare ferma ad aspettare l’utente: `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` va a `3000` (fino alla 0.5.23 era `0` e il turno restava bloccato fino alla risposta). Serve anche un segnale di avanzamento periodico: senza, una chiamata scade dopo 30 minuti su stdio e dopo 5 su HTTP ([documentazione MCP](https://code.claude.com/docs/en/mcp.md)).
 
 ### Disposizione
 

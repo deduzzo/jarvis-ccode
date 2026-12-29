@@ -24,6 +24,10 @@ use crate::ambiente::Fornitore;
 use crate::server::blocca;
 
 pub const STORICO: usize = 2000;
+/// Dopo quanto una chiamata MCP di Claude Code passa in sottofondo.
+const SOTTOFONDO_MS: u32 = 3000;
+/// Lo stesso tempo per Codex e Goose, a cui il sottofondo lo fa il custode.
+pub(crate) const SOTTOFONDO: std::time::Duration = std::time::Duration::from_millis(SOTTOFONDO_MS as u64);
 use protocollo::{INDICE, PREDEFINITO_FONDO, PREDEFINITO_TESTO};
 
 struct Dim {
@@ -541,8 +545,9 @@ impl Sessione {
             // Solo il socket dei segnali: la sessione non riceve la cartella dei dati.
             ("REGIA_SEGNALI".to_string(), a.segnali.display().to_string()),
             ("COMPOSE_PROJECT_NAME".to_string(), format!("regia-{}", a.id)),
-            // `mostra_mockup` aspetta l'utente: la chiamata non va in sottofondo.
-            ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".to_string(), "0".to_string()),
+            // Una chiamata che aspetta (un mockup, un'altra sessione, un deploy) non tiene fermo il
+            // turno: Claude Code la porta in sottofondo e riceve il risultato quando c'è.
+            ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".to_string(), SOTTOFONDO_MS.to_string()),
         ]) };
         let mut env = env;
         if let Some((amb, _)) = a.locale {

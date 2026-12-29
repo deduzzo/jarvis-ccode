@@ -2505,7 +2505,7 @@ impl Render for Finestra {
             // Una barra stretta mostra il tipo di richiesta senza troncare comandi e pulsanti.
             let spazio_barra = d.w - 2. * PULSANTE_PRIMO_PIANO_W;
             let breve = avviso.filter(|_| spazio_barra < 600. && self.da_chiudere != Some(id));
-            // Permesso o domanda di Claude: si risponde da qui o dal terminale.
+            // Permesso o domanda di Claude: al permesso si risponde solo nel terminale.
             let richiesta = richiesta.filter(|_| breve.is_none()).cloned().map(|info| {
                 let n = info.richiesta;
                 let bottone = |testo: String, colore: u32, r: Richiesta| {
@@ -2531,19 +2531,8 @@ impl Render for Finestra {
                         )
                 };
                 let titolo = richieste::titolo(&info.tipo);
-                // «Consenti» solo accanto a un dettaglio mostrato intero: né accorciato qui, né
-                // ristretto dall'impaginazione (la scritta allora non si restringe).
-                let intero = richieste::accorciato(&titolo, TITOLO_RICHIESTA) == titolo;
-                let consenti_qui = matches!(info.tipo, TipoRichiesta::Permesso { completo: true, .. }) && intero;
                 let (pulsanti, nota): (Vec<_>, &str) = match &info.tipo {
-                    TipoRichiesta::Permesso { .. } => {
-                        let mut v = Vec::new();
-                        if consenti_qui {
-                            v.push(bottone("Consenti".into(), 0x1f5f57, Richiesta::RispondiPermesso { richiesta: n, consenti: true }));
-                        }
-                        v.push(bottone("Nega".into(), 0x5a2a33, Richiesta::RispondiPermesso { richiesta: n, consenti: false }));
-                        (v, if consenti_qui { "Oppure rispondi nel terminale." } else { "Qui non si vede tutto: per consentire usa il terminale." })
-                    }
+                    TipoRichiesta::Permesso { .. } => (vec![], "Rispondi nel terminale."),
                     TipoRichiesta::Domanda { domande } => {
                         let mut v: Vec<_> = domande
                             .first()
@@ -2564,11 +2553,7 @@ impl Render for Finestra {
                     .flex()
                     .gap_1()
                     .text_color(rgb(mosaico_vista::CALDO))
-                    .child(if consenti_qui {
-                        div().flex_none().child(titolo.clone())
-                    } else {
-                        div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, TITOLO_RICHIESTA))
-                    })
+                    .child(div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, TITOLO_RICHIESTA)))
                     .id(("richiesta", n))
                     .debug_selector(|| format!("barra-richiesta-{id}"))
                     .tooltip(move |_, cx| cx.new(|_| Suggerimento(suggerimento.clone())).into())

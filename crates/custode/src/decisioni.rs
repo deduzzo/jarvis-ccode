@@ -330,10 +330,6 @@ pub(crate) fn prepara(st: &Condiviso, r: &Richiesta) -> Option<VoceDecisione> {
             let tipo = TipoDecisione::Discussione { progetto: info.progetto };
             (info.da, tipo, if *si { "accettata" } else { "rifiutata" }.to_owned())
         }
-        Richiesta::RispondiDeploy { deploy, si } => {
-            let info = blocca(&st.deploy).info(*deploy)?;
-            return voce_deploy(st, &info, if *si { "consentito" } else { "negato" }, "");
-        }
         _ => return None,
     };
     voce(st, id, tipo, esito, foto)

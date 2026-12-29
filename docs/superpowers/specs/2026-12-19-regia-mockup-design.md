@@ -16,7 +16,8 @@ modifica compresa.
 - Strumento `mostra_mockup`, offerto da Regia come server MCP. Richiesta: `varianti` (nome e
   URL, una o più), `domanda`. Risposta: `esito` (`approvato`, `modifica`, `rimandato`),
   `variante`, `commento`.
-- La sessione aspetta davvero: `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` e un segnale di
+- Superato dopo la 0.5.23 (ora `3000`, la chiamata va in sottofondo). In origine la sessione
+  aspettava davvero: `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` e un segnale di
   avanzamento periodico dal server.
 - Solo indirizzi locali; ogni vista web ha un archivio dati temporaneo e separato e nessun canale
   verso Regia oltre al necessario.

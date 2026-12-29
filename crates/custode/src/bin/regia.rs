@@ -82,7 +82,8 @@ fn segnale() {
 
 /// Hook di permessi e domande: apre la richiesta e aspetta la risposta data dall'utente in Jarvis CCode.
 /// Stampa una decisione solo se la risposta c'è ed è del tipo giusto per l'evento; altrimenti
-/// niente, e decide il terminale come senza Jarvis CCode. Esce sempre con 0.
+/// niente, e decide il terminale come senza Jarvis CCode. Un permesso a cui nessuno risponde, qui
+/// o nel terminale, scade con un no: la sessione prosegue. Esce sempre con 0.
 fn attendi() {
     let fatto = || -> Option<String> {
         let (id, segreto, socket) = sessione()?;
@@ -90,10 +91,15 @@ fn attendi() {
         std::io::stdin().take(1024 * 1024).read_to_string(&mut testo).ok()?;
         let evento: serde_json::Value = serde_json::from_str(&testo).ok()?;
         let r = Richiesta::Attendi { id, segreto, evento: evento.clone() };
-        let Ok(Evento::Decisione { esito: Some(esito) }) = chiedi_a(&socket, &r, Duration::from_secs(65)) else {
+        let inizio = std::time::Instant::now();
+        let Ok(Evento::Decisione { esito }) = chiedi_a(&socket, &r, Duration::from_secs(65)) else {
             return None;
         };
-        decisione(&evento, &esito).map(|v| v.to_string())
+        match esito {
+            Some(esito) => decisione(&evento, &esito),
+            None => scaduto(&evento, inizio.elapsed()),
+        }
+        .map(|v| v.to_string())
     };
     if let Some(riga) = fatto() {
         println!("{riga}");
@@ -109,6 +115,16 @@ fn confine(cartella: &Path, sola_lettura: bool, memorie: &[String], profilo: Opt
     if let Some(v) = custode::hook::esito_confine_con(&evento, cartella, sola_lettura, memorie, &sistema::cartelle::casa(), profilo) {
         println!("{v}");
     }
+}
+
+/// Nessuna risposta: se è passato tutto il tempo il permesso si nega, e mai si concede. Prima
+/// della scadenza la richiesta è stata lasciata al terminale: lì qualcuno se ne occupa.
+fn scaduto(evento: &serde_json::Value, passato: Duration) -> Option<serde_json::Value> {
+    if evento["hook_event_name"] != "PermissionRequest" || passato < custode::richieste::SCADENZA {
+        return None;
+    }
+    Some(serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny",
+        "message": "Nessuno ha risposto alla richiesta di permesso entro un minuto. Non ripeterla e non aggirarla: prosegui con ciò che non ne ha bisogno e alla fine di' all'utente che cosa è rimasto da autorizzare."}}}))
 }
 
 /// La decisione nel formato degli hook di Claude Code.
@@ -485,5 +501,21 @@ fn main() {
             println!("{}", serde_json::json!({"ev": "errore", "messaggio": format!("custode non raggiungibile: {e}")}));
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_permesso_senza_risposta_scade_con_un_no() {
+        let permesso = serde_json::json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash" });
+        let domanda = serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion" });
+        let scadenza = custode::richieste::SCADENZA;
+        assert_eq!(scaduto(&permesso, scadenza).unwrap()["hookSpecificOutput"]["decision"]["behavior"], "deny");
+        // Lasciato al terminale prima della scadenza: decide lui.
+        assert_eq!(scaduto(&permesso, scadenza - Duration::from_secs(1)), None);
+        assert_eq!(scaduto(&domanda, scadenza), None);
     }
 }

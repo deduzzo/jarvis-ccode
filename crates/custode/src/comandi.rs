@@ -44,8 +44,7 @@ strumenti (dentro una sessione di Jarvis CCode; quelli del coordinatore solo dal
   regia direttiva <id> <testo…>                    dai_direttiva (solo sessioni locali)
   regia chiedi <sessione> <domanda…>               chiedi_a_sessione (aspetta la risposta)
   regia rispondi <n> <risposta…>                   rispondi_a_sessione
-  regia deploy --motivo \"…\" <script> [argomenti]   esegui_deploy (aspetta l'autorizzazione e la fine)
-  regia autorizza-deploy <n> <consenti|nega|utente>
+  regia deploy --motivo \"…\" <script> [argomenti]   esegui_deploy (aspetta la fine)
   regia mockup --domanda \"…\" <nome>=<url>…         mostra_mockup (aspetta l'utente)
   regia strumento <nome> [argomenti JSON]          qualsiasi altro strumento MCP";
 
@@ -231,10 +230,6 @@ pub fn da_argomenti(args: &[&str]) -> Option<Result<Operazione, String>> {
             a.solo(usize::MAX, &["motivo"])?;
             Ok(strumento("esegui_deploy", json!({ "comando": a.testo_da(0, "lo script")?, "motivo": a.richiesta("motivo")? })))
         }),
-        "autorizza-deploy" => traduci(|a| {
-            a.solo(2, &[])?;
-            Ok(strumento("autorizza_deploy", json!({ "deploy": a.id(0, "il numero del deploy")?, "decisione": a.testo_da(1, "la decisione")? })))
-        }),
         "mockup" => traduci(|a| {
             a.solo(usize::MAX, &["domanda"])?;
             let varianti = a
@@ -326,7 +321,6 @@ mod tests {
             op(&["deploy", "--motivo", "lo hai chiesto", "./rilascia.sh", "1.2.0"]),
             Operazione::Strumento { nome: "esegui_deploy".into(), argomenti: json!({ "comando": "./rilascia.sh 1.2.0", "motivo": "lo hai chiesto" }), aspetta_utente: true }
         );
-        assert_eq!(op(&["autorizza-deploy", "3", "nega"]), s("autorizza_deploy", json!({ "deploy": 3, "decisione": "nega" })));
         assert_eq!(op(&["direttiva", "8", "esegui", "cargo", "test"]), s("dai_direttiva", json!({ "id": 8, "testo": "esegui cargo test" })));
         assert_eq!(
             op(&["chiedi", "api", "che", "formato?"]),

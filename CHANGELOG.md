@@ -11,6 +11,21 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Jarvis CCode non chiede più autorizzazioni sue: aperture di progetti, domande fra sessioni, revisioni e deploy partono subito. L'unico permesso è quello che l'agente ti chiede nel suo terminale. Attenzione ai deploy: se l'agente lavora senza chiedere permessi, partono senza un tuo sì.
+- I permessi si danno solo nel terminale: niente più riquadro e pulsanti **Consenti** e **Nega** sopra la sessione. Chi ne aspetta uno resta segnalato accanto al coordinatore e un clic ti porta lì.
+- Il coordinatore Claude ti chiede il permesso, nel suo terminale, prima di aprire una sessione. Se non rispondi entro un minuto vale un no e prosegue.
+- Troppe aperture chieste dalle sessioni si rifiutano subito, con il motivo, invece di restare in attesa di una tua risposta.
+
+### Correzioni
+
+- Le sessioni di Claude Code restavano ferme per minuti o ore su «In attesa della risposta dell'utente»: ora un mockup, una domanda a un'altra sessione o un deploy passano in sottofondo dopo tre secondi, la sessione prosegue e riceve la risposta quando arriva. Vale per le sessioni aperte o riprese dopo l'aggiornamento.
+- Anche Codex e Goose non restano più fermi su un mockup, una domanda a un'altra sessione o un deploy: proseguono dopo tre secondi e la risposta arriva come messaggio.
+- Un permesso di Claude Code o Codex a cui nessuno risponde non blocca più la sessione: dopo un minuto scade con un no, la sessione prosegue e ti dice che cosa è rimasto da autorizzare.
+- Una domanda di Claude Code senza risposta non blocca più la sessione: dopo un minuto o due prosegue da sola.
+- Una sessione con un mockup ancora da guardare riceve lo stesso le domande delle altre.
+
 ## [v0.5.24] - 2026-12-26 09:15
 
 ### Miglioramenti

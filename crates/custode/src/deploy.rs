@@ -1,21 +1,20 @@
 //! I deploy chiesti dalle sessioni. Uno script del progetto parte in un
-//! terminale che l'utente può guardare, solo se qualcuno lo autorizza: la prima volta l'utente, poi
-//! basta il coordinatore finché lo script resta identico.
+//! terminale che l'utente può guardare. Jarvis CCode non aggiunge conferme: il permesso di usare lo
+//! strumento lo chiede già l'agente, con le sue regole.
 //!
 //! Il controllo riguarda lo script indicato, non i file che lo script usa a sua volta.
 
 use protocollo::{Evento, InfoDeploy};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::server::{self, Cliente, Condiviso, Ordine, blocca};
+use crate::server::{self, Condiviso, Ordine, blocca};
 use crate::sessione::Sessione;
 
 const COMANDO_MAX: usize = 200;
@@ -23,9 +22,6 @@ const SHELL: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
 const CARTELLE_SHELL: [&str; 4] = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
 /// Su Linux un argomento non può superare 128 KiB.
 const SCRIPT_MAX: u64 = 100 * 1024;
-/// Se il coordinatore non decide entro questo tempo, decide l'utente.
-const COORDINATORE_ENTRO: Duration = Duration::from_secs(5 * 60);
-const SCADE: Duration = Duration::from_secs(4 * 3600);
 const RIGHE_ESITO: usize = 40;
 
 /// Uno script del progetto con i suoi argomenti.
@@ -69,8 +65,8 @@ fn eseguibile(_: &Path) -> bool {
     false
 }
 
-/// Il contenuto dello script e la sua impronta, dalla stessa lettura.
-fn letto(script: &Path) -> Result<(Vec<u8>, String), String> {
+/// Il contenuto dello script.
+fn letto(script: &Path) -> Result<Vec<u8>, String> {
     let e = |e: std::io::Error| format!("{}: {e}", script.display());
     // Un file ordinario, controllato sul descrittore: una FIFO messa al suo posto bloccherebbe tutti.
     let file = sistema::file::apri_senza_collegamenti(script).map_err(e)?;
@@ -79,89 +75,38 @@ fn letto(script: &Path) -> Result<(Vec<u8>, String), String> {
     if dati.len() as u64 > SCRIPT_MAX {
         return Err(format!("lo script è troppo grande: al più {} KB", SCRIPT_MAX / 1024));
     }
-    let impronta = Sha256::digest(&dati).iter().map(|b| format!("{b:02x}")).collect();
-    Ok((dati, impronta))
+    Ok(dati)
 }
 
-/// Gli script a cui l'utente ha già detto sì, con la loro impronta. Sta nei dati del custode: le
-/// sessioni in scrittura sono fidate e niente impedisce loro di modificarli.
-#[derive(Default)]
-struct Approvati(HashMap<PathBuf, String>);
-
-impl Approvati {
-    fn carica(dati: &Path) -> Approvati {
-        let v = std::fs::read(dati.join("deploy.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        Approvati(v.unwrap_or_default())
-    }
-
-    fn aggiungi(&mut self, dati: &Path, script: &Path, impronta: &str) -> std::io::Result<()> {
-        self.0.insert(script.into(), impronta.into());
-        let nuovo = dati.join("deploy.json.nuovo");
-        std::fs::write(&nuovo, serde_json::to_vec_pretty(&self.0)?)?;
-        std::fs::rename(nuovo, dati.join("deploy.json"))
-    }
-
-    fn vale(&self, script: &Path, impronta: &str) -> bool {
-        self.0.get(script).is_some_and(|i| i == impronta)
-    }
-}
-
-struct Deploy {
-    info: InfoDeploy,
-    comando: Comando,
-    impronta: String,
-    da: Instant,
-}
-
-/// I deploy in attesa o in corso.
+/// I deploy in corso.
 #[derive(Default)]
 pub struct Registro {
     ultimo: u64,
-    aperti: BTreeMap<u64, Deploy>,
+    aperti: BTreeMap<u64, InfoDeploy>,
     attese: HashMap<u64, Sender<Result<Value, String>>>,
 }
 
 impl Registro {
     pub fn tutti(&self) -> Vec<InfoDeploy> {
-        self.aperti.values().map(|d| d.info.clone()).collect()
+        self.aperti.values().cloned().collect()
     }
 
-    pub fn info(&self, n: u64) -> Option<InfoDeploy> {
-        self.aperti.get(&n).map(|d| d.info.clone())
-    }
-
-    fn apri(&mut self, info: InfoDeploy, comando: Comando, impronta: String, tx: Sender<Result<Value, String>>) -> Result<InfoDeploy, String> {
+    fn apri(&mut self, info: InfoDeploy, tx: Sender<Result<Value, String>>) -> Result<InfoDeploy, String> {
         // Uno per progetto: due deploy insieme si pesterebbero i piedi.
-        if self.aperti.values().any(|d| d.info.id == info.id || d.info.cartella == info.cartella) {
-            return Err("c'è già un deploy in attesa o in corso per questo progetto".into());
+        if self.aperti.values().any(|d| d.id == info.id || d.cartella == info.cartella) {
+            return Err("c'è già un deploy in corso per questo progetto".into());
         }
         self.ultimo += 1;
         let info = InfoDeploy { deploy: self.ultimo, ..info };
-        self.aperti.insert(self.ultimo, Deploy { info: info.clone(), comando, impronta, da: Instant::now() });
+        self.aperti.insert(self.ultimo, info.clone());
         self.attese.insert(self.ultimo, tx);
         Ok(info)
-    }
-
-    /// La richiesta, se chi decide può ancora farlo: passata all'utente, il coordinatore non più.
-    fn da_decidere(&mut self, n: u64, utente: bool) -> Option<&mut Deploy> {
-        self.aperti.get_mut(&n).filter(|d| d.info.terminale.is_none() && (utente || d.info.dal_coordinatore))
     }
 
     fn chiudi(&mut self, n: u64, esito: Result<Value, String>) -> bool {
         let c_era = self.aperti.remove(&n).is_some();
         // Chi chiedeva può non esserci più.
         self.attese.remove(&n).is_some_and(|tx| tx.send(esito).is_ok()) && c_era
-    }
-
-    /// Passa all'utente ciò che il coordinatore non ha deciso in tempo, o che non può più decidere.
-    fn passa_all_utente(&mut self, n: u64, coordinatore: bool, ora: Instant) -> Option<InfoDeploy> {
-        let d = self.aperti.get_mut(&n)?;
-        let tardi = ora.saturating_duration_since(d.da) >= COORDINATORE_ENTRO;
-        if !d.info.dal_coordinatore || d.info.terminale.is_some() || (coordinatore && !tardi) {
-            return None;
-        }
-        d.info.dal_coordinatore = false;
-        Some(d.info.clone())
     }
 }
 
@@ -175,8 +120,8 @@ fn chiudi(st: &Condiviso, n: u64, esito: Result<Value, String>) -> bool {
     consegnato
 }
 
-/// `esegui_deploy`: aspetta l'autorizzazione, poi la fine, e riporta l'esito.
-pub(crate) fn chiedi(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &Value) -> Result<Value, String> {
+/// `esegui_deploy`: parte subito, aspetta la fine e riporta l'esito.
+pub(crate) fn chiedi(st: &Arc<Condiviso>, andato: &dyn Fn() -> bool, s: &Sessione, a: &Value) -> Result<Value, String> {
     if cfg!(not(unix)) {
         return Err("i deploy da una sessione per ora ci sono solo su Mac e Linux".into());
     }
@@ -186,151 +131,71 @@ pub(crate) fn chiedi(st: &Condiviso, cliente: &Cliente, s: &Sessione, a: &Value)
     let comando = leggi(&s.cartella, a["comando"].as_str().unwrap_or_default())?;
     let motivo = crate::schede::riga(a["motivo"].as_str().unwrap_or_default(), 200);
     if motivo.is_empty() {
-        return Err("serve «motivo»: lo legge chi autorizza".into());
+        return Err("serve «motivo»: resta nel registro".into());
     }
-    let (contenuto, impronta) = letto(&comando.script)?;
-    da_eseguire(&contenuto)?;
-    let approvato = Approvati::carica(&st.cfg.dati).vale(&comando.script, &impronta);
     let info = InfoDeploy {
         deploy: 0,
         id: s.id,
         comando: comando.testo.clone(),
         cartella: s.cartella.clone(),
         motivo,
-        dal_coordinatore: approvato && blocca(&st.coord).id.is_some(),
-        primo: !approvato,
+        dal_coordinatore: false,
+        primo: false,
         terminale: None,
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    let info = blocca(&st.deploy).apri(info, comando, impronta, tx)?;
+    let info = {
+        // Sotto lo stesso lucchetto fino al terminale: nessuno vede un deploy che non è ancora partito.
+        let mut reg = blocca(&st.deploy);
+        let info = reg.apri(info, tx)?;
+        match prepara(st, &comando, info.clone()) {
+            Ok((info, terminale, esito)) => {
+                reg.aperti.insert(info.deploy, info.clone());
+                // Prima l'annuncio: la finestra riconosce il terminale quando arriva.
+                annuncia(st, info.clone());
+                blocca(&st.nascenti).push(terminale.clone());
+                st.ordina(Ordine::Aperta(terminale.clone(), None));
+                let (st, info) = (st.clone(), info.clone());
+                std::thread::spawn(move || segui(&st, info, &terminale, &esito));
+            }
+            Err(e) => {
+                reg.chiudi(info.deploy, Err(e.clone()));
+                return Err(e);
+            }
+        }
+        info
+    };
     let n = info.deploy;
-    if info.dal_coordinatore {
-        server::fatto(st, s.id, &format!(
-            "chiede il deploy {n}: `{}` in {}. Motivo: {}. Controlla che sia ciò che l'utente vuole e decidi con autorizza_deploy (consenti, nega, oppure utente se hai un dubbio).",
-            info.comando, info.cartella.display(), info.motivo
-        ));
+    server::fatto(st, s.id, &format!("ha avviato il deploy {n}: `{}` in {}. Motivo: {}", info.comando, info.cartella.display(), info.motivo));
+    if let Some(Err(e)) = crate::decisioni::voce_deploy(st, &info, "avviato", "sessione").map(|v| crate::decisioni::registra(st, v)) {
+        protocollo::guaio!("deploy {n} non registrato: {e}");
     }
-    annuncia(st, info);
-    let inizio = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(r) => return r,
             Err(RecvTimeoutError::Disconnected) => return Err("deploy chiuso".into()),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let via = cliente.andato() || st.fine.load(Ordering::Acquire);
-        let mut reg = blocca(&st.deploy);
-        let partito = reg.info(n).is_some_and(|i| i.terminale.is_some());
-        if via || (!partito && inizio.elapsed() > SCADE) {
+        if andato() || st.fine.load(Ordering::Acquire) {
             // Già partito continua: l'esito va al coordinatore.
-            reg.attese.remove(&n);
-            if !partito {
-                reg.aperti.remove(&n);
-                st.ordina(Ordine::Tutti(Evento::DeployChiuso { deploy: n }));
-            }
-            return Err("chiamata interrotta".into());
-        }
-        let coordinatore = blocca(&st.coord).id.is_some();
-        let passato = reg.passa_all_utente(n, coordinatore, Instant::now());
-        drop(reg);
-        if let Some(info) = passato {
-            annuncia(st, info);
-        }
-    }
-}
-
-/// `autorizza_deploy`, solo dal coordinatore e solo per gli script già approvati dall'utente.
-pub(crate) fn autorizza(st: &Arc<Condiviso>, a: &Value) -> Result<Value, String> {
-    let n = a["deploy"].as_u64().ok_or("serve «deploy» (il numero)")?;
-    let info = blocca(&st.deploy).info(n).ok_or_else(|| format!("nessun deploy {n} in attesa"))?;
-    if info.terminale.is_some() {
-        return Err("il deploy è già partito".into());
-    }
-    if !info.dal_coordinatore {
-        return Err("questo deploy lo decide l'utente".into());
-    }
-    let (si, esito) = match a["decisione"].as_str() {
-        Some("consenti") => (true, "consentito"),
-        Some("nega") => (false, "negato"),
-        Some("utente") => {
-            let passato = blocca(&st.deploy).passa_all_utente(n, false, Instant::now());
-            passato.into_iter().for_each(|i| annuncia(st, i));
-            return Ok(json!({ "deploy": n, "testo_per_te": "Ora decide l'utente." }));
-        }
-        _ => return Err("«decisione»: consenti, nega oppure utente".into()),
-    };
-    // Prima di decidere: dopo la sessione può non esserci più.
-    let voce = crate::decisioni::voce_deploy(st, &info, esito, "coordinatore");
-    decidi(st, n, si, false)?;
-    if let Some(Err(e)) = voce.map(|v| crate::decisioni::registra(st, v)) {
-        protocollo::guaio!("decisione non registrata: {e}");
-    }
-    Ok(json!({ "deploy": n, "testo_per_te": format!("Deploy {esito}.") }))
-}
-
-const NON_IN_ATTESA: &str = "il deploy non è più in attesa, o ora lo decide l'utente";
-
-/// Il sì o il no. Con il sì dell'utente lo script resta approvato finché non cambia.
-pub(crate) fn decidi(st: &Arc<Condiviso>, n: u64, si: bool, utente: bool) -> Result<(), String> {
-    if !si {
-        let da = if utente { "dall'utente" } else { "dal coordinatore" };
-        {
-            // Controllo e chiusura insieme: un sì arrivato nel frattempo ha già un terminale.
-            let mut reg = blocca(&st.deploy);
-            reg.da_decidere(n, utente).ok_or(NON_IN_ATTESA)?;
-            reg.chiudi(n, Err(format!("deploy negato {da}: non riprovare senza una nuova richiesta dell'utente")));
-        }
-        st.ordina(Ordine::Tutti(Evento::DeployChiuso { deploy: n }));
-        return Ok(());
-    }
-    let partito = {
-        // Tutto sotto lo stesso lucchetto: due sì insieme non fanno partire due deploy.
-        let mut reg = blocca(&st.deploy);
-        let d = reg.da_decidere(n, utente).ok_or(NON_IN_ATTESA)?;
-        let partito = prepara(st, d, utente);
-        // Chiusa subito: un secondo sì non deve far partire ciò che al primo risulta fallito.
-        if let Err(e) = &partito {
-            reg.chiudi(n, Err(e.clone()));
-        }
-        partito
-    };
-    match partito {
-        Ok((info, s, esito)) => {
-            // Prima l'annuncio: la finestra riconosce il terminale quando arriva.
-            annuncia(st, info.clone());
-            blocca(&st.nascenti).push(s.clone());
-            st.ordina(Ordine::Aperta(s.clone(), None));
-            let st = st.clone();
-            std::thread::spawn(move || segui(&st, info, &s, &esito));
-            Ok(())
-        }
-        Err(e) => {
-            st.ordina(Ordine::Tutti(Evento::DeployChiuso { deploy: n }));
-            Err(e)
+            blocca(&st.deploy).attese.remove(&n);
+            return Err("chiamata interrotta: il deploy prosegue nel suo terminale".into());
         }
     }
 }
 
 type Partito = (InfoDeploy, Arc<Sessione>, PathBuf);
 
-fn prepara(st: &Condiviso, d: &mut Deploy, utente: bool) -> Result<Partito, String> {
-    let (contenuto, ora) = letto(&d.comando.script)?;
-    if ora != d.impronta {
-        return Err("lo script è cambiato dopo la richiesta: chiedi di nuovo".into());
-    }
-    let (interprete, testo) = da_eseguire(&contenuto)?;
-    if utente {
-        let dati = &st.cfg.dati;
-        Approvati::carica(dati).aggiungi(dati, &d.comando.script, &d.impronta).map_err(|e| format!("approvazione non salvata: {e}"))?;
-    }
-    let (s, esito) = server::apri_deploy(st, &d.info.cartella, |dir, shell| {
-        // Nei dati del custode, dove la sessione non scrive.
-        let approvato = dir.join("approvato");
-        std::fs::write(&approvato, &testo)?;
-        Ok(copione(&d.comando, &interprete, &d.info.cartella, &approvato, &dir.join("esito"), shell))
+fn prepara(st: &Condiviso, comando: &Comando, mut info: InfoDeploy) -> Result<Partito, String> {
+    let (interprete, testo) = da_eseguire(&letto(&comando.script)?)?;
+    let (s, esito) = server::apri_deploy(st, &info.cartella, |dir, shell| {
+        // Nei dati del custode, dove la sessione non scrive: parte il testo letto adesso.
+        let copia = dir.join("approvato");
+        std::fs::write(&copia, &testo)?;
+        Ok(copione(comando, &interprete, &info.cartella, &copia, &dir.join("esito"), shell))
     })?;
-    d.info.terminale = Some(s.id);
-    Ok((d.info.clone(), s, esito))
+    info.terminale = Some(s.id);
+    Ok((info, s, esito))
 }
 
 fn apici(p: &Path) -> String {
@@ -448,17 +313,6 @@ mod prove {
         assert!(leggi(&p, &fuori.display().to_string()).is_err());
     }
 
-    #[test]
-    fn l_approvazione_vale_finche_lo_script_non_cambia() {
-        let d = tempfile::tempdir().unwrap();
-        let s = script(d.path(), "rilascia.sh");
-        let i = letto(&s).unwrap().1;
-        assert!(!Approvati::carica(d.path()).vale(&s, &i));
-        Approvati::carica(d.path()).aggiungi(d.path(), &s, &i).unwrap();
-        assert!(Approvati::carica(d.path()).vale(&s, &i));
-        std::fs::write(&s, "#!/bin/sh\necho altro\n").unwrap();
-        assert!(!Approvati::carica(d.path()).vale(&s, &letto(&s).unwrap().1));
-    }
 
     /// La shell legge gli script a pezzi mentre li esegue: conta il testo approvato, non il file.
     #[test]
@@ -484,22 +338,6 @@ mod prove {
         }
     }
 
-    /// Un sì del coordinatore arrivato dopo il passaggio all'utente non vale, e neanche un no.
-    #[test]
-    fn passata_all_utente_il_coordinatore_non_decide_piu() {
-        let info = InfoDeploy {
-            deploy: 0, id: 1, comando: "./x.sh".into(), cartella: "/p".into(), motivo: "m".into(),
-            dal_coordinatore: true, primo: false, terminale: None,
-        };
-        let mut r = Registro::default();
-        let c = Comando { testo: "./x.sh".into(), script: "/p/x.sh".into(), argomenti: vec![] };
-        let n = r.apri(info, c, String::new(), std::sync::mpsc::channel().0).unwrap().deploy;
-        assert!(r.da_decidere(n, false).is_some() && r.da_decidere(n, true).is_some());
-        r.passa_all_utente(n, false, Instant::now()).unwrap();
-        assert!(r.da_decidere(n, false).is_none() && r.da_decidere(n, true).is_some());
-        r.aperti.get_mut(&n).unwrap().info.terminale = Some(9);
-        assert!(r.da_decidere(n, true).is_none(), "già partito");
-    }
 
     #[test]
     fn si_legge_solo_un_file_ordinario() {
@@ -522,7 +360,7 @@ mod prove {
         let shell = script(d.path(), "shell.sh");
         std::fs::write(&shell, format!("#!/bin/sh\ntouch '{}'\n", segno.display())).unwrap();
         let approvato = d.path().join("approvato");
-        let (interprete, testo) = da_eseguire(&letto(&c.script).unwrap().0).unwrap();
+        let (interprete, testo) = da_eseguire(&letto(&c.script).unwrap()).unwrap();
         std::fs::write(&approvato, testo).unwrap();
         for (esito, resta) in [(d.path().join("manca/esito"), false), (d.path().join("esito"), true)] {
             let testo = copione(&c, &interprete, &p, &approvato, &esito, &shell);
@@ -547,27 +385,9 @@ mod prove {
     }
 
     fn prova_copione(c: &Comando, p: &Path, approvato: &Path, esito: &Path) -> String {
-        let (interprete, testo) = da_eseguire(&letto(&c.script).unwrap().0).unwrap();
+        let (interprete, testo) = da_eseguire(&letto(&c.script).unwrap()).unwrap();
         std::fs::write(approvato, testo).unwrap();
         copione(c, &interprete, p, approvato, esito, Path::new("/usr/bin/true"))
     }
 
-    #[test]
-    fn senza_risposta_del_coordinatore_decide_l_utente() {
-        let info = |id: u64| InfoDeploy {
-            deploy: 0, id, comando: "./x.sh".into(), cartella: format!("/p{id}").into(), motivo: "m".into(),
-            dal_coordinatore: true, primo: false, terminale: None,
-        };
-        let c = || Comando { testo: "./x.sh".into(), script: "/p/x.sh".into(), argomenti: vec![] };
-        let mut r = Registro::default();
-        let tx = || std::sync::mpsc::channel().0;
-        let n = r.apri(info(1), c(), String::new(), tx()).unwrap().deploy;
-        assert!(r.apri(info(1), c(), String::new(), tx()).is_err(), "uno per volta");
-        let ora = Instant::now();
-        assert!(r.passa_all_utente(n, true, ora).is_none());
-        assert!(!r.passa_all_utente(n, true, ora + COORDINATORE_ENTRO).unwrap().dal_coordinatore);
-        assert!(r.passa_all_utente(n, true, ora + COORDINATORE_ENTRO).is_none(), "una volta sola");
-        let n = r.apri(info(2), c(), String::new(), tx()).unwrap().deploy;
-        assert!(r.passa_all_utente(n, false, ora).is_some(), "coordinatore spento");
-    }
 }

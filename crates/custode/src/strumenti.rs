@@ -1,6 +1,5 @@
 //! Gli strumenti MCP del coordinatore, eseguiti nel custode. Nessuno approva un permesso,
-//! scrive a una sessione o conferma una discussione: per quello serve un clic dell'utente. I deploy
-//! già approvati dall'utente li autorizza anche il coordinatore (vedi `deploy`).
+//! scrive a una sessione o conferma una discussione: per quello serve un clic dell'utente.
 
 use protocollo::{CambioScheda, Evento, InfoProposta};
 use serde_json::{Value, json};
@@ -191,7 +190,7 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
         "apri_sessione" => {
             let nome = testo(a, "progetto").ok_or("manca «progetto» (nome)")?;
             let sola = a.get("sola_lettura").and_then(Value::as_bool).unwrap_or(true);
-            crate::server::apri_dal_coordinatore(st, chi.id, nome, sola, testo(a, "motivo").unwrap_or_default())
+            crate::server::apri_dal_coordinatore(st, nome, sola)
         }
         "modelli_locali" => {
             let imp = st.impostazioni_locali.lock().unwrap().clone();
@@ -212,8 +211,13 @@ pub fn esegui(st: &Condiviso, chi: &Sessione, nome: &str, a: &Value) -> Result<V
                 _ => return Err(format!("più progetti «{nome}»: usa un nome più preciso")),
             };
             let compito = testo(a, "compito").map(|t| t.chars().filter(|c| *c == '\n' || !c.is_control()).take(PROPOSTA_MAX).collect::<String>());
-            let r = crate::server::RichiestaLocale { modello, profilo, compito, mostrato: None };
-            crate::server::chiedi_apertura_locale(st, chi.id, cartella, r)
+            // Il caricamento può durare: la chiamata di chi chiede va in sottofondo da sola.
+            let id = match (&profilo, &modello) {
+                (Some(p), _) => crate::server::apri_profilo(st, &cartella, p, compito)?,
+                (None, Some(m)) => crate::server::apri_locale(st, &cartella, m, compito)?,
+                (None, None) => unreachable!("controllato sopra"),
+            };
+            Ok(json!({ "id": id, "nota": "Aperta: il primo compito parte appena è pronta." }))
         }
         "profili" => {
             let p = crate::profili::Profili::carica(&st.cfg.dati);
@@ -406,7 +410,7 @@ pub fn istruzioni() -> String {
      nella tessera); proponi_prompt (un prompt per una sessione: compare a turno finito, parte solo se l'utente preme «Invia», decade se scrive altro. \
      Solo quando c'è un passo successivo utile, con un motivo chiaro; mai comandi di servizio come /compact); ritira_proposta \
      (quando una proposta è superata); standby e \
-     riprendi; blocca_sessione (solo l'utente può sbloccare); apri_sessione (in sola lettura per informarti; in scrittura chiede all'utente). \
+     riprendi; blocca_sessione (solo l'utente può sbloccare); apri_sessione (in sola lettura per informarti, in scrittura solo se l'utente lo ha chiesto; aprire una sessione chiede il permesso nel tuo terminale: se nessuno risponde vale un no, prosegui senza riprovare). \
      Ogni cartella di progetto ha una sola istanza, che lì lavora in piena libertà: compila, esegue comandi, usa git. \
      Puoi leggere tutti i progetti, ma non modificarli tu: affida le modifiche alla sessione del progetto con proponi_prompt \
      e, se non è aperta, usa apri_sessione. Tu verifichi che ogni istanza scriva solo nella sua cartella: nessun blocco lo impedisce. \

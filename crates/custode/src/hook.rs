@@ -77,7 +77,7 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], co
     let mut hooks = serde_json::Map::new();
     for ev in EVENTI {
         let mut voci = vec![serde_json::json!({ "hooks": [{ "type": "command", "command": comando, "timeout": 5 }] })];
-        // Permessi e domande aspettano anche la risposta da Jarvis CCode (al più 60 s, poi decide il terminale).
+        // Permessi e domande aspettano anche la risposta da Jarvis CCode (al più 60 s: poi il permesso si nega da solo e la domanda passa al terminale).
         let aspetta = serde_json::json!({ "type": "command", "command": attendi, "timeout": ATTESA_HOOK_S });
         match ev {
             "PermissionRequest" => voci.push(serde_json::json!({ "hooks": [aspetta] })),
@@ -115,7 +115,8 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], co
         // modo di permesso. Non vale per Bash: lì resta la richiesta di permesso all'utente.
         permessi["blockWritesOutsideWorkingDirectories"] = true.into();
     }
-    let v = serde_json::json!({ "hooks": hooks, "permissions": permessi });
+    // Una domanda senza risposta non ferma il turno: dopo un minuto Claude prosegue da solo.
+    let v = serde_json::json!({ "hooks": hooks, "permissions": permessi, "askUserQuestionTimeout": "60s" });
     let f = dir.join("impostazioni.json");
     let tmp = dir.join(format!("impostazioni.json.{}.nuovo", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&v)?)?;
@@ -430,6 +431,14 @@ mod tests {
 
     /// Lo strumento del mockup non chiede permesso: mostrare una pagina locale non fa nulla da
     /// sé, la decisione resta dell'utente nel pannello.
+    #[test]
+    fn una_domanda_senza_risposta_non_ferma_il_turno() {
+        let d = tempfile::tempdir().unwrap();
+        let f = scrivi_impostazioni(d.path(), Path::new("/x/regia")).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+        assert_eq!(v["askUserQuestionTimeout"], "60s");
+    }
+
     #[test]
     fn mockup_senza_permesso() {
         let d = tempfile::tempdir().unwrap();
