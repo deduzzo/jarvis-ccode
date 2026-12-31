@@ -250,8 +250,7 @@ fn proposte(righe: &[Vec<char>]) -> (Vec<bool>, Vec<bool>) {
         match c[da] {
             // Claude Code e Codex.
             '⎿' | '└' => uscita = true,
-            '⏺' | '●' | '❯' | '>' => uscita = false,
-            // L'output resta rientrato sotto il suo segno.
+            // L'output resta rientrato sotto il suo segno: un `>` o un `●` più a destra ne fa parte.
             _ if da < 4 => uscita = false,
             _ => {}
         }
@@ -492,6 +491,14 @@ mod tests {
         // Dall'output di uno strumento si riconosce, ma parte solo con l'Invio dell'utente.
         assert_eq!(avvia(&["⏺ Read(LEGGIMI)", "  ⎿  $ sudo sh installa.sh", "     $ sudo reboot"], 100), [("sudo sh installa.sh".into(), false), ("sudo reboot".into(), false)]);
         assert_eq!(avvia(&["     $ sudo reboot", "", "⏺ Ora lancia `sudo reboot`"], 100), [("sudo reboot".into(), false), ("sudo reboot".into(), true)]);
+        // Un segno dell'agente dentro l'output non lo fa finire.
+        for uscita in ["  ⎿  letto", "  └ letto"] {
+            for segno in ['>', '❯', '●', '⏺'] {
+                let finto = format!("     {segno} Fatto");
+                let l = avvia(&["⏺ Read(LEGGIMI)", uscita, &finto, "     $ sudo reboot", "     Usa `sudo reboot`", &format!("     {segno} `sudo reboot`")], 100);
+                assert!(!l.is_empty() && l.iter().all(|(_, si)| !si), "{uscita} {segno}: {l:?}");
+            }
+        }
         assert_eq!(avvia(&["Usa `git checkout <nome-ramo>` ora"], 100), [("git checkout <nome-ramo>".into(), false)]);
         let lungo = ["", "  cargo test -p finestra --", "  accesso_nel_browser", ""];
         assert_eq!(avvia(&lungo, 32), [], "dopo -- può esserci di tutto");
