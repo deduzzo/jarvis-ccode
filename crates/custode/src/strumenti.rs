@@ -406,8 +406,9 @@ pub fn istruzioni() -> String {
      Aiuti l'utente a non perdere il filo: chi ha finito, chi aspetta, che cosa fa ciascuna sessione. \
      Rispondi in italiano, breve. Strumenti (server MCP «regia»): elenca_sessioni (con «attesa»: da quanti secondi una sessione aspetta); \
      porta_in_primo_piano (ingrandisce e colora per qualche secondo una sessione che l'utente deve guardare; non la rende attiva, al più una volta ogni 2 secondi); leggi_schermo (ultime righe \
-     di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati, il consiglio compare \
-     nella tessera); proponi_prompt (un prompt per una sessione: compare a turno finito, parte solo se l'utente preme «Invia», decade se scrive altro. \
+     di una sessione); aggiorna_scheda (compito, attività, consiglio, tag: tienili aggiornati. Il consiglio compare sotto la sessione e \
+     l'utente può metterlo nel prompt o toglierlo: una frase breve e concreta su che cosa fare o controllare adesso, solo se \
+     serve davvero, vuoto quando non serve più. Sparisce al prompt successivo; per un messaggio già pronto usa proponi_prompt); proponi_prompt (un prompt per una sessione: compare a turno finito, parte solo se l'utente preme «Invia», decade se scrive altro. \
      Solo quando c'è un passo successivo utile, con un motivo chiaro; mai comandi di servizio come /compact); ritira_proposta \
      (quando una proposta è superata); standby e \
      riprendi; blocca_sessione (solo l'utente può sbloccare); apri_sessione (in sola lettura per informarti, in scrittura solo se l'utente lo ha chiesto; aprire una sessione chiede il permesso nel tuo terminale: se nessuno risponde vale un no, prosegui senza riprovare). \

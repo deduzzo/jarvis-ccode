@@ -105,6 +105,8 @@ pub fn scrivi_impostazioni_con(dir: &Path, regia: &Path, consentiti: &[&str], co
         }
         hooks.insert(ev.to_string(), serde_json::Value::Array(voci));
     }
+    // Un accesso riuscito con `/login`: le sessioni bloccate devono rileggere le credenziali.
+    hooks.insert("Notification".into(), serde_json::json!([{ "matcher": "auth_success", "hooks": [{ "type": "command", "command": comando, "timeout": 5 }] }]));
     let mut permessi = serde_json::json!({ "allow": consentiti });
     let negate = regole_negate(confini);
     if !negate.is_empty() {

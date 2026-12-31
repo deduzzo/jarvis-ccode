@@ -263,3 +263,20 @@ L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-2
 **Rimane.** Una sola sessione per cartella: le aperture a catena si fermano quando ogni progetto ha la sua.
 
 **Che cosa si perde.** Niente ferma una sessione che apre molti progetti insieme: memoria, processore e consumo dell'abbonamento crescono con le sessioni aperte.
+
+## Accesso agli account (31 dicembre 2026)
+
+**Problema.** Con il lucchetto chiuso la gabbia vieta Launch Services e le credenziali sono una copia in sola lettura: `/login` non apriva la pagina e non poteva salvare l'accesso.
+
+- **Fuori dalla gabbia.** `BROWSER` indica a Claude Code un programma che chiede l'accesso al custode. Il custode apre un terminale dell'utente con un comando fisso (`claude auth login` o `codex login`). Dalla sessione arriva solo la richiesta: l'indirizzo serve a riconoscere la pagina di accesso e non si apre.
+- **Perché non nella gabbia.** Se la sessione bloccata potesse salvare le credenziali, un comando non fidato potrebbe sostituire l'account dell'utente con un altro.
+- **Dopo.** Le sessioni bloccate dello stesso agente ripartono per rileggere le credenziali. Lo segnala anche l'hook `Notification` `auth_success` di una sessione in scrittura; da una bloccata non vale.
+- **Tastiera.** Il terminale la prende solo se l'ha chiesto la sessione attiva. Ce n'è uno per agente alla volta.
+
+## Comandi, consigli e terminali (31 dicembre 2026)
+
+- **Un clic avvia il comando.** Lo ha chiesto l'utente: prima si scriveva soltanto. Parte solo ciò che l'agente ha scritto di suo, su una riga sola e senza segnaposto: l'output di uno strumento può contenere testo di altri. Niente conferma in più, per scelta dell'utente; il resto si scrive e aspetta l'Invio. Due righe si uniscono solo se è certo che fra loro ci fosse uno spazio: `rm -rf /` e `opt/vecchio` non si uniscono.
+- **Dove si riconosce.** Solo in ciò che l'agente propone, non nell'output dei suoi strumenti: altrimenti lo schermo sarebbe tutto evidenziato.
+- **Consiglio e suggerimento restano due cose.** Il consiglio dice che cosa fare, il suggerimento è un messaggio pronto. Il consiglio va nel prompt senza Invio perché di solito va adattato.
+- **Pulizia dei terminali.** La fa il custode, che vede i processi. Nel dubbio non chiude: un comando in corso, un lavoro in sottofondo, un deploy o la tastiera lo trattengono.
+- **La × di un riquadro non risponde.** Chiudere non deve far arrivare all'agente un «rimandato» che l'utente non ha scelto.

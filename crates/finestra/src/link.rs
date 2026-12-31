@@ -14,6 +14,8 @@ pub struct Link {
     pub tratti: Vec<(u16, Range<u16>)>,
     /// `indirizzo` è un comando da scrivere in un terminale, non una pagina.
     pub comando: bool,
+    /// Il comando sta di sicuro in ciò che scrive l'agente, non nell'output di uno strumento.
+    pub proposto: bool,
 }
 
 /// Quante colonne può lasciare vuote a destra un programma quando spezza un indirizzo.
@@ -82,7 +84,7 @@ pub fn trova(linee: &[Linea], cols: u16) -> Vec<Link> {
             let tratto = (r as u16, c.da..c.a);
             match link.last_mut().filter(|k| k.indirizzo == c.url && k.tratti.last().is_some_and(|t| t.0 + 1 == r as u16)) {
                 Some(k) => k.tratti.push(tratto),
-                None => link.push(Link { indirizzo: c.url.clone(), tratti: vec![tratto], comando: false }),
+                None => link.push(Link { indirizzo: c.url.clone(), tratti: vec![tratto], comando: false, proposto: false }),
             }
         }
     }
@@ -132,7 +134,7 @@ pub fn trova(linee: &[Linea], cols: u16) -> Vec<Link> {
             let tratti: Vec<_> = tratti.into_iter().map(|(r, t)| (r as u16, t.start as u16..t.end as u16)).collect();
             let coperto = link[..nascosti].iter().flat_map(|l| &l.tratti).any(|(r, n)| tratti.iter().any(|(q, t)| q == r && t.start < n.end && n.start < t.end));
             if !coperto && crate::mockup::apribile_nel_browser(&indirizzo) {
-                link.push(Link { indirizzo, tratti, comando: false });
+                link.push(Link { indirizzo, tratti, comando: false, proposto: false });
             }
         }
     }
@@ -164,7 +166,7 @@ mod tests {
     #[test]
     fn link_tra_parentesi_come_lo_scrive_claude() {
         let l = trova(&linee(&["regole e vincoli", "  (https://claude.ai/artifact/DNf1eF). Per ora lo vedi solo tu."]), 100);
-        assert_eq!(l, [Link { indirizzo: "https://claude.ai/artifact/DNf1eF".into(), tratti: vec![(1, 3..36)], comando: false }]);
+        assert_eq!(l, [Link { indirizzo: "https://claude.ai/artifact/DNf1eF".into(), tratti: vec![(1, 3..36)], comando: false, proposto: false }]);
         let p = |car| Punto { riga: 1, car };
         assert_eq!(indirizzo_sotto(&l, p(3)), Some("https://claude.ai/artifact/DNf1eF"));
         assert_eq!(indirizzo_sotto(&l, p(35)), Some("https://claude.ai/artifact/DNf1eF"));
@@ -222,7 +224,7 @@ mod tests {
         let mut righe = linee(&["⧉ Protocollo informatico", "https://b.it"]);
         righe[0].l = vec![Collegamento { da: 2, a: 24, url: "https://claude.ai/artifact/X".into() }];
         let l = trova(&righe, 40);
-        assert_eq!(l[0], Link { indirizzo: "https://claude.ai/artifact/X".into(), tratti: vec![(0, 2..24)], comando: false });
+        assert_eq!(l[0], Link { indirizzo: "https://claude.ai/artifact/X".into(), tratti: vec![(0, 2..24)], comando: false, proposto: false });
         assert_eq!(l[1].indirizzo, "https://b.it");
         righe[0].l[0].url = "file:///etc/passwd".into();
         assert_eq!(trova(&righe, 40).len(), 1, "un link nascosto non apribile non è cliccabile");

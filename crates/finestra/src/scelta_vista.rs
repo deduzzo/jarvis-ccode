@@ -226,6 +226,12 @@ impl Finestra {
     /// Il riquadro per la sessione `id`, disegnata in `d`, col corpo alto `h`.
     pub(crate) fn riquadro_scelta(&mut self, id: u64, d: Rett, h: f32, cx: &Context<Self>) -> Option<AnyElement> {
         let r = self.disegna_scelta(id, d.w - 4., h, cx);
+        // Chiuso dall'utente: torna solo per una richiesta diversa.
+        let quale = self.scelta_di(id).map(|s| (s.tipo, s.numero));
+        if self.scelte_chiuse.get(&id).is_some_and(|c| Some(*c) != quale) {
+            self.scelte_chiuse.remove(&id);
+        }
+        let r = r.filter(|_| !self.scelte_chiuse.contains_key(&id));
         // Da quando questa scelta è in questo punto: i clic partiti prima non rispondono.
         match &r {
             Some((tipo, numero, risposte, _)) => {
@@ -321,13 +327,57 @@ impl Finestra {
             .line_height(px(RIGA))
             .text_color(rgb(0xe8f0ff))
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.clic_tessera(id, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                // Non è un clic fuori dal riquadro.
+                cx.stop_propagation();
+                this.clic_tessera(id, window, cx);
+            }))
             .child(
-                div().h(px(TITOLO)).whitespace_nowrap().overflow_hidden().font_weight(FontWeight::BOLD).text_color(rgb(CALDO)).child(format!("{} {}", s.segno, s.tipo)),
+                div()
+                    .h(px(TITOLO))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::BOLD).text_color(rgb(CALDO)).child(format!("{} {}", s.segno, s.tipo)),
+                    )
+                    .child(
+                        div()
+                            .id(("scelta-chiudi", id))
+                            .debug_selector(move || format!("scelta-chiudi-{id}"))
+                            .role(gpui::Role::Button)
+                            .flex_none()
+                            .px(px(7.))
+                            .rounded_sm()
+                            .text_size(px(16.))
+                            .hover(|d| d.bg(rgb(0xc44b4b)).text_color(rgb(0xffffff)))
+                            .child("×")
+                            .tooltip(|_, cx| cx.new(|_| crate::Suggerimento("Chiudi senza rispondere: la richiesta resta nella barra della sessione".into())).into())
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.chiudi_scelta(id, cx);
+                            })),
+                    ),
             )
             .child(div().overflow_hidden().child(p.testo))
             .child(div().pt(px(SPAZIO)).flex().flex_wrap().gap(px(SPAZIO)).children(pulsanti));
-        Some((s.tipo, s.numero, testi, div().absolute().size_full().flex().items_center().justify_center().child(riquadro).into_any_element()))
+        Some((s.tipo, s.numero, testi, div()
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            // Un clic fuori lo chiude e arriva lo stesso alla sessione.
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.chiudi_scelta(id, cx)))
+            .child(riquadro)
+            .into_any_element()))
+    }
+
+    /// Toglie il riquadro senza rispondere.
+    fn chiudi_scelta(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(s) = self.scelta_di(id) {
+            self.scelte_chiuse.insert(id, (s.tipo, s.numero));
+            cx.notify();
+        }
     }
 }
 

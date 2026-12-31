@@ -916,7 +916,8 @@ fn segreto_di(c: &mut Cliente, id: u64) -> String {
 /// Chiede lo schermo finché contiene `ago`, conservando anche le righe precedenti.
 /// Alle dimensioni iniziali le 24 righe arrivano in un solo evento completo.
 fn aspetta_testo(c: &mut Cliente, id: u64, ago: &str) -> String {
-    let fine = std::time::Instant::now() + Duration::from_secs(8);
+    // Largo: sulle macchine di prova di GitHub il primo avvio di Python può superare gli 8 secondi.
+    let fine = std::time::Instant::now() + Duration::from_secs(30);
     while std::time::Instant::now() < fine {
         c.manda(&Richiesta::Schermo { id });
         let evento = c.aspetta(Duration::from_millis(500), |e| {
@@ -2860,6 +2861,10 @@ fn regia_mcp_annullato_subito() {
 
 /// Custode di prova con zsh e una cartella di file di zsh vuota (niente configurazione dell'utente).
 fn custode_con_zsh(d: &Path) -> Custode {
+    custode_con_zsh_e_tempi(d, Default::default())
+}
+
+fn custode_con_zsh_e_tempi(d: &Path, tempi: custode::Tempi) -> Custode {
     let zdot = d.join("zdot-utente");
     std::fs::create_dir_all(&zdot).unwrap();
     std::fs::write(zdot.join(".zshrc"), "PROMPT='utente> '\n").unwrap();
@@ -2873,7 +2878,7 @@ fn custode_con_zsh(d: &Path) -> Custode {
         brew: None,
         sox_necessario: false,
         revisori: Default::default(),
-        tempi: Default::default(),
+        tempi,
         radici: vec![],
         libera: custode::Libera { shell: "/bin/zsh".into(), zdotdir: Some(zdot) },
         ponte: Default::default(),
@@ -2882,7 +2887,7 @@ fn custode_con_zsh(d: &Path) -> Custode {
 }
 
 fn apri_libero(c: &mut Cliente, da: u64, comando: &str) -> protocollo::Info {
-    c.manda(&Richiesta::ApriLibero { da, comando: comando.into() });
+    c.manda(&Richiesta::ApriLibero { da, comando: comando.into(), avvia: false });
     match c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.libera) || matches!(e, Evento::Errore { .. })) {
         Some(Evento::Aperta { info }) => info,
         altro => panic!("terminale libero: {altro:?}"),
@@ -2906,6 +2911,85 @@ fn terminale_libero_comando_scritto_non_eseguito() {
     assert!(!ora.contains("PRIMA42") && !ora.contains("SECONDA6"), "eseguito senza Invio:\n{ora}");
     tasti(&mut c, info.id, "\r");
     aspetta_testo(&mut c, info.id, "PRIMA42");
+    cu.ferma();
+}
+
+/// Con `avvia` parte senza Invio. Quando non serve più il terminale si chiude da solo; non se ha la
+/// tastiera, se il comando gira ancora o se l'ha aperto l'utente.
+#[test]
+fn il_comando_avviato_e_la_pulizia_dei_terminali() {
+    let d = tempfile::tempdir().unwrap();
+    let tempi = custode::Tempi { giro: Duration::from_millis(200), terminale: Duration::from_secs(2), ..Default::default() };
+    let cu = custode_con_zsh_e_tempi(d.path(), tempi);
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let id = apri(&mut c, d.path());
+    let avvia = |c: &mut Cliente, comando: &str| {
+        c.manda(&Richiesta::ApriLibero { da: id, comando: comando.into(), avvia: true });
+        match c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.libera)) {
+            Some(Evento::Aperta { info }) => info.id,
+            altro => panic!("{altro:?}"),
+        }
+    };
+    c.manda(&Richiesta::ApriServizio { cartella: Some(d.path().to_path_buf()) });
+    let Some(Evento::Aperta { info: mio }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { info } if info.libera)) else { panic!("terminale") };
+    let occupato = avvia(&mut c, "echo VIA$((6*7)); sleep 300");
+    aspetta_testo(&mut c, occupato, "VIA42");
+    let in_uso = avvia(&mut c, "echo USO$((6*7))");
+    c.manda(&Richiesta::Ferma { id: in_uso, ferma: true });
+    aspetta_testo(&mut c, in_uso, "USO42");
+    let finito = avvia(&mut c, "echo FINE$((6*7))");
+    aspetta_testo(&mut c, finito, "FINE42");
+    let uscita = |c: &mut Cliente, t| match c.aspetta(t, |e| matches!(e, Evento::Uscita { .. })) {
+        Some(Evento::Uscita { id }) => Some(id),
+        _ => None,
+    };
+    assert_eq!(uscita(&mut c, S), Some(finito));
+    assert_eq!(uscita(&mut c, Duration::from_secs(3)), None, "gli altri servono ancora");
+    // Lasciata la tastiera, tocca anche a quello.
+    c.manda(&Richiesta::Ferma { id: in_uso, ferma: false });
+    assert_eq!(uscita(&mut c, S), Some(in_uso));
+    // Interrotto il comando, la shell torna al prompt.
+    tasti(&mut c, occupato, "\u{3}");
+    assert_eq!(uscita(&mut c, S), Some(occupato));
+    assert_eq!(uscita(&mut c, Duration::from_secs(3)), None);
+    assert!(!schermo_ora(&mut c, mio.id).is_empty(), "quello dell'utente lo chiude l'utente");
+    cu.ferma();
+}
+
+/// Il consiglio del coordinatore va nel prompt senza Invio, oppure si toglie; il prompt successivo
+/// lo supera.
+#[test]
+fn il_consiglio_si_usa_o_si_toglie() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; exec cat");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let s = apri(&mut c, d.path());
+    let seg_s = segreto_di(&mut c, s);
+    let (k, seg_k) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, s, &seg_s);
+    let consiglia = |c: &mut Cliente, testo: &str| {
+        strumento(d.path(), k, &seg_k, "aggiorna_scheda", serde_json::json!({"id": s, "compito": "login", "consiglio": testo})).unwrap();
+        assert!(c.aspetta(S, |e| matches!(e, Evento::Scheda { scheda, .. } if scheda.consiglio == testo)).is_some());
+    };
+    let tolto = |c: &mut Cliente| c.aspetta(S, |e| matches!(e, Evento::Scheda { id, scheda } if *id == s && scheda.consiglio.is_empty() && scheda.compito == "login")).is_some();
+    consiglia(&mut c, "Da togliere");
+    c.manda(&Richiesta::TogliConsiglio { id: s });
+    assert!(tolto(&mut c));
+    consiglia(&mut c, "Verifica la CI");
+    c.manda(&Richiesta::UsaConsiglio { id: s });
+    assert!(tolto(&mut c));
+    aspetta_testo(&mut c, s, "Verifica la CI");
+    std::thread::sleep(Duration::from_millis(600));
+    let ora = schermo_ora(&mut c, s);
+    assert!(ora.matches("Verifica la CI").count() == 1 && !ora.contains("Da togliere"), "inviato, o quello tolto:\n{ora}");
+    // Con una bozza nel prompt non si mescola e resta.
+    consiglia(&mut c, "Un altro");
+    c.manda(&Richiesta::UsaConsiglio { id: s });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Errore { messaggio } if messaggio.contains("Consiglio non inserito"))).is_some());
+    segnali(d.path()).manda(&Richiesta::Segnale { id: s, segreto: seg_s, evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "vai"}) });
+    assert!(tolto(&mut c), "superato dal prompt");
     cu.ferma();
 }
 
@@ -3243,6 +3327,81 @@ fn strumento(dati: &Path, id: u64, segreto: &str, nome: &str, argomenti: serde_j
         Some(Evento::Errore { messaggio }) => Err(messaggio),
         altro => panic!("strumento {nome}: {altro:?}"),
     }
+}
+
+/// Con il lucchetto chiuso `/login` non può riuscire nella gabbia: si apre un terminale dell'utente,
+/// che accetta il codice, e poi la sessione riparte con la stessa conversazione.
+#[test]
+fn accesso_da_una_sessione_bloccata() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
+    let eseguibile = |nome: &str, testo: &str| {
+        let p = progetti.path().join(nome);
+        std::fs::write(&p, testo).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    // Né la shell né il `claude` dell'utente: l'accesso vero non parte mai.
+    let ricevuto = progetti.path().join("ricevuto");
+    eseguibile("claude", &format!("#!/bin/sh\necho \"CODICE? $1 $2\"\nread -r c\necho \"$c\" > '{}'\n", ricevuto.display()));
+    let shell = eseguibile("shell", &format!("#!/bin/sh\nPATH='{}':/usr/bin:/bin\nshift\nexec /bin/sh \"$@\"\n", progetti.path().display()));
+    let cu = Custode::avvia(Config {
+        comando: Comando::Programma(programma_con_argomenti(progetti.path())),
+        libera: custode::Libera { shell, zdotdir: None },
+        ..config(d.path(), "")
+    }).unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let nuova = |c: &mut Cliente, nome: &str, sola: bool| {
+        let cartella = progetti.path().join(nome);
+        std::fs::create_dir_all(&cartella).unwrap();
+        c.manda(&if sola { Richiesta::ApriSolaLettura { cartella } } else { Richiesta::Apri { cartella } });
+        let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("{nome}") };
+        let segreto = segreto_di(c, info.id);
+        let conversazione = d.path().join(format!("conversazioni/-{nome}"));
+        std::fs::create_dir_all(&conversazione).unwrap();
+        std::fs::write(conversazione.join(format!("{}.jsonl", info.uuid)), "{}\n").unwrap();
+        ferma_su_prompt(d.path(), c, info.id, &segreto);
+        (info, segreto)
+    };
+    let (libera, seg_libera) = nuova(&mut c, "scrive", false);
+    let (chiusa, seg_chiusa) = nuova(&mut c, "legge", true);
+    let accedi = |id, segreto: &str, url: &str| strumento(d.path(), id, segreto, "accedi", serde_json::json!({ "url": url }));
+    let pagina = "https://claude.com/cai/oauth/authorize?code=true&client_id=x";
+    assert!(accedi(chiusa.id, &seg_chiusa, "https://example.com/?dati=segreti").is_err(), "solo la pagina di accesso");
+    assert!(accedi(libera.id, &seg_libera, pagina).is_err(), "in scrittura fa da sé");
+    rifiuto(&mut segnali(d.path()), Richiesta::Accedi { id: chiusa.id }, "solo segnali");
+
+    // `/login` è un comando locale: nessun hook conferma l'Invio, ma il riavvio non deve aspettarlo.
+    tasti(&mut c, chiusa.id, "/login");
+    tasti(&mut c, chiusa.id, "\r");
+    accedi(chiusa.id, &seg_chiusa, pagina).unwrap();
+    let Some(Evento::Accesso { terminale, da }) = c.aspetta(S, |e| matches!(e, Evento::Accesso { .. })) else { panic!("senza terminale") };
+    assert_eq!(da, chiusa.id);
+    assert!(attesa_ruolo(&mut c, terminale, false).libera);
+    aspetta_testo(&mut c, terminale, "CODICE? auth login");
+    // Una seconda richiesta torna allo stesso terminale.
+    c.manda(&Richiesta::Accedi { id: chiusa.id });
+    assert_eq!(c.aspetta(S, |e| matches!(e, Evento::Accesso { .. })), Some(Evento::Accesso { terminale, da }));
+    c.manda(&Richiesta::Incolla { id: terminale, testo: "codice#stato".into(), prompt: None });
+    tasti(&mut c, terminale, "\r");
+    let dopo = attesa_ruolo(&mut c, chiusa.id, true);
+    assert_eq!(dopo.uuid, chiusa.uuid);
+    assert_eq!(std::fs::read_to_string(&ricevuto).unwrap(), "codice#stato\n");
+    aspetta_testo(&mut c, chiusa.id, &format!("ARGOMENTI=--resume {}", chiusa.uuid));
+    assert_eq!(segreto_di(&mut c, libera.id), seg_libera, "chi scrive legge già il profilo vero");
+
+    // Un `/login` riuscito in una sessione in scrittura aggiorna anche quelle bloccate.
+    let segreto = segreto_di(&mut c, chiusa.id);
+    ferma_su_prompt(d.path(), &mut c, chiusa.id, &segreto);
+    let riuscito = serde_json::json!({ "hook_event_name": "Notification", "notification_type": "auth_success" });
+    segnali(d.path()).manda(&Richiesta::Segnale { id: chiusa.id, segreto: segreto.clone(), evento: riuscito.clone() });
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(segreto_di(&mut c, chiusa.id), segreto, "una sessione bloccata non può dirlo");
+    segnali(d.path()).manda(&Richiesta::Segnale { id: libera.id, segreto: seg_libera, evento: riuscito });
+    assert_eq!(attesa_ruolo(&mut c, chiusa.id, true).uuid, chiusa.uuid);
+    cu.ferma();
 }
 
 // ---- Deploy autorizzati ----
@@ -5717,7 +5876,7 @@ fn lucchetto_coordinatore_blocca_ma_nessuna_sessione_sblocca() {
         assert!(strumento(d.path(), chi, token, "sblocca_sessione", a.clone()).is_err());
     }
     rifiuto(&mut segnali(d.path()), Richiesta::Sblocca { id }, "solo segnali");
-    rifiuto(&mut c, Richiesta::ApriLibero { da: id, comando: String::new() }, "bloccata");
+    rifiuto(&mut c, Richiesta::ApriLibero { da: id, comando: String::new(), avvia: false }, "bloccata");
     rifiuto(&mut c, Richiesta::Blocca { id: k }, "sessione di lavoro");
     let scrive = apri(&mut c, progetti.path());
     assert_ne!(scrive, id);
@@ -5767,7 +5926,8 @@ fn claude_codex_goose_e_coordinatore_lavorano_senza_gabbia() {
     };
     // Ignora -il e conserva il PATH di prova. Le skill restano visibili
     // anche alla sessione bloccata su Linux che nasconde il resto di /tmp.
-    scrivi("sh", "#!/bin/sh\nshift\nexec /bin/sh -c \"$@\"\n");
+    // Un terminale libero, che chiede solo -il, resta aperto.
+    scrivi("sh", "#!/bin/sh\n[ \"$1\" != -il ] || exec cat\nshift\nexec /bin/sh -c \"$@\"\n");
     scrivi("docker", "#!/bin/sh\nexit 0\n");
     for nome in [".claude/skills/claude", ".codex/skills/codex", "goose"] {
         scrivi(nome, r#"#!/bin/sh
@@ -5883,12 +6043,15 @@ exec cat
         c.manda(&Richiesta::ConfermaDiscussione { discussione: info.discussione, si: false });
         aspetta_testo(&mut c, da, "RISPOSTA MCP");
     }
+    // Un terminale nella casa dell'utente non la rende un progetto: la sessione bloccata si apre.
+    c.manda(&Richiesta::ApriServizio { cartella: None });
+    assert!(attesa_ruolo(&mut c, 5, false).libera);
     c.manda(&Richiesta::ScegliCoordinatore { modo: protocollo::ModoCoordinatore::Claude, voce: false });
-    let k = attesa_ruolo(&mut c, 5, false);
+    let k = attesa_ruolo(&mut c, 6, false);
     assert!(k.coordinatore);
     aspetta_testo(&mut c, k.id, "PRONTA");
     tasti(&mut c, k.id, "\r");
-    assert_eq!(attesa_ruolo(&mut c, 6, true).cartella, dev.join("lettura"));
+    assert_eq!(attesa_ruolo(&mut c, 7, true).cartella, dev.join("lettura"));
     aspetta_testo(&mut c, k.id, "RISPOSTA MCP");
     for id in [web, api.id, cli.id, k.id] {
         for p in [casa.join(format!("fuori-{id}")), dev.join(format!("altro/libero-{id}"))] {

@@ -59,9 +59,10 @@ impl Griglia {
         self.scorrimento = *scorrimento;
     }
 
-    /// I caratteri della riga `r` che fanno parte di un link.
-    pub fn link_in_riga(&self, r: u16) -> Vec<Range<usize>> {
-        self.link.iter().flat_map(|l| &l.tratti).filter(|t| t.0 == r).map(|t| t.1.start as usize..t.1.end as usize).collect()
+    /// I caratteri della riga `r` che fanno parte di un link, e se è un comando.
+    pub fn link_in_riga(&self, r: u16) -> Vec<(Range<usize>, bool)> {
+        let tratti = self.link.iter().flat_map(|l| l.tratti.iter().map(|t| (t, l.comando)));
+        tratti.filter(|(t, _)| t.0 == r).map(|(t, c)| (t.1.start as usize..t.1.end as usize, c)).collect()
     }
 
     /// Estremi inclusivi della parola sotto il puntatore, nella stessa riga.

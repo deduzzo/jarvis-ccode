@@ -9,6 +9,7 @@ pub mod locale;
 pub mod profili;
 pub mod server;
 mod server_sviluppo;
+mod accesso;
 pub mod aperture;
 pub mod appesi;
 pub mod allarmi;
@@ -180,6 +181,8 @@ pub struct Tempi {
     pub avvisi: std::time::Duration,
     /// Tempo senza progressi, mentre lavora, dopo cui una sessione è bloccata.
     pub bloccata: std::time::Duration,
+    /// Dopo quanto si chiude un terminale non aperto dall'utente e non più usato.
+    pub terminale: std::time::Duration,
 }
 
 impl Default for Tempi {
@@ -193,6 +196,7 @@ impl Default for Tempi {
             standby: pila::STANDBY,
             avvisi: avvisi::INTERVALLO,
             bloccata: allarmi::BLOCCATA_DOPO,
+            terminale: std::time::Duration::from_secs(10 * 60),
         }
     }
 }
@@ -302,6 +306,11 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             // I terminali liberi non vanno in pila né in standby e non hanno compiti.
             let giro = giro && !s.libera && !s.coordinatore;
             let albero = misure::albero(s.pid as i32);
+            if server::terminale_da_pulire(&st, s, tempi.terminale) {
+                protocollo::nota!("terminale {} chiuso: non serviva più", s.id);
+                s.chiudi();
+                continue;
+            }
             let mut vai_in_standby = false;
             if giro && s.attiva_da_sola()
                 && let Some(c) = st.pila.lock().unwrap().attivita(s.id, ora)
@@ -675,6 +684,7 @@ impl Custode {
             discussioni: Mutex::new(discussioni),
             attese_domande: Default::default(),
             deploy: Default::default(),
+            accesso: Default::default(),
             decisioni: Mutex::new(decisioni),
             revisioni_da_consegnare: Default::default(),
             consegne_domande: Default::default(),

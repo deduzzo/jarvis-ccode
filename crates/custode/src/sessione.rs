@@ -233,6 +233,7 @@ pub struct Sessione {
     consegna: Mutex<Consegna>,
     /// Terminale libero (vedi `Libero`).
     pub libera: bool,
+    pub pulizia: Pulizia,
     /// La sessione del coordinatore.
     pub coordinatore: bool,
     pub sola_lettura: bool,
@@ -417,6 +418,19 @@ pub struct Libero<'a> {
     pub comando: &'a str,
     /// Un copione da eseguire subito, al posto della shell pronta.
     pub esegui: Option<&'a Path>,
+    pub pulizia: Pulizia,
+}
+
+/// Quando un terminale libero che nessuno usa più si chiude da solo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pulizia {
+    /// L'ha aperto l'utente: lo chiude lui.
+    #[default]
+    Mai,
+    /// Nato per un comando o un deploy: quando la shell è tornata al prompt.
+    SeFerma,
+    /// Un accesso lasciato a metà: anche se il programma aspetta ancora.
+    Comunque,
 }
 
 /// Variabili del custode che i processi figli non devono vedere: dicono dove stanno i dati, i
@@ -472,6 +486,10 @@ pub fn programma_sessione(nome: &str, eseguibile: impl AsRef<std::ffi::OsStr>) -
         return Ok(comando);
     }
     comando.env_clear().envs(ambiente_sessione(nome)?);
+    // Dopo gli script di login, che possono indicarne un altro: in gabbia non si aprirebbe.
+    if let Some(n) = std::env::var_os("REGIA_NAVIGATORE") {
+        comando.env("BROWSER", n);
+    }
     // Senza AppContainer Windows non assegna la sua cartella temporanea.
     #[cfg(windows)]
     if let Some(tmp) = std::env::var_os("TMPDIR") {
@@ -750,6 +768,7 @@ impl Sessione {
             attesa_da: Mutex::new(None),
             consegna: Mutex::default(),
             libera: a.libero.is_some(),
+            pulizia: a.libero.as_ref().map(|l| l.pulizia).unwrap_or_default(),
             coordinatore: matches!(a.ruolo, Ruolo::Coordinatore(_)),
             sola_lettura: a.ruolo == Ruolo::SolaLettura,
             locale: a.locale.map(|(_, l)| l.clone()),
@@ -1034,6 +1053,12 @@ impl Sessione {
         let _ = self.tx.send(Msg::Resize(ws));
         *self.ridimensionata.lock().unwrap() = Some(std::time::Instant::now());
         self.proxy.cambiato.store(true, Ordering::Release);
+    }
+
+    /// Da quanto il terminale non scrive niente (anche l'eco dei tasti è scrittura).
+    pub fn ferma_da(&self) -> std::time::Duration {
+        let u = self.proxy.ultimo_output.load(Ordering::Acquire);
+        (self.proxy.nato + std::time::Duration::from_nanos(u)).elapsed()
     }
 
     /// Il programma ha scritto qualcosa di nuovo che non sia il ridisegno nei 2 s dopo un

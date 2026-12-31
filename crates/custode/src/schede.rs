@@ -45,12 +45,14 @@ impl Schede {
             _ => return None,
         };
         let k = self.schede.entry(id).or_default();
+        // Un turno nuovo: il consiglio riguardava quello di prima.
+        let superato = dove == 0 && !std::mem::take(&mut k.consiglio).is_empty();
         let c = if dove == 0 { &mut k.ultimo_prompt } else { &mut k.ultimo_strumento };
-        if *c == valore || valore.is_empty() {
-            return None;
+        let nuovo = *c != valore && !valore.is_empty();
+        if nuovo {
+            *c = valore;
         }
-        *c = valore;
-        Some(k.clone())
+        (nuovo || superato).then(|| k.clone())
     }
 
     pub fn di(&self, id: u64) -> Option<&Scheda> {
@@ -129,6 +131,11 @@ mod tests {
         assert_eq!(t.ultimo_prompt, "aggiungi i test per favore");
         assert!(s.dagli_hook(2, &json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"})).is_none(), "uguale: niente");
         assert!(s.dagli_hook(2, &json!({"hook_event_name": "Stop"})).is_none());
+        // Il consiglio vale fino al prossimo prompt, anche se è uguale all'ultimo.
+        s.aggiorna(2, &CambioScheda { consiglio: Some("verifica la CI".into()), ..Default::default() });
+        assert!(s.dagli_hook(2, &json!({"hook_event_name": "PreToolUse", "tool_name": "Read"})).unwrap().consiglio == "verifica la CI");
+        let p = s.dagli_hook(2, &json!({"hook_event_name": "UserPromptSubmit", "prompt": "aggiungi i test\nper favore"})).unwrap();
+        assert_eq!(p.consiglio, "");
     }
 
     #[test]

@@ -410,6 +410,20 @@ impl Drop for Isolamento {
     }
 }
 
+/// Il programma che Claude Code avvia per aprire il browser: la gabbia non può farlo, quindi
+/// chiede l'accesso al custode (vedi `accesso`). Serve un eseguibile senza argomenti.
+#[cfg(unix)]
+fn navigatore(tmp: &Path, regia: &Path, scritture: &mut Scritture) -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp.join("accesso");
+    std::fs::create_dir(&dir)?;
+    let p = dir.join("navigatore");
+    std::fs::write(&p, format!("#!/bin/sh\nexec '{}' accedi \"$1\"\n", regia.display().to_string().replace('\'', "'\\''")))?;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o500))?;
+    scritture.escluse.push(dir);
+    Ok(p)
+}
+
 /// /bin/sh usa Bash 3.2, che per gli here-document ignora TMPDIR e tenta /var/tmp
 /// o /tmp. ksh interpreta anche gli hook senza shebang senza ricadere su /bin/sh.
 /// Claude usa il prefisso anche per MCP, dove serve un eseguibile senza argomenti.
@@ -580,6 +594,8 @@ impl Isolamento {
                     env.insert("CLAUDE_CONFIG_DIR".into(), privata.display().to_string());
                 }
                 env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
+                #[cfg(unix)]
+                env.insert("REGIA_NAVIGATORE".into(), navigatore(&tmp, a.regia, &mut scritture)?.display().to_string());
                 #[cfg(target_os = "macos")]
                 if std::env::var_os("CLAUDE_CODE_SHELL_PREFIX").is_none() && !env.contains_key("CLAUDE_CODE_SHELL_PREFIX") {
                     let prefisso = prefisso_claude(&tmp, &mut scritture)?;

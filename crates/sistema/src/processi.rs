@@ -68,6 +68,14 @@ pub fn figli(pid: i32) -> Vec<i32> {
     imp::figli(pid)
 }
 
+/// La shell `pid` aspetta un comando? Falso se ne sta eseguendo uno o ha lavori in sottofondo. Gli
+/// aiutanti del prompt (`gitstatusd`, altre copie della shell) non contano.
+pub fn shell_ferma(pid: i32) -> bool {
+    let Some(shell) = info(pid) else { return false };
+    let aiutante = |p: &i32| info(*p).is_none_or(|i| i.comando == shell.comando || i.comando.starts_with("gitstatus"));
+    imp::in_primo_piano(pid).is_none_or(|p| p == pid) && albero(pid)[1..].iter().all(aiutante)
+}
+
 /// Il processo `pid` e tutti i suoi discendenti.
 pub fn albero(pid: i32) -> Vec<i32> {
     let mut tutti = vec![pid];
@@ -242,6 +250,11 @@ mod imp {
         bsd(pid).map(|b| da_bsd(pid, &b))
     }
 
+    /// Il gruppo di processi in primo piano nel terminale di `pid`.
+    pub fn in_primo_piano(pid: i32) -> Option<i32> {
+        bsd(pid).map(|b| b.e_tpgid as i32).filter(|p| *p > 0)
+    }
+
     pub fn tutti() -> Vec<Info> {
         // SAFETY: con buffer nullo dice solo quanti sono.
         let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -371,6 +384,11 @@ mod imp {
         let partenza: u64 = c.get(19)?.parse().ok()?;
         let avvio = avvio_sistema() * 1_000_000 + partenza * 1_000_000 / tick_al_secondo();
         Some(Info { pid, padre, nome: comando.clone(), comando, avvio })
+    }
+
+    /// Il gruppo di processi in primo piano nel terminale di `pid`.
+    pub fn in_primo_piano(pid: i32) -> Option<i32> {
+        stat(pid)?.1.get(5)?.parse().ok().filter(|p| *p > 0)
     }
 
     fn pid_in_proc() -> Vec<i32> {
@@ -527,6 +545,11 @@ mod imp {
             .filter(|p| p.0 > 0)
             .map(|(pid, padre, nome)| Info { pid, padre, comando: nome.clone(), nome, avvio: 0 })
             .collect()
+    }
+
+    /// La console non lo dice: decidono i figli.
+    pub fn in_primo_piano(_: i32) -> Option<i32> {
+        None
     }
 
     pub fn figli(pid: i32) -> Vec<i32> {

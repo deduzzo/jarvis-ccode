@@ -65,10 +65,21 @@ pub enum Richiesta {
     ScartaProposta { proposta: u64 },
     /// Mette il testo della proposta nel prompt senza inviarlo, con gli stessi controlli dell'invio.
     ModificaProposta { proposta: u64 },
-    /// Terminale libero nella cartella della sessione `da`, con `comando` scritto e non eseguito.
-    ApriLibero { da: u64, comando: String },
+    /// Il consiglio del coordinatore per la sessione: nel prompt senza inviarlo, o via.
+    UsaConsiglio { id: u64 },
+    TogliConsiglio { id: u64 },
+    /// Terminale libero nella cartella della sessione `da`, con `comando` scritto; con `avvia` parte
+    /// subito, perché l'utente ha fatto clic proprio su quello.
+    ApriLibero {
+        da: u64,
+        comando: String,
+        #[serde(default)]
+        avvia: bool,
+    },
     /// Dalla finestra: un terminale di servizio in `cartella`, o nella casa dell'utente.
     ApriServizio { cartella: Option<PathBuf> },
+    /// Dalla finestra: l'accesso all'account dell'agente di una sessione bloccata, in un terminale.
+    Accedi { id: u64 },
     Chiudi { id: u64 },
     Tasti {
         id: u64,
@@ -860,6 +871,8 @@ pub enum Evento {
     /// Turni ancora al lavoro. Zero conferma il salvataggio e lo spegnimento.
     Ibernazione { restano: usize },
     IbernazioneFallita { messaggio: String },
+    /// `terminale` sta per aprirsi, o è già aperto, per l'accesso chiesto dalla sessione `da`.
+    Accesso { terminale: u64, da: u64 },
     /// Quante sessioni aspettano ancora di ripartire dopo `RiavviaSessioni`.
     Riavvio { restano: usize },
     Interruzione { id: u64, interrotta: bool },
@@ -1015,6 +1028,26 @@ pub enum Evento {
     Anteprime { anteprime: Vec<Anteprima> },
 }
 
+/// La pagina con cui un programma chiede l'accesso a un account? Va nel browser dell'utente: lì ci
+/// sono i suoi accessi, e siti come Google rifiutano una pagina dentro un'altra app.
+pub fn di_accesso(url: &str) -> bool {
+    let Some(resto) = url.strip_prefix("https://") else { return false };
+    let (percorso, query) = resto.split_once('?').unwrap_or((resto, ""));
+    let mut parti = percorso.split('#').next().unwrap_or_default().split('/');
+    if parti.next().is_none_or(|host| host.is_empty() || host.contains(['@', '\\'])) {
+        return false;
+    }
+    let chiave = |k: &str| query.split('&').any(|c| c.split('=').next() == Some(k));
+    parti.any(|p| matches!(p.to_ascii_lowercase().as_str(), "oauth" | "oauth2" | "authorize" | "device" | "login" | "signin"))
+        || (chiave("client_id") && (chiave("redirect_uri") || chiave("response_type")))
+}
+
+/// L'accesso all'account di Claude o di OpenAI, che Claude Code e Codex sanno fare da un terminale?
+pub fn accesso_agente(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or_default();
+    di_accesso(url) && matches!(host, "claude.ai" | "claude.com" | "platform.claude.com" | "console.anthropic.com" | "auth.openai.com")
+}
+
 /// Prepara il testo degli appunti per il terminale. Toglie i caratteri di controllo tranne
 /// tabulazione e a capo: un ESC negli appunti potrebbe chiudere l'incolla tra parentesi e far
 /// eseguire il resto come comando.
@@ -1077,6 +1110,27 @@ pub fn leggi_riga(r: &mut impl BufRead) -> io::Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pagine_di_accesso_nel_browser() {
+        for si in [
+            "https://claude.ai/oauth/authorize?z-Wlsc64", "https://claude.com/cai/oauth/authorize?code=true&client_id=x",
+            "https://auth.openai.com/oauth/authorize?response_type=code", "https://github.com/login/device",
+            "https://accounts.google.com/o/oauth2/auth?client_id=1", "https://mcp.example.com/x?client_id=1&redirect_uri=http%3A%2F%2Flocalhost",
+        ] {
+            assert!(di_accesso(si), "{si}");
+        }
+        for no in [
+            "http://localhost:3000/login", "https://example.com/", "https://example.com/oauthentico", "https://example.com/?q=login",
+            "https://claude.ai@evil.example/oauth/authorize", "https:///oauth", "file:///oauth/authorize", "",
+        ] {
+            assert!(!di_accesso(no), "{no}");
+        }
+        assert!(accesso_agente("https://claude.ai/oauth/authorize?z-1") && accesso_agente("https://auth.openai.com/oauth/authorize"));
+        for no in ["https://claude.ai/artifact/x", "https://claude.ai.evil.example/oauth/authorize", "https://github.com/login/device"] {
+            assert!(!accesso_agente(no), "{no}");
+        }
+    }
+
     #[test]
     fn conversazione_con_cursore_e_strumento() {
         let r = serde_json::json!({"op":"conversazione","id":9,"prima":"70:0","versione":null});
@@ -1308,6 +1362,7 @@ mod tests {
             Richiesta::Elenco,
             Richiesta::Apri { cartella: "/tmp/àè".into() },
             Richiesta::Chiudi { id: 1 },
+            Richiesta::Accedi { id: 3 },
             Richiesta::Sospendi { id: 3 },
             Richiesta::RiavviaSessioni,
             Richiesta::Ingrandita { id: Some(3) },

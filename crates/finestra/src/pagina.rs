@@ -1,6 +1,7 @@
 //! Una pagina web aperta da un link: sopra il mosaico, oppure staccata in una finestra di Jarvis
 //! CCode legata a quella principale (la segue, le resta davanti e si chiude con lei).
-//! Il browser di sistema non si apre mai da solo.
+//! Le pagine di accesso vanno invece nel browser di sistema (vedi `apri_link`), e da qui ci si passa
+//! con «Apri nel browser».
 
 use std::time::{Duration, Instant};
 
@@ -65,7 +66,7 @@ impl Pagina {
         cambiata
     }
 
-    /// Indietro, avanti, ricarica, l'indirizzo e «Copia».
+    /// Indietro, avanti, ricarica, l'indirizzo, «Apri nel browser» e «Copia».
     fn barra(&self) -> gpui::Div {
         let comando = |nome: &'static str, testo: &'static str, spiega: &'static str, fai: fn(&VistaWeb)| {
             let v = self.vista.clone();
@@ -77,6 +78,7 @@ impl Pagina {
             })
         };
         let copia = self.corrente.clone();
+        let url = self.corrente.clone();
         div()
             .flex()
             .items_center()
@@ -90,6 +92,11 @@ impl Pagina {
                 div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().px_2().py(px(3.)).rounded_md()
                     .bg(rgb(0x0a1426)).text_color(rgb(0xc8d3e6)).child(self.corrente.clone()),
             )
+            // Una pagina può portare a un accesso che qui i siti rifiutano: serve sempre un'uscita.
+            .child(bottone("pagina-nel-browser", "Apri nel browser").on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                crate::vista_web::apri_nel_browser(&url);
+            }))
             .child(bottone("pagina-copia", "Copia indirizzo").on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
                 cx.write_to_clipboard(ClipboardItem::new_string(copia.clone()));
@@ -114,7 +121,6 @@ impl Pagina {
                     .into_any_element()
             }
             None => {
-                let url = self.corrente.clone();
                 div()
                     .size_full()
                     .flex()
@@ -124,10 +130,6 @@ impl Pagina {
                     .gap_3()
                     .text_color(rgb(0xc8d3e6))
                     .child("Le pagine web dentro Jarvis CCode per ora ci sono solo su macOS.")
-                    .child(bottone("pagina-browser", "Apri nel browser").on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
-                        crate::vista_web::apri_nel_browser(&url);
-                    }))
                     .into_any_element()
             }
         };

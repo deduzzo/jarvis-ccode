@@ -13,8 +13,8 @@ use crate::{Finestra, Suggerimento, Tessera, richieste::accorciato};
 
 const TEAL: u32 = 0x5ee0d0;
 
-/// Oltre, il ventaglio e i pulsanti non si leggerebbero più.
-const MASSIMO: usize = 8;
+/// Quanti posti ha il ventaglio: oltre, le finestre ripartono dal primo.
+const POSTI: usize = 8;
 
 /// La striscia dei pulsanti, sotto le sessioni finché c'è un terminale: così non coprono niente e
 /// ridurre una finestra non sposta il mosaico.
@@ -35,6 +35,8 @@ pub(crate) struct Libero {
     /// Dove l'ha messa l'utente; senza, sta nel ventaglio.
     rett: Option<Rett>,
     pub(crate) ridotto: bool,
+    /// Il custode sa che ha la tastiera: finché è così non lo chiude come inutilizzato.
+    in_uso: bool,
 }
 
 /// Chi riceve i tasti quando niente copre le sessioni.
@@ -63,8 +65,9 @@ fn dentro(r: Rett, vw: f32, vh: f32) -> Rett {
 fn ventaglio(i: usize, vw: f32, vh: f32) -> Rett {
     let a = spazio(vw, vh);
     let (w, h) = ((a.w * 0.55).clamp(MINIMA.0, 960.).min(a.w), (a.h * 0.55).clamp(MINIMA.1, 560.).min(a.h));
+    let i = i % POSTI;
     // Il passo si stringe se otto finestre non ci stanno: l'ultima resta comunque intera.
-    let passo = |libero: f32| PASSO.min(libero / (MASSIMO - 1) as f32);
+    let passo = |libero: f32| PASSO.min(libero / (POSTI - 1) as f32);
     let (dx, dy) = (passo(a.w - w), passo(a.h - h));
     let (x0, y0) = ((a.w - w - dx * 7.) / 2., (a.h - h - dy * 7.) / 2.);
     Rett { x: a.x + x0 + dx * i as f32, y: a.y + y0 + dy * i as f32, w, h }
@@ -83,10 +86,6 @@ impl Finestra {
         cx.notify();
         if !self.collegato {
             self.avviso = Some(("Custode non raggiungibile: il terminale non si può aprire.".into(), Instant::now()));
-            return;
-        }
-        if self.liberi.len() >= MASSIMO {
-            self.avviso = Some((format!("Hai già {MASSIMO} terminali aperti: chiudine uno."), Instant::now()));
             return;
         }
         // Uno per volta: due risposte in arrivo non si distinguerebbero.
@@ -165,9 +164,38 @@ impl Finestra {
         }
     }
 
+    /// Un terminale di accesso chiesto dalla sessione `da`: davanti e con la tastiera se è quella
+    /// attiva, altrimenti fra i ridotti, perché non riceva ciò che si scrive altrove.
+    pub(crate) fn terminale_di_accesso(&mut self, terminale: u64, da: u64) {
+        let Some(i) = self.liberi.iter().position(|l| l.t.info.id == terminale) else {
+            self.accesso_atteso = Some((terminale, da));
+            return;
+        };
+        let davanti = self.attivo == Some(da);
+        let nome = self.tessera(da).map(|t| t.info.nome.clone()).unwrap_or_default();
+        self.avviso = Some((if davanti {
+            "Completa l'accesso nel terminale: la sessione riparte da sola.".into()
+        } else {
+            format!("«{nome}» chiede l'accesso: completa il terminale qui sotto.")
+        }, Instant::now()));
+        if davanti {
+            let mut l = self.liberi.remove(i);
+            l.ridotto = false;
+            self.liberi.push(l);
+            self.fuoco_terminale = Fuoco::Su(terminale);
+        }
+    }
+
     /// Il terminale è arrivato dal custode (solo se l'ha chiesto questa finestra).
     pub(crate) fn libero_aperto(&mut self, info: Info) {
         let id = info.id;
+        if let Some((_, da)) = self.accesso_atteso.take_if(|(t, _)| *t == id) {
+            let posto = (0..).find(|p| self.liberi.iter().all(|l| l.posto != *p)).unwrap_or_default();
+            self.liberi.push(Libero { t: Tessera::nuova(info), posto, rett: None, ridotto: true, in_uso: false });
+            self.terminale_di_accesso(id, da);
+            self.coll.manda(Richiesta::Schermo { id });
+            return;
+        }
         let deploy = self.deploy.values().any(|(d, _)| d.terminale == Some(id));
         if !deploy {
             // Quello di un'altra finestra non è nostro.
@@ -183,7 +211,7 @@ impl Finestra {
         }
         let posto = (0..).find(|p| self.liberi.iter().all(|l| l.posto != *p)).unwrap_or_default();
         // Un deploy sta fra i pulsanti in basso: non copre le sessioni né prende la tastiera.
-        self.liberi.push(Libero { t: Tessera::nuova(info), posto, rett: None, ridotto: deploy });
+        self.liberi.push(Libero { t: Tessera::nuova(info), posto, rett: None, ridotto: deploy, in_uso: false });
         if !deploy {
             self.fuoco_terminale = Fuoco::Su(id);
         }
@@ -203,6 +231,7 @@ impl Finestra {
     /// Dopo una riconnessione restano i terminali che il custode ha ancora.
     pub(crate) fn terminali_vivi(&mut self, sessioni: &[Info]) {
         self.liberi.retain(|l| sessioni.iter().any(|i| i.id == l.t.info.id));
+        self.accesso_atteso = None;
         // Una richiesta partita prima della caduta non avrà più risposta.
         self.libero_atteso = false;
         self.libero_annullato = false;
@@ -211,7 +240,8 @@ impl Finestra {
             Fuoco::Mosaico => {}
             _ => self.fuoco_al_primo(),
         }
-        for l in &self.liberi {
+        for l in &mut self.liberi {
+            l.in_uso = false;
             self.coll.manda(Richiesta::Schermo { id: l.t.info.id });
         }
     }
@@ -241,10 +271,7 @@ impl Finestra {
     /// ⌘W con la tastiera su un terminale: la shell muore.
     pub(crate) fn chiudi_terminale(&mut self, cx: &mut Context<Self>) {
         match self.fuoco_terminale {
-            Fuoco::Su(id) => {
-                self.coll.manda(Richiesta::Chiudi { id });
-                self.libero_uscito(id);
-            }
+            Fuoco::Su(id) => self.termina_terminale(id),
             // Ancora in arrivo: lo si chiude appena il custode lo annuncia.
             Fuoco::Atteso => {
                 self.libero_annullato = self.libero_atteso;
@@ -253,6 +280,41 @@ impl Finestra {
             Fuoco::Mosaico => {}
         }
         cx.notify();
+    }
+
+    /// Chiude il terminale `id`. Un deploy in corso si fermerebbe a metà: serve un secondo clic.
+    fn termina_terminale(&mut self, id: u64) {
+        let in_corso = self.deploy.values().any(|(d, _)| d.terminale == Some(id));
+        if in_corso && self.terminale_da_chiudere.replace(id) != Some(id) {
+            self.avviso = Some(("Qui c'è un deploy in corso: chiudi di nuovo per interromperlo.".into(), Instant::now()));
+            return;
+        }
+        self.terminale_da_chiudere = None;
+        self.coll.manda(Richiesta::Chiudi { id });
+        self.libero_uscito(id);
+    }
+
+    fn pulsante_chiudi_terminale(&self, id: u64, nome: &'static str, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id((nome, id))
+            .debug_selector(move || format!("{nome}-{id}"))
+            .role(gpui::Role::Button)
+            .flex_none()
+            .px_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_color(rgb(if self.terminale_da_chiudere == Some(id) { 0xff8f8f } else { 0xc8d3e6 }))
+            .hover(|d| d.bg(rgb(0xc44b4b)).text_color(rgb(0xffffff)))
+            .child("×")
+            .tooltip(|_, cx| cx.new(|_| Suggerimento("Chiudi il terminale e ciò che sta eseguendo".into())).into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.termina_terminale(id);
+                    cx.notify();
+                }),
+            )
     }
 
     /// L'altezza che resta alle sessioni, sopra la striscia dei terminali.
@@ -302,6 +364,10 @@ impl Finestra {
         let (cw, ch) = (rapporto * f, (f * 1.3).round());
         for l in &mut self.liberi {
             let r = l.rett.map_or_else(|| ventaglio(l.posto, vw, vh), |r| dentro(r, vw, vh));
+            let in_uso = attivo == Some(l.t.info.id);
+            if std::mem::replace(&mut l.in_uso, in_uso) != in_uso {
+                self.coll.manda(Richiesta::Ferma { id: l.t.info.id, ferma: in_uso });
+            }
             let misure = ((((r.w - 22.) / cw) as u16).max(10), (((r.h - TITOLO - 12.) / ch) as u16).max(3));
             // Durante il trascinamento la shell riscriverebbe il prompt a ogni passo.
             if !l.ridotto && !ridimensiona && l.t.inviate != misure {
@@ -350,7 +416,7 @@ impl Finestra {
             .text_size(px(12.))
             .text_color(rgb(if attivo { 0xe8f0ff } else { 0x9fb0c8 }))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(format!("▣ {}", l.t.info.nome)))
-            .children((r.w > 520.).then(|| div().flex_none().text_color(rgb(0x9fb0c8)).child(crate::scorciatoie::etichetta("Il comando parte solo con il tuo Invio · ⌘W chiude").into_owned())))
+            .children((r.w > 520.).then(|| div().flex_none().text_color(rgb(0x9fb0c8)).child(crate::scorciatoie::etichetta("— riduce · ⌘W o × chiude").into_owned())))
             .on_mouse_down(MouseButton::Left, prendi(false))
             .child(
                 div()
@@ -371,7 +437,8 @@ impl Finestra {
                             this.riduci_terminale(id, window, cx);
                         }),
                     ),
-            );
+            )
+            .child(self.pulsante_chiudi_terminale(id, "terminale-chiudi", cx));
         div()
             .absolute()
             .left(px(r.x))
@@ -450,8 +517,9 @@ impl Finestra {
                 .text_color(rgb(if vivo { 0xe8f0ff } else { 0x9fb0c8 }))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(0x1d3a63)))
-                .truncate()
-                .child(testo)
+                .flex()
+                .items_center()
+                .child(div().min_w_0().truncate().child(testo))
         };
         div()
             .absolute()
@@ -467,7 +535,7 @@ impl Finestra {
             .text_size(px(12.))
             .children(ridotti.into_iter().map(|l| {
                 let id = l.t.info.id;
-                pulsante(format!("terminale-{id}"), format!("▣ {}", accorciato(&l.t.info.nome, 18)), true).on_mouse_down(
+                pulsante(format!("terminale-{id}"), format!("▣ {}", accorciato(&l.t.info.nome, 18)), true).pr(px(2.)).child(self.pulsante_chiudi_terminale(id, "terminale-via", cx)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -536,7 +604,7 @@ mod tests {
             cx.simulate_click(p, Default::default());
             cx.run_until_parked();
             let chiesti: Vec<_> = richieste.try_iter().filter_map(|r| match r {
-                Richiesta::ApriLibero { da, comando } if da == id => Some(comando),
+                Richiesta::ApriLibero { da, comando, avvia: true } if da == id => Some(comando),
                 _ => None,
             }).collect();
             assert_eq!(chiesti, atteso, "sessione {id}");
@@ -548,6 +616,55 @@ mod tests {
             });
             cx.run_until_parked();
         }
+    }
+
+    /// Il link di accesso va nel browser vero; da una sessione bloccata apre invece il terminale,
+    /// che prende la tastiera solo se la sessione è quella attiva.
+    #[gpui::test]
+    fn accesso_nel_browser_o_nel_terminale(cx: &mut gpui::TestAppContext) {
+        let (coll, richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            for (id, libera, bloccata) in [(1, false, false), (2, false, true)] {
+                f.evento(Evento::Aperta { info: info(id, libera, bloccata) });
+            }
+            f.attiva(2);
+            f
+        });
+        let link = |url: &str| crate::link::Link { indirizzo: url.into(), tratti: vec![], comando: false, proposto: false };
+        let accessi = || richieste.try_iter().filter_map(|r| match r { Richiesta::Accedi { id } => Some(id), _ => None }).collect::<Vec<_>>();
+        vista.update_in(cx, |f, window, cx| {
+            f.apri_link(1, link("https://claude.ai/oauth/authorize?z-1"), window, cx);
+            assert!(f.sopra.is_none() && f.avviso.take().is_some_and(|a| a.0.contains("browser")));
+            assert_eq!(accessi(), Vec::<u64>::new());
+            f.apri_link(2, link("https://claude.ai/oauth/authorize?z-1"), window, cx);
+            assert!(f.sopra.is_none());
+            assert_eq!(accessi(), vec![2]);
+
+            f.evento(Evento::Accesso { terminale: 7, da: 2 });
+            assert_eq!(f.fuoco_terminale, Fuoco::Mosaico, "prima deve arrivare");
+            f.evento(Evento::Aperta { info: info(7, true, false) });
+            assert_eq!((f.fuoco_terminale, f.liberi[0].ridotto), (Fuoco::Su(7), false));
+            f.evento(Evento::Uscita { id: 7 });
+            assert_eq!(f.fuoco_terminale, Fuoco::Mosaico);
+
+            f.attiva(1);
+            f.evento(Evento::Accesso { terminale: 8, da: 2 });
+            f.evento(Evento::Aperta { info: info(8, true, false) });
+            assert_eq!((f.fuoco_terminale, f.liberi[0].ridotto), (Fuoco::Mosaico, true));
+            // Chiesto di nuovo dalla sessione attiva: lo stesso terminale viene davanti.
+            f.attiva(2);
+            f.evento(Evento::Accesso { terminale: 8, da: 2 });
+            assert_eq!((f.fuoco_terminale, f.liberi[0].ridotto), (Fuoco::Su(8), false));
+            f.evento(Evento::Uscita { id: 8 });
+            f.apri_link(1, link("https://example.com/progetto"), window, cx);
+            assert!(matches!(f.sopra, Some(crate::sovrapposta::Sopra::Pagina(_))));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pagina-nel-browser").is_some(), "da una pagina si passa sempre al browser");
     }
 
     #[gpui::test]
@@ -633,6 +750,50 @@ mod tests {
         cx.run_until_parked();
         premi(cx, "terminali");
         assert_eq!(aperture(), [None]);
+    }
+
+    /// La × c'è sulla finestra e sul pulsante in basso; un deploy in corso chiede un secondo clic.
+    #[gpui::test]
+    fn i_terminali_si_chiudono_con_la_x(cx: &mut gpui::TestAppContext) {
+        let (coll, richieste) = Collegamento::di_prova();
+        let (vista, cx) = cx.add_window_view(|window, cx| {
+            let imp = Impostazioni { configurata: true, riduci_movimento: true, ..Default::default() };
+            let mut f = Finestra::crea(coll, imp, vec![], &[], window, cx);
+            f.collegato = true;
+            f.evento(Evento::Aperta { info: info(1, false, false) });
+            f.attiva(1);
+            for id in 11..=20 {
+                f.libero_chiesto = Some(Instant::now());
+                f.evento(Evento::Aperta { info: info(id, true, false) });
+            }
+            for l in f.liberi.iter_mut().filter(|l| l.t.info.id != 20) {
+                l.ridotto = true;
+            }
+            f
+        });
+        cx.run_until_parked();
+        let premi = |cx: &mut gpui::VisualTestContext, nome: &'static str| {
+            let p = cx.debug_bounds(nome).unwrap_or_else(|| panic!("manca {nome}")).center();
+            cx.simulate_click(p, Default::default());
+            cx.run_until_parked();
+        };
+        let chiusi = || richieste.try_iter().filter_map(|r| match r { Richiesta::Chiudi { id } => Some(id), _ => None }).collect::<Vec<_>>();
+        let fermi = richieste.try_iter().filter(|r| matches!(r, Richiesta::Ferma { id: 20, ferma: true })).count();
+        assert_eq!(fermi, 1, "il custode sa quale è in uso");
+        premi(cx, "terminale-chiudi-20");
+        assert!(cx.debug_bounds("finestra-terminale-20").is_none());
+        premi(cx, "terminale-via-11");
+        assert_eq!(chiusi(), [20, 11]);
+        assert!(cx.debug_bounds("terminale-11").is_none() && cx.debug_bounds("finestra-terminale-11").is_none(), "non si riapre");
+        vista.update(cx, |f, _| {
+            let d = protocollo::InfoDeploy { deploy: 1, id: 1, comando: "./rilascia.sh".into(), cartella: "/p".into(), motivo: "x".into(), primo: false, dal_coordinatore: false, terminale: Some(12) };
+            f.evento(Evento::Deploy { info: d });
+        });
+        premi(cx, "terminale-via-12");
+        assert_eq!(chiusi(), Vec::<u64>::new());
+        vista.update(cx, |f, _| assert!(f.avviso.as_ref().is_some_and(|a| a.0.contains("deploy in corso"))));
+        premi(cx, "terminale-via-12");
+        assert_eq!(chiusi(), [12]);
     }
 
     /// Con un terminale aperto le sessioni restano usabili: un clic le riprende la tastiera, e la
@@ -752,7 +913,7 @@ mod tests {
     fn il_ventaglio_sta_sempre_nello_spazio() {
         for (vw, vh) in [(1016., 700.), (1440., 900.), (2560., 1440.), (420., 320.)] {
             let a = spazio(vw, vh);
-            for i in 0..MASSIMO {
+            for i in 0..POSTI + 3 {
                 let r = ventaglio(i, vw, vh);
                 assert!(r.x >= a.x - 0.1 && r.y >= a.y - 0.1 && r.x + r.w <= a.x + a.w + 0.1 && r.y + r.h <= a.y + a.h + 0.1, "{vw}×{vh} {i}: {r:?}");
             }

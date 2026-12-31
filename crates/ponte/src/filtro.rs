@@ -41,6 +41,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Lascia { .. }
         | R::InviaProposta { .. }
         | R::ScartaProposta { .. }
+        | R::TogliConsiglio { .. }
         | R::ConfermaDiscussione { .. }
         | R::ChiudiDiscussione { .. }
         | R::ConfermaRevisione { .. }
@@ -53,6 +54,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         R::Tasti { .. }
         | R::Incolla { .. }
         | R::ModificaProposta { .. }
+        | R::UsaConsiglio { .. }
         | R::Ferma { .. }
         | R::Apri { .. }
         | R::ApriSolaLettura { .. }
@@ -80,6 +82,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::Sblocca { .. }
         | R::ApriLibero { .. }
         | R::ApriServizio { .. }
+        | R::Accedi { .. }
         | R::InstallaSox
         | R::RimuoviDocker { .. }
         | R::ProfiloPredefinito { .. }
@@ -124,7 +127,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
 pub fn evento_al_telefono(e: &Evento) -> bool {
     use Evento as E;
     match e {
-        E::Ibernazione { .. } | E::IbernazioneFallita { .. } | E::Riavvio { .. } | E::Interruzione { .. } | E::Bozza { .. } => false,
+        E::Ibernazione { .. } | E::IbernazioneFallita { .. } | E::Riavvio { .. } | E::Accesso { .. } | E::Interruzione { .. } | E::Bozza { .. } => false,
         E::StatoTelefono { .. } | E::QrAbbinamento { .. } | E::DaConfermare { .. } | E::AbbinamentoChiuso { .. } | E::Dispositivi { .. } | E::StatoPush { .. } => false,
         // Riguarda il mosaico del Mac: un telefono di una versione precedente non lo conosce.
         E::PrimoPiano { .. } => false,
@@ -208,6 +211,7 @@ mod tests {
             R::Lascia { richiesta: 1 },
             R::InviaProposta { proposta: 1 },
             R::ScartaProposta { proposta: 1 },
+            R::TogliConsiglio { id: 1 },
             R::ConfermaDiscussione { discussione: 1, si: true },
             R::ChiudiDiscussione { discussione: 1 },
             R::ConfermaRevisione { revisione: 1, si: true },
@@ -224,6 +228,7 @@ mod tests {
         vec![
             R::Tasti { id: 1, b64: "YQ==".into(), prompt: None },
             R::Incolla { id: 1, testo: "a".into(), prompt: None },
+            R::UsaConsiglio { id: 1 },
             R::Ferma { id: 1, ferma: true },
             R::Apri { cartella: "/tmp".into() },
             R::ApriSolaLettura { cartella: "/tmp".into() },
@@ -251,8 +256,9 @@ mod tests {
             R::Dimensione { id: 1, cols: 80, righe: 24 },
             R::Blocca { id: 1 },
             R::Sblocca { id: 1 },
-            R::ApriLibero { da: 1, comando: s() },
+            R::ApriLibero { da: 1, comando: s(), avvia: true },
             R::ApriServizio { cartella: None },
+            R::Accedi { id: 1 },
             R::InstallaSox,
             R::RimuoviDocker { voci: vec![] },
             R::ProfiloPredefinito { nome: s() },
@@ -303,6 +309,7 @@ mod tests {
             E::Bozza { id: 1, testo: "privata".into() },
             E::Ibernazione { restano: 1 },
             E::Riavvio { restano: 1 },
+            E::Accesso { terminale: 2, da: 1 },
             E::IbernazioneFallita { messaggio: "errore".into() },
             E::Interruzione { id: 1, interrotta: true },
             E::Decisioni { voci: vec![voce.clone()] },

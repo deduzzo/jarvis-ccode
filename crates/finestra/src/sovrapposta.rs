@@ -70,21 +70,33 @@ impl Finestra {
     }
 
     /// ⌘+clic sul punto `p` della tessera `id`.
-    /// Un link apre la sua pagina; un comando si scrive in un terminale e parte solo con Invio.
+    /// Un link apre la sua pagina; un comando proposto dall'agente parte in un terminale, uno letto
+    /// altrove (output di uno strumento, terminale libero) si scrive soltanto.
     pub(crate) fn apri_link(&mut self, id: u64, l: crate::link::Link, window: &mut Window, cx: &mut Context<Self>) {
         if l.comando {
-            self.scrivi_comando(id, l.indirizzo, window, cx);
+            let agente = !self.liberi.iter().any(|t| t.t.info.id == id);
+            let avvia = agente && crate::comandi::si_avvia(&l);
+            self.scrivi_comando(id, l.indirizzo, avvia, window, cx);
+        } else if protocollo::accesso_agente(&l.indirizzo) && self.tessera(id).is_some_and(|t| t.info.sola_lettura && !t.info.goose && t.info.locale.is_none()) {
+            // Dalla gabbia l'accesso non riuscirebbe: si fa in un terminale.
+            self.coll.manda(Richiesta::Accedi { id });
+        } else if protocollo::di_accesso(&l.indirizzo) {
+            #[cfg(not(test))]
+            crate::vista_web::apri_nel_browser(&l.indirizzo);
+            self.avviso = Some(("Accesso aperto nel browser. Se ti dà un codice, incollalo qui.".into(), Instant::now()));
+            cx.notify();
         } else {
             self.apri_pagina(l.indirizzo, cx);
         }
     }
 
-    fn scrivi_comando(&mut self, id: u64, comando: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Apre un terminale con il comando scritto; con `avvia` parte subito.
+    fn scrivi_comando(&mut self, id: u64, comando: String, avvia: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.tessera(id).is_none_or(|t| t.info.sola_lettura) {
             self.avviso = Some(("La sessione è in sola lettura. Sbloccala, oppure copia il comando in un terminale di servizio.".into(), Instant::now()));
             return cx.notify();
         }
-        self.chiedi_terminale(Richiesta::ApriLibero { da: id, comando }, window, cx);
+        self.chiedi_terminale(Richiesta::ApriLibero { da: id, comando, avvia }, window, cx);
     }
 
     pub(crate) fn apri_bersaglio(&mut self, id: u64, p: Punto, window: &mut Window, cx: &mut Context<Self>) {
@@ -109,7 +121,8 @@ impl Finestra {
                 self.sopra = Some(Sopra::Immagine { percorso, nome });
                 self.fuoco.focus(window, cx);
             }
-            Some(Bersaglio::Comando(comando)) => self.scrivi_comando(id, comando, window, cx),
+            // Una riga qualunque: l'utente la controlla e preme Invio.
+            Some(Bersaglio::Comando(comando)) => self.scrivi_comando(id, comando, false, window, cx),
             None => {}
         }
         cx.notify();

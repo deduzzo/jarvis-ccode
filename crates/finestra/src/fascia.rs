@@ -1,5 +1,5 @@
 //! Il terminale del coordinatore, e ciò che il coordinatore aggiunge alle tessere:
-//! consiglio, discussioni. Il prompt proposto sta in `suggerimento`.
+//! discussioni. Il consiglio sta in `consiglio`, il prompt proposto in `suggerimento`.
 
 use std::time::Duration;
 
@@ -432,22 +432,6 @@ impl Finestra {
                 }),
             ))
             .into_any_element()
-    }
-
-    /// Sotto il terminale di una tessera: il consiglio.
-    pub(crate) fn riga_coordinatore(&self, id: u64, h: f32) -> Option<AnyElement> {
-        let consiglio = self.schede.get(&id).map(|s| s.consiglio.clone()).filter(|c| !c.is_empty())?;
-        Some(
-            div()
-                .h(px(h))
-                .px_1()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .bg(rgb(0x120f2a))
-                .text_color(rgb(0xc9bdf5))
-                .child(format!("◆ coordinatore: {consiglio}"))
-                .into_any_element(),
-        )
     }
 
     /// Nel titolo: la discussione da confermare (Consenti/Nega) o quella in corso, con il segno di

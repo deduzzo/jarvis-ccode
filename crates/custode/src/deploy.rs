@@ -188,7 +188,7 @@ type Partito = (InfoDeploy, Arc<Sessione>, PathBuf);
 
 fn prepara(st: &Condiviso, comando: &Comando, mut info: InfoDeploy) -> Result<Partito, String> {
     let (interprete, testo) = da_eseguire(&letto(&comando.script)?)?;
-    let (s, esito) = server::apri_deploy(st, &info.cartella, |dir, shell| {
+    let (s, esito) = server::apri_deploy(st, &info.cartella, crate::sessione::Pulizia::SeFerma, |dir, shell| {
         // Nei dati del custode, dove la sessione non scrive: parte il testo letto adesso.
         let copia = dir.join("approvato");
         std::fs::write(&copia, &testo)?;

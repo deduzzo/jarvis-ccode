@@ -44,6 +44,7 @@ mod richieste;
 mod tasti;
 mod temi;
 mod suggerimento;
+mod consiglio;
 mod terminali;
 mod trascina;
 mod aggiornamenti;
@@ -216,6 +217,10 @@ pub struct Finestra {
     libero_chiesto: Option<Instant>,
     /// Questa finestra ha chiesto un terminale libero e lo aspetta.
     libero_atteso: bool,
+    /// Il terminale con un deploy in corso di cui si è chiesta la chiusura una volta.
+    terminale_da_chiudere: Option<u64>,
+    /// Un terminale di accesso annunciato e non ancora arrivato, con la sessione che lo chiede.
+    accesso_atteso: Option<(u64, u64)>,
     /// Chiuso con ⌘W prima che arrivasse: appena arriva si chiude.
     libero_annullato: bool,
     /// Compito, attività, consiglio e tag di ogni sessione.
@@ -224,6 +229,10 @@ pub struct Finestra {
     proposte: HashMap<u64, protocollo::InfoProposta>,
     /// La proposta aperta in una scheda, e da quando.
     suggerimento_aperto: Option<(u64, std::time::Instant)>,
+    /// I riquadri al centro chiusi senza rispondere: per sessione, tipo e numero della richiesta.
+    scelte_chiuse: std::collections::HashMap<u64, (&'static str, u64)>,
+    /// La sessione con il consiglio aperto in una scheda, e da quando.
+    consiglio_aperto: Option<(u64, std::time::Instant)>,
     /// Le sessioni in cui l'utente ha scritto senza inviare.
     scrive_in: std::collections::HashSet<u64>,
     /// Il coordinatore: modo, voce e id della sua sessione se è viva.
@@ -374,7 +383,7 @@ fn riga_stilizzata(
     l: &protocollo::Linea,
     sel: Option<Range<usize>>,
     cursore: Option<usize>,
-    link: &[Range<usize>],
+    link: &[(Range<usize>, bool)],
     tema: &temi::Tema,
 ) -> RigaPronta {
     let n = l.t.chars().count();
@@ -389,9 +398,14 @@ fn riga_stilizzata(
             *s = k;
         }
     }
-    for r in link {
+    // Un comando ha anche un fondo: si vede che si avvia, e non è un indirizzo.
+    let fondo = temi::mescola(tema.tessera, tema.bordo_attivo, 0.28);
+    for (r, comando) in link {
         for s in stile.iter_mut().take(r.end.min(n)).skip(r.start) {
             s.3 = true;
+            if *comando {
+                s.1 = Some(fondo);
+            }
         }
     }
     if let Some(r) = sel {
@@ -1539,6 +1553,7 @@ impl Finestra {
                 self.dialogo = Some(ibernazione::Dialogo::Attesa { restano: Some(restano), confermata });
             }
             Evento::Riavvio { restano } => self.riavvio_avanza(restano),
+            Evento::Accesso { terminale, da } => self.terminale_di_accesso(terminale, da),
             Evento::IbernazioneFallita { messaggio } => self.ibernazione_fallita(messaggio),
             Evento::Interruzione { id, interrotta } => {
                 if interrotta {
@@ -2343,9 +2358,10 @@ impl Render for Finestra {
             let mut copie: Vec<gpui::AnyElement> = Vec::new();
             let selezione = self.selezione.filter(|s| s.0 == id);
             // Dal coordinatore: proposta o consiglio sotto il terminale, discussione nel titolo.
-            let riga_coord = if intera { self.riga_coordinatore(id, ch) } else { None };
+            let riga_coord = if intera { self.riga_consiglio(id, f, ch, cx) } else { None };
+            let scheda_consiglio = if intera { self.scheda_consiglio(id, f, cx) } else { None };
             let (avvisi_ibernazione, avvisi_h) = if intera { self.avvisi_ibernazione(id, cx) } else { (None, 0.) };
-            let riga_h = if riga_coord.is_some() { ch } else { 0. };
+            let riga_h = if riga_coord.is_some() { consiglio::altezza(f, ch) } else { 0. };
             let extra_h = riga_h + avvisi_h + if self.suggerimento_riserva(id) { ch } else { 0. };
             let suggerimento = if intera && self.gesto.is_none() { self.suggerimento(id, d.w - 4. - 2. * rientro_x, ch, f, cx) } else { None };
             let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
@@ -2703,6 +2719,9 @@ impl Render for Finestra {
                 .children(strato)
                 .children(avvisi_ibernazione.map(|c| div().absolute().left_0().right_0().bottom(px(riga_h)).child(c)))
                 .children(riga_coord.map(|c| div().absolute().left_0().right_0().bottom_0().child(c)))
+                .children(scheda_consiglio.map(|c| {
+                    div().absolute().left_0().right_0().top(px(titolo_h)).bottom(px(riga_h)).flex().flex_col().justify_end().items_start().child(c)
+                }))
                 .children(riquadro.map(|c| div().absolute().left_0().right_0().top(px(titolo_h)).bottom_0().child(c)))
                 .children(scelta_aspetto);
             if attivo {
@@ -3129,7 +3148,7 @@ impl Render for Finestra {
                     this.esc_telefono(window, cx);
                     return;
                 }
-                if this.menu_coord.take_if(|h| *h == window.window_handle()).is_some() || this.aspetto_aperto.take().is_some() || this.chiudi_suggerimento() {
+                if this.menu_coord.take_if(|h| *h == window.window_handle()).is_some() || this.aspetto_aperto.take().is_some() || this.chiudi_suggerimento() || this.chiudi_consiglio() {
                     cx.notify();
                     return;
                 }
@@ -3540,10 +3559,14 @@ impl Finestra {
             fuoco_terminale: Default::default(),
             libero_chiesto: None,
             libero_atteso: false,
+            terminale_da_chiudere: None,
+            accesso_atteso: None,
             libero_annullato: false,
             schede: HashMap::new(),
             proposte: HashMap::new(),
             suggerimento_aperto: None,
+            consiglio_aperto: None,
+            scelte_chiuse: Default::default(),
             scrive_in: Default::default(),
             coord: Default::default(),
             spegni_coord: false,

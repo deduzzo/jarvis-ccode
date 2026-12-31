@@ -60,7 +60,7 @@ impl<'a> Fornitore<'a> {
         let nome = nome.as_str();
         base(nome, windows) || self.del_fornitore(nome)
             || matches!(nome, "PATH" | "TERM" | "COLORTERM" | "TERMINFO" | "TERMINFO_DIRS" | "TZ" | "TMPDIR"
-                | "REGIA_SESSIONE" | "REGIA_SEGRETO" | "REGIA_SEGNALI" | "COMPOSE_PROJECT_NAME"
+                | "REGIA_SESSIONE" | "REGIA_SEGRETO" | "REGIA_SEGNALI" | "REGIA_NAVIGATORE" | "COMPOSE_PROJECT_NAME"
                 | "DISABLE_AUTOUPDATER" | "DISABLE_PROMPT_CACHING" | "NPM_CONFIG_CACHE" | "UV_CACHE_DIR"
                 | "SSL_CERT_FILE" | "SSL_CERT_DIR" | "NODE_EXTRA_CA_CERTS")
             || (!windows && matches!(nome, "SHELL" | "ZDOTDIR" | "PWD" | "TMP" | "TEMP" | "TMPPREFIX"

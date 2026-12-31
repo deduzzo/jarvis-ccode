@@ -11,6 +11,27 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- I comandi proposti dagli agenti si riconoscono quasi tutti, non più solo quelli con password o accesso: hanno un fondo colorato e **un clic li avvia** in un terminale. Quelli ricomposti da più righe, con un segnaposto da riempire o letti nell'output di uno strumento si scrivono soltanto e aspettano il tuo Invio.
+- Il consiglio del coordinatore sotto una sessione ora serve a qualcosa: un clic lo apre per intero e **Metti nel prompt** lo scrive nella sessione, da adattare e inviare. Si toglie con la × e sparisce al messaggio successivo.
+- I terminali in basso si chiudono con una **×**, sulla finestra e sul pulsante.
+
+### Miglioramenti
+
+- I terminali nati per un comando, un deploy o un accesso si chiudono da soli dopo 10 minuti che nessuno li usa. Quelli aperti da te restano.
+- Nessun limite al numero di terminali aperti: prima erano al più otto.
+
+### Correzioni
+
+- Il riquadro «Ha un mockup da mostrarti» e gli altri al centro di una sessione si chiudono con una **×** o con un clic fuori. La richiesta resta nella barra della sessione.
+- Il consiglio del coordinatore era tagliato e, con molte sessioni, scritto troppo piccolo: ora la riga resta leggibile.
+- Login e cambio di account con il lucchetto chiuso: `/login` di Claude Code apre un terminale di accesso, con il browser, dove il codice viene accettato. Poi le sessioni bloccate ripartono da sole con il nuovo account e la stessa conversazione.
+- Anche con il lucchetto aperto, un clic su un link di accesso apre il browser di sistema e non più una pagina dentro Jarvis CCode, che Google e altri siti rifiutano.
+- Le pagine aperte dentro Jarvis CCode hanno **Apri nel browser**, anche sul Mac: serve quando una pagina porta a un login che lì non riesce.
+- Un terminale aperto nella tua cartella utente non impedisce più di aprire o far ripartire le sessioni bloccate.
+- Dopo `/login`, `/model` e gli altri comandi locali non serve più scrivere un messaggio perché il lucchetto e **Riavvia tutte le sessioni** funzionino.
+
 ## [v0.5.26] - 2026-12-30 00:43
 
 ### Miglioramenti

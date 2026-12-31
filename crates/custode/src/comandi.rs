@@ -132,6 +132,11 @@ pub fn da_argomenti(args: &[&str]) -> Option<Result<Operazione, String>> {
     let (comando, resto) = args.split_first()?;
     let traduci = |f: fn(&Argomenti) -> Result<Operazione, String>| Some(dividi(resto).and_then(|a| f(&a)));
     match *comando {
+        // Il «browser» delle sessioni bloccate (`BROWSER`): non è fra i comandi da elencare.
+        "accedi" => traduci(|a| {
+            a.solo(1, &[])?;
+            Ok(strumento("accedi", json!({ "url": a.testo_da(0, "l'indirizzo")? })))
+        }),
         "sessioni" => traduci(|a| {
             a.solo(0, &[])?;
             Ok(strumento("elenca_sessioni", json!({})))

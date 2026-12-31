@@ -18,7 +18,8 @@ pub fn minimi(carattere: f32, rapporto: f32, titolo_h: f32, consiglio: bool, cur
     let (cw, ch) = cella(carattere, rapporto);
     // I 2 punti di bordo per lato sono esterni allo schermo curvo.
     let w = MARGINI_W - 4. + f32::from(COLONNE) * cw;
-    let h = MARGINI_H - 4. + f32::from(RIGHE + u16::from(consiglio)) * ch;
+    let riga = if consiglio { crate::consiglio::altezza(carattere, ch) } else { 0. };
+    let h = MARGINI_H - 4. + f32::from(RIGHE) * ch + riga;
     let (w, h) = crate::retro::ingombro(curvatura, w, h);
     // Evita di chiedere un punto in più per il solo errore di calcolo (es. 30 × 7,2).
     let intero = |x: f32| (x - 0.001).ceil();
@@ -372,7 +373,7 @@ mod tests {
             for (curvatura, consiglio) in [(0., false), (0., true), (0.7, false), (0.7, true)] {
                 let m = minimi(f, rapporto, titolo_h, consiglio, curvatura);
                 let r = Rett { w: m.w, h: m.h, ..AREA };
-                let (cols, righe) = griglia(r, (cw, ch), titolo_h, if consiglio { ch } else { 0. }, curvatura);
+                let (cols, righe) = griglia(r, (cw, ch), titolo_h, if consiglio { crate::consiglio::altezza(f, ch) } else { 0. }, curvatura);
                 assert!(cols >= 30 && righe >= 6, "{f} pt, curvatura {curvatura}, consiglio {consiglio}: {cols}×{righe}");
             }
         }

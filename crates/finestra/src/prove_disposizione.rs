@@ -217,6 +217,91 @@ fn il_mockup_della_sessione_attiva_si_vede_al_centro_e_si_apre(cx: &mut TestAppC
     assert!(cx.debug_bounds("attesa-1").is_some() && cx.debug_bounds("attesa-2").is_none());
 }
 
+/// Il riquadro si chiude con la × o con un clic fuori, senza rispondere, e torna per un'altra
+/// richiesta.
+#[gpui::test]
+fn il_riquadro_del_mockup_si_chiude(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let mockup = |cx: &mut VisualTestContext, n| {
+        vista.update(cx, |f, cx| {
+            f.attiva(1);
+            let varianti = vec![protocollo::Variante { nome: "A".into(), url: "http://localhost:5173/".into() }];
+            f.evento(Evento::MockupChiuso { mockup: n - 1, risposto: false });
+            f.evento(Evento::MockupAperto { info: protocollo::InfoMockup { mockup: n, id: 1, domanda: "Quale?".into(), varianti } });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("scelta-1").is_some(), "mockup {n}");
+    };
+    mockup(cx, 7);
+    clic(cx, "scelta-chiudi-1");
+    assert!(cx.debug_bounds("scelta-1").is_none());
+    // Lasciata e ripresa la sessione resta chiuso, e il mockup si può ancora aprire.
+    for id in [2, 1] {
+        vista.update(cx, |f, cx| {
+            f.attiva(id);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("scelta-1").is_none());
+    }
+    vista.update(cx, |f, _| assert!(f.mockup.della(1).is_some()));
+    mockup(cx, 8);
+    let r = cx.debug_bounds("scelta-1").unwrap();
+    cx.simulate_click(point(r.left() - px(20.), r.center().y), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scelta-1").is_none(), "clic fuori");
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiMockup { .. })), "chiudere non risponde");
+}
+
+/// Il consiglio si legge anche con il mosaico minuscolo, si apre, si mette nel prompt o si toglie.
+#[gpui::test]
+fn il_consiglio_si_legge_e_si_usa(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    let consiglia = |cx: &mut VisualTestContext| {
+        vista.update(cx, |f, cx| {
+            let scheda = protocollo::Scheda { consiglio: "Verifica che la CI sia verde ".repeat(9), ..Default::default() };
+            f.evento(Evento::Scheda { id: 2, scheda });
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    consiglia(cx);
+    let riga = cx.debug_bounds("consiglio-2").expect("manca la riga");
+    assert!(riga.size.height >= px(18.), "{riga:?}");
+    vista.update(cx, |f, _| {
+        let (_, y) = f.origine_testo(2).unwrap();
+        let (righe, ch) = (f.tessera(2).unwrap().inviate.1, f.celle[&2].1);
+        assert!(y + f32::from(righe) * ch <= f32::from(riga.top()) + 1., "la riga non copre il terminale");
+    });
+    clic(cx, "consiglio-2");
+    let scheda = cx.debug_bounds("consiglio-scheda-2").expect("manca la scheda");
+    assert!(scheda.bottom() <= riga.top() + px(1.) && scheda.size.height > riga.size.height * 2.);
+    rx.try_iter().for_each(drop);
+    clic(cx, "consiglio-usa-2");
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::UsaConsiglio { .. })), "un doppio clic apre soltanto");
+    cx.dispatch_action(Chiudi);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("consiglio-scheda-2").is_none() && cx.debug_bounds("consiglio-2").is_some());
+    clic(cx, "consiglio-2");
+    vista.update(cx, |f, cx| {
+        f.consiglio_aperto.as_mut().unwrap().1 -= crate::richieste::RITARDO_CLIC;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "consiglio-usa-2");
+    assert!(rx.try_iter().any(|r| matches!(r, Richiesta::UsaConsiglio { id: 2 })));
+    clic(cx, "consiglio-tolto-2");
+    assert!(cx.debug_bounds("consiglio-2").is_none() && rx.try_iter().any(|r| matches!(r, Richiesta::TogliConsiglio { id: 2 })));
+    consiglia(cx);
+    clic(cx, "consiglio-via-2");
+    assert!(cx.debug_bounds("consiglio-2").is_none() && cx.debug_bounds("consiglio-scheda-2").is_none());
+}
+
 /// Una riga sul bordo del prompt, solo a turno finito; con un clic la scheda intera.
 #[gpui::test]
 fn il_suggerimento_del_coordinatore_non_disturba(cx: &mut TestAppContext) {

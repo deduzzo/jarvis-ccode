@@ -19,6 +19,15 @@ impl Sessione {
         !self.libera && matches!(blocca(&self.stato).sintesi(), Sintesi::AspettaPrompt | Sintesi::InProduzione)
     }
 
+    /// Un comando locale (`/login`, `/model`) non apre un turno e nessun hook lo conferma: dopo
+    /// l'Invio la riga è vuota, ma la sessione risulterebbe per sempre «con del testo».
+    pub(crate) fn scorda_comando_locale(&self) {
+        let c = blocca(&self.consegna);
+        if c.bozza.inviata.is_some() && c.bozza.vuota() && !c.bozza.invio_recente(Instant::now()) {
+            self.bozza.store(false, Ordering::Release);
+        }
+    }
+
     pub(crate) fn testo_bozza(&self) -> Option<String> {
         let c = blocca(&self.consegna);
         let b = &c.bozza;
