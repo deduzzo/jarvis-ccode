@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.27] - 2026-12-31 01:56
+
 ### Novità
 
 - I comandi proposti dagli agenti si riconoscono quasi tutti, non più solo quelli con password o accesso: hanno un fondo colorato e **un clic li avvia** in un terminale. Quelli ricomposti da più righe, con un segnaposto da riempire o letti nell'output di uno strumento si scrivono soltanto e aspettano il tuo Invio.
