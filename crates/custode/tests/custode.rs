@@ -4162,7 +4162,7 @@ fn lavoro_affidato_direttamente() {
     std::thread::sleep(Duration::from_millis(600));
     assert!(!schermo_ora(&mut c, b).contains("Aggiorna il client"), "non interrompe un turno");
     ferma_su_prompt(d.path(), &mut c, b, &sb);
-    let t: String = aspetta_testo(&mut c, b, "col motivo").split_whitespace().collect();
+    let t = aspetta_unito(&mut c, b, "colmotivo.");
     assert!(t.contains("Lavoro") && t.contains("nonl'utente") && t.contains("Aggiornailclient"), "{t}");
     nello_stato(d.path(), "Aggiorna il client", false);
     // L'esito torna allo stesso modo.
@@ -4215,7 +4215,7 @@ fn lavoro_fra_account_diversi_dal_coordinatore() {
     ferma_su_prompt(d.path(), &mut c, k, &sk);
     let r = strumento(d.path(), x, &sx, "scrivi_a_sessione", lavoro).unwrap();
     assert!(r["inviato"] == true && r["diretto"] == false, "{r}");
-    aspetta_testo(&mut c, k, "con apri_sessione.");
+    aspetta_unito(&mut c, k, "conapri_sessione.");
     nello_stato(d.path(), "affidati\": []", false);
     ferma_su_prompt(d.path(), &mut c, b, &sb);
     let n = r["messaggio"].clone();
@@ -4223,9 +4223,23 @@ fn lavoro_fra_account_diversi_dal_coordinatore() {
     assert!(strumento(d.path(), x, &sx, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": b})).is_err());
     strumento(d.path(), k, &sk, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": "web"})).unwrap();
     assert!(strumento(d.path(), k, &sk, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": "web"})).is_err());
-    let t: String = aspetta_testo(&mut c, b, "col motivo").split_whitespace().collect();
+    let t = aspetta_unito(&mut c, b, "colmotivo.");
     assert!(t.contains("Rinominailcampo") && t.contains("«zeta»"), "{t}");
     cu.ferma();
+}
+
+/// Come `aspetta_testo`, senza spazi né a capo: una frase può spezzarsi a fine riga, o essere
+/// scritta solo a metà quando si legge lo schermo.
+fn aspetta_unito(c: &mut Cliente, id: u64, cerca: &str) -> String {
+    let fine = Instant::now() + S;
+    loop {
+        let t: String = schermo_ora(c, id).split_whitespace().collect();
+        if t.contains(cerca) {
+            return t;
+        }
+        assert!(Instant::now() < fine, "«{cerca}» non comparso nella sessione {id}: {t}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Chiudere il collegamento ferma ciò che non è ancora partito, e chi l'ha scritto lo sa.
@@ -4243,7 +4257,7 @@ fn collegamento_chiuso_ferma_i_messaggi_in_attesa() {
     c.manda(&Richiesta::ChiudiDiscussione { discussione: info.discussione });
     assert!(c.aspetta(S, |e| matches!(e, Evento::DiscussioneChiusa { .. })).is_some());
     ferma_su_prompt(d.path(), &mut c, a, &sa);
-    let t: String = aspetta_testo(&mut c, a, "Diceva").split_whitespace().collect();
+    let t = aspetta_unito(&mut c, a, "Diceva:");
     assert!(t.contains("hachiusoilcollegamento"), "{t}");
     ferma_su_prompt(d.path(), &mut c, b, &sb);
     std::thread::sleep(Duration::from_millis(1500));
@@ -4269,7 +4283,7 @@ fn lavoro_di_chi_viene_bloccato_non_parte() {
         strumento(d.path(), a, sa, "scrivi_a_sessione", serde_json::json!({"sessione": a_chi, "messaggio": testo, "lavoro": lavoro})).unwrap()
     };
     let n = manda(&sa, serde_json::json!("coordinatore"), "Primo lavoro", true)["messaggio"].clone();
-    aspetta_testo(&mut c, k, "apri_sessione.");
+    aspetta_unito(&mut c, k, "conapri_sessione.");
     nello_stato(d.path(), "affidati\": []", false);
     assert_eq!(manda(&sa, serde_json::json!(b), "Secondo lavoro", true)["diretto"], true);
     ferma_su_prompt(d.path(), &mut c, a, &sa);
@@ -4282,13 +4296,13 @@ fn lavoro_di_chi_viene_bloccato_non_parte() {
     h.manda(&Richiesta::Segnale { id: k, segreto: sk.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
     h.aspetta(S, |_| true);
     ferma_su_prompt(d.path(), &mut c, k, &sk);
-    let t: String = aspetta_testo(&mut c, k, "proponi_prompt").split_whitespace().collect();
-    assert!(t.contains("Secondolavoro") && t.contains("proponi_prompt"), "{t}");
+    let t = aspetta_unito(&mut c, k, "proponi_prompt");
+    assert!(t.contains("Secondolavoro"), "{t}");
     let sa = segreto_di(&mut c, a);
     manda(&sa, serde_json::json!(b), "Ho letto le date", false);
     ferma_su_prompt(d.path(), &mut c, b, &sb);
-    let t: String = aspetta_testo(&mut c, b, "Ho letto le date").split_whitespace().collect();
-    assert!(t.contains("nonfarlipersuoconto") && !t.contains("Secondolavoro"), "{t}");
+    let t = aspetta_unito(&mut c, b, "nonfarlipersuoconto");
+    assert!(t.contains("Holettoledate") && !t.contains("Secondolavoro"), "{t}");
     // Anche dopo la chiusura di chi l'ha affidato decide l'utente.
     c.manda(&Richiesta::Chiudi { id: a });
     assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id } if *id == a)).is_some());
@@ -4321,7 +4335,7 @@ fn lavoro_in_attesa_dopo_il_riavvio_o_la_chiusura() {
     h.manda(&Richiesta::Segnale { id: b, segreto: sb, evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
     strumento(d.path(), a, &sa, "scrivi_a_sessione", serde_json::json!({"sessione": b, "messaggio": "Secondo lavoro", "lavoro": true})).unwrap();
     c.manda(&Richiesta::Chiudi { id: b });
-    let t: String = aspetta_testo(&mut c, a, "Secondo lavoro").split_whitespace().collect();
+    let t = aspetta_unito(&mut c, a, "Secondolavoro");
     assert!(t.contains("nonèarrivato"), "{t}");
     cu.ferma();
 }
