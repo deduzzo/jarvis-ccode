@@ -7,6 +7,16 @@ use mosaico::{Minimi, Posto, Rett, TITOLO_H, Tessera};
 /// Quanto pesa una vicina rispetto a una lontana, quando non entrano tutte leggibili.
 pub const PESO_VICINA: f32 = 2.5;
 pub const PESO_LONTANA: f32 = 1.;
+/// Una vicina che lavora o aspetta l'utente: è anche un po' più alta delle altre vicine.
+pub const PESO_AL_LAVORO: f32 = 4.;
+const PIU_ALTA: f32 = 1.5;
+/// Le altezze da provare, dalla preferita.
+pub const ALTEZZE: [f32; 4] = [PIU_ALTA, 1.75, 1.25, 2.];
+
+/// L'altezza relativa di una tessera nella sua colonna.
+pub fn altezza(peso: f32) -> f32 {
+    if peso >= PESO_AL_LAVORO { PIU_ALTA } else { 1. }
+}
 /// Le proporzioni ammesse fra una colonna (o riga) delle vicine e una delle lontane.
 const RAPPORTI: [f32; 6] = [1., 1.25, 1.5, 1.75, 2., 3.];
 /// Una vicina deve restare almeno tanto più grande di una lontana.
@@ -20,7 +30,8 @@ pub const PRESA: f32 = 6.;
 pub const SOGLIA_TRASCINAMENTO: f32 = 2.;
 
 /// `n` tessere in `c` colonne, dall'alto in basso; quelle in più vanno nelle colonne esterne.
-/// Una colonna con una tessera in meno dà due celle alla prima.
+/// Una colonna con una tessera in meno dà due celle alla prima. Con pesi diversi ogni colonna si
+/// divide in proporzione.
 fn griglia(r: Rett, ts: &[Tessera], c: usize) -> Vec<(u64, Rett)> {
     if ts.is_empty() {
         return Vec::new();
@@ -29,9 +40,21 @@ fn griglia(r: Rett, ts: &[Tessera], c: usize) -> Vec<(u64, Rett)> {
     let righe = ts.len().div_ceil(c);
     let (w, h) = (r.w / c as f32, r.h / righe as f32);
     let mut fuori = Vec::new();
+    let tutte_uguali = uguali(ts);
     let mut ts = ts.iter();
     for i in 0..c {
         let n = per + usize::from(i >= c - resto);
+        if !tutte_uguali {
+            let colonna: Vec<_> = ts.by_ref().take(n).collect();
+            let totale: f32 = colonna.iter().map(|t| t.peso).sum();
+            let mut y = r.y;
+            for t in colonna {
+                let h = r.h * t.peso / totale;
+                fuori.push((t.id, Rett { x: r.x + w * i as f32, y, w, h }));
+                y += h;
+            }
+            continue;
+        }
         let mut riga = 0;
         for (j, t) in ts.by_ref().take(n).enumerate() {
             let celle = if j == 0 { 1 + righe - n } else { 1 };
@@ -40,6 +63,10 @@ fn griglia(r: Rett, ts: &[Tessera], c: usize) -> Vec<(u64, Rett)> {
         }
     }
     fuori
+}
+
+fn uguali(ts: &[Tessera]) -> bool {
+    ts.iter().all(|t| t.peso == ts[0].peso)
 }
 
 /// Quante colonne per zona, se le lontane stanno a destra o sotto, e la parte delle vicine.
@@ -88,6 +115,12 @@ pub fn quasi(a: Rett, b: Rett) -> bool {
 
 /// Quanto pesa, in [`costo`], una disposizione con misure quasi uguali.
 const QUASI: f32 = 4.;
+
+/// Fra le tessere intere ce ne sono due diverse per pochi punti?
+pub fn sfalsate(p: &[(u64, Posto)]) -> bool {
+    let r: Vec<_> = p.iter().filter_map(|(id, q)| if let Posto::Intera(r) = q { Some((*id, *r)) } else { None }).collect();
+    sfalsati(&r) > 0.
+}
 
 fn sfalsati(p: &[(u64, Rett)]) -> f32 {
     let c_e = p.iter().enumerate().any(|(i, (_, a))| p[..i].iter().any(|(_, b)| quasi(*a, *b)));
@@ -164,6 +197,13 @@ pub fn disponi(r: Rett, vicine: &[Tessera], lontane: &[Tessera], confine: Option
 }
 
 fn scegli(r: Rett, v: &[Tessera], l: &[Tessera], confine: Option<Confine>, m: Minimi) -> Option<Vec<(u64, Rett)>> {
+    // Se con misure diverse qualcuna non si leggerebbe, meglio tutte uguali che una in meno.
+    let pari = |ts: &[Tessera]| ts.iter().map(|t| Tessera { peso: 1., ..*t }).collect::<Vec<_>>();
+    scegli_con_pesi(r, v, l, confine, m)
+        .or_else(|| (!uguali(v) || !uguali(l)).then(|| scegli_con_pesi(r, &pari(v), &pari(l), confine, m)).flatten())
+}
+
+fn scegli_con_pesi(r: Rett, v: &[Tessera], l: &[Tessera], confine: Option<Confine>, m: Minimi) -> Option<Vec<(u64, Rett)>> {
     let massime = ((r.w / m.w + 0.001) as usize).max(1);
     let due = !v.is_empty() && !l.is_empty();
     let entrano = |t| Some(applica(r, v, l, t)).filter(|p| p.iter().all(|(_, r)| m.leggibile(*r)));
@@ -358,6 +398,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Fra le vicine chi lavora è un po' più alta; se così qualcuna non si legge, tutte uguali.
+    #[test]
+    fn chi_lavora_e_un_po_piu_grande() {
+        for (v, l) in [(2, 0), (3, 0), (3, 3), (5, 2)] {
+            let mut vicine = ts(0..v);
+            vicine[0].peso = PIU_ALTA;
+            let p = disponi(R, &vicine, &ts(v..v + l), None, M).unwrap();
+            let x = rett(&p, 0).x;
+            let stessa_colonna: Vec<_> = (1..v).map(|id| rett(&p, id)).filter(|r| (r.x - x).abs() < 0.1).collect();
+            assert!(stessa_colonna.iter().all(|r| (rett(&p, 0).h / r.h - PIU_ALTA).abs() < 0.01), "{v}+{l}: {p:?}");
+            assert_eq!(x, R.x, "la prima tocca la scelta");
+            let tutte: f32 = (0..v + l).map(|id| area(rett(&p, id))).sum();
+            assert!((tutte - area(R)).abs() < 5.);
+        }
+        let basso = Rett { w: 250., h: 260., ..R };
+        let mut due = ts(0..2);
+        due[0].peso = PIU_ALTA;
+        let p = disponi(basso, &due, &[], None, M).unwrap();
+        assert_eq!(rett(&p, 0).h, rett(&p, 1).h);
     }
 
     #[test]

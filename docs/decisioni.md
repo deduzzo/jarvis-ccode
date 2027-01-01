@@ -280,3 +280,6 @@ L'utente le ha volute tutte. Il progetto è in `docs/superpowers/specs/2026-12-2
 - **Consiglio e suggerimento restano due cose.** Il consiglio dice che cosa fare, il suggerimento è un messaggio pronto. Il consiglio va nel prompt senza Invio perché di solito va adattato.
 - **Pulizia dei terminali.** La fa il custode, che vede i processi. Nel dubbio non chiude: un comando in corso, un lavoro in sottofondo, un deploy o la tastiera lo trattengono.
 - **La × di un riquadro non risponde.** Chiudere non deve far arrivare all'agente un «rimandato» che l'utente non ha scelto.
+- **Posto e misura sono due cose.** Chieste dall'utente e in parte in contrasto con «ferme lontane» del 2026-12-22. Il posto segue l'ultima attività (15 minuti), la misura il lavoro in corso. Lo scambio di posto resta solo fra due tessere che si toccano: con una lontana mandava dall'altro lato quella appena lasciata.
+- **1,5 volte, non libera.** L'altezza di chi lavora si prova a 1,5, poi 1,75, 1,25 e 2: vale la prima che non lascia righe diverse di pochi punti.
+- **Il nome non si restringe.** Cedono prima le misure, i nomi delle sessioni collegate e lo stato. `(+2)` accanto al nome sono i sottoagenti, `⇄ +2` i collegamenti.

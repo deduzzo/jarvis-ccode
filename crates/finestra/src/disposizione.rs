@@ -13,7 +13,7 @@ use crate::{
     aspetto, coordinatore_vista,
     impostazioni::{LARGHEZZA_ATTIVA, Preset},
     retro,
-    vicinanza::MOUSE_FERMO,
+    vicinanza::{MOUSE_FERMO, Zona},
     zone,
 };
 
@@ -79,6 +79,16 @@ impl Finestra {
         }
     }
 
+    /// `b` toccava `a` nell'ultima disposizione del mosaico, di fianco o sotto?
+    fn accanto(&self, a: u64, b: u64) -> bool {
+        let posto = |id| {
+            let d = self.disposizione.as_ref().filter(|d| d.primo_piano.is_none())?;
+            d.posti.iter().find_map(|&(i, Posto::Intera(r) | Posto::SoloTitolo(r))| (i == id).then_some(r))
+        };
+        let tocca = |x: f32, y: f32| (x - y).abs() < 1.;
+        posto(a).zip(posto(b)).is_some_and(|(a, b)| tocca(a.x + a.w, b.x) || tocca(b.x + b.w, a.x) || tocca(a.y + a.h, b.y))
+    }
+
     /// Le tessere nell'ordine delle zone, col peso della loro zona.
     fn per_zone(&mut self, attive: &[(u64, bool)], cx: &mut Context<Self>) -> Vec<Tessera> {
         let fermo = self.sotto_il_mouse().is_some();
@@ -95,17 +105,24 @@ impl Finestra {
         self.a_sinistra = self.attivo.filter(c_e).or(prima.filter(c_e));
         if let (Some(p), Some(n)) = (prima, self.a_sinistra)
             && p != n
+            && c_e(&p)
         {
-            self.vicinanza.scelta(p, n);
+            let accanto = self.accanto(p, n);
+            self.vicinanza.scelta(p, n, accanto, ora);
         }
-        let (vicine, lontane): (Vec<u64>, Vec<u64>) =
-            self.vicinanza.ordine().iter().copied().filter(|id| Some(*id) != self.a_sinistra).partition(|id| self.vicinanza.vicina(*id));
+        let (vicine, lontane): (Vec<_>, Vec<_>) =
+            self.vicinanza.fila().iter().copied().filter(|(id, _)| Some(*id) != self.a_sinistra).partition(|(_, z)| *z != Zona::Lontana);
+        let peso = |id: u64| {
+            let lavora = vicine.iter().any(|v| *v == (id, Zona::AlLavoro));
+            Tessera { id, peso: if lavora { zone::PESO_AL_LAVORO } else { zone::PESO_VICINA } }
+        };
+        let in_ordine: Vec<u64> = vicine.iter().map(|(id, _)| *id).collect();
         let discussioni: Vec<_> = self.discussioni.values().cloned().collect();
-        coordinatore_vista::ordine_discussioni(&vicine, &discussioni)
+        coordinatore_vista::ordine_discussioni(&in_ordine, &discussioni)
             .into_iter()
             .chain(self.a_sinistra)
-            .map(|id| Tessera { id, peso: zone::PESO_VICINA })
-            .chain(lontane.into_iter().map(|id| Tessera { id, peso: zone::PESO_LONTANA }))
+            .map(peso)
+            .chain(lontane.into_iter().map(|(id, _)| Tessera { id, peso: zone::PESO_LONTANA }))
             .collect()
     }
 
@@ -181,8 +198,8 @@ impl Finestra {
         let posti = if primo_piano.is_some() {
             aree.disponi(&pesi, ferma, primo_piano, minimi)
         } else {
-            let vicine: BTreeSet<u64> = pesi.iter().filter(|t| t.peso == zone::PESO_VICINA).map(|t| t.id).collect();
-            let uguali: Vec<_> = pesi.iter().map(|t| Tessera { peso: 1., ..*t }).collect();
+            let vicine: BTreeSet<u64> = pesi.iter().filter(|t| t.peso >= zone::PESO_VICINA).map(|t| t.id).collect();
+            let uguali: Vec<_> = pesi.iter().map(|t| Tessera { peso: zone::altezza(t.peso), ..*t }).collect();
             match a_sinistra {
                 // Il suo posto non dipende dalle altre: chi ci scrive non la vede muoversi.
                 Some((id, quota)) => aree.con_attiva(&uguali, &vicine, id, quota, confine, minimi),
@@ -215,7 +232,7 @@ impl Finestra {
             return None;
         }
         let zona = |vicine: bool| -> Option<Vec<Rett>> {
-            let ids = d.pesi.iter().filter(|t| d.a_sinistra.is_none_or(|(id, _)| id != t.id) && (t.peso == zone::PESO_VICINA) == vicine);
+            let ids = d.pesi.iter().filter(|t| d.a_sinistra.is_none_or(|(id, _)| id != t.id) && (t.peso >= zone::PESO_VICINA) == vicine);
             // Con qualcuna ridotta al titolo la disposizione è un'altra.
             ids.map(|t| d.posti.iter().find_map(|&(id, p)| match p {
                 Posto::Intera(r) if id == t.id => Some(r),

@@ -254,6 +254,54 @@ pub fn titolo(nome: &str, agenti: u32) -> String {
     if agenti == 0 { nome.to_string() } else { format!("{nome} (+{agenti})") }
 }
 
+/// Quanto occupano, in punti, le parti della barra del titolo.
+#[derive(Clone, Copy, Default)]
+pub struct Ingombri {
+    /// Il solo nome, e il nome con ciò che lo segue (sottoagenti, sola lettura, scorrimento).
+    pub nome: f32,
+    pub completo: f32,
+    /// I collegamenti con altre sessioni: scritti per intero, o solo quanti sono.
+    pub estesi: f32,
+    pub contati: f32,
+    /// Contesto alto, blocco, processi appesi.
+    pub avvisi: f32,
+    /// Locale, Codex o Goose.
+    pub marchio: f32,
+    /// La scritta dello stato, e il minimo per capirla se si accorcia.
+    pub stato: f32,
+    pub stato_minimo: f32,
+    /// Il pulsante dell'aspetto.
+    pub pulsante: f32,
+    pub misure: f32,
+}
+
+/// Che cosa entra nella barra del titolo.
+#[derive(Debug, PartialEq)]
+pub struct Barra {
+    /// La larghezza che il nome non cede a nessuno.
+    pub nome: f32,
+    pub completo: bool,
+    pub estesi: bool,
+    pub stato: bool,
+    pub pulsante: bool,
+    pub misure: bool,
+}
+
+/// Prima il nome, poi quanti collegamenti e gli avvisi; il resto solo se avanza posto, senza
+/// lasciare mozziconi. Con `pulsanti` da premere il nome si ferma a metà barra.
+pub fn barra(w: f32, i: Ingombri, pulsanti: bool) -> Barra {
+    let fissi = i.avvisi + i.marchio;
+    let resto = i.stato + i.pulsante;
+    let estesi = i.nome + fissi + resto + i.estesi <= w;
+    let usato = fissi + if estesi { i.estesi } else { i.contati };
+    let completo = i.completo + usato + resto <= w;
+    let titolo = if completo { i.completo } else { i.nome };
+    let limite = if pulsanti { w / 2. } else { (w - i.contati - i.avvisi).max(w / 2.) };
+    let stato = titolo + usato + i.stato.min(i.stato_minimo) <= w;
+    let pulsante = titolo + usato + if stato { i.stato.min(i.stato_minimo) } else { 0. } + i.pulsante <= w;
+    Barra { nome: titolo.min(limite).max(0.), completo, estesi, stato, pulsante, misure: titolo + usato + resto + i.misure <= w }
+}
+
 /// Colori dei motori diversi da Claude, gli stessi del pannello «Nuova sessione».
 pub const COLORE_CODEX: u32 = 0x7fd8a8;
 pub const COLORE_GOOSE: u32 = 0x8fc7ff;
@@ -312,6 +360,23 @@ mod tests {
         assert_eq!(di(3), 8.);
         assert_eq!(di(1), pesi(&s, attivo, None, &[], None).iter().find(|t| t.id == 1).unwrap().peso);
         assert_eq!(e.di(ora + EVIDENZA), None, "dopo qualche secondo finisce");
+    }
+
+    #[test]
+    fn nella_barra_il_nome_viene_prima_dei_collegamenti() {
+        let i = Ingombri { nome: 90., completo: 180., estesi: 320., contati: 40., stato: 60., stato_minimo: 40., pulsante: 20., misure: 100., ..Default::default() };
+        let b = |nome, si: [bool; 5]| Barra { nome, completo: si[0], estesi: si[1], stato: si[2], pulsante: si[3], misure: si[4] };
+        assert_eq!(barra(700., i, false), b(180., [true; 5]));
+        assert_eq!(barra(560., i, false), b(90., [false, true, true, true, false]));
+        assert_eq!(barra(400., i, false), b(180., [true, false, true, true, true]));
+        // La tessera più piccola: il nome c'è tutto, poi il numero, e niente mozziconi.
+        assert_eq!(barra(180., i, false), b(90., [false, false, true, false, false]));
+        assert_eq!(barra(155., i, false), b(90., [false, false, false, true, false]));
+        assert_eq!(barra(135., i, false), b(90., [false; 5]));
+        // Un nome più lungo della barra lascia il posto al solo numero, e agli avvisi.
+        assert_eq!(barra(140., Ingombri { nome: 200., ..i }, false).nome, 100.);
+        assert_eq!(barra(140., Ingombri { nome: 200., avvisi: 90., ..i }, false).nome, 70.);
+        assert_eq!(barra(300., Ingombri { nome: 200., ..i }, true).nome, 150., "i pulsanti restano premibili");
     }
 
     #[test]

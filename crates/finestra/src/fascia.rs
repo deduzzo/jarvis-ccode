@@ -22,6 +22,12 @@ pub(crate) fn bottone(testo: &str, colore: u32) -> gpui::Div {
 /// L'altezza della barra quando il coordinatore non è acceso.
 pub const SPENTA_H: f32 = 30.;
 
+/// Quante sono le discussioni in corso, quando i nomi non entrano. `(+2)` accanto al nome sono invece
+/// i sottoagenti.
+pub(crate) fn contati(n: usize) -> String {
+    format!("⇄ +{n}")
+}
+
 impl Finestra {
     pub(crate) fn zoom_coord(&mut self, verso: i32, cx: &mut Context<Self>) {
         let attuale = self.imp.coordinatore.carattere.unwrap_or(self.carattere_coord).max(self.imp.minima);
@@ -436,11 +442,47 @@ impl Finestra {
 
     /// Nel titolo: la discussione da confermare (Consenti/Nega) o quella in corso, con il segno di
     /// chi aspetta e la chiusura.
-    pub(crate) fn segni_discussione(&self, id: u64, movimento_ridotto: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Se non sono `estesi`, di quelle in corso si vede solo quante sono.
+    pub(crate) fn segni_discussione(&self, id: u64, estesi: bool, movimento_ridotto: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // Prima quelle da confermare, poi quelle in corso: ognuna con i suoi comandi.
         let mut v: Vec<&protocollo::InfoDiscussione> = self.discussioni.values().filter(|d| d.da == id && !d.confermata).collect();
-        v.extend(self.discussioni.values().filter(|d| d.confermata && (d.da == id || d.a == id)));
-        v.into_iter().filter_map(|d| self.segno_discussione(d, id, movimento_ridotto, cx)).collect()
+        if estesi {
+            v.extend(self.collegamenti(id));
+        }
+        let mut segni: Vec<AnyElement> = v.into_iter().filter_map(|d| self.segno_discussione(d, id, movimento_ridotto, cx)).collect();
+        let testi = self.testi_collegamenti(id);
+        if !estesi && !testi.is_empty() {
+            let elenco = testi.join("\n");
+            segni.push(
+                div()
+                    .id(("collegamenti", id))
+                    .debug_selector(move || format!("collegamenti-{id}"))
+                    .flex_none()
+                    .text_color(rgb(0xd9ccff))
+                    .child(contati(testi.len()))
+                    .tooltip(move |_, cx| cx.new(|_| Suggerimento(elenco.clone())).into())
+                    .into_any_element(),
+            );
+        }
+        segni
+    }
+
+    fn collegamenti(&self, id: u64) -> impl Iterator<Item = &protocollo::InfoDiscussione> {
+        self.discussioni.values().filter(move |d| d.confermata && (d.da == id || d.a == id))
+    }
+
+    /// Le discussioni in corso della sessione, come si leggono nel titolo.
+    pub(crate) fn testi_collegamenti(&self, id: u64) -> Vec<String> {
+        self.collegamenti(id).map(|d| self.testo_discussione(d, id).0).collect()
+    }
+
+    fn testo_discussione(&self, d: &protocollo::InfoDiscussione, id: u64) -> (String, bool) {
+        let altro = if d.da == id { self.nome_di(d.a, &d.progetto) } else { self.nome_di(d.da, "?") };
+        match d.attesa {
+            Some((chi, _)) if chi == id => (format!("⇄ aspetta «{altro}»"), true),
+            Some((_, a)) if a == id => (format!("⇄ risponde a «{altro}»"), true),
+            _ => (format!("⇄ con «{altro}»"), false),
+        }
     }
 
     fn segno_discussione(&self, d: &protocollo::InfoDiscussione, id: u64, movimento_ridotto: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -473,12 +515,7 @@ impl Finestra {
                     .into_any_element(),
             );
         }
-        let altro = if d.da == id { self.nome_di(d.a, &d.progetto) } else { self.nome_di(d.da, "?") };
-        let (testo, aspetta) = match d.attesa {
-            Some((chi, _)) if chi == id => (format!("⇄ aspetta «{altro}»"), true),
-            Some((_, a)) if a == id => (format!("⇄ risponde a «{altro}»"), true),
-            _ => (format!("⇄ con «{altro}»"), false),
-        };
+        let (testo, aspetta) = self.testo_discussione(d, id);
         let segno = div().flex_none().text_color(rgb(VIOLA)).child("●");
         let segno = if aspetta && !movimento_ridotto {
             segno

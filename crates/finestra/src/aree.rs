@@ -216,11 +216,21 @@ impl Aree {
     }
 
     /// Le `vicine` grandi dalla parte della scelta, le altre piccole verso l'esterno. L'ordine è
-    /// quello di `tessere`, i pesi sono i fattori manuali.
+    /// quello di `tessere`; un peso sopra 1 dice chi è al lavoro.
     pub fn zone(&self, tessere: &[Tessera], vicine: &BTreeSet<u64>, confine: Option<Confine>, minimi: Minimi) -> Vec<(u64, Posto)> {
         if self.specchiata() {
             return self.ribalta_posti(self.ribaltata().zone(tessere, vicine, confine, minimi));
         }
+        // Chi lavora è un po' più alta: di quanto, lo decide la prima misura che non lascia righe
+        // sfalsate di pochi punti. Alla peggio tutte uguali.
+        let prova = |alta: f32| {
+            let ts: Vec<_> = tessere.iter().map(|t| Tessera { peso: if t.peso > 1. { alta } else { 1. }, ..*t }).collect();
+            self.zone_con(&ts, vicine, confine, minimi)
+        };
+        zone::ALTEZZE.into_iter().map(prova).find(|p| !zone::sfalsate(p)).unwrap_or_else(|| prova(1.))
+    }
+
+    fn zone_con(&self, tessere: &[Tessera], vicine: &BTreeSet<u64>, confine: Option<Confine>, minimi: Minimi) -> Vec<(u64, Posto)> {
         let (v, l): (Vec<_>, Vec<_>) = tessere.iter().copied().partition(|t| vicine.contains(&t.id));
         let a = self.mosaico;
         // Se non entrano tutte, le lontane sono le prime a ridursi al titolo.
@@ -640,22 +650,39 @@ mod tests {
     #[test]
     fn niente_sfalsamenti_di_pochi_punti() {
         let (mut provate, mut storte) = (0, Vec::new());
+        let (mut piu_grandi, mut confronti) = (0, 0);
         for preset in [Preset::Fascia, Preset::Destra, Preset::Sinistra, Preset::Riquadro, Preset::RiquadroSinistra, Preset::Separata] {
             for (vw, vh) in [(1280., 800.), (1440., 900.), (1600., 1000.), (1728., 1117.), (1920., 1080.), (2560., 1440.)] {
                 let a = calcola(vw, vh, Some(&con(preset)));
                 for n in 2..13 {
                     for quante in 0..n {
                         let vicine: BTreeSet<u64> = (2..2 + quante).collect();
-                        let p = a.con_attiva(&tante(n), &vicine, 1, 0.6, None, LEGGIBILE);
-                        let rs: Vec<_> = p.iter().filter(|(id, q)| *id != 1 && matches!(q, Posto::Intera(_))).map(|(_, q)| rett(*q)).collect();
-                        provate += 1;
-                        if let Some((r, q)) = rs.iter().enumerate().find_map(|(i, r)| rs[..i].iter().find(|q| zone::quasi(*r, **q)).map(|q| (r, q))) {
-                            storte.push(format!("{preset:?} {vw}×{vh}, {n} con {quante} attive: {r:?} e {q:?}"));
+                        // Chi lavora è più alta: nessuna, una, metà o tutte le vicine.
+                        for lavorano in BTreeSet::from([0, 1.min(quante), quante / 2, quante]) {
+                            let peso = |id| zone::altezza(if id >= 2 && id < 2 + lavorano { zone::PESO_AL_LAVORO } else { 1. });
+                            let ts: Vec<_> = (1..=n).map(|id| Tessera { id, peso: peso(id) }).collect();
+                            let p = a.con_attiva(&ts, &vicine, 1, 0.6, None, LEGGIBILE);
+                            let rs: Vec<_> = p.iter().filter(|(id, q)| *id != 1 && matches!(q, Posto::Intera(_))).map(|(_, q)| rett(*q)).collect();
+                            provate += 1;
+                            // Se entrano tutte intere, chi lavora è più grande delle altre della sua
+                            // colonna, salvo quando per leggerle tutte devono restare uguali.
+                            let intere = rs.len() as u64 == n - 1;
+                            let vicina = |id| p.iter().find_map(|(i, q)| if let (true, Posto::Intera(r)) = (*i == id, q) { Some(*r) } else { None });
+                            for a in (2..2 + lavorano).filter_map(vicina) {
+                                for b in (2 + lavorano..2 + quante).filter_map(vicina).filter(|b| intere && b.x == a.x) {
+                                    piu_grandi += usize::from(a.h > 1.2 * b.h);
+                                    confronti += 1;
+                                }
+                            }
+                            if let Some((r, q)) = rs.iter().enumerate().find_map(|(i, r)| rs[..i].iter().find(|q| zone::quasi(*r, **q)).map(|q| (r, q))) {
+                                storte.push(format!("{preset:?} {vw}×{vh}, {n} con {quante} vicine e {lavorano} al lavoro: {r:?} e {q:?}"));
+                            }
                         }
                     }
                 }
             }
         }
+        assert!(piu_grandi * 10 >= confronti * 8, "chi lavora si distingue: {piu_grandi} su {confronti}");
         assert!(storte.is_empty(), "{} su {provate}:\n{}", storte.len(), storte.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
     }
 

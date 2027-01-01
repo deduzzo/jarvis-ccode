@@ -729,6 +729,39 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiDomanda { .. })));
 }
 
+/// Con più collegamenti il nome resta intero: nella tessera stretta di loro si vede il numero.
+#[gpui::test]
+fn il_nome_viene_prima_dei_collegamenti(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, _rx) = banco(cx, d.path().join("impostazioni.json"));
+    let nome = "gestionale-presenze";
+    vista.update(cx, |f, _| {
+        f.attiva(1);
+        f.tessere.iter_mut().find(|t| t.info.id == 2).unwrap().info.nome = nome.into();
+        for (n, altro) in [(4, 1), (5, 3)] {
+            let info = protocollo::InfoDiscussione {
+                discussione: n, da: 2, a: altro, progetto: "un-altro-progetto".into(), argomento: "come va?".into(), confermata: true, attesa: None,
+            };
+            f.evento(Evento::Discussione { info });
+        }
+    });
+    for (w, estesi) in [(700., false), (840., false), (2600., true)] {
+        cx.simulate_resize(size(px(w), px(750.)));
+        cx.run_until_parked();
+        let (tessera, lettera) = vista.update(cx, |f, _| {
+            let mosaico = f.celle[&2].0;
+            (f.rett[&2], mosaico)
+        });
+        let n = cx.debug_bounds("nome-tessera-2").unwrap();
+        assert!(f32::from(n.size.width) >= nome.len() as f32 * lettera.min(6.6), "{w}: {n:?} in {tessera:?}");
+        let c = cx.debug_bounds("collegamenti-2");
+        assert_eq!(c.is_none(), estesi, "{w}: {tessera:?}");
+        if let Some(c) = c {
+            assert!(c.left() >= n.right() && f32::from(c.right()) <= tessera.x + tessera.w, "{w}: {c:?} in {tessera:?}");
+        }
+    }
+}
+
 /// Come se il riquadro fosse in vista da un po'.
 fn aspetta_riquadro(vista: &Entity<Finestra>, cx: &mut VisualTestContext) {
     vista.update(cx, |f, _| f.scelte_comparse.values_mut().for_each(|(_, da)| *da -= Duration::from_secs(1)));
@@ -1148,12 +1181,37 @@ fn chi_lavora_sta_accanto_alla_scelta_ed_e_piu_grande(cx: &mut TestAppContext) {
         passa(&vista, cx, Duration::from_secs(5));
         assert_eq!(posti(&vista, cx), p);
     }
-    // Se resta ferma si allontana e si riduce; la scelta non si muove mai.
+    // Se resta ferma si riduce ma le resta accanto; la scelta non si muove mai.
     stato(&vista, cx, 4, AspettaPrompt);
     passa(&vista, cx, vicinanza::TARDI);
     let dopo = posti(&vista, cx);
     assert_eq!(dopo[&1], p[&1]);
     assert!(area(dopo[&4]) < area(p[&4]) && area(dopo[&5]) > 1.2 * area(dopo[&4]), "{dopo:?}");
+    assert!((dopo[&4].x - bordo).abs() < 0.1, "dall'altro lato: {dopo:?}");
+    // Solo quando non è più recente lascia il posto.
+    passa(&vista, cx, vicinanza::RECENTE);
+    let tardi = posti(&vista, cx);
+    assert!(area(tardi[&4]) < area(dopo[&4]) && tardi[&1] == p[&1], "{tardi:?}");
+}
+
+/// Scegliendone una lontana, quella appena lasciata resta accanto invece di finire al suo posto.
+#[gpui::test]
+fn quella_appena_lasciata_non_finisce_dall_altro_lato(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx) = banco_zone(cx, d.path().join("impostazioni.json"));
+    let lontana = |p: &std::collections::BTreeMap<u64, Rett>| {
+        let bordo = p.values().map(|r| r.x).fold(0., f32::max).max(p[&1].x + p[&1].w);
+        [2, 6, 7].into_iter().find(|id| (p[id].x - bordo).abs() < 0.1 || p[id].y > p[&4].y.max(p[&5].y)).unwrap()
+    };
+    let p = posti(&vista, cx);
+    let bordo = p[&1].x + p[&1].w;
+    let nuova = lontana(&p);
+    premi(cx, p[&nuova], 60., 1);
+    let dopo = posti(&vista, cx);
+    assert_eq!(dopo[&nuova], p[&1]);
+    assert!((dopo[&1].x - bordo).abs() < 0.1, "la 1 è finita lontano: {dopo:?}");
+    let lontane: Vec<_> = [2, 6, 7].into_iter().filter(|id| *id != nuova).collect();
+    assert!(lontane.iter().all(|id| dopo[&1].w * dopo[&1].h > dopo[id].w * dopo[id].h), "{dopo:?}");
 }
 
 #[gpui::test]

@@ -2364,7 +2364,6 @@ impl Render for Finestra {
             let riga_h = if riga_coord.is_some() { consiglio::altezza(f, ch) } else { 0. };
             let extra_h = riga_h + avvisi_h + if self.suggerimento_riserva(id) { ch } else { 0. };
             let suggerimento = if intera && self.gesto.is_none() { self.suggerimento(id, d.w - 4. - 2. * rientro_x, ch, f, cx) } else { None };
-            let segno_discussione = self.segni_discussione(id, movimento_ridotto, cx);
             let pulsante_aspetto = intera.then(|| self.pulsante_aspetto(id, tema.titolo_testo, cx));
             let segno_revisione = self.segno_revisione(id, cx);
             let scelta_aspetto = (intera && self.aspetto_aperto == Some(id)).then(|| self.scelta_aspetto(id, chiave_aspetto, cx));
@@ -2373,6 +2372,52 @@ impl Render for Finestra {
                 .then(|| self.riquadro_scelta(id, d, d.h - 4. - titolo_h, cx))
                 .flatten();
             let segno_deploy = if riquadro.is_none() { self.segno_deploy(id, cx) } else { None };
+            // Nella barra il nome viene prima di tutto: si decide qui che cosa ci sta insieme.
+            let lettera = mosaico_vista::cella(titolo_font, rapporto).0;
+            let largo = |s: &str| s.chars().count() as f32 * lettera;
+            let spazio_barra = d.w - 2. * PULSANTE_PRIMO_PIANO_W;
+            let gap = if spazio_barra < 400. { 4. } else { 8. };
+            let testi_collegamenti = self.testi_collegamenti(id);
+            let in_discussione = protocollo::stato::in_discussione(id, self.discussioni.values());
+            let pulsanti = self.da_chiudere == Some(id)
+                || riquadro.is_none()
+                    && (segno_deploy.is_some()
+                        || self.richieste.della(id).is_some()
+                        || self.domande.iter().any(|q| q.1 == id)
+                        || self.discussioni.values().any(|d| d.da == id && !d.confermata));
+            let Some(t) = self.tessera(id) else { continue };
+            let sintesi = t.info.sintesi;
+            let deploy = self.deploy.values().any(|(d, _)| d.id == id && d.terminale.is_none());
+            let in_attesa = deploy || self.richieste.della(id).is_some() || self.domande.iter().any(|q| q.1 == id);
+            let lavora = lavoro::lavora(sintesi, in_attesa);
+            lavorano |= lavora;
+            let agenti = t.misure.map_or(0, |m| m.0);
+            let nome = mosaico_vista::titolo(&t.info.nome, agenti);
+            let nome = if t.info.sola_lettura { format!("{nome} (sola lettura)") } else { nome };
+            let completo = if intera && t.griglia.scorrimento > 0 {
+                format!("{nome}  ↑{}", t.griglia.scorrimento)
+            } else {
+                nome
+            };
+            let attenzione = [t.attenzione.0.map(|_| 5.), t.attenzione.1.map(|_| 8.), t.appesi.2.then_some(4.)];
+            let ingombri = mosaico_vista::Ingombri {
+                nome: largo(&t.info.nome) + 2.,
+                completo: largo(&completo) + 2.,
+                // Il pallino, la chiusura e i loro margini.
+                estesi: testi_collegamenti.iter().map(|s| largo(s) + 2. * lettera + 16. + gap).sum(),
+                contati: if testi_collegamenti.is_empty() { 0. } else { largo(&fascia::contati(testi_collegamenti.len())) + gap },
+                avvisi: attenzione.into_iter().flatten().map(|n: f32| n * lettera + 8.).sum(),
+                marchio: mosaico_vista::marchio(&t.info).map_or(0., |(m, _)| largo(&m) + 10. + gap),
+                stato: largo(mosaico_vista::stato(t.info.sintesi, in_discussione).0) + gap,
+                stato_minimo: 8. * lettera + gap,
+                pulsante: if intera { 2. * lettera + 8. + gap } else { 0. },
+                misure: 17. * lettera + gap,
+            };
+            // Bordi, lucchetto e la stellina di chi lavora.
+            let posto = spazio_barra - 12. - 18. - gap - if lavora { titolo_font + gap } else { 0. };
+            let in_barra = mosaico_vista::barra(posto, ingombri, pulsanti);
+            let titolo = if in_barra.completo { completo } else { t.info.nome.clone() };
+            let segno_discussione = self.segni_discussione(id, in_barra.estesi, movimento_ridotto, cx);
             let Some(t) = self.tessere.iter_mut().find(|t| t.info.id == id) else { continue };
             let mut corpo = Vec::new();
             let mut zone = Vec::new();
@@ -2452,28 +2497,15 @@ impl Render for Finestra {
                     })
                     .collect();
             }
-            let agenti = t.misure.map_or(0, |m| m.0);
-            let nome = mosaico_vista::titolo(&t.info.nome, agenti);
             let lucchetto = Self::lucchetto(&t.info, if t.info.sola_lettura { tema.bordo_attivo } else { tema.titolo_testo }, cx);
-            let nome = if t.info.sola_lettura { format!("{nome} (sola lettura)") } else { nome };
             // Locale, Codex o Goose: un marchio col colore suo accanto al nome.
             let marchio = mosaico_vista::marchio(&t.info)
                 .map(|(testo, colore)| div().flex_none().px_1().rounded_sm().border_1().border_color(rgb(colore)).text_color(rgb(colore)).child(testo));
-            let titolo = if intera && t.griglia.scorrimento > 0 {
-                format!("{nome}  ↑{}", t.griglia.scorrimento)
-            } else {
-                nome
-            };
-            let sintesi = t.info.sintesi;
-            let deploy = self.deploy.values().any(|(d, _)| d.id == id && d.terminale.is_none());
-            let in_attesa = deploy || self.richieste.della(id).is_some() || self.domande.iter().any(|q| q.1 == id);
-            let lavora = lavoro::lavora(sintesi, in_attesa);
-            lavorano |= lavora;
             let fondo_titolo = if lavora { lavoro::barra(tema, forza) } else { tema.titolo };
             let (etichetta, colore_etichetta) = if self.da_chiudere == Some(id) {
                 ("× o Cmd+W ancora per chiudere, Esc per annullare", 0xff8f8f)
             } else {
-                mosaico_vista::stato(sintesi, protocollo::stato::in_discussione(id, self.discussioni.values()))
+                mosaico_vista::stato(sintesi, in_discussione)
             };
             // Una sessione ha chiesto di aprire un progetto e il coordinatore ha un dubbio.
             let domanda = self.domande.iter().find(|q| q.1 == id && riquadro.is_none()).map(|(n, _, progetto, motivo)| {
@@ -2519,7 +2551,6 @@ impl Render for Finestra {
                 None
             };
             // Una barra stretta mostra il tipo di richiesta senza troncare comandi e pulsanti.
-            let spazio_barra = d.w - 2. * PULSANTE_PRIMO_PIANO_W;
             let breve = avviso.filter(|_| spazio_barra < 600. && self.da_chiudere != Some(id));
             // Permesso o domanda di Claude: al permesso si risponde solo nel terminale.
             let richiesta = richiesta.filter(|_| breve.is_none()).cloned().map(|info| {
@@ -2588,31 +2619,35 @@ impl Render for Finestra {
                 .px_1()
                 .flex()
                 .justify_between()
-                .gap(px(if spazio_barra < 400. { 4. } else { 8. }))
+                .gap(px(gap))
                 .overflow_hidden()
                 .text_color(rgb(tema.titolo_testo))
                 .whitespace_nowrap()
                 .children(lucchetto)
                 .children(lavora.then(|| lavoro::stellina(id, stella, lavoro::segno(tema), titolo_font)))
                 .child(
-                    div().flex_1().min_w(px(if breve.is_some() { 0. } else { 56. })).overflow_hidden().font_weight(FontWeight::SEMIBOLD)
+                    div().flex_1().min_w(px(in_barra.nome)).overflow_hidden().text_ellipsis().debug_selector(move || format!("nome-tessera-{id}")).font_weight(FontWeight::SEMIBOLD)
                         .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),
                 )
                 .when_some(breve, |barra, tipo| {
-                    let testo = if spazio_barra > 260. && tipo != "aspetta te" { format!("{tipo} · aspetta te") } else { tipo.into() };
-                    barra.child(div().flex_none().text_color(rgb(mosaico_vista::CALDO)).child(testo))
+                    let lungo = in_barra.nome + largo(tipo) + 13. * lettera + gap;
+                    let testo = if lungo <= posto && tipo != "aspetta te" { format!("{tipo} · aspetta te") } else { tipo.into() };
+                    barra.child(div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().text_color(rgb(mosaico_vista::CALDO)).child(testo))
                 })
                 .when(breve.is_none(), |barra| {
-                    barra.children(marchio)
+                    // Subito dopo il nome: nella tessera stretta il resto esce dal bordo prima di loro.
+                    barra.children(segno_discussione)
+                        .children(marchio)
                         .children(segno_mockup)
-                        .children(segno_discussione)
                         .children(segno_deploy)
                         .children(richiesta)
                         .children(domanda)
                         .children(segno_revisione)
-                        .child(Self::strumenti(t, intera && spazio_barra > 300.))
-                        .child(div().flex_none().text_color(rgb(colore_etichetta)).child(etichetta))
-                        .children(pulsante_aspetto)
+                        .child(Self::strumenti(t, intera && in_barra.misure))
+                        .children((in_barra.stato || self.da_chiudere == Some(id)).then(|| {
+                            div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().text_color(rgb(colore_etichetta)).child(etichetta)
+                        }))
+                        .children(pulsante_aspetto.filter(|_| in_barra.pulsante))
                 });
             let tessera = div()
                 .absolute()

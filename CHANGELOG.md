@@ -11,6 +11,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Miglioramenti
+
+- Le sessioni attive di recente restano sempre accanto a quella in primo piano: chi ha appena finito e quella che hai appena lasciato non finiscono più dall'altro lato. Si allontanano dopo 15 minuti senza attività.
+- La misura delle sessioni segue il lavoro: fra le vicine, chi ha qualcosa in corso è un po' più grande di chi è fermo.
+
+### Correzioni
+
+- Il nome di una sessione si legge sempre, anche nelle tessere piccole. Dei collegamenti con altre sessioni, se non c'è posto, resta il numero: **⇄ +2**, con l'elenco al passaggio del mouse.
+
 ## [v0.5.27] - 2026-12-31 01:56
 
 ### Novità
