@@ -662,7 +662,8 @@ impl Finestra {
         };
         let n_pila = self.pila.quante() + self.standby.quante();
         let n_da_fare = self.richieste.quante() + self.domande.len() + self.mockup.quanti() + self.discussioni.values().filter(|d| !d.confermata).count()
-            + self.tessere.iter().filter(|t| self.deploy_da_decidere(t.info.id).is_some()).count();
+            + self.tessere.iter().filter(|t| self.deploy_da_decidere(t.info.id).is_some()).count()
+            + self.decisioni_nel_testo().count();
         let (in_corso, in_standby) = self.lavori();
         let lavori = in_corso.len() + in_standby.len();
         let larga = (vw - 2. * MARGINE).max(0.);
@@ -1018,6 +1019,7 @@ impl Finestra {
             argomento: d.argomento.clone(),
         }));
         voci.extend(self.tessere.iter().filter_map(|t| self.deploy_da_decidere(t.info.id)).map(|d| richieste::DaFare::Deploy { id: d.id, comando: d.comando.clone() }));
+        voci.extend(self.decisioni_nel_testo().map(|(id, testo)| richieste::DaFare::Decisione { id, testo }));
         let (in_corso, in_standby) = self.lavori();
         let sezione = |titolo: &str| {
             div().px_3().pt_2().pb(px(2.)).text_size(px(11.)).text_color(rgb(0x7f8ea8)).font_weight(FontWeight::SEMIBOLD).child(titolo.to_string())
@@ -1090,6 +1092,7 @@ impl Finestra {
                     }
                     richieste::DaFare::Apertura { progetto, .. } => ("↗", format!("Aprire «{progetto}»?"), String::new()),
                     richieste::DaFare::Mockup { domanda, .. } => ("◆", richieste::accorciato(&format!("Mockup: {domanda}"), 70), String::new()),
+                    richieste::DaFare::Decisione { testo, .. } => ("?", richieste::accorciato(testo, 70), String::new()),
                     richieste::DaFare::Deploy { comando, .. } => ("▶", richieste::accorciato(&format!("Deploy: {comando}"), 70), String::new()),
                     richieste::DaFare::Discussione { progetto, argomento, .. } => {
                         ("⇄", richieste::accorciato(&format!("Chiedere a «{progetto}»: {argomento}"), 70), String::new())
@@ -1115,7 +1118,7 @@ impl Finestra {
                     .overflow_hidden()
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(0x1d3a63)))
-                    .child(div().flex_none().w(px(14.)).flex().justify_center().text_color(rgb(mosaico_vista::CALDO)).child(segno))
+                    .child(div().flex_none().w(px(14.)).flex().justify_center().text_color(rgb(mosaico_vista::ATTESA)).child(segno))
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(nome))
                     .child(div().flex_1().overflow_hidden().text_color(rgb(0xc8d3e6)).child(testo))
                     .child(div().flex_none().text_color(rgb(0x7f8ea8)).child(eta))
@@ -2215,7 +2218,7 @@ impl Render for Finestra {
         let discussioni: Vec<protocollo::InfoDiscussione> = self.discussioni.values().cloned().collect();
         let stati: Vec<(u64, protocollo::Sintesi)> = coordinatore_vista::ordine_discussioni(&visibili, &discussioni)
             .into_iter()
-            .filter_map(|id| self.tessera(id).map(|t| (id, t.info.sintesi)))
+            .filter_map(|id| self.tessera(id).map(|t| (id, self.sintesi_vista(id, t.info.sintesi))))
             .collect();
         let aree = aree::calcola(vw, self.altezza_mosaico(vh), coord_id.map(|_| &self.imp.coordinatore));
         if coord_id.is_none() {
@@ -2393,7 +2396,8 @@ impl Render for Finestra {
                         || self.domande.iter().any(|q| q.1 == id)
                         || self.discussioni.values().any(|d| d.da == id && !d.confermata));
             let Some(t) = self.tessera(id) else { continue };
-            let sintesi = t.info.sintesi;
+            let sintesi = self.sintesi_vista(id, t.info.sintesi);
+            let decide = sintesi != t.info.sintesi;
             let deploy = self.deploy.values().any(|(d, _)| d.id == id && d.terminale.is_none());
             let in_attesa = deploy || self.richieste.della(id).is_some() || self.domande.iter().any(|q| q.1 == id);
             let lavora = lavoro::lavora(sintesi, in_attesa);
@@ -2415,7 +2419,7 @@ impl Render for Finestra {
                 contati: if testi_collegamenti.is_empty() { 0. } else { largo(&fascia::contati(testi_collegamenti.len())) + gap },
                 avvisi: attenzione.into_iter().flatten().map(|n: f32| n * lettera + 8.).sum(),
                 marchio: mosaico_vista::marchio(&t.info).map_or(0., |(m, _)| largo(&m) + 10. + gap),
-                stato: largo(mosaico_vista::stato(t.info.sintesi, in_discussione).0) + gap,
+                stato: largo(mosaico_vista::stato(sintesi, in_discussione).0) + gap,
                 stato_minimo: 8. * lettera + gap,
                 pulsante: if intera { 2. * lettera + 8. + gap } else { 0. },
                 misure: 17. * lettera + gap,
@@ -2508,7 +2512,13 @@ impl Render for Finestra {
             // Locale, Codex o Goose: un marchio col colore suo accanto al nome.
             let marchio = mosaico_vista::marchio(&t.info)
                 .map(|(testo, colore)| div().flex_none().px_1().rounded_sm().border_1().border_color(rgb(colore)).text_color(rgb(colore)).child(testo));
-            let fondo_titolo = if lavora { lavoro::barra(tema, forza) } else { tema.titolo };
+            let fondo_titolo = if lavora {
+                lavoro::barra(tema, forza)
+            } else if decide {
+                temi::mescola(tema.titolo, mosaico_vista::ATTESA, 0.25)
+            } else {
+                tema.titolo
+            };
             let (etichetta, colore_etichetta) = if self.da_chiudere == Some(id) {
                 ("× o Cmd+W ancora per chiudere, Esc per annullare", 0xff8f8f)
             } else {
@@ -2554,6 +2564,8 @@ impl Render for Finestra {
                 None
             } else if primo_piano.is_some_and(|p| p != id) {
                 mosaico_vista::avviso_striscia(sintesi, richiesta.map(|i| &i.tipo), domanda.is_some(), segno_mockup.is_some())
+            } else if decide && !attivo {
+                Some(sintesi.etichetta())
             } else {
                 None
             };
@@ -2606,7 +2618,7 @@ impl Render for Finestra {
                     .min_w(px(0.))
                     .flex()
                     .gap_1()
-                    .text_color(rgb(mosaico_vista::CALDO))
+                    .text_color(rgb(mosaico_vista::ATTESA))
                     .child(div().flex_shrink(1.).min_w(px(0.)).max_w(px(260.)).overflow_hidden().child(richieste::accorciato(&titolo, TITOLO_RICHIESTA)))
                     .id(("richiesta", n))
                     .debug_selector(|| format!("barra-richiesta-{id}"))
@@ -2634,12 +2646,12 @@ impl Render for Finestra {
                 .children(lavora.then(|| lavoro::stellina(id, stella, lavoro::segno(tema), titolo_font)))
                 .child(
                     div().flex_1().min_w(px(in_barra.nome)).overflow_hidden().text_ellipsis().debug_selector(move || format!("nome-tessera-{id}")).font_weight(FontWeight::SEMIBOLD)
-                        .when(avviso.is_some(), |d| d.text_color(rgb(mosaico_vista::CALDO))).child(titolo),
+                        .when(avviso.is_some() || decide, |d| d.text_color(rgb(mosaico_vista::ATTESA))).child(titolo),
                 )
                 .when_some(breve, |barra, tipo| {
                     let lungo = in_barra.nome + largo(tipo) + 13. * lettera + gap;
                     let testo = if lungo <= posto && tipo != "aspetta te" { format!("{tipo} · aspetta te") } else { tipo.into() };
-                    barra.child(div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().text_color(rgb(mosaico_vista::CALDO)).child(testo))
+                    barra.child(div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().text_color(rgb(mosaico_vista::ATTESA)).child(testo))
                 })
                 .when(breve.is_none(), |barra| {
                     // Subito dopo il nome: nella tessera stretta il resto esce dal bordo prima di loro.
@@ -2667,8 +2679,8 @@ impl Render for Finestra {
                 .text_size(px(f))
                 .line_height(px(ch))
                 .border_1()
-                .border_color(rgb(if avviso.is_some() || riquadro.is_some() {
-                    mosaico_vista::CALDO
+                .border_color(rgb(if avviso.is_some() || riquadro.is_some() || decide {
+                    mosaico_vista::ATTESA
                 } else if attivo {
                     tema.bordo_attivo
                 } else if evidenziata == Some(id) {

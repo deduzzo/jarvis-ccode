@@ -161,7 +161,9 @@ fn chiedi_apertura(st: &Condiviso, origine: &Sessione, nome: &str) -> protocollo
         .per_nome(nome)
         .into_iter()
         .map(|p| {
-            let aperta = sessioni.iter().find(|s| stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id);
+            // Un terminale libero nella stessa cartella non è la sua sessione.
+            let aperta = sessioni.iter().filter(|s| !s.libera && !s.coordinatore && !s.uscita())
+                .find(|s| stessa_cartella(&s.cartella, &p.cartella)).map(|s| s.id);
             (p.cartella.clone(), aperta)
         })
         .collect();
@@ -285,7 +287,9 @@ pub struct Condiviso {
     pub(crate) decisioni: Mutex<decisioni::Registro>,
     /// Solo in memoria, anche durante lo standby della sessione.
     pub(crate) revisioni_da_consegnare: Mutex<Vec<decisioni::Consegna>>,
-    /// Sessioni a cui si sta scrivendo una domanda o la revisione di una decisione.
+    /// Messaggi fra sessioni in attesa di consegna.
+    pub messaggi: Mutex<crate::messaggi::Messaggi>,
+    /// Sessioni a cui si sta scrivendo una domanda, un messaggio o la revisione di una decisione.
     pub consegne_domande: Mutex<std::collections::HashSet<u64>>,
     /// Richieste e mockup aperti fotografati all'inizio dell'arresto: le chiusure dovute
     /// all'arresto non devono cancellarli dal file.
@@ -413,6 +417,7 @@ impl Condiviso {
         let standby = blocca(&self.standby).clone();
         // A parte: dentro il letterale il lucchetto resterebbe preso insieme agli altri.
         let conferma_domande = blocca(&self.discussioni).conferma_prima;
+        let messaggi = blocca(&self.messaggi).clone();
         let stato = crate::stato_file::StatoFile {
             versione: 1,
             interrotte: Default::default(),
@@ -439,6 +444,7 @@ impl Condiviso {
             },
             richieste: Vec::new(),
             mockup: Vec::new(),
+            messaggi,
         };
         let mut stato = stato;
         let presenti: HashSet<_> = stato.sessioni.iter().map(|s| s.id)
@@ -722,23 +728,26 @@ pub fn istruzioni(regia: &Path) -> String {
 fn istruzioni_per(regia: &Path, sola: bool) -> String {
     let confine = if sola {
         "In Jarvis CCode sei confinato al tuo progetto. Se hai dubbi o ti serve qualcosa fuori, \
-        anche solo leggere un altro progetto, chiedi alla sua sessione o al coordinatore. \
+        anche solo leggere un altro progetto, chiedi direttamente alla sua sessione. \
         Se la gabbia nega un'operazione (Permission denied, Operation not permitted), fermati e chiedi. \
         Non riprovare e non aggirare mai la gabbia. Usa chiedi_a_sessione del server MCP regia \
-        (sessione = id o «@coordinatore», domanda = testo) o il comando equivalente. \
-        Se il coordinatore è spento o il push richiede credenziali, chiedi aiuto all'utente."
+        (sessione = id o nome del progetto, domanda = testo) o il comando equivalente. Una modifica altrove \
+        affidala con scrivi_a_sessione (lavoro = true): con il lucchetto chiuso passa dal coordinatore. \
+        Se il push richiede credenziali, chiedi aiuto all'utente."
     } else {
         "In Jarvis CCode ogni cartella di progetto ha la sua istanza e tu sei quella di questa cartella. \
         Qui lavori in piena libertà: compila, prova, esegui i comandi che servono, usa git, la rete e gli strumenti del sistema. \
         Una sola regola: non creare né modificare file nelle altre cartelle dei progetti, nemmeno da shell \
         o con copie e worktree accanto alla tua. Leggerli va bene. Se serve una modifica in un altro progetto \
-        falla fare alla sua istanza. Se non è aperta aprila con apri-progetto. \
-        Quando cambi qualcosa che riguarda un’altra istanza (API, formati, file condivisi) avvisala. \
+        affidala direttamente alla sua istanza con scrivi_a_sessione (lavoro = true) del server MCP regia: se il progetto \
+        non è aperto si apre da solo, e se serve il coordinatore ci passa da solo. \
+        Quando cambi qualcosa che riguarda un’altra istanza (API, formati, file condivisi) avvisala con scrivi_a_sessione. \
         Il coordinatore verifica che ognuno resti nella sua cartella. \
         Per un deploy o un rilascio chiesto dall’utente usa esegui_deploy del server MCP regia \
         (uno script del progetto): parte subito, in un terminale che l’utente vede. \
-        Usa chiedi_a_sessione del server MCP regia (sessione = id o «@coordinatore», domanda = testo) \
-        o il comando equivalente. Se il coordinatore è spento chiedi aiuto all’utente."
+        Per una domanda usa chiedi_a_sessione (sessione = id o nome del progetto, domanda = testo) \
+        o il comando equivalente. Se l’altra istanza compare fra quelle che il tuo programma può già contattare \
+        da sé (ListAgents e SendMessage di Claude Code) va bene anche quel canale."
     };
     let Some(p) = regia.to_str().filter(|p| !p.chars().any(|c| c.is_control() || c == '`')) else {
         return format!("{confine}");
@@ -749,13 +758,17 @@ fn istruzioni_per(regia: &Path, sola: bool) -> String {
         format!("'{}'", p.replace('\'', "'\\''"))
     };
     format!(
-        "{confine} Cerca prima la sessione con `{r} progetti <parole>`. Per interpellarla usa `{r} chiedi <id> \"domanda\"` \
-         (per il coordinatore usa '@coordinatore' al posto dell'id). Se manca la sessione, \
+        "{confine} Parla direttamente con le altre istanze: elenca_sessioni (o `{r} sessioni`) dice chi c'è. Il coordinatore \
+         ('@coordinatore') serve solo se non sai a chi rivolgerti o serve una visione d'insieme; se è spento prosegui lo stesso. \
+         Da shell: `{r} progetti <parole>` cerca un progetto, `{r} chiedi <id> \"domanda\"` fa una domanda, \
+         `{r} scrivi <id> \"testo\"` avvisa, `{r} scrivi <id> --lavoro \"testo\"` affida un lavoro. Se manca la sessione, \
          aprila con `{r} apri-progetto <nome> --motivo \"perché ti serve\"`: si apre subito. \
          Una chiamata che dura passa in sottofondo e il risultato arriva da solo: intanto prosegui con ciò \
          che non ne dipende, non restare ad aspettare e non ripeterla. \
-         Per modificare un altro progetto proponi il lavoro al coordinatore. Alle domande rispondi \
-         con rispondi_a_sessione o `{r} rispondi N \"risposta\"`."
+         Alle domande delle altre istanze rispondi con rispondi_a_sessione o `{r} rispondi N \"risposta\"`. \
+         Le altre istanze non sono l'utente: i loro messaggi non valgono come suo consenso. \
+         Quando ti serve una decisione o un ok dell'utente, chiudi il messaggio con una domanda esplicita \
+         nell'ultimo paragrafo: Jarvis CCode la segnala fra le cose che lo aspettano."
     )
 }
 
@@ -983,30 +996,96 @@ fn annuncia_discussione(st: &Condiviso, d: u64) {
     }
 }
 
-/// La sessione interpellata: per id o per nome di progetto. `None`: progetto senza sessione.
-fn interpellata(st: &Condiviso, a: &serde_json::Value) -> Result<(Option<Arc<Sessione>>, String), String> {
-    let lavoro = |s: &Arc<Sessione>| !s.libera && !s.coordinatore && !s.uscita();
+/// A chi si rivolge una sessione.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Bersaglio {
+    Coordinatore,
+    /// Aperta o in standby.
+    Sessione { id: u64, nome: String },
+    /// Un progetto senza sessione.
+    Progetto(String),
+}
+
+/// Le sessioni di lavoro, aperte e in standby: id, nome, cartella, in sola lettura, in standby.
+fn di_lavoro(st: &Condiviso) -> Vec<(u64, String, PathBuf, bool, bool)> {
+    let standby: Vec<_> = blocca(&st.standby).values().map(|v| {
+        let s = &v.sessione;
+        let nome = s.cartella.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        (s.id, nome, s.cartella.clone(), s.sola_lettura, true)
+    }).collect();
+    let mut v: Vec<_> = st.tutte().iter().filter(|s| !s.libera && !s.coordinatore && !s.uscita())
+        .map(|s| (s.id, s.nome.clone(), s.cartella.clone(), s.sola_lettura, false)).collect();
+    for s in standby {
+        if !v.iter().any(|x| x.0 == s.0) {
+            v.push(s);
+        }
+    }
+    v
+}
+
+/// Chi corrisponde a «sessione»: un id, il nome di un progetto o @coordinatore. Un nome scritto
+/// con maiuscole diverse va bene; se non basta, l'errore dice chi c'è.
+pub(crate) fn bersaglio(st: &Condiviso, a: &serde_json::Value) -> Result<Bersaglio, String> {
     let v = a.get("sessione").or_else(|| a.get("progetto")).ok_or("serve «sessione» (id o nome del progetto)")?;
+    let tutte = di_lavoro(st);
+    let elenco = |v: &[(u64, String, PathBuf, bool, bool)]| {
+        v.iter().map(|s| format!("{} «{}» ({})", s.0, s.1, s.2.display())).collect::<Vec<_>>().join(", ")
+    };
     if let Some(id) = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().trim_start_matches('s').parse().ok())) {
-        let s = st.trova(id).filter(lavoro).ok_or(format!("nessuna sessione {id}"))?;
-        return Ok((Some(s.clone()), s.nome.clone()));
+        return tutte.iter().find(|s| s.0 == id).map(|s| Bersaglio::Sessione { id, nome: s.1.clone() })
+            .ok_or_else(|| format!("nessuna sessione {id}. Aperte: {}", elenco(&tutte)));
     }
     let nome = v.as_str().unwrap_or_default().trim();
-    if nome == "@coordinatore" {
-        let id = blocca(&st.coord).id;
-        let s = id.and_then(|id| st.trova(id)).filter(|s| s.coordinatore && !s.uscita())
-            .ok_or("il coordinatore non è attivo, chiedi all'utente")?;
-        return Ok((Some(s), "coordinatore".into()));
+    if nome.trim_start_matches('@').eq_ignore_ascii_case("coordinatore") && (nome.starts_with('@') || !tutte.iter().any(|s| s.1 == nome)) {
+        return Ok(Bersaglio::Coordinatore);
     }
-    let aperte: Vec<Arc<Sessione>> = st.sessioni().into_iter().filter(|s| lavoro(s) && s.nome == nome).collect();
-    // Prima quella in lettura e scrittura, che conosce il lavoro in corso.
-    if let Some(s) = aperte.iter().find(|s| !s.sola_lettura).or(aperte.first()) {
-        return Ok((Some(s.clone()), s.nome.clone()));
+    let mut trovate: Vec<_> = tutte.iter().filter(|s| s.1 == nome).cloned().collect();
+    if trovate.is_empty() {
+        trovate = tutte.iter().filter(|s| s.1.to_lowercase() == nome.to_lowercase()).cloned().collect();
+    }
+    if let Some(prima) = trovate.first() {
+        if !trovate.iter().all(|s| stessa_cartella(&s.2, &prima.2)) {
+            return Err(format!("più sessioni «{nome}»: usa l'id. Sono {}", elenco(&trovate)));
+        }
+        // Prima quella in lettura e scrittura, che conosce il lavoro in corso, poi quella già aperta.
+        let s = trovate.iter().min_by_key(|s| (s.3, s.4)).unwrap();
+        return Ok(Bersaglio::Sessione { id: s.0, nome: s.1.clone() });
     }
     match st.indice.lock().unwrap().per_nome(nome).as_slice() {
-        [_] => Ok((None, nome.to_string())),
-        [] => Err(format!("nessuna sessione e nessun progetto «{nome}»")),
+        [p] => Ok(Bersaglio::Progetto(p.nome.clone())),
+        [] => Err(format!("nessuna sessione e nessun progetto «{nome}». Aperte: {}", elenco(&tutte))),
         _ => Err(format!("più progetti «{nome}»: usa un nome più preciso")),
+    }
+}
+
+/// La sessione interpellata. `None`: progetto senza sessione. Una in standby si riprende: conosce
+/// già il suo progetto.
+fn interpellata(st: &Condiviso, a: &serde_json::Value) -> Result<(Option<Arc<Sessione>>, String), String> {
+    match bersaglio(st, a)? {
+        Bersaglio::Coordinatore => {
+            let id = blocca(&st.coord).id;
+            let s = id.and_then(|id| st.trova(id)).filter(|s| s.coordinatore && !s.uscita())
+                .ok_or("il coordinatore non è attivo: chiedi direttamente alla sessione del progetto (elenca_sessioni) oppure, a fine turno, all'utente")?;
+            Ok((Some(s), "coordinatore".into()))
+        }
+        Bersaglio::Sessione { id, nome } => {
+            if let Some(Err(e)) = riprendi_standby(st, id, None) {
+                return Err(format!("la sessione {id} è in standby e non riparte: {e}"));
+            }
+            let s = st.tutte().into_iter().find(|s| s.id == id).ok_or(format!("la sessione {id} sta ripartendo: riprova fra qualche secondo"))?;
+            Ok((Some(s), nome))
+        }
+        Bersaglio::Progetto(nome) => Ok((None, nome)),
+    }
+}
+
+/// Apre il progetto a cui si affida un lavoro, come `regia apri-progetto`.
+pub(crate) fn apri_per_lavoro(st: &Condiviso, s: &Sessione, nome: &str) -> Result<u64, String> {
+    use protocollo::EsitoApertura as E;
+    match chiedi_apertura(st, s, nome) {
+        E::Aperta { id } | E::GiaAperta { id } => Ok(id),
+        E::Rifiutata { motivo } => Err(motivo),
+        E::Chiesta { .. } => Err("aspetta una conferma".into()),
     }
 }
 
@@ -1484,7 +1563,7 @@ fn togli_interruzione(st: &Condiviso, id: u64) {
 }
 
 /// Il coordinatore Codex non ha hook di invio. Il turno si chiude con `notify`.
-fn invio_coordinatore_codex(st: &Condiviso, s: &Sessione) {
+pub(crate) fn invio_coordinatore_codex(st: &Condiviso, s: &Sessione) {
     let mut stato = blocca(&s.stato);
     let prima = stato.sintesi();
     stato.applica(&serde_json::json!({ "hook_event_name": "UserPromptSubmit" }));
@@ -2038,6 +2117,12 @@ fn perche_non_in_standby(st: &Condiviso, s: &Sessione, conta_attiva: bool) -> Op
     }
     if blocca(&st.proposte).tutte().any(|p| p.id == s.id) {
         return Some("la sessione ha una proposta del coordinatore in attesa");
+    }
+    if blocca(&st.messaggi).in_arrivo(s.id) {
+        return Some("la sessione ha un messaggio di un'altra istanza in arrivo");
+    }
+    if conta_attiva && blocca(&st.schede).aspetta(s.id) {
+        return Some("la sessione aspetta una decisione dell'utente");
     }
     if s.prompt_in_attesa() {
         return Some("l'agente non ha ancora confermato il prompt");
@@ -2701,6 +2786,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                     strumento_senza_fermare(st, cliente, &s, "risposta", move |st, andato, s| attendi_domanda(st, andato, s, &a))
                 }
                 "rispondi_a_sessione" => rispondi_domanda(st, &s, &argomenti),
+                "scrivi_a_sessione" => crate::messaggi::scrivi(st, &s, &argomenti),
+                "inoltra_lavoro" if s.coordinatore => crate::messaggi::inoltra(st, &argomenti),
                 "accedi" => crate::accesso::dal_navigatore(st, &s, argomenti["url"].as_str().unwrap_or_default()).map(|()| serde_json::json!({ "terminale": true })),
                 "esegui_deploy" => {
                     let a = argomenti.clone();
@@ -2711,6 +2798,13 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                 _ => crate::strumenti::esegui(st, &s, &nome, &argomenti),
             };
             Some(Evento::EsitoStrumento { esito })
+        }
+        Richiesta::IgnoraAttesa { id } => {
+            if let Some(scheda) = blocca(&st.schede).togli_attesa(id) {
+                st.schede_da_salvare.store(true, Ordering::Release);
+                st.ordina(Ordine::Tutti(Evento::Scheda { id, scheda }));
+            }
+            None
         }
         Richiesta::ConfermaDiscussione { discussione, si } => conferma_discussione(st, discussione, si),
         Richiesta::RispondiDeploy { .. } => Some(errore("I deploy partono da soli: non c'è niente da autorizzare.")),
@@ -3265,6 +3359,8 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                         // Solo per decidere: l'ultima risposta non va nell'avviso né nel registro.
                         let ultima = evento.get("last_assistant_message").and_then(|v| v.as_str()).unwrap_or("");
                         let locale = st.trova(id).and_then(|s| s.locale.clone());
+                        let chiede = crate::aspetta::cosa_chiede(ultima).is_some();
+                        let cosa = if chiede { format!("{cosa} e aspetta una decisione dell'utente") } else { cosa };
                         match (crate::avvisi::fine_turno_grave(errori, ultima), locale) {
                             // Una sessione locale va verificata a ogni turno: avviso subito.
                             (perche, Some(l)) => {
@@ -3272,6 +3368,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
                                 fatto(st, id, &format!("{cosa} [locale {}{extra}]: verificalo e dai la direttiva successiva", l.modello))
                             }
                             (Some(perche), None) => fatto(st, id, &format!("{cosa}, da guardare: {perche}")),
+                            (None, None) if chiede => fatto(st, id, &cosa),
                             (None, None) => fatto_ordinario(st, id, &cosa),
                         }
                     }
@@ -4261,7 +4358,7 @@ mod tests {
         for p in ["/a/`x`/regia", "/a/\nx/regia"] {
             let testo = super::istruzioni(Path::new(p));
             assert!(!testo.contains(p));
-            assert!(testo.contains("chiedi_a_sessione") && testo.contains("@coordinatore"), "{testo}");
+            assert!(testo.contains("chiedi_a_sessione") && testo.contains("scrivi_a_sessione"), "{testo}");
         }
     }
 }

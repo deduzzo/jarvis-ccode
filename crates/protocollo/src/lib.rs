@@ -57,6 +57,8 @@ pub enum Richiesta {
     /// Rimuove i residui scelti dall'utente, dopo averli ricontrollati.
     RimuoviDocker { voci: Vec<Residuo> },
     /// L'utente apre (sì) o rifiuta (no) una discussione fra sessioni.
+    /// L'utente non deve più rispondere a ciò che la sessione ha chiesto nel testo.
+    IgnoraAttesa { id: u64 },
     ConfermaDiscussione { discussione: u64, si: bool },
     /// L'utente chiude una discussione: chi aspetta riceve «discussione chiusa dall'utente».
     ChiudiDiscussione { discussione: u64 },
@@ -769,6 +771,9 @@ pub struct Scheda {
     pub ultimo_prompt: String,
     #[serde(default)]
     pub ultimo_strumento: String,
+    /// Che cosa chiede all'utente la fine dell'ultima risposta («Procedo?»). Vuoto: niente.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aspetta: String,
 }
 
 /// Le parti della scheda che il coordinatore vuole cambiare; `None` lascia com'è.

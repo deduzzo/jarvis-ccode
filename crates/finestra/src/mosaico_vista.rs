@@ -175,7 +175,7 @@ pub fn stato(s: Sintesi, in_discussione: bool) -> (&'static str, u32) {
 /// Colore dell'etichetta dello stato.
 pub fn colore(s: Sintesi) -> u32 {
     match s {
-        Sintesi::AspettaTe => 0xffb454,
+        Sintesi::AspettaTe => ATTESA,
         Sintesi::AspettaPrompt => 0x5ee0d0,
         Sintesi::InProduzione => 0xc8d3e6,
         Sintesi::Sconosciuto => 0x9fb3d1,
@@ -330,6 +330,8 @@ pub fn formato_memoria(mb: u32) -> String {
 
 /// Colore caldo oltre le soglie, altrimenti quello tenue della barra.
 pub const CALDO: u32 = 0xffb454;
+/// Chi aspetta una risposta dell'utente, ovunque: tessera, pila in basso, «Da fare».
+pub const ATTESA: u32 = 0xffdd3c;
 pub const TENUE: u32 = 0x8b97ab;
 pub const CPU_ALTA: f32 = 80.;
 pub const MEMORIA_ALTA_MB: u32 = 2048;

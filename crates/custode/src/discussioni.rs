@@ -40,28 +40,20 @@ impl Discussioni {
     /// `a` è 0 se il progetto non ha una sessione aperta: si apre alla conferma (`assegna`).
     pub fn chiedi(&mut self, chi: u64, a: u64, progetto: &str, testo: &str) -> Result<Domanda, String> {
         if chi == a {
-            return Err("una sessione non può interpellare se stessa".into());
+            return Err("è la tua stessa sessione: rispondi da te".into());
         }
         let testo = crate::schede::riga(testo, DOMANDA_MAX);
         if testo.is_empty() {
             return Err("la domanda è vuota".into());
         }
         if a != 0 && self.raggiunge(a, chi) {
-            return Err(format!("la sessione {a} aspetta già (direttamente o no) una risposta da te: niente giri, rispondi prima"));
+            let sua = self.domande.values().find(|q| q.chi == a && q.a == chi).map_or(String::new(), |q| format!(" alla domanda {}", q.n));
+            return Err(format!("la sessione {a} aspetta già (direttamente o no) una risposta da te: niente giri. Rispondi prima{sua} con rispondi_a_sessione, e metti lì il tuo dubbio; oppure mandale un messaggio con scrivi_a_sessione, che non aspetta risposta"));
         }
-        if self.domande.values().any(|q| q.chi == chi && q.a == a && a != 0) {
-            return Err("aspetti già una risposta da questa sessione".into());
+        if self.domande.values().any(|q| q.chi == chi && q.a == a && a != 0 && q.testo == testo) {
+            return Err("l'hai già chiesto: la risposta arriva da sola. Intanto prosegui".into());
         }
-        let esistente = self.discussioni.values().find(|x| a != 0 && ((x.da == chi && x.a == a) || (x.da == a && x.a == chi))).map(|x| x.discussione);
-        let d = match esistente {
-            Some(d) => d,
-            None => {
-                self.prossima += 1;
-                let d = self.prossima;
-                self.discussioni.insert(d, InfoDiscussione { discussione: d, da: chi, a, progetto: crate::schede::riga(progetto, 80), argomento: crate::schede::riga(&testo, 300), confermata: a != 0 && !self.conferma_prima, attesa: None });
-                d
-            }
-        };
+        let d = self.collega(chi, a, progetto, &testo).discussione;
         let info = self.discussioni.get_mut(&d).unwrap();
         info.attesa = Some((chi, a));
         let stato = if info.confermata { StatoDomanda::DaConsegnare } else { StatoDomanda::DaConfermare };
@@ -69,6 +61,22 @@ impl Discussioni {
         let q = Domanda { n: self.prossima, discussione: d, chi, a, testo, stato };
         self.domande.insert(q.n, q.clone());
         Ok(q)
+    }
+
+    /// La discussione fra le due sessioni, nuova se non c'era. Per un messaggio senza risposta
+    /// basta questa: nessuno aspetta.
+    pub fn collega(&mut self, chi: u64, a: u64, progetto: &str, argomento: &str) -> InfoDiscussione {
+        let esistente = self.discussioni.values().find(|x| a != 0 && ((x.da == chi && x.a == a) || (x.da == a && x.a == chi)));
+        if let Some(x) = esistente {
+            return x.clone();
+        }
+        self.prossima += 1;
+        let info = InfoDiscussione {
+            discussione: self.prossima, da: chi, a, progetto: crate::schede::riga(progetto, 80),
+            argomento: crate::schede::riga(argomento, 300), confermata: a != 0 && !self.conferma_prima, attesa: None,
+        };
+        self.discussioni.insert(info.discussione, info.clone());
+        info
     }
 
     /// Da `da`, seguendo chi aspetta chi, si arriva a `a`.
@@ -285,7 +293,8 @@ mod tests {
         r.conferma(q.discussione, true).unwrap();
         assert!(r.chiedi(3, 1, "p", "d").is_err(), "3 → 1 → 2 → 3");
         assert!(r.chiedi(1, 3, "p", "e").is_ok(), "si possono interpellare più sessioni");
-        assert!(r.chiedi(1, 2, "p", "e").is_err(), "non due volte la stessa");
+        assert!(r.chiedi(1, 2, "p", "a").unwrap_err().contains("già chiesto"), "non due volte la stessa domanda");
+        assert!(r.chiedi(1, 2, "p", "e").is_ok(), "un'altra domanda non aspetta la prima");
         assert!(r.chiedi(4, 3, "p", "f").is_ok(), "un altro può chiedere");
     }
 

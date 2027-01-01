@@ -3650,7 +3650,7 @@ fn strumento_solo_dal_coordinatore() {
     c.manda(&Richiesta::Iscriviti);
     let s = apri(&mut c, d.path());
     let seg_s = segreto_di(&mut c, s);
-    assert!(strumento(d.path(), s, &seg_s, "elenca_sessioni", serde_json::json!({})).is_err(), "una sessione normale no");
+    assert!(strumento(d.path(), s, &seg_s, "leggi_schermo", serde_json::json!({"id": s})).is_err(), "una sessione normale no");
     let (k, seg_k) = coordinatore(&mut c);
     assert!(strumento(d.path(), k, "0", "elenca_sessioni", serde_json::json!({})).is_err(), "segreto sbagliato");
     let elenco = strumento(d.path(), k, &seg_k, "elenca_sessioni", serde_json::json!({})).unwrap();
@@ -3895,7 +3895,7 @@ fn regia_comandi_degli_strumenti_dal_vero() {
     assert_eq!(codice, Some(1));
     assert!(errori.starts_with("regia: "), "{errori}");
     // Da una sessione di lavoro gli strumenti del coordinatore sono rifiutati, come via MCP.
-    let (codice, _, errori) = regia(Some((s, &seg_s)), &["sessioni"]);
+    let (codice, _, errori) = regia(Some((s, &seg_s)), &["schermo", "1"]);
     assert_eq!(codice, Some(1));
     assert!(errori.contains("riservato al coordinatore"), "{errori}");
     // Segreto sbagliato: rifiutata.
@@ -4124,6 +4124,161 @@ fn domanda_senza_conferma_seguita_dal_coordinatore() {
         ferma(d.path(), k, &seg_k);
         std::thread::sleep(Duration::from_millis(300));
     }
+    cu.ferma();
+}
+
+/// Aspetta che nel file dello stato ci sia (o non ci sia più) `ago`.
+fn nello_stato(dati: &Path, ago: &str, c_e: bool) {
+    let fine = Instant::now() + S * 2;
+    while std::fs::read_to_string(dati.join("stato.json")).is_ok_and(|t| t.contains(ago)) != c_e {
+        assert!(Instant::now() < fine, "«{ago}» nello stato: atteso {c_e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Due istanze con lo stesso account si affidano un lavoro senza coordinatore e senza conferme, e
+/// chi scrive non aspetta nemmeno se l'altra sta lavorando.
+#[test]
+fn lavoro_affidato_direttamente() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "api");
+    let b = apri_sotto(&mut c, d.path(), "web");
+    let (sa, sb) = (segreto_di(&mut c, a), segreto_di(&mut c, b));
+    let v = strumento(d.path(), a, &sa, "elenca_sessioni", serde_json::json!({})).unwrap();
+    let di = |id: u64| v["sessioni"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap().clone();
+    assert_eq!((di(a)["lavori"].as_str(), di(b)["lavori"].as_str(), di(b)["nome"].as_str()), (Some("sei tu"), Some("diretti"), Some("web")));
+    assert!(di(b).get("scheda").is_none(), "gli appunti del coordinatore restano suoi");
+    let prima = Instant::now();
+    let lavoro = serde_json::json!({"sessione": "WEB", "messaggio": "Aggiorna il client", "lavoro": true});
+    let r = strumento(d.path(), a, &sa, "scrivi_a_sessione", lavoro.clone()).unwrap();
+    assert!(r["inviato"] == true && r["diretto"] == true, "{r}");
+    assert_eq!(strumento(d.path(), a, &sa, "scrivi_a_sessione", lavoro).unwrap()["messaggio"], r["messaggio"], "ripetuta: lo stesso messaggio");
+    assert!(prima.elapsed() < Duration::from_secs(2), "non si aspetta");
+    // Le due tessere risultano collegate.
+    assert!(matches!(c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })), Some(Evento::Discussione { info }) if info.confermata && info.attesa.is_none()));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!schermo_ora(&mut c, b).contains("Aggiorna il client"), "non interrompe un turno");
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    let t: String = aspetta_testo(&mut c, b, "col motivo").split_whitespace().collect();
+    assert!(t.contains("Lavoro") && t.contains("nonl'utente") && t.contains("Aggiornailclient"), "{t}");
+    nello_stato(d.path(), "Aggiorna il client", false);
+    // L'esito torna allo stesso modo.
+    ferma_su_prompt(d.path(), &mut c, a, &sa);
+    strumento(d.path(), b, &sb, "scrivi_a_sessione", serde_json::json!({"sessione": a, "messaggio": "Client aggiornato"})).unwrap();
+    aspetta_testo(&mut c, a, "Client aggiornato");
+    // Gli errori dicono come proseguire.
+    let e = strumento(d.path(), a, &sa, "scrivi_a_sessione", serde_json::json!({"sessione": "boh", "messaggio": "x"})).unwrap_err();
+    assert!(e.contains("Aperte:") && e.contains("«web»"), "{e}");
+    cu.ferma();
+}
+
+/// Un messaggio lungo si incolla: battuto come tasti, in Claude Code perde dei caratteri.
+#[test]
+fn messaggio_lungo_incollato() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia(d.path(), "echo SEGRETO=$REGIA_SEGRETO; printf '\\033[?2004h'; exec cat -v");
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "api");
+    let b = apri_sotto(&mut c, d.path(), "web");
+    let (sa, sb) = (segreto_di(&mut c, a), segreto_di(&mut c, b));
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    let testo = format!("{}\n{}\nFINE-TESTO", "uno ".repeat(60), "due ".repeat(60));
+    strumento(d.path(), a, &sa, "scrivi_a_sessione", serde_json::json!({"sessione": b, "messaggio": testo})).unwrap();
+    let t = aspetta_testo(&mut c, b, "[201~");
+    assert!(t.contains("[200~[Jarvis CCode]") && t.contains("FINE-TESTO"), "{t}");
+    cu.ferma();
+}
+
+/// Con account diversi il lavoro passa dal coordinatore, che lo inoltra senza un clic. Se è spento
+/// chi scrive lo sa subito e prosegue.
+#[test]
+fn lavoro_fra_account_diversi_dal_coordinatore() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let progetto = d.path().join("zeta");
+    std::fs::create_dir(&progetto).unwrap();
+    c.manda(&Richiesta::ApriProfilo { cartella: progetto, profilo: "codex".into() });
+    let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("non aperta") };
+    let (x, sx) = (info.id, segreto_di(&mut c, info.id));
+    let b = apri_sotto(&mut c, d.path(), "web");
+    let sb = segreto_di(&mut c, b);
+    let lavoro = serde_json::json!({"sessione": b, "messaggio": "Rinomina il campo", "lavoro": true});
+    let r = strumento(d.path(), x, &sx, "scrivi_a_sessione", lavoro.clone()).unwrap();
+    assert!(r["inviato"] == false && r["testo_per_te"].as_str().unwrap().contains("Prosegui"), "{r}");
+    let (k, sk) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, k, &sk);
+    let r = strumento(d.path(), x, &sx, "scrivi_a_sessione", lavoro).unwrap();
+    assert!(r["inviato"] == true && r["diretto"] == false, "{r}");
+    aspetta_testo(&mut c, k, "con apri_sessione.");
+    nello_stato(d.path(), "affidati\": []", false);
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    let n = r["messaggio"].clone();
+    // Solo il coordinatore inoltra, una volta sola.
+    assert!(strumento(d.path(), x, &sx, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": b})).is_err());
+    strumento(d.path(), k, &sk, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": "web"})).unwrap();
+    assert!(strumento(d.path(), k, &sk, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": "web"})).is_err());
+    let t: String = aspetta_testo(&mut c, b, "col motivo").split_whitespace().collect();
+    assert!(t.contains("Rinominailcampo") && t.contains("«zeta»"), "{t}");
+    cu.ferma();
+}
+
+/// Un lavoro in attesa sopravvive al riavvio; chi è stato chiuso non lo riceve, e chi l'ha mandato lo sa.
+#[test]
+fn lavoro_in_attesa_dopo_il_riavvio_o_la_chiusura() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "api");
+    let b = apri_sotto(&mut c, d.path(), "web");
+    let sa = segreto_di(&mut c, a);
+    strumento(d.path(), a, &sa, "scrivi_a_sessione", serde_json::json!({"sessione": b, "messaggio": "Aggiorna il client", "lavoro": true})).unwrap();
+    cu.ferma();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let (sa, sb) = (segreto_di(&mut c, a), segreto_di(&mut c, b));
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    aspetta_testo(&mut c, b, "Aggiorna il client");
+    nello_stato(d.path(), "Aggiorna il client", false);
+    ferma_su_prompt(d.path(), &mut c, a, &sa);
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: b, segreto: sb, evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
+    strumento(d.path(), a, &sa, "scrivi_a_sessione", serde_json::json!({"sessione": b, "messaggio": "Secondo lavoro", "lavoro": true})).unwrap();
+    c.manda(&Richiesta::Chiudi { id: b });
+    let t: String = aspetta_testo(&mut c, a, "Secondo lavoro").split_whitespace().collect();
+    assert!(t.contains("nonèarrivato"), "{t}");
+    cu.ferma();
+}
+
+/// Una domanda nel testo resta in sospeso finché risponde l'utente, anche dopo un riavvio.
+#[test]
+fn decisione_chiesta_nel_testo() {
+    let d = tempfile::tempdir().unwrap();
+    let (cu, mut c, id, seg) = con_una_sessione(d.path());
+    let manda = |seg: &str, e: serde_json::Value| {
+        let mut h = segnali(d.path());
+        h.manda(&Richiesta::Segnale { id, segreto: seg.to_string(), evento: e });
+        h.aspetta(S, |_| true);
+    };
+    c.manda(&Richiesta::Iscriviti);
+    manda(&seg, serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "correggi"}));
+    manda(&seg, serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": "Corretto.\n\nPubblico la 1.2?"}));
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Scheda { scheda, .. } if scheda.aspetta == "Pubblico la 1.2?")).is_some());
+    nello_stato(d.path(), "Pubblico la 1.2?", true);
+    cu.ferma();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Scheda { scheda, .. } if scheda.aspetta == "Pubblico la 1.2?")).is_some(), "dopo il riavvio");
+    c.manda(&Richiesta::IgnoraAttesa { id });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Scheda { scheda, .. } if scheda.aspetta.is_empty())).is_some());
     cu.ferma();
 }
 
@@ -6170,7 +6325,7 @@ with socket.socket(socket.AF_UNIX) as s:
 # di lavoro. Non può usare gli strumenti riservati né togliere il lucchetto.
 for richiesta in [
     dict(op="strumento", id=int(os.environ["REGIA_SESSIONE"]), segreto=os.environ["REGIA_SEGRETO"],
-         nome="elenca_sessioni", argomenti={}),
+         nome="leggi_schermo", argomenti=dict(id=1)),
     dict(op="sblocca", id=int(os.environ["REGIA_SESSIONE"])),
 ]:
     with socket.socket(socket.AF_UNIX) as s:

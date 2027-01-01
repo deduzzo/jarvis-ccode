@@ -42,6 +42,7 @@ pub fn ammessa(r: &Richiesta, l: Livello) -> bool {
         | R::InviaProposta { .. }
         | R::ScartaProposta { .. }
         | R::TogliConsiglio { .. }
+        | R::IgnoraAttesa { .. }
         | R::ConfermaDiscussione { .. }
         | R::ChiudiDiscussione { .. }
         | R::ConfermaRevisione { .. }

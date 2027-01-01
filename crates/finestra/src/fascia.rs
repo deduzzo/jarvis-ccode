@@ -215,6 +215,7 @@ impl Finestra {
         self.celle.insert(id, (cw, ch));
         // Fondo scuro fisso: testo e colori di «Notte», qualunque sia il tema.
         let tema = crate::temi::notte();
+        let sintesi = self.sintesi_vista(id, self.tessera(id)?.info.sintesi);
         let t = self.tessere.iter_mut().find(|t| t.info.id == id)?;
         if t.inviate != (cols, righe) {
             t.inviate = (cols, righe);
@@ -233,7 +234,6 @@ impl Finestra {
         let zone = Self::zone_link(id, &g.link, (cw, ch), 8., 4.);
         // Bordo, margine e testata: da qui comincia il testo.
         self.testo_coord = Some((id, r.x + 9., r.y + 1. + testa_h + 4.));
-        let sintesi = t.info.sintesi;
         let chi = match self.coord.0 {
             ModoCoordinatore::Codex => "ChatGPT (Codex)",
             _ => "Claude",

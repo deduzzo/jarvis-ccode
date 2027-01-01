@@ -8,7 +8,7 @@ use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, div, hsla, p
 use mosaico::Rett;
 use protocollo::{Richiesta, TipoRichiesta};
 
-use crate::{Finestra, attese::{Attesa, STATO}, mosaico_vista::CALDO, richieste};
+use crate::{Finestra, attese::{Attesa, DECISIONE, STATO}, mosaico_vista::ATTESA, richieste};
 
 const BORDO: f32 = 10.;
 const TITOLO: f32 = 20.;
@@ -228,7 +228,18 @@ impl Finestra {
         if let Some(s) = self.scelta_di(id) {
             return Some(Attesa { id, tipo: s.tipo, numero: s.numero, segno: s.segno, da: self.richieste.della(id).and_then(|r| self.richieste.aperta_da(r.richiesta)), testo: s.testo });
         }
-        let t = self.tessera(id).filter(|t| t.info.sintesi == protocollo::Sintesi::AspettaTe && !t.info.libera)?;
+        let t = self.tessera(id).filter(|t| !t.info.libera)?;
+        if t.info.sintesi == protocollo::Sintesi::AspettaPrompt
+            && let Some(testo) = self.schede.get(&id).map(|k| k.aspetta.clone()).filter(|t| !t.is_empty())
+        {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            testo.hash(&mut h);
+            return Some(Attesa { id, tipo: DECISIONE, numero: h.finish(), segno: "?", testo, da: None });
+        }
+        if t.info.sintesi != protocollo::Sintesi::AspettaTe {
+            return None;
+        }
         Some(Attesa { id: t.info.id, tipo: STATO, numero: 0, segno: "!", testo: "Aspetta una risposta nel terminale".into(), da: None })
     }
 
@@ -328,7 +339,7 @@ impl Finestra {
             .p(px(BORDO - 2.))
             .rounded_md()
             .border_2()
-            .border_color(rgb(CALDO))
+            .border_color(rgb(ATTESA))
             .bg(rgb(0x1a1e2b))
             .shadow(vec![ombra])
             .font_family(".SystemUIFont")
@@ -347,7 +358,7 @@ impl Finestra {
                     .flex()
                     .items_center()
                     .child(
-                        div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::BOLD).text_color(rgb(CALDO)).child(format!("{} {}", s.segno, s.tipo)),
+                        div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::BOLD).text_color(rgb(ATTESA)).child(format!("{} {}", s.segno, s.tipo)),
                     )
                     .child(
                         div()

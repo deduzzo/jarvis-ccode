@@ -695,7 +695,12 @@ impl StatoApp {
                     // `sintesi` resta il codice che determina ordine, stato e avvisi in Flutter.
                     nome: if i.sola_lettura { format!("{} (sola lettura)", i.nome) } else { i.nome.clone() },
                     cartella: i.cartella.display().to_string(),
-                    sintesi: sintesi(s.sintesi.unwrap_or(i.sintesi)).into(),
+                    sintesi: match s.sintesi.unwrap_or(i.sintesi) {
+                        // Ha chiuso il turno chiedendo qualcosa nel testo: aspetta l'utente.
+                        Sintesi::AspettaPrompt if !s.scheda.aspetta.is_empty() => "aspetta_te",
+                        altra => sintesi(altra),
+                    }
+                    .into(),
                     tipo: tipo.into(),
                     compito: s.scheda.compito.clone(),
                     attivita: s.scheda.attivita.clone(),
@@ -1085,6 +1090,11 @@ mod tests {
         assert_eq!(nomi, ["coordinatore", "gamma", "alfa", "beta", "Zeta"]);
         s.applica(Evento::Stato { id: 1, sintesi: Sintesi::AspettaTe });
         assert_eq!(s.sessioni()[1].nome, "beta");
+        // Ha finito il turno chiedendo qualcosa nel testo: per il telefono aspetta l'utente.
+        s.applica(Evento::Stato { id: 1, sintesi: Sintesi::AspettaPrompt });
+        assert_eq!(s.sessioni().iter().find(|x| x.id == 1).unwrap().sintesi, "aspetta_prompt");
+        s.applica(Evento::Scheda { id: 1, scheda: protocollo::Scheda { aspetta: "Procedo?".into(), ..Default::default() } });
+        assert_eq!(s.sessioni().iter().find(|x| x.id == 1).unwrap().sintesi, "aspetta_te");
         s.applica(Evento::Scheda { id: 2, scheda: protocollo::Scheda { compito: "c".into(), attivita: "a".into(), tag: vec!["t".into()], ..Default::default() } });
         s.applica(Evento::Misure { id: 2, agenti: 2, cpu: 12.5, memoria_mb: 300, docker: false });
         s.applica(Evento::Pila { id: 2, in_pila: true });

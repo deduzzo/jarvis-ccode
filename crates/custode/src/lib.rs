@@ -19,6 +19,8 @@ pub mod coordinatore;
 mod decisioni;
 pub mod deploy;
 pub mod discussioni;
+pub mod messaggi;
+mod aspetta;
 pub mod mcp;
 pub mod misure;
 pub mod mockup;
@@ -385,6 +387,7 @@ fn misura(st: Arc<Condiviso>, docker: Arc<Mutex<std::collections::HashSet<String
             server::promemoria_sicurezza(&st, ora);
             avvisa_il_coordinatore(&st, ora, tempi.avvisi);
             server::consegna_domande(&st);
+            messaggi::consegna(&st);
             decisioni::consegna_revisioni(&st);
         }
         if ora.duration_since(ultime_risorse) >= RISORSE_OGNI {
@@ -688,6 +691,7 @@ impl Custode {
             decisioni: Mutex::new(decisioni),
             revisioni_da_consegnare: Default::default(),
             consegne_domande: Default::default(),
+            messaggi: Mutex::new(salvato.messaggi),
             aperte_all_arresto: Default::default(),
             rinviate: Default::default(),
         });
@@ -765,6 +769,7 @@ impl Custode {
                 }
             }
         }
+        blocca(&st.messaggi).ricollega(&mut blocca(&st.discussioni));
         st.salva();
         let s = st.clone();
         let regista = Some(thread::spawn(move || server::regista(s, rx)));

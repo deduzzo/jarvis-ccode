@@ -245,7 +245,7 @@ pub fn esito_confine_con(
         return None;
     }
     let nega = |motivo: String| {
-        let motivo = format!("{motivo} Non riprovare né aggirare la gabbia. Chiedi con chiedi_a_sessione alla sessione del progetto o a @coordinatore.");
+        let motivo = format!("{motivo} Non riprovare né aggirare la gabbia. Per una domanda usa chiedi_a_sessione con la sessione del progetto; per una modifica affidala con scrivi_a_sessione (lavoro = true). Se non sai a chi, chiedi a @coordinatore.");
         Some(serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": motivo } }))
     };
     if sola_lettura {

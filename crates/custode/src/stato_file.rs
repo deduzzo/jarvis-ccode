@@ -88,6 +88,9 @@ pub struct StatoFile {
     /// Mockup aperti, in attesa dell'utente.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup: Vec<protocollo::InfoMockup>,
+    /// Messaggi fra sessioni non ancora arrivati.
+    #[serde(default, skip_serializing_if = "crate::messaggi::Messaggi::vuoto")]
+    pub messaggi: crate::messaggi::Messaggi,
 }
 
 impl Default for StatoFile {
@@ -105,6 +108,7 @@ impl Default for StatoFile {
             coordinatore: None,
             richieste: Vec::new(),
             mockup: Vec::new(),
+            messaggi: Default::default(),
         }
     }
 }

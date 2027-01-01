@@ -43,6 +43,8 @@ strumenti (dentro una sessione di Jarvis CCode; quelli del coordinatore solo dal
   regia sessione-locale <progetto> (--modello m | --profilo p) <compito…>
   regia direttiva <id> <testo…>                    dai_direttiva (solo sessioni locali)
   regia chiedi <sessione> <domanda…>               chiedi_a_sessione (aspetta la risposta)
+  regia scrivi <sessione> [--lavoro] <testo…>      scrivi_a_sessione (non aspetta risposta)
+  regia inoltra <lavoro> <sessione>                inoltra_lavoro
   regia rispondi <n> <risposta…>                   rispondi_a_sessione
   regia deploy --motivo \"…\" <script> [argomenti]   esegui_deploy (aspetta la fine)
   regia mockup --domanda \"…\" <nome>=<url>…         mostra_mockup (aspetta l'utente)
@@ -64,7 +66,7 @@ struct Argomenti<'a> {
 }
 
 /// Le opzioni senza valore.
-const INTERRUTTORI: [&str; 1] = ["scrittura"];
+const INTERRUTTORI: [&str; 2] = ["scrittura", "lavoro"];
 
 fn dividi<'a>(args: &[&'a str]) -> Result<Argomenti<'a>, String> {
     let mut a = Argomenti { posizionali: vec![], opzioni: Map::new() };
@@ -227,6 +229,18 @@ pub fn da_argomenti(args: &[&str]) -> Option<Result<Operazione, String>> {
             let sessione = s.parse::<u64>().map_or_else(|_| Value::from(*s), Value::from);
             Ok(strumento("chiedi_a_sessione", json!({ "sessione": sessione, "domanda": a.testo_da(1, "la domanda")? })))
         }),
+        "scrivi" => traduci(|a| {
+            a.solo(usize::MAX, &["lavoro"])?;
+            let s = a.posizionali.first().ok_or("manca la sessione (nome del progetto o id)")?;
+            let sessione = s.parse::<u64>().map_or_else(|_| Value::from(*s), Value::from);
+            Ok(strumento("scrivi_a_sessione", json!({ "sessione": sessione, "messaggio": a.testo_da(1, "il messaggio")?, "lavoro": a.opzioni.contains_key("lavoro") })))
+        }),
+        "inoltra" => traduci(|a| {
+            a.solo(2, &[])?;
+            let s = a.posizionali.get(1).ok_or("manca la sessione (nome del progetto o id)")?;
+            let sessione = s.parse::<u64>().map_or_else(|_| Value::from(*s), Value::from);
+            Ok(strumento("inoltra_lavoro", json!({ "lavoro": a.id(0, "il numero del lavoro")?, "sessione": sessione })))
+        }),
         "rispondi" => traduci(|a| {
             a.solo(usize::MAX, &[])?;
             Ok(strumento("rispondi_a_sessione", json!({ "domanda": a.id(0, "il numero della domanda")?, "risposta": a.testo_da(1, "la risposta")? })))
@@ -345,6 +359,8 @@ mod tests {
         );
         assert_eq!(op(&["strumento", "profili"]), s("profili", json!({})));
         assert_eq!(op(&["strumento", "togli_profilo", r#"{"nome":"x"}"#]), s("togli_profilo", json!({ "nome": "x" })));
+        assert_eq!(op(&["scrivi", "3", "--lavoro", "aggiorna", "il", "client"]), s("scrivi_a_sessione", json!({ "sessione": 3, "messaggio": "aggiorna il client", "lavoro": true })));
+        assert_eq!(op(&["scrivi", "web", "ho cambiato l'API"]), s("scrivi_a_sessione", json!({ "sessione": "web", "messaggio": "ho cambiato l'API", "lavoro": false })));
         // Dopo `--` il testo può cominciare con `--`.
         assert_eq!(op(&["direttiva", "1", "--", "--help"]), s("dai_direttiva", json!({ "id": 1, "testo": "--help" })));
     }
@@ -380,7 +396,9 @@ mod tests {
         for n in &noti {
             assert!(!n.contains("permess") && !n.contains("consent") && !n.contains("approv"), "{n}");
         }
-        let prove: [&[&str]; 19] = [
+        let prove: [&[&str]; 21] = [
+            &["scrivi", "p", "--lavoro", "x"],
+            &["inoltra", "1", "p"],
             &["sessioni"],
             &["schermo", "1"],
             &["scheda", "1"],

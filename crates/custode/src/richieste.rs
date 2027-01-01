@@ -233,7 +233,7 @@ pub const DOPO_RIAVVIO: &str = "[Jarvis CCode] Prima del riavvio di Jarvis CCode
 
 /// L'evento è il prompt con una risposta data dopo il riavvio (non l'utente che riprende a scrivere)?
 pub fn prompt_dopo_riavvio(e: &serde_json::Value) -> bool {
-    e["prompt"].as_str().is_some_and(|p| p.trim_start().starts_with(DOPO_RIAVVIO))
+    e["prompt"].as_str().is_some_and(|p| crate::aspetta::senza_involucro(p).starts_with(DOPO_RIAVVIO))
 }
 
 /// Testo venuto dalla sessione: senza caratteri di controllo, accorciato.

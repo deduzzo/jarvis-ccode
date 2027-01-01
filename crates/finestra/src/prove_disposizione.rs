@@ -822,6 +822,49 @@ fn la_domanda_non_va_nella_chat_coperta(cx: &mut TestAppContext) {
     assert!(rx.try_iter().any(|r| r == Richiesta::Lascia { richiesta: 5 }));
 }
 
+/// Una domanda scritta nel testo («Procedo?») conta come le altre: in elenco, in giallo, finché
+/// l'utente risponde o la toglie.
+#[gpui::test]
+fn chi_chiede_nel_testo_sta_fra_le_cose_in_sospeso(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        f.tessera_mut(2).unwrap().info.sintesi = protocollo::Sintesi::AspettaPrompt;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attesa-2").is_none(), "ha finito e non chiede niente");
+    let chiede_nel_testo = |cx: &mut gpui::VisualTestContext, id: u64, testo: &str| {
+        let scheda = protocollo::Scheda { aspetta: testo.into(), ..Default::default() };
+        vista.update(cx, |f, cx| {
+            f.evento(Evento::Scheda { id, scheda });
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    chiede_nel_testo(cx, 2, "Pubblico la versione?");
+    assert!(cx.debug_bounds("attesa-2").is_some());
+    vista.update(cx, |f, _| {
+        let s = f.tessera(2).unwrap().info.sintesi;
+        assert_eq!(crate::mosaico_vista::colore(f.sintesi_vista(2, s)), crate::mosaico_vista::ATTESA);
+        assert_eq!(f.decisioni_nel_testo().collect::<Vec<_>>(), [(2, "Pubblico la versione?".to_string())]);
+    });
+    // Resta anche quando la sessione è quella davanti: finché non si risponde è in sospeso.
+    clic(cx, "attesa-2");
+    cx.run_until_parked();
+    vista.update(cx, |f, _| assert_eq!(f.attivo, Some(2)));
+    assert!(cx.debug_bounds("attesa-2").is_some());
+    chiede_nel_testo(cx, 2, "");
+    assert!(cx.debug_bounds("attesa-2").is_none(), "risposto: sparisce");
+    chiede_nel_testo(cx, 2, "Procedo?");
+    clic(cx, "ignora-attesa-2");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attesa-2").is_none());
+    assert!(rx.try_iter().any(|r| r == Richiesta::IgnoraAttesa { id: 2 }));
+}
+
 /// La domanda del coordinatore si legge nel suo terminale: niente elenco «Da fare» sopra.
 #[gpui::test]
 fn la_domanda_del_coordinatore_si_apre_nel_suo_terminale(cx: &mut TestAppContext) {

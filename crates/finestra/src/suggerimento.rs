@@ -56,7 +56,8 @@ impl Finestra {
             && t.griglia.scorrimento == 0
             && !self.scrive_in.contains(&id)
             && self.da_chiudere != Some(id)
-            && self.attesa_di(id).is_none();
+            // Il suggerimento può essere proprio la risposta a ciò che la sessione chiede nel testo.
+            && self.attesa_di(id).is_none_or(|a| a.tipo == crate::attese::DECISIONE);
         libera.then_some(p)
     }
 

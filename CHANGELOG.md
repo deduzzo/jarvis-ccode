@@ -11,6 +11,23 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Novità
+
+- Le istanze si parlano e si affidano lavori direttamente, senza passare dal coordinatore e senza conferme, quando usano lo stesso account. Chi affida un lavoro prosegue subito e riceve l'esito come messaggio; se il progetto è chiuso si apre da solo.
+- Un'istanza che chiude il messaggio chiedendoti una decisione o un ok, per esempio «Procedo?», diventa gialla e compare fra le cose in sospeso, in basso e in «Da fare», finché rispondi. Se non serve rispondere la togli con ×. Anche il telefono la segna come «Aspetta te».
+
+### Miglioramenti
+
+- Fra istanze con account diversi il lavoro passa da solo al coordinatore, che lo inoltra senza un tuo clic. Se è spento, l'istanza lo sa subito e prosegue.
+- Ogni istanza può vedere quali altre sono aperte o in standby, e una domanda a una sessione in standby la riprende.
+- Tutto ciò che aspetta una tua risposta è dello stesso giallo: tessere, riquadri, elenco in basso e «Da fare».
+
+### Correzioni
+
+- Un'istanza può fare una seconda domanda alla stessa sessione senza aspettare la prima risposta, e quando una domanda non può partire il messaggio spiega come proseguire.
+- I messaggi lunghi scritti da Jarvis CCode in una sessione, come proposte e domande, arrivano interi. Oltre circa 2.000 caratteri Claude Code ne perdeva qualcuno.
+- Un terminale aperto nella cartella di un progetto non viene più scambiato per la sua sessione quando un'altra istanza chiede di aprirlo.
+
 ## [v0.5.29] - 2027-01-01 17:47
 
 ### Correzioni

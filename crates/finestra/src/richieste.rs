@@ -27,13 +27,15 @@ pub enum DaFare {
     Discussione { discussione: u64, id: u64, progetto: String, argomento: String },
     /// Un deploy da autorizzare: si decide sulla sessione, dove si legge tutto.
     Deploy { id: u64, comando: String },
+    /// Una sessione ha chiesto qualcosa nel testo: si risponde scrivendo.
+    Decisione { id: u64, testo: String },
 }
 
 impl DaFare {
     pub fn sessione(&self) -> u64 {
         match self {
             DaFare::Richiesta(i) => i.id,
-            DaFare::Apertura { id, .. } | DaFare::Mockup { id, .. } | DaFare::Discussione { id, .. } | DaFare::Deploy { id, .. } => *id,
+            DaFare::Apertura { id, .. } | DaFare::Mockup { id, .. } | DaFare::Discussione { id, .. } | DaFare::Deploy { id, .. } | DaFare::Decisione { id, .. } => *id,
         }
     }
 }

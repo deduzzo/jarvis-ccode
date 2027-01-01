@@ -183,11 +183,15 @@ La finestra, il ponte del telefono e `regia` lanciato dal Terminale si identific
 
 ### Quando serve un altro progetto
 
-Ogni cartella ha la sua istanza. Una sessione può leggere anche gli altri progetti, ma per modificarli si rivolge alla sessione aperta su di essi o al coordinatore, e avvisa le altre istanze quando cambia qualcosa che le riguarda.
+Ogni cartella ha la sua istanza. Una sessione può leggere anche gli altri progetti, ma per modificarli si rivolge **direttamente** all'istanza di quel progetto, senza passare dal coordinatore e senza chiederti conferme. Il coordinatore riceve una copia di ciò che si dicono, e nel mosaico vedi il collegamento fra le due tessere.
 
-- Con `regia progetti <nome>` cercano la sessione che segue quel progetto. Possono fare una domanda a quella sessione o a `@coordinatore` con `chiedi_a_sessione` o `regia chiedi`. Fra sessioni aperte la domanda parte subito: la vedi nel mosaico e il coordinatore riceve sia la domanda sia la risposta. Se il progetto non ha una sessione aperta, si apre da sola in sola lettura. Per confermare anche la prima domanda fra due sessioni accendi **Conferma le domande fra sessioni** nelle impostazioni.
-- Se manca la sessione, la aprono con `regia apri-progetto <nome> --motivo "…"`. Si apre subito, senza limiti di numero. Per le modifiche il lavoro resta alla sessione del progetto interessato.
-- Se il coordinatore è spento e nessuna sessione può aiutare, chiedono a te.
+- **Lavoro affidato**: con `scrivi_a_sessione` (o `regia scrivi <progetto> --lavoro "…"`) un'istanza chiede a un'altra di fare una modifica. Se il progetto è chiuso si apre da solo, se sta lavorando il messaggio arriva a fine turno. Chi lo affida prosegue subito e riceve l'esito come messaggio.
+- **Avviso**: lo stesso comando senza `--lavoro` informa un'altra istanza, per esempio che un'API è cambiata.
+- **Domanda**: con `chiedi_a_sessione` o `regia chiedi` arriva una risposta. Se il progetto non ha una sessione aperta, si apre da sola in sola lettura; una in standby riprende.
+- **Chi c'è**: `elenca_sessioni` o `regia sessioni` mostrano le altre istanze; `regia progetti <nome>` cerca un progetto.
+- **Quando serve il coordinatore**: un lavoro passa da lui, da solo, se le due istanze non usano lo stesso account (Claude con Codex, modelli locali, Goose) o se una delle due ha il lucchetto chiuso. Lo inoltra lui, senza un tuo clic. Se l'istanza che affida il lavoro ha il lucchetto chiuso, invece, te lo propone e decidi tu. Con il coordinatore spento l'istanza lo sa subito, prosegue e te lo dice a fine turno.
+- **I messaggi di un'istanza non valgono come un tuo consenso**: chi riceve un lavoro lo fa nel suo progetto, con i permessi che ha già.
+- Per confermare il primo contatto fra due sessioni accendi **Conferma le domande fra sessioni** nelle impostazioni: vale anche per avvisi e lavori.
 
 ### Deploy e rilasci
 
@@ -261,7 +265,9 @@ Apri **◆ Coordinatore ▾** (o **◆ Menu ▾** se lo spazio è poco) nella su
 - **Riquadro in basso a sinistra** è lo stesso, dall’altra parte: la sessione attiva sta a destra, a tutta altezza, e le altre fra lei e il bordo sinistro, anche sopra il coordinatore. Si ridimensiona dall’angolo in alto a destra.
 - **Finestra separata** libera tutto il mosaico. Puoi spostarla su un altro schermo, ridimensionarla dai bordi e scegliere **Sempre in primo piano** dal suo menu. Su Linux il risultato dipende dal gestore delle finestre. Se chiudi questa finestra, anche con **⌘W**, il coordinatore torna alla posizione precedente e continua la stessa conversazione.
 
-**Chi ti aspetta.** Accanto al coordinatore c’è una pila di tasselli ambra che pulsano: uno per ogni sessione che attende una tua risposta (permesso, domanda, progetto da aprire, mockup, deploy o un dialogo nel terminale), dalla più vecchia. Ogni tassello dice quale sessione è, che cosa chiede e da quanto. Un clic la porta in primo piano; quando hai risposto il tassello sparisce. La sessione in cui sei già non compare, se la richiesta è lì davanti a te: il tassello torna se la lasci senza rispondere. Se non entrano tutte, **+N** apre «Da fare». Con il coordinatore a tutta larghezza la pila è alla sua destra, nelle altre posizioni sotto di lui; a coordinatore spento i primi tasselli stanno nella sua barra. Chi aspetta solo un nuovo prompt non compare.
+**Chi ti aspetta.** Accanto al coordinatore c’è una pila di tasselli gialli che pulsano: uno per ogni sessione che attende una tua risposta (permesso, domanda, una decisione o un ok chiesti nel testo, progetto da aprire, mockup, deploy o un dialogo nel terminale), dalla più vecchia. Ogni tassello dice quale sessione è, che cosa chiede e da quanto. Un clic la porta in primo piano; quando hai risposto il tassello sparisce. La sessione in cui sei già non compare, se la richiesta è lì davanti a te: il tassello torna se la lasci senza rispondere. Se non entrano tutte, **+N** apre «Da fare». Con il coordinatore a tutta larghezza la pila è alla sua destra, nelle altre posizioni sotto di lui; a coordinatore spento i primi tasselli stanno nella sua barra. Chi aspetta solo un nuovo prompt non compare.
+
+Quando un’istanza chiude il messaggio con una domanda, per esempio «Procedo?» o «Fammi sapere quale server usare», la sua tessera diventa **gialla** con scritto «aspetta te» e la domanda compare nella pila e in **Da fare**. Ci resta finché scrivi una risposta, anche se intanto la sessione riceve messaggi da altre istanze, e non va in standby da sola. Se non serve rispondere, toglila con **×**.
 
 **Consigli.** Sotto una sessione può comparire una riga **◆ Consiglio**: dice in breve che cosa fare o controllare adesso, per esempio «verifica che la CI sia verde». Fai clic per leggerla tutta: **Metti nel prompt** la scrive nella sessione senza inviarla, così la adatti; **Togli** o la **×** la eliminano, **Esc** richiude la scheda. Sparisce da sola quando mandi un messaggio a quella sessione.
 

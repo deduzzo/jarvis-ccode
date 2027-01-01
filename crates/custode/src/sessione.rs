@@ -251,6 +251,9 @@ impl PtyVive {
     }
 }
 
+/// Oltre questi byte una consegna si incolla, se il programma lo permette.
+const INCOLLA_DA: usize = 600;
+
 /// Come avviare una sessione.
 pub struct Avvio<'a> {
     pub id: u64,
@@ -910,13 +913,19 @@ impl Sessione {
             }
             c.trattenuti = Some(Vec::new());
         }
+        let incollato = testo.len() > INCOLLA_DA && self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let scrivi = |b: &[u8]| {
             // Prima di Invio, perché l'hook può già arrivare mentre si liberano i tasti.
             // Il comando locale /voice non apre un turno e il coordinatore non si sospende.
             if b == b"\r" && !self.coordinatore && testo != "/voice" {
                 blocca(&self.consegna).pendenti += 1;
             }
-            self.tasti(b.to_vec());
+            // Battuto come tasti, un testo lungo perde qualche carattere in Claude Code.
+            if incollato && b == testo.as_bytes() {
+                self.incolla(testo);
+            } else {
+                self.tasti(b.to_vec());
+            }
         };
         let fatto = crate::coordinatore::consegna(testo, ricontrolla, scrivi, pausa);
         let mut c = blocca(&self.consegna);

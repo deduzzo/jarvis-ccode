@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::{AnyElement, Context, FontWeight, MouseButton, Window, div, prelude::*, px, rgb};
 use mosaico::Rett;
 
-use crate::{Finestra, Suggerimento, lavoro, mosaico_vista::CALDO, richieste::accorciato, temi::mescola};
+use crate::{Finestra, Suggerimento, lavoro, mosaico_vista::ATTESA, richieste::accorciato, temi::mescola};
 
 const LARGA: f32 = 200.;
 const TASSELLO: f32 = 34.;
@@ -15,7 +15,7 @@ const STACCO: f32 = 4.;
 /// Sotto questa larghezza due tasselli affiancati non si leggono.
 const MINIMO: f32 = 130.;
 const ALTRE: f32 = 44.;
-const FONDO: u32 = 0x3a2c18;
+const FONDO: u32 = 0x38320f;
 const TESTO: u32 = 0xfff4e0;
 
 /// Che cosa aspetta una sessione: la cosa più vecchia, come nel riquadro al suo centro.
@@ -89,7 +89,7 @@ impl Finestra {
         let attese = self.tessere.iter().filter_map(|t| self.attesa_di(t.info.id)).collect();
         // L'età si conserva anche per quella che si ha davanti: se la si lascia, torna al suo posto.
         let tutte = self.pila_attese.aggiorna(attese, Instant::now());
-        self.attese = tutte.into_iter().filter(|(a, _)| !self.attesa_davanti(a.id)).collect();
+        self.attese = tutte.into_iter().filter(|(a, _)| a.tipo == DECISIONE || !self.attesa_davanti(a.id)).collect();
         !self.attese.is_empty()
     }
 
@@ -98,7 +98,7 @@ impl Finestra {
     /// terminale si decide in «Da fare».
     fn vai_all_attesa(&mut self, id: u64, tipo: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let del_coordinatore = self.coord.2 == Some(id);
-        let nel_terminale = tipo == STATO || self.va_nella_chat(id);
+        let nel_terminale = tipo == STATO || tipo == DECISIONE || self.va_nella_chat(id);
         if self.nella_separata(window) && !(del_coordinatore && nel_terminale) {
             self.mostra_principale(window, cx);
         }
@@ -123,9 +123,22 @@ impl Finestra {
             .flex()
             .gap_1()
             .whitespace_nowrap()
-            .child(div().flex_none().text_color(rgb(CALDO)).child(a.segno))
+            .child(div().flex_none().text_color(rgb(ATTESA)).child(a.segno))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(nome))
-            .child(div().flex_none().text_color(rgb(0xe0c08a)).child(eta(da.elapsed().as_secs())));
+            .child(div().flex_none().text_color(rgb(0xe0d08a)).child(eta(da.elapsed().as_secs())))
+            .children((tipo == DECISIONE).then(|| {
+                div()
+                    .id(("ignora-attesa", id))
+                    .debug_selector(move || format!("ignora-attesa-{id}"))
+                    .flex_none()
+                    .px(px(3.))
+                    .rounded_sm()
+                    .text_color(rgb(0xe0d08a))
+                    .hover(|d| d.bg(rgb(0x857420)).text_color(rgb(TESTO)))
+                    .child("×")
+                    .tooltip(|_, cx| cx.new(|_| Suggerimento("Togli dall'elenco: non serve rispondere".into())).into())
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.ignora_attesa(id, cx)))
+            }));
         div()
             .id(("attesa", id))
             .debug_selector(move || format!("attesa-{id}"))
@@ -136,8 +149,8 @@ impl Finestra {
             .overflow_hidden()
             .rounded_md()
             .border_1()
-            .border_color(rgb(mescola(0x8a6530, CALDO, forza)))
-            .bg(rgb(mescola(FONDO, CALDO, 0.35 * forza)))
+            .border_color(rgb(mescola(0x857420, ATTESA, forza)))
+            .bg(rgb(mescola(FONDO, ATTESA, 0.35 * forza)))
             .text_color(rgb(TESTO))
             .font_family(".SystemUIFont")
             .text_size(px(12.))
@@ -159,6 +172,30 @@ impl Finestra {
                 }),
             )
             .into_any_element()
+    }
+
+    /// L'utente non deve rispondere. Se la sessione chiede altro, ricompare.
+    pub(crate) fn ignora_attesa(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(s) = self.schede.get_mut(&id) {
+            s.aspetta.clear();
+        }
+        self.coll.manda(protocollo::Richiesta::IgnoraAttesa { id });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Le sessioni che hanno chiesto qualcosa nel testo, con la domanda.
+    pub(crate) fn decisioni_nel_testo(&self) -> impl Iterator<Item = (u64, String)> + '_ {
+        self.tessere.iter().filter_map(|t| self.attesa_di(t.info.id)).filter(|a| a.tipo == DECISIONE).map(|a| (a.id, a.testo))
+    }
+
+    /// Lo stato da mostrare: chi ha chiesto qualcosa nel testo aspetta l'utente, non un prompt.
+    pub(crate) fn sintesi_vista(&self, id: u64, s: protocollo::Sintesi) -> protocollo::Sintesi {
+        if s == protocollo::Sintesi::AspettaPrompt && self.schede.get(&id).is_some_and(|k| !k.aspetta.is_empty()) {
+            protocollo::Sintesi::AspettaTe
+        } else {
+            s
+        }
     }
 
     fn pulsazione(&self, cx: &Context<Self>) -> f32 {
@@ -188,7 +225,7 @@ impl Finestra {
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .bg(rgb(mescola(FONDO, CALDO, 0.35 * forza)))
+                .bg(rgb(mescola(FONDO, ATTESA, 0.35 * forza)))
                 .text_color(rgb(TESTO))
                 .cursor_pointer()
                 .child(if in_fila { format!("+{resto}") } else { format!("+{resto} altre") })
@@ -234,6 +271,9 @@ impl Finestra {
 
 /// Il tipo di chi aspetta nel terminale, senza una richiesta che la finestra conosca.
 pub const STATO: &str = "Aspetta te";
+/// Chi ha finito il turno chiedendo qualcosa nel testo («Procedo?»). Resta in elenco anche se è la
+/// sessione davanti: si risponde scrivendo, e finché non lo si fa è in sospeso.
+pub const DECISIONE: &str = "Aspetta una tua decisione";
 
 #[cfg(test)]
 mod tests {
