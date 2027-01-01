@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.28] - 2027-01-01 11:13
+
 ### Miglioramenti
 
 - Le sessioni attive di recente restano sempre accanto a quella in primo piano: chi ha appena finito e quella che hai appena lasciato non finiscono più dall'altro lato. Si allontanano dopo 15 minuti senza attività.
