@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.29] - 2027-01-01 17:47
+
 ### Correzioni
 
 - Una domanda di Claude Code si vede subito nella chat appena porti la sessione in primo piano, e anche se arriva mentre ce l'hai davanti. Prima spariva col riquadro e restava solo nella barra in alto, per un minuto.
