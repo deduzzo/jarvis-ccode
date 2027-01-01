@@ -11,6 +11,8 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+## [v0.5.30] - 2027-01-02 00:25
+
 ### Novità
 
 - Le istanze si parlano e si affidano lavori direttamente, senza passare dal coordinatore e senza conferme, quando usano lo stesso account. Chi affida un lavoro prosegue subito e riceve l'esito come messaggio; se il progetto è chiuso si apre da solo.
