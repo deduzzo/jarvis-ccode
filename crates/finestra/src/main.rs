@@ -40,6 +40,7 @@ mod ricerca;
 mod sovrapposta;
 mod sox_vista;
 mod striscia;
+mod in_chat;
 mod richieste;
 mod tasti;
 mod temi;
@@ -193,6 +194,7 @@ pub struct Finestra {
     standby: ricerca::StandbyVista,
     /// Permessi e domande di Claude aperti.
     richieste: richieste::RichiesteVista,
+    in_chat: in_chat::InChat,
     /// Ultime risorse del Mac e delle sessioni.
     risorse: Option<Risorse>,
     /// L'elenco «Da fare» è aperto.
@@ -1687,6 +1689,7 @@ impl Finestra {
 
     /// Dà la tastiera alla tessera, libera la ferma e fa ripartire il sollevamento.
     fn attiva(&mut self, id: u64) {
+        self.in_chat.scelta();
         self.fuoco_terminale = Default::default();
         if self.evidenza.di(Instant::now()) == Some(id) {
             self.evidenza.togli();
@@ -1725,6 +1728,7 @@ impl Finestra {
         let libera = bytes.contains(&b'\r') || bytes == b"\x1b";
         self.coll.manda(Richiesta::Tasti { id: a, b64: base64::engine::general_purpose::STANDARD.encode(bytes), prompt: None });
         self.segna_bozza(a, bytes);
+        self.in_chat.tasti(a);
         // Il coordinatore è fuori dal mosaico e non ha una tessera da fermare.
         if self.coord.2 != Some(a) {
             self.ferma(a, libera);
@@ -1786,6 +1790,7 @@ impl Finestra {
         // Un incolla non è un invio: la tessera resta ferma.
         self.coll.manda(Richiesta::Incolla { id: a, testo, prompt: None });
         self.scrive_in.insert(a);
+        self.in_chat.tasti(a);
         if self.coord.2 != Some(a) {
             self.ferma(a, false);
         }
@@ -2267,6 +2272,8 @@ impl Render for Finestra {
             self.coll.manda(Richiesta::Attiva { id: self.attivo });
             self.attiva_inviata = Some(self.attivo);
         }
+        let davanti = self.attivo.filter(|_| self.attivo_visibile && !self.mosaico_coperto());
+        self.porta_in_chat(davanti, window, cx);
         let movimento_ridotto = self.movimento_ridotto(cx);
         let adesso = Instant::now();
         let mut in_corsa = false;
@@ -3243,6 +3250,7 @@ impl Render for Finestra {
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.rilascia_bordo(cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                this.in_chat.mouse();
                 this.puntatore_a(Some(ev.position).filter(|p| !this.sui_terminali(*p, window)), cx);
                 if this.gesto.is_some() {
                     return;
@@ -3580,6 +3588,7 @@ impl Finestra {
             pila: Default::default(),
             standby: Default::default(),
             richieste: Default::default(),
+            in_chat: Default::default(),
             risorse: None,
             da_fare_aperto: false,
             mockup: Default::default(),

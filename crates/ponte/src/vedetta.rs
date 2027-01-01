@@ -229,7 +229,7 @@ mod tests {
     }
 
     fn permesso(richiesta: u64, dettaglio: &str, da_s: u32) -> Evento {
-        Evento::RichiestaAperta { info: InfoRichiesta { richiesta, id: 3, aperta_da_s: da_s, tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: dettaglio.into(), completo: true } } }
+        Evento::RichiestaAperta { info: InfoRichiesta { richiesta, id: 3, aperta_da_s: da_s, nel_terminale: true, tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: dettaglio.into(), completo: true } } }
     }
 
     fn con_sessione() -> (Vedetta, Instant) {

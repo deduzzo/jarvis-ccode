@@ -195,6 +195,7 @@ impl Finestra {
                 .bg(rgb(0x0b1222)).text_color(rgb(0xe8f0ff)).text_size(px(13.))
                 .child("Uscita in corso nella finestra principale").into_any_element();
         }
+        self.porta_in_chat(self.coord.2, window, cx);
         let v = window.viewport_size();
         let r = Rett { x: 0., y: 0., w: v.width.into(), h: v.height.into() };
         // La principale ridotta a icona non disegna: qui la pila si aggiorna e pulsa da sola.

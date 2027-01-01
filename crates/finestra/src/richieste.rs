@@ -96,6 +96,11 @@ impl RichiesteVista {
         self.comparse.get(&richiesta).is_some_and(|c| ora.saturating_duration_since(*c) >= RITARDO_CLIC)
     }
 
+    /// Quando è comparsa nella finestra.
+    pub fn comparsa(&self, richiesta: u64) -> Option<Instant> {
+        self.comparse.get(&richiesta).copied()
+    }
+
     pub fn aperta_da(&self, richiesta: u64) -> Option<Instant> {
         self.aperte.get(&richiesta).map(|(_, da)| *da)
     }
@@ -135,6 +140,7 @@ mod tests {
             richiesta,
             id,
             aperta_da_s,
+            nel_terminale: true,
             tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true },
         }
     }

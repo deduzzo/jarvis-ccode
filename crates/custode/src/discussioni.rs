@@ -185,6 +185,13 @@ impl Discussioni {
         (ds, q)
     }
 
+    /// `id` riparte senza aver risposto: le domande già scritte si riscrivono quando torna.
+    pub fn riconsegna(&mut self, id: u64) {
+        for q in self.domande.values_mut().filter(|q| q.a == id && q.stato == StatoDomanda::Consegnata) {
+            q.stato = StatoDomanda::DaConsegnare;
+        }
+    }
+
     pub fn da_consegnare(&self) -> Vec<Domanda> {
         self.domande.values().filter(|q| q.stato == StatoDomanda::DaConsegnare).cloned().collect()
     }

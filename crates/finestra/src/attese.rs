@@ -94,10 +94,12 @@ impl Finestra {
     }
 
     /// Porta alla sessione che aspetta, anche se era nella pila delle sospese o dietro a un'altra
-    /// ingrandita. Il coordinatore non ha una tessera: ciò che chiede si decide in «Da fare».
+    /// ingrandita. Il coordinatore non ha una tessera: ciò che non si vede nel suo
+    /// terminale si decide in «Da fare».
     fn vai_all_attesa(&mut self, id: u64, tipo: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let del_coordinatore = self.coord.2 == Some(id);
-        if self.nella_separata(window) && !(del_coordinatore && tipo == STATO) {
+        let nel_terminale = tipo == STATO || self.va_nella_chat(id);
+        if self.nella_separata(window) && !(del_coordinatore && nel_terminale) {
             self.mostra_principale(window, cx);
         }
         if !del_coordinatore {
@@ -110,7 +112,7 @@ impl Finestra {
             }
         }
         self.clic_tessera(id, window, cx);
-        self.da_fare_aperto = del_coordinatore && tipo != STATO;
+        self.da_fare_aperto = del_coordinatore && !nel_terminale;
     }
 
     fn tassello(&self, a: &Attesa, da: Instant, w: f32, h: f32, forza: f32, cx: &Context<Self>) -> AnyElement {

@@ -181,7 +181,7 @@ mod tests {
         let t = al_prompt(7);
         let mut richieste = RichiesteVista::default();
         let mut mockup = MockupVista::default();
-        let info = InfoRichiesta { richiesta: 1, id: 7, aperta_da_s: 0, tipo: TipoRichiesta::Domanda { domande: vec![] } };
+        let info = InfoRichiesta { richiesta: 1, id: 7, aperta_da_s: 0, nel_terminale: true, tipo: TipoRichiesta::Domanda { domande: vec![] } };
         richieste.evento(&Evento::RichiestaAperta { info }, std::time::Instant::now());
         assert!(sospensione(Some(&t), &richieste, &mockup, &[]).unwrap_err().contains("aspetta te"));
         richieste.uscita(7);

@@ -28,6 +28,7 @@ fn banco(cx: &mut TestAppContext, file: PathBuf) -> (Entity<Finestra>, &mut Visu
         f.coord = (protocollo::ModoCoordinatore::Claude, false, Some(3));
         f
     });
+    cx.update(|w, _| w.activate_window());
     cx.simulate_resize(size(px(840.), px(750.)));
     cx.run_until_parked();
     (vista, cx, rx)
@@ -660,7 +661,7 @@ fn le_sessioni_aperte_da_altri_o_superate_da_un_clic_non_prendono_la_tastiera(cx
 fn chiede(f: &mut Finestra, richiesta: u64, id: u64, tipo: TipoRichiesta) {
     // Comparsa da un po': subito dopo i clic si ignorano.
     let prima = Instant::now() - Duration::from_secs(2);
-    f.richieste.evento(&Evento::RichiestaAperta { info: protocollo::InfoRichiesta { richiesta, id, aperta_da_s: 0, tipo } }, prima);
+    f.richieste.evento(&Evento::RichiestaAperta { info: protocollo::InfoRichiesta { richiesta, id, aperta_da_s: 0, nel_terminale: true, tipo } }, prima);
 }
 
 fn permesso(dettaglio: &str, completo: bool) -> TipoRichiesta {
@@ -715,7 +716,7 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     assert!(cx.debug_bounds("scelta-2").is_none());
     vista.update(cx, |f, _| assert_eq!(f.attivo, Some(1), "rispondere non sposta la tastiera"));
 
-    // Un clic sul riquadro, fuori dai pulsanti, porta alla sessione: lì torna la barra.
+    // Un clic sul riquadro, fuori dai pulsanti, porta alla sessione: la domanda passa nella chat.
     vista.update(cx, |f, cx| {
         chiede(f, 6, 2, quesito("Due?"));
         cx.notify();
@@ -725,8 +726,117 @@ fn la_scelta_di_una_sessione_in_secondo_piano_si_vede_al_centro_e_si_risponde(cx
     cx.simulate_click(p, Default::default());
     cx.run_until_parked();
     vista.update(cx, |f, _| assert_eq!(f.attivo, Some(2)));
-    assert!(cx.debug_bounds("scelta-2").is_none() && cx.debug_bounds("barra-richiesta-2").is_some());
-    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::RispondiDomanda { .. })));
+    assert!(cx.debug_bounds("scelta-2").is_none() && cx.debug_bounds("barra-richiesta-2").is_none());
+    let mandate: Vec<_> = rx.try_iter().collect();
+    assert!(mandate.contains(&Richiesta::Lascia { richiesta: 6 }), "l'agente deve mostrarla nel suo terminale");
+    assert!(!mandate.iter().any(|r| matches!(r, Richiesta::RispondiDomanda { .. })));
+}
+
+/// Sulla sessione che si ha davanti la domanda va subito nella chat. Resta nel riquadro, mai solo
+/// nella barra, se l'utente non c'è (può rispondere dal telefono) o se il terminale non la mostra.
+#[gpui::test]
+fn la_domanda_della_sessione_attiva_si_vede_subito(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let lasciate = || rx.try_iter().filter_map(|r| if let Richiesta::Lascia { richiesta } = r { Some(richiesta) } else { None }).collect::<Vec<_>>();
+    let arriva = |cx: &mut VisualTestContext, n: u64, via: bool, nel_terminale: bool| {
+        vista.update(cx, |f, cx| {
+            f.attiva(1);
+            if via {
+                f.in_chat.allontanato();
+            }
+            let info = protocollo::InfoRichiesta { richiesta: n, id: 1, aperta_da_s: 0, nel_terminale, tipo: quesito("Quale?") };
+            f.richieste.evento(&Evento::RichiestaAperta { info }, Instant::now());
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    arriva(cx, 5, false, true);
+    assert_eq!(lasciate(), [5]);
+    assert!(cx.debug_bounds("scelta-1").is_none() && cx.debug_bounds("barra-richiesta-1").is_none());
+
+    arriva(cx, 6, true, true);
+    assert!(lasciate().is_empty(), "non c'è nessuno davanti");
+    let p = cx.debug_bounds("scelta-1").expect("si deve vedere anche sulla sessione attiva").origin + point(px(6.), px(6.));
+    cx.simulate_mouse_move(p, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scelta-1").is_some() && lasciate().is_empty(), "il mouse va verso la risposta");
+    cx.simulate_click(p, Default::default());
+    cx.run_until_parked();
+    assert_eq!(lasciate(), [6]);
+    assert!(cx.debug_bounds("scelta-1").is_none());
+
+    // Rimasta da un riavvio: lasciandola si perderebbe.
+    arriva(cx, 7, false, false);
+    let p = cx.debug_bounds("scelta-1").unwrap().origin + point(px(6.), px(6.));
+    cx.simulate_click(p, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scelta-1").is_some() && lasciate().is_empty());
+}
+
+/// Con un altro programma davanti la domanda resta nel riquadro; tornando passa nella chat, dopo
+/// il tempo di un clic già diretto a una risposta.
+#[gpui::test]
+fn la_domanda_va_nella_chat_quando_si_torna_alla_finestra(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    let lasciata = || rx.try_iter().any(|r| r == Richiesta::Lascia { richiesta: 5 });
+    vista.update(cx, |f, _| f.attiva(1));
+    cx.deactivate_window();
+    vista.update(cx, |f, cx| {
+        chiede(f, 5, 1, quesito("Quale?"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scelta-1").is_some() && !lasciata());
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scelta-1").is_some() && !lasciata());
+    std::thread::sleep(Duration::from_millis(450));
+    vista.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scelta-1").is_none() && lasciata());
+}
+
+/// Con un pannello sopra la chat non si vede: la domanda ci va quando il pannello si chiude.
+#[gpui::test]
+fn la_domanda_non_va_nella_chat_coperta(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        f.nuovo = Some(Default::default());
+        chiede(f, 5, 1, quesito("Quale?"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!rx.try_iter().any(|r| matches!(r, Richiesta::Lascia { .. })));
+    vista.update(cx, |f, cx| {
+        f.nuovo = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(rx.try_iter().any(|r| r == Richiesta::Lascia { richiesta: 5 }));
+}
+
+/// La domanda del coordinatore si legge nel suo terminale: niente elenco «Da fare» sopra.
+#[gpui::test]
+fn la_domanda_del_coordinatore_si_apre_nel_suo_terminale(cx: &mut TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    let (vista, cx, rx) = banco(cx, d.path().join("impostazioni.json"));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    vista.update(cx, |f, cx| {
+        f.attiva(1);
+        chiede(f, 5, 3, quesito("Quale?"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clic(cx, "attesa-3");
+    vista.update(cx, |f, _| assert!(f.attivo == Some(3) && !f.da_fare_aperto));
+    assert!(rx.try_iter().any(|r| r == Richiesta::Lascia { richiesta: 5 }));
 }
 
 /// Con più collegamenti il nome resta intero: nella tessera stretta di loro si vede il numero.

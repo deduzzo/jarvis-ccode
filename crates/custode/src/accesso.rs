@@ -22,6 +22,8 @@ pub struct Registro {
     /// Il terminale aperto per ogni agente (`true`: Codex).
     aperti: BTreeMap<bool, u64>,
     ultimo: Option<Instant>,
+    /// Le sessioni che si chiudono per ripartire con l'accesso nuovo: le loro discussioni restano.
+    pub(crate) ripartono: std::collections::BTreeSet<u64>,
 }
 
 /// La sessione bloccata `s` chiede l'accesso: apre il terminale, o rimanda a quello già aperto.
@@ -62,12 +64,12 @@ fn copione(codex: bool, esito: &Path) -> String {
     let (nome, comando) = if codex { ("Codex", "codex login") } else { ("Claude Code", "claude auth login") };
     let e = format!("'{}'", esito.display().to_string().replace('\'', "'\\''"));
     format!(
-        "trap : INT\nprintf '[Jarvis CCode] Accesso a {nome}. Se il browser ti dà un codice, incollalo qui.\\n\\n'\n\
+        "trap : INT\nprintf '[Jarvis CCode] Accesso a {nome}. Completa l’accesso nel browser. Se ti dà un codice, incollalo qui; altrimenti non serve altro.\\n\\n'\n\
          until {comando}; do\n\
          \x20 printf '\\n[Jarvis CCode] Accesso non riuscito. Premi Invio per riprovare o chiudi il terminale.\\n'\n\
          \x20 read -r _ || exit 1\n\
          done\n\
-         printf '\\n[Jarvis CCode] Accesso riuscito. Le sessioni bloccate ripartono da sole.\\n'\n\
+         printf '\\n[Jarvis CCode] Accesso riuscito. Le sessioni bloccate lo ricevono da sole.\\n'\n\
          printf 'ok\\n' > {e}\nsleep 2\n"
     )
 }

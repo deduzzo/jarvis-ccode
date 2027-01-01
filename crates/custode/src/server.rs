@@ -968,6 +968,15 @@ fn sblocca(st: &Condiviso, domande: Vec<crate::discussioni::Domanda>, messaggio:
     }
 }
 
+/// La sessione è uscita: chi aspettava una sua risposta lo sa subito.
+fn chiudi_discussioni(st: &Condiviso, id: u64) {
+    let (ds, aperte) = blocca(&st.discussioni).chiudi_sessione(id);
+    sblocca(st, aperte, &format!("la sessione {id} è uscita: discussione chiusa"));
+    for d in ds {
+        st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione: d }));
+    }
+}
+
 fn annuncia_discussione(st: &Condiviso, d: u64) {
     if let Some(info) = blocca(&st.discussioni).info(d) {
         st.ordina(Ordine::Tutti(Evento::Discussione { info }));
@@ -1903,7 +1912,7 @@ fn riparti(st: &Condiviso, s: &Sessione, sola: bool, finestra: Option<&Arc<Clien
     {
         return Err("La sessione ha ancora processi, domande o compiti in sospeso. Riprova quando ha finito.".into());
     }
-    if !prenota_sospensione(st, s, dopo_accesso) {
+    if !prenota_sospensione(st, s, dopo_accesso, dopo_accesso) {
         return Err("Sessione occupata. Attendi la fine del turno e chiudi permessi, domande e mockup prima di cambiare il lucchetto.".into());
     }
     let mut sessione = st.da_salvare(s);
@@ -1911,6 +1920,9 @@ fn riparti(st: &Condiviso, s: &Sessione, sola: bool, finestra: Option<&Arc<Clien
     salva_standby(st, s, crate::stato_file::InStandby {
         sessione, riprendi: true, cambio_ruolo: true, ..Default::default()
     }).map_err(|e| format!("Lucchetto invariato. Impossibile salvare il nuovo ruolo: {e}"))?;
+    if dopo_accesso {
+        blocca(&st.accesso).ripartono.insert(id);
+    }
     s.chiudi();
     Ok(())
 }
@@ -1969,7 +1981,7 @@ fn riavviata(st: &Condiviso, id: u64, chi: Option<&Arc<Cliente>>, dopo_accesso: 
     if s.coordinatore {
         // Uscito il coordinatore, il regista lo riapre con la sua conversazione.
         s.scorda_comando_locale();
-        let libero = !s.bozza.load(Ordering::Acquire) && prenota_sospensione(st, &s, false);
+        let libero = !s.bozza.load(Ordering::Acquire) && prenota_sospensione(st, &s, false, false);
         if libero {
             s.chiudi();
         }
@@ -1981,14 +1993,16 @@ fn riavviata(st: &Condiviso, id: u64, chi: Option<&Arc<Cliente>>, dopo_accesso: 
 /// Ultimo controllo comune a standby e cambio di ruolo, sotto il mutex delle aperture.
 /// Stesso ordine degli hook. Chi apre una richiesta o avvia una consegna ricontrolla
 /// chiusa_da_noi sotto il proprio lucchetto, così non si inserisce tra controllo e stop.
-fn prenota_sospensione(st: &Condiviso, s: &Sessione, anche_ignota: bool) -> bool {
+/// Con `interpellata` la domanda di un'altra sessione non la trattiene: con l'accesso scaduto non
+/// può rispondere, e si aspetterebbero a vicenda per sempre. Ripartita, la riceve di nuovo.
+fn prenota_sospensione(st: &Condiviso, s: &Sessione, anche_ignota: bool, interpellata: bool) -> bool {
     let stato = blocca(&s.stato);
     let richieste = blocca(&st.richieste);
     let mockup = blocca(&st.mockup);
     let discussioni = blocca(&st.discussioni);
     let sintesi = stato.sintesi();
     (sintesi == Sintesi::AspettaPrompt || (anche_ignota && sintesi == Sintesi::Sconosciuto)) && stato.agenti() == 0
-        && !discussioni.tutte().iter().any(|d| d.attesa.is_some() && (d.da == s.id || d.a == s.id))
+        && !discussioni.tutte().iter().any(|d| d.attesa.is_some_and(|(chi, _)| (d.da == s.id || d.a == s.id) && (!interpellata || chi == s.id)))
         && !richieste.ha_aperte(s.id) && !mockup.di_sessione(s.id) && s.prenota_chiusura()
 }
 
@@ -2085,7 +2099,7 @@ fn sospendi_dopo_misura(st: &Condiviso, s: &Sessione, memoria_mb: u32, conta_att
     if let Some(motivo) = perche_non_in_standby(st, s, conta_attiva) {
         return Err(motivo.into());
     }
-    if !prenota_sospensione(st, s, false) {
+    if !prenota_sospensione(st, s, false, false) {
         return Err("Sessione occupata o in chiusura.".into());
     }
     salva_standby(st, s, crate::stato_file::InStandby {
@@ -3303,7 +3317,7 @@ fn attendi_risposta(st: &Condiviso, cliente: &Cliente, s: &Sessione, evento: &se
         let n = reg.apri_con_descrizione(id, tipo.clone(), ora, descrizione)?;
         st.attese.lock().unwrap().insert(n, tx);
         st.ordina(Ordine::Tutti(Evento::RichiestaAperta {
-            info: protocollo::InfoRichiesta { richiesta: n, id, aperta_da_s: 0, tipo },
+            info: protocollo::InfoRichiesta { richiesta: n, id, aperta_da_s: 0, nel_terminale: true, tipo },
         }));
         n
     };
@@ -3825,10 +3839,11 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     blocca(&st.codex).remove(id);
                     blocca(&st.goose).remove(id);
                 }
-                let (ds, aperte) = blocca(&st.discussioni).chiudi_sessione(*id);
-                sblocca(&st, aperte, &format!("la sessione {id} è uscita: discussione chiusa"));
-                for d in ds {
-                    st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione: d }));
+                let riparte = blocca(&st.accesso).ripartono.remove(id);
+                if riparte && in_standby(&st, *id) {
+                    blocca(&st.discussioni).riconsegna(*id);
+                } else {
+                    chiudi_discussioni(&st, *id);
                 }
                 let proposte = blocca(&st.proposte).della_sessione(*id);
                 for n in proposte {
@@ -3864,6 +3879,7 @@ pub fn regista(st: Arc<Condiviso>, ordini: Receiver<Ordine>) {
                     thread::spawn(move || {
                         if let Some(Err(e)) = riprendi(&st, id, None, true) {
                             protocollo::guaio!("sessione {id}: {e}");
+                            chiudi_discussioni(&st, id);
                             if let Some(v) = blocca(&st.standby).get(&id) {
                                 st.ordina(Ordine::Tutti(Evento::Standby { id, cartella: v.sessione.cartella.clone(), liberati_mb: None }));
                             }

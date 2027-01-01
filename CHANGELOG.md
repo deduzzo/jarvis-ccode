@@ -11,6 +11,15 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 
 ## [Unreleased]
 
+### Correzioni
+
+- Una domanda di Claude Code si vede subito nella chat appena porti la sessione in primo piano, e anche se arriva mentre ce l'hai davanti. Prima spariva col riquadro e restava solo nella barra in alto, per un minuto.
+- Nella sessione attiva una domanda che la chat non può mostrare, per esempio rimasta da un riavvio, ha il riquadro al centro come nelle altre.
+- Un clic su una domanda del coordinatore porta al suo terminale, dove la leggi e rispondi.
+- Dopo il login una sessione con il lucchetto chiuso non resta più su «Please run /login»: su Mac riceve l'accesso nuovo entro pochi secondi, senza riavviarsi, e una domanda di un'altra sessione in sospeso non blocca più la ripartenza. La domanda le viene riproposta.
+- Su Mac le sessioni con il lucchetto chiuso non perdono più l'accesso dopo qualche ora, quando un'altra sessione lo rinnova, la rete manca o il Mac è stato in stop.
+- Il terminale di accesso dice che basta completare il login nel browser: il codice serve solo se il browser lo mostra.
+
 ## [v0.5.28] - 2027-01-01 11:13
 
 ### Miglioramenti

@@ -295,14 +295,85 @@ fn il_diario_segnala_il_rifiuto_senza_contenuti_del_server_o_credenziali() {
     let server = Server::avvia(vec![profilo(), (200, rinnovo().to_string()), (401, voce().to_string())]);
     let accesso = login.avvia(oauth::Servizio { base: server.url("") }).unwrap();
     let limite = std::time::Instant::now() + Duration::from_secs(10);
-    while !accesso.filo.as_ref().unwrap().is_finished() {
+    while !fs::read_to_string(base.join("prova.log")).unwrap_or_default().contains("WARN") {
         assert!(std::time::Instant::now() < limite, "il rinnovo non si è fermato");
         thread::sleep(Duration::from_millis(10));
     }
+    // Continua a guardare il portachiavi, ma non ripete né un POST incerto né l'avviso.
+    thread::sleep(Duration::from_millis(200));
     drop(accesso);
     let diario = fs::read_to_string(base.join("prova.log")).unwrap();
     assert!(diario.contains("WARN") && diario.contains("nuovo profilo non verificabile"));
+    assert!(diario.matches("WARN").count() <= 2, "{diario}");
     assert!(!diario.contains("sk-ant-") && !diario.contains("riservato") && !diario.contains(ACCOUNT));
     assert!(!base.join("scritture").exists());
     assert_eq!(server.richieste().len(), 3);
+}
+
+fn aspetta_accesso(accesso: &Accesso, token: &Value) {
+    let limite = std::time::Instant::now() + Duration::from_secs(10);
+    while leggi_json(&accesso.file)["claudeAiOauth"]["accessToken"] != *token {
+        assert!(std::time::Instant::now() < limite, "la copia non è stata aggiornata");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Un `/login`, o il rinnovo fatto da un'altra sessione, arriva alla sessione già aperta: con la
+/// copia scaduta resterebbe su «Please run /login» anche dopo un accesso riuscito.
+#[test]
+fn un_accesso_nuovo_nel_portachiavi_arriva_alla_sessione_aperta() {
+    let d = tempfile::tempdir().unwrap();
+    let base = d.path().canonicalize().unwrap();
+    let mut vecchia = voce();
+    vecchia["claudeAiOauth"]["expiresAt"] = ((adesso() - 60) * 1000).into();
+    let login = prepara(&base, &vecchia);
+    // Scaduta: il profilo non si verifica e il rinnovo non parte.
+    let server = Server::avvia(vec![(401, String::new())]);
+    let accesso = login.avvia(oauth::Servizio { base: server.url("") }).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    // Un'uscita dall'account non tocca la copia e non ferma l'attesa.
+    fs::write(base.join("voce"), "{}").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert!(fs::read(&accesso.file).unwrap() == copia(&vecchia));
+    let mut nuova = voce();
+    nuova["claudeAiOauth"]["accessToken"] = rinnovo()["access_token"].clone();
+    nuova["claudeAiOauth"]["refreshToken"] = rinnovo()["refresh_token"].clone();
+    nuova["claudeAiOauth"]["expiresAt"] = ((adesso() + 3600) * 1000).into();
+    fs::write(base.join("pronta"), nuova.to_string()).unwrap();
+    fs::rename(base.join("pronta"), base.join("voce")).unwrap();
+    aspetta_accesso(&accesso, &nuova["claudeAiOauth"]["accessToken"]);
+    assert!(fs::read(&accesso.file).unwrap() == copia(&nuova), "mai il token di rinnovo");
+    assert_eq!(sistema::file::bit(&accesso.file), 0o600);
+    drop(accesso);
+    assert!(!base.join("scritture").exists());
+}
+
+/// Al risveglio del Mac la rete può mancare: il rinnovo si ritenta, se non è mai partito.
+#[test]
+fn senza_rete_il_rinnovo_si_ritenta() {
+    let d = tempfile::tempdir().unwrap();
+    let base = d.path().canonicalize().unwrap();
+    let login = prepara(&base, &voce());
+    let nuovo = rinnovo();
+    let server = Server::avvia(vec![(503, String::new()), profilo(), (200, nuovo.to_string()), profilo()]);
+    let accesso = login.avvia(oauth::Servizio { base: server.url("") }).unwrap();
+    aspetta_accesso(&accesso, &nuovo["access_token"]);
+    drop(accesso);
+    assert_eq!(server.richieste().len(), 4);
+}
+
+/// Il Mac si è addormentato prima del rinnovo e il token è scaduto: l'identità vista finché
+/// valeva basta a rinnovarlo.
+#[test]
+fn un_token_scaduto_si_rinnova_se_l_identita_era_gia_nota() {
+    for stesso in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().canonicalize().unwrap();
+        let mut login = prepara(&base, &voce());
+        let dopo = if stesso { profilo() } else { (200, json!({"account":{"uuid":ORGANIZZAZIONE},"organization":{"uuid":ORGANIZZAZIONE}}).to_string()) };
+        let server = Server::avvia(vec![profilo(), (200, rinnovo().to_string()), dopo]);
+        login.riconosci(&oauth::Servizio { base: server.url("") });
+        assert_eq!(prova(&mut login, &server).is_ok(), stesso);
+        assert_eq!(server.richieste().len(), 3, "l'identità si chiede una volta");
+    }
 }

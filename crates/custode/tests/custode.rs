@@ -3404,6 +3404,65 @@ fn accesso_da_una_sessione_bloccata() {
     cu.ferma();
 }
 
+/// Una domanda di un'altra sessione arrivata con l'accesso scaduto: chi deve rispondere non può, e
+/// il riavvio dopo l'accesso non deve aspettare la risposta. Ripartita, la domanda torna.
+#[test]
+#[cfg(unix)]
+fn dopo_l_accesso_riparte_anche_chi_ha_una_domanda_in_sospeso() {
+    let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir().unwrap();
+    let cu = Custode::avvia(Config {
+        comando: Comando::Programma(programma_con_argomenti(progetti.path())),
+        ..config(d.path(), "")
+    }).unwrap();
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let mut nuova = |nome: &str, sola: bool| {
+        let cartella = progetti.path().join(nome);
+        std::fs::create_dir_all(&cartella).unwrap();
+        c.manda(&if sola { Richiesta::ApriSolaLettura { cartella } } else { Richiesta::Apri { cartella } });
+        let Some(Evento::Aperta { info }) = c.aspetta(S, |e| matches!(e, Evento::Aperta { .. })) else { panic!("{nome}") };
+        let segreto = segreto_di(&mut c, info.id);
+        let conversazione = d.path().join(format!("conversazioni/-{nome}"));
+        std::fs::create_dir_all(&conversazione).unwrap();
+        std::fs::write(conversazione.join(format!("{}.jsonl", info.uuid)), "{}\n").unwrap();
+        ferma_su_prompt(d.path(), &mut c, info.id, &segreto);
+        (info, segreto)
+    };
+    let (chiede, seg_chiede) = nuova("scrive", false);
+    let (chiusa, seg_chiusa) = nuova("legge", true);
+    let (dati, id, seg, altra) = (d.path().to_path_buf(), chiede.id, seg_chiede.clone(), chiusa.id);
+    // Chi chiede aspetta più a lungo del solito: in mezzo c'è il riavvio.
+    let attesa = std::thread::spawn(move || {
+        let mut h = segnali(&dati);
+        let argomenti = serde_json::json!({"sessione": altra, "domanda": "Che porta usa?"});
+        h.manda(&Richiesta::Strumento { id, segreto: seg, nome: "chiedi_a_sessione".into(), argomenti });
+        h.aspetta(S * 8, |e| matches!(e, Evento::EsitoStrumento { .. } | Evento::Errore { .. }))
+    });
+    aspetta_testo(&mut c, chiusa.id, "Che porta usa?");
+    // Il turno parte e finisce con il 401: nessuna risposta.
+    for nome in ["UserPromptSubmit", "StopFailure"] {
+        std::thread::sleep(Duration::from_millis(500));
+        let evento = serde_json::json!({ "hook_event_name": nome, "prompt": "[Jarvis CCode] Domanda" });
+        segnali(d.path()).manda(&Richiesta::Segnale { id: chiusa.id, segreto: seg_chiusa.clone(), evento });
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let riuscito = serde_json::json!({ "hook_event_name": "Notification", "notification_type": "auth_success" });
+    segnali(d.path()).manda(&Richiesta::Segnale { id: chiede.id, segreto: seg_chiede, evento: riuscito });
+    assert_eq!(attesa_ruolo(&mut c, chiusa.id, true).uuid, chiusa.uuid);
+    let segreto = segreto_di(&mut c, chiusa.id);
+    assert_ne!(segreto, seg_chiusa);
+    ferma_su_prompt(d.path(), &mut c, chiusa.id, &segreto);
+    aspetta_testo(&mut c, chiusa.id, "Che porta usa?");
+    std::thread::sleep(Duration::from_millis(600));
+    let schermo = schermo_ora(&mut c, chiusa.id);
+    let n: u64 = schermo.split("(domanda ").nth(1).and_then(|t| t.split(')').next()).and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("{schermo}"));
+    strumento(d.path(), chiusa.id, &segreto, "rispondi_a_sessione", serde_json::json!({"domanda": n, "risposta": "3000"})).unwrap();
+    let Some(Evento::EsitoStrumento { esito: Ok(r) }) = attesa.join().unwrap() else { panic!("nessuna risposta") };
+    assert_eq!(r["risposta"], "3000");
+    cu.ferma();
+}
+
 // ---- Deploy autorizzati ----
 
 /// Un custode con sessioni che sono una shell vera e un progetto con uno script di deploy.

@@ -18,13 +18,13 @@ pub(super) struct Servizio {
     pub(super) base: String,
 }
 
-#[derive(Deserialize, PartialEq)]
-struct Identita {
+#[derive(Clone, Deserialize, PartialEq)]
+pub(super) struct Identita {
     account: Entita,
     organization: Entita,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Entita {
     uuid: Uuid,
 }
@@ -69,22 +69,12 @@ fn tipo(token: &str) -> Option<&str> {
 }
 
 impl Servizio {
-    pub(super) fn rinnova(&self, prima: &Value, controlla: impl FnOnce() -> Esito<()>) -> Esito<Value> {
-        let oauth = &prima["claudeAiOauth"];
-        let precedente = oauth["expiresAt"].as_u64().ok_or("scadenza originale assente")?;
-        let accesso = oauth["accessToken"].as_str().unwrap_or_default();
-        let refresh = oauth["refreshToken"].as_str().unwrap_or_default();
-        let tipo_accesso = tipo(accesso).ok_or("formato del token di accesso sconosciuto")?;
-        let tipo_refresh = tipo(refresh).ok_or("token di rinnovo assente o sconosciuto")?;
-        if tipo_accesso == tipo_refresh {
-            return Err("tipi di token non distinti");
-        }
-
+    /// Il client, l'indirizzo del profilo e quello della piattaforma.
+    fn client(&self) -> Option<(Client, String, String)> {
         #[cfg(not(test))]
         let (api, piattaforma) = ("https://api.anthropic.com", "https://platform.claude.com");
         #[cfg(test)]
         let (api, piattaforma) = (&self.base, &self.base);
-        let url = format!("{api}{PROFILO}");
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::builder()
@@ -95,8 +85,33 @@ impl Servizio {
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(4))
             .build()
-            .map_err(|_| "client OAuth non disponibile")?;
-        let originale = profilo(&client, &url, accesso).ok_or("profilo originale non verificabile")?;
+            .ok()?;
+        Some((client, format!("{api}{PROFILO}"), piattaforma.to_string()))
+    }
+
+    /// Account e organizzazione dell'accesso nella voce, se vale ancora.
+    pub(super) fn identita(&self, voce: &Value) -> Option<Identita> {
+        let accesso = voce["claudeAiOauth"]["accessToken"].as_str().filter(|t| tipo(t).is_some())?;
+        let (client, url, _) = self.client()?;
+        profilo(&client, &url, accesso)
+    }
+
+    pub(super) fn rinnova(&self, prima: &Value, nota: Option<Identita>, controlla: impl FnOnce() -> Esito<()>) -> Esito<Value> {
+        let oauth = &prima["claudeAiOauth"];
+        let precedente = oauth["expiresAt"].as_u64().ok_or("scadenza originale assente")?;
+        let accesso = oauth["accessToken"].as_str().unwrap_or_default();
+        let refresh = oauth["refreshToken"].as_str().unwrap_or_default();
+        let tipo_accesso = tipo(accesso).ok_or("formato del token di accesso sconosciuto")?;
+        let tipo_refresh = tipo(refresh).ok_or("token di rinnovo assente o sconosciuto")?;
+        if tipo_accesso == tipo_refresh {
+            return Err("tipi di token non distinti");
+        }
+
+        let (client, url, piattaforma) = self.client().ok_or("client OAuth non disponibile")?;
+        let originale = match nota {
+            Some(i) => i,
+            None => profilo(&client, &url, accesso).ok_or("profilo originale non verificabile")?,
+        };
 
         // Il POST può invalidare il refresh originale. Non ripeterlo e
         // non eseguirlo se nel frattempo è cambiato il portachiavi.

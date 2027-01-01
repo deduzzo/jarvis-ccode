@@ -310,6 +310,7 @@ impl Finestra {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                         this.premi_link(id, ev.position);
+                        this.in_chat.scelta();
                         // Un clic dà la tastiera al coordinatore.
                         if !this.nella_separata(window) {
                             this.ricerca = None;

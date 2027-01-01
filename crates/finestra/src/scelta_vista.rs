@@ -1,6 +1,6 @@
 //! Il riquadro al centro di una sessione che aspetta una scelta e non è quella attiva: si vede a
 //! colpo d'occhio e si risponde da lì. Sulla sessione attiva la richiesta torna nella barra, tranne
-//! un mockup: nel terminale non se ne vede niente e la barra da sola non si nota.
+//! un mockup o una domanda che il terminale non mostra (vedi `in_chat`): la barra da sola non si nota.
 
 use std::time::Instant;
 
@@ -195,7 +195,16 @@ impl Finestra {
 
     /// Il riquadro serve anche se la sessione è quella attiva?
     pub(crate) fn riquadro_anche_attiva(&self, id: u64) -> bool {
-        self.scelta_di(id).is_some_and(|s| matches!(s.risposte.first(), Some((_, _, Azione::Mockup(_)))))
+        self.scelta_di(id).is_some_and(|s| match s.risposte.first() {
+            Some((_, _, Azione::Mockup(_))) => true,
+            Some((_, _, Azione::Risponde(..))) => !self.domanda_in_arrivo(id),
+            _ => false,
+        })
+    }
+
+    /// Il riquadro con la richiesta `numero` è già sotto gli occhi dell'utente?
+    pub(crate) fn scelta_in_vista(&self, id: u64, numero: u64) -> bool {
+        self.scelte_comparse.get(&id).is_some_and(|(c, _)| c.numero == numero)
     }
 
     /// L'utente ha già davanti ciò che la sessione aspetta: è quella attiva, si vede, e la

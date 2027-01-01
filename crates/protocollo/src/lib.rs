@@ -408,6 +408,10 @@ pub struct InfoRichiesta {
     pub id: u64,
     /// Da quanti secondi è aperta, quando la si manda.
     pub aperta_da_s: u32,
+    /// L'agente la sta aspettando: lasciandola (`Lascia`) la mostra nel suo terminale. Falso per
+    /// quelle rimaste da un riavvio, che il terminale non mostra più.
+    #[serde(default)]
+    pub nel_terminale: bool,
     #[serde(flatten)]
     pub tipo: TipoRichiesta,
 }

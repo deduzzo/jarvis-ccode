@@ -326,7 +326,7 @@ mod tests {
         for e in no {
             assert!(!evento_al_telefono(&e), "{e:?}");
         }
-        let info = InfoRichiesta { richiesta: 1, id: 1, aperta_da_s: 0, tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true } };
+        let info = InfoRichiesta { richiesta: 1, id: 1, aperta_da_s: 0, nel_terminale: true, tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true } };
         let si = [
             E::Sessioni { sessioni: vec![] },
             E::Righe { id: 1, cols: 80, righe: 24, cursore: None, completo: true, linee: vec![], app_cursore: false, scorrimento: 0 },

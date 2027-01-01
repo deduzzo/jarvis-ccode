@@ -210,6 +210,7 @@ impl Registro {
                 richiesta: *n,
                 id: a.sessione,
                 aperta_da_s: ora.duration_since(a.da).as_secs() as u32,
+                nel_terminale: !a.ripristinata,
                 tipo: a.tipo.clone(),
             })
             .collect()
@@ -426,6 +427,7 @@ mod tests {
         let mut nuovo = Registro::default();
         let vive = [1].into_iter().collect();
         assert_eq!(nuovo.ripristina(&lette, &vive, t), vec![d], "il permesso e la sessione non ripresa no");
+        assert!(nuovo.info(t).iter().all(|i| !i.nel_terminale), "nessun agente la aspetta più");
         assert!(nuovo.ha_aperte(1) && !nuovo.ha_aperte(2));
         assert_eq!(nuovo.ripristinata(d), Some((1, domanda())));
         assert_eq!(nuovo.ripristinata(p), None);

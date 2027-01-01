@@ -950,7 +950,7 @@ mod tests {
     fn attese_aperte_e_chiuse() {
         let mut s = StatoApp::default();
         s.applica(Evento::Sessioni { sessioni: vec![info(3, "beta", Sintesi::AspettaTe)] });
-        let permesso = InfoRichiesta { richiesta: 7, id: 3, aperta_da_s: 0, tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true } };
+        let permesso = InfoRichiesta { richiesta: 7, id: 3, aperta_da_s: 0, nel_terminale: true, tipo: TipoRichiesta::Permesso { strumento: "Bash".into(), dettaglio: "ls".into(), completo: true } };
         assert!(s.applica(Evento::RichiestaAperta { info: permesso }).attese);
         assert_eq!(s.attese(), vec![Attesa::Permesso { richiesta: 7, id: 3, sessione: "beta".into(), strumento: "Bash".into(), dettaglio: "ls".into(), completo: true }]);
         assert!(s.applica(Evento::RichiestaChiusa { richiesta: 7 }).attese);
@@ -985,6 +985,7 @@ mod tests {
             richiesta: 8,
             id: 3,
             aperta_da_s: 0,
+            nel_terminale: true,
             tipo: TipoRichiesta::Domanda { domande: vec![protocollo::DomandaClaude { testo: "quale?".into(), intestazione: "h".into(), opzioni: vec!["a".into(), "b".into()], multipla: true }] },
         };
         s.applica(Evento::RichiestaAperta { info: domanda });
