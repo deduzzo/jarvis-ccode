@@ -4228,6 +4228,70 @@ fn lavoro_fra_account_diversi_dal_coordinatore() {
     cu.ferma();
 }
 
+/// Chiudere il collegamento ferma ciò che non è ancora partito, e chi l'ha scritto lo sa.
+#[test]
+fn collegamento_chiuso_ferma_i_messaggi_in_attesa() {
+    let d = tempfile::tempdir().unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, d.path(), "api");
+    let b = apri_sotto(&mut c, d.path(), "web");
+    let (sa, sb) = (segreto_di(&mut c, a), segreto_di(&mut c, b));
+    strumento(d.path(), a, &sa, "scrivi_a_sessione", serde_json::json!({"sessione": b, "messaggio": "Aggiorna il client", "lavoro": true})).unwrap();
+    let Some(Evento::Discussione { info }) = c.aspetta(S, |e| matches!(e, Evento::Discussione { .. })) else { panic!() };
+    c.manda(&Richiesta::ChiudiDiscussione { discussione: info.discussione });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::DiscussioneChiusa { .. })).is_some());
+    ferma_su_prompt(d.path(), &mut c, a, &sa);
+    let t: String = aspetta_testo(&mut c, a, "Diceva").split_whitespace().collect();
+    assert!(t.contains("hachiusoilcollegamento"), "{t}");
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!schermo_ora(&mut c, b).contains("Aggiorna il client"));
+    cu.ferma();
+}
+
+/// Chi viene bloccato dopo aver affidato un lavoro non lo fa più fare: né da solo, né tramite il
+/// coordinatore. I suoi avvisi dicono a chi li riceve che non può chiedere modifiche.
+#[test]
+fn lavoro_di_chi_viene_bloccato_non_parte() {
+    let d = tempfile::tempdir().unwrap();
+    let progetti = tempfile::tempdir_in(std::env::current_dir().unwrap().join("../../target")).unwrap();
+    let cu = avvia_svelto(d.path());
+    let mut c = Cliente::nuovo(d.path());
+    c.manda(&Richiesta::Iscriviti);
+    let a = apri_sotto(&mut c, progetti.path(), "api");
+    let b = apri_sotto(&mut c, progetti.path(), "web");
+    let (sa, sb) = (segreto_di(&mut c, a), segreto_di(&mut c, b));
+    let (k, sk) = coordinatore(&mut c);
+    ferma_su_prompt(d.path(), &mut c, k, &sk);
+    let manda = |sa: &str, a_chi: serde_json::Value, testo: &str, lavoro: bool| {
+        strumento(d.path(), a, sa, "scrivi_a_sessione", serde_json::json!({"sessione": a_chi, "messaggio": testo, "lavoro": lavoro})).unwrap()
+    };
+    let n = manda(&sa, serde_json::json!("coordinatore"), "Primo lavoro", true)["messaggio"].clone();
+    aspetta_testo(&mut c, k, "apri_sessione.");
+    nello_stato(d.path(), "affidati\": []", false);
+    assert_eq!(manda(&sa, serde_json::json!(b), "Secondo lavoro", true)["diretto"], true);
+    ferma_su_prompt(d.path(), &mut c, a, &sa);
+    c.manda(&Richiesta::Blocca { id: a });
+    attesa_ruolo(&mut c, a, true);
+    let e = strumento(d.path(), k, &sk, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": b})).unwrap_err();
+    assert!(e.contains("lucchetto chiuso"), "{e}");
+    // Il coordinatore finisce il turno aperto dal primo lavoro.
+    let mut h = segnali(d.path());
+    h.manda(&Richiesta::Segnale { id: k, segreto: sk.clone(), evento: serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"}) });
+    h.aspetta(S, |_| true);
+    ferma_su_prompt(d.path(), &mut c, k, &sk);
+    let t: String = aspetta_testo(&mut c, k, "proponi_prompt").split_whitespace().collect();
+    assert!(t.contains("Secondolavoro") && t.contains("proponi_prompt"), "{t}");
+    let sa = segreto_di(&mut c, a);
+    manda(&sa, serde_json::json!(b), "Ho letto le date", false);
+    ferma_su_prompt(d.path(), &mut c, b, &sb);
+    let t: String = aspetta_testo(&mut c, b, "Ho letto le date").split_whitespace().collect();
+    assert!(t.contains("nonfarlipersuoconto") && !t.contains("Secondolavoro"), "{t}");
+    cu.ferma();
+}
+
 /// Un lavoro in attesa sopravvive al riavvio; chi è stato chiuso non lo riceve, e chi l'ha mandato lo sa.
 #[test]
 fn lavoro_in_attesa_dopo_il_riavvio_o_la_chiusura() {

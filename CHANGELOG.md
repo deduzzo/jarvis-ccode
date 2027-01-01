@@ -19,6 +19,7 @@ Versione, data e ora (italiana) le scrive `crates/finestra/rilascia.sh`: non rin
 ### Miglioramenti
 
 - Fra istanze con account diversi il lavoro passa da solo al coordinatore, che lo inoltra senza un tuo clic. Se è spento, l'istanza lo sa subito e prosegue.
+- Se chiudi il lucchetto a un'istanza, i lavori che ha affidato e non sono ancora partiti li decidi tu. Se chiudi il collegamento fra due istanze, i messaggi in attesa non partono e chi li ha scritti lo sa.
 - Ogni istanza può vedere quali altre sono aperte o in standby, e una domanda a una sessione in standby la riprende.
 - Tutto ciò che aspetta una tua risposta è dello stesso giallo: tessere, riquadri, elenco in basso e «Da fare».
 

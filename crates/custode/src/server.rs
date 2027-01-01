@@ -2885,6 +2885,7 @@ fn rispondi_dentro(st: &Arc<Condiviso>, cliente: &Arc<Cliente>, r: Richiesta) ->
         Richiesta::ChiudiDiscussione { discussione } => {
             let aperte = blocca(&st.discussioni).chiudi(discussione);
             sblocca(st, aperte, "discussione chiusa dall'utente");
+            crate::messaggi::annulla(st, discussione);
             st.ordina(Ordine::Tutti(Evento::DiscussioneChiusa { discussione }));
             Some(Evento::Fatto)
         }
