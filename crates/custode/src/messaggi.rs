@@ -51,6 +51,18 @@ pub struct Messaggio {
     senza_coordinatore: Option<Instant>,
 }
 
+impl Messaggio {
+    /// Chi lo ha scritto non può più far modificare altri progetti.
+    fn revoca(&mut self) {
+        self.inoltrabile = false;
+        if self.lavoro {
+            self.a = Verso::Coordinatore;
+            self.da_confermare = false;
+            self.motivo = "chi lo affida ora ha il lucchetto chiuso".into();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Messaggi {
     #[serde(default)]
@@ -161,16 +173,28 @@ pub(crate) fn stesso_account(st: &Condiviso, a: u64, b: u64) -> bool {
     account(st, a).is_some_and(|x| account(st, b) == Some(x))
 }
 
+/// Durante il cambio di lucchetto la sessione vecchia è ancora viva e il ruolo nuovo è già in
+/// standby: basta che uno dei due sia bloccato.
 fn bloccata(st: &Condiviso, id: u64) -> bool {
-    st.tutte().iter().find(|s| s.id == id).map(|s| s.sola_lettura)
-        .or_else(|| blocca(&st.standby).get(&id).map(|v| v.sessione.sola_lettura))
-        .unwrap_or(false)
+    st.tutte().iter().any(|s| s.id == id && s.sola_lettura)
+        || blocca(&st.standby).get(&id).is_some_and(|v| v.sessione.sola_lettura)
+}
+
+/// Il lucchetto di `id` si è chiuso: sui lavori che ha affidato decide l'utente, anche se poi la
+/// sessione viene chiusa o riaperta in scrittura.
+pub(crate) fn revoca(st: &Condiviso, id: u64) {
+    {
+        let mut c = blocca(&st.messaggi);
+        let Messaggi { coda, affidati, .. } = &mut *c;
+        coda.iter_mut().chain(affidati).filter(|m| m.da == id).for_each(Messaggio::revoca);
+    }
+    st.salva();
 }
 
 /// Chi riceve il lavoro, oppure perché lo prende il coordinatore.
 fn strada(st: &Condiviso, s: &Sessione, b: &server::Bersaglio) -> Result<u64, String> {
     use server::Bersaglio as B;
-    if s.sola_lettura {
+    if bloccata(st, s.id) {
         return Err("chi lo affida ha il lucchetto chiuso e non può far modificare altri progetti".into());
     }
     let id = match b {
@@ -234,7 +258,7 @@ pub fn scrivi(st: &Condiviso, s: &Sessione, a: &Value) -> Result<Value, String> 
     }
     let mut m = Messaggio {
         n: 0, da: s.id, nome_da: crate::schede::riga(&s.nome, 80), a: verso, progetto: crate::schede::riga(&progetto, 80),
-        lavoro, testo, motivo: motivo.clone(), inoltrabile: !s.sola_lettura, da_confermare: false, discussione: None, senza_coordinatore: None,
+        lavoro, testo, motivo: motivo.clone(), inoltrabile: !bloccata(st, s.id), da_confermare: false, discussione: None, senza_coordinatore: None,
     };
     accoda(st, &mut m);
     let arrivo = match verso {
@@ -331,11 +355,7 @@ pub fn consegna(st: &Arc<Condiviso>) {
             m.inoltrabile = false;
             if m.lavoro {
                 // Da ora decide l'utente, tramite il coordinatore.
-                cambia(st, m.n, |x| {
-                    x.a = Verso::Coordinatore;
-                    x.inoltrabile = false;
-                    x.motivo = "chi lo affida ora ha il lucchetto chiuso".into();
-                });
+                cambia(st, m.n, Messaggio::revoca);
                 continue;
             }
         }

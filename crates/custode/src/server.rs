@@ -1999,6 +1999,9 @@ fn riparti(st: &Condiviso, s: &Sessione, sola: bool, finestra: Option<&Arc<Clien
     salva_standby(st, s, crate::stato_file::InStandby {
         sessione, riprendi: true, cambio_ruolo: true, ..Default::default()
     }).map_err(|e| format!("Lucchetto invariato. Impossibile salvare il nuovo ruolo: {e}"))?;
+    if sola {
+        crate::messaggi::revoca(st, id);
+    }
     if dopo_accesso {
         blocca(&st.accesso).ripartono.insert(id);
     }

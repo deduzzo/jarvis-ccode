@@ -4289,6 +4289,11 @@ fn lavoro_di_chi_viene_bloccato_non_parte() {
     ferma_su_prompt(d.path(), &mut c, b, &sb);
     let t: String = aspetta_testo(&mut c, b, "Ho letto le date").split_whitespace().collect();
     assert!(t.contains("nonfarlipersuoconto") && !t.contains("Secondolavoro"), "{t}");
+    // Anche dopo la chiusura di chi l'ha affidato decide l'utente.
+    c.manda(&Richiesta::Chiudi { id: a });
+    assert!(c.aspetta(S, |e| matches!(e, Evento::Uscita { id } if *id == a)).is_some());
+    let e = strumento(d.path(), k, &sk, "inoltra_lavoro", serde_json::json!({"lavoro": n, "sessione": b})).unwrap_err();
+    assert!(e.contains("lucchetto chiuso"), "{e}");
     cu.ferma();
 }
 
